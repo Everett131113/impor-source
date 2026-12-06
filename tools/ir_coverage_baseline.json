@@ -1,11 +1,9 @@
 {
-  "match": 52,
+  "match": 54,
   "reject": [
     "ai_train.impor",
     "asm_demo.impor",
-    "channels.impor",
     "closures.impor",
-    "cn_demo.impor",
     "demo_30_closures.impor",
     "stdlib.impor"
   ],

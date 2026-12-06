@@ -133,16 +133,27 @@ class Instr:
 
 
 class IRFunction:
-    __slots__ = ("name", "params", "body", "lineno", "is_main", "is_method")
+    """一个函数。`ncap` 为闭包捕获个数（4.8 起）：
+
+    lambda 降下来之后，`params` 的前 `ncap` 个是**捕获**（创建闭包时从外层取值塞进去），
+    后面的才是**实参**。所以：
+      · 函数值的元数（arity）= len(params) - ncap；
+      · 参考求值器建闭包时把捕获绑进帧，调用时只传实参；
+      · C 后端生成的函数签名收全部 params，由包装器把 env 里的捕获填进去。
+    命名函数 ncap 恒为 0，行为与以前完全一样。
+    """
+
+    __slots__ = ("name", "params", "body", "lineno", "is_main", "is_method", "ncap")
 
     def __init__(self, name, params=None, body=None, lineno=0, is_main=False,
-                 is_method=False):
+                 is_method=False, ncap=0):
         self.name = name
         self.params = list(params or [])
         self.body = list(body or [])
         self.lineno = int(lineno or 0)
         self.is_main = is_main
         self.is_method = is_method
+        self.ncap = int(ncap or 0)
 
 
 class IRClass:
@@ -257,6 +268,11 @@ class IRModule:
         return "<IRModule %s funcs=%d>" % (self.filename, len(self.funcs) + 1)
 
 
+def _op_name(x):
+    """FNVAL 的函数名可能是 Lit（lowering 会把它包成字面量），取里面的字符串。"""
+    return x.value if isinstance(x, Lit) else x
+
+
 def _render_operand(x):
     if isinstance(x, Lit):
         v = x.value
@@ -330,6 +346,28 @@ class _Instance:
 
     def __str__(self):
         return "<%s 实例>" % self.cls.name
+
+
+class _Closure:
+    """闭包值：一个带捕获环境的函数（FNVAL 建出来的东西）。
+
+    捕获是**按值**拷进闭包的（和函数实参一样），所以创建闭包之后再改外层变量，
+    闭包里看到的仍是旧值 —— 这与 C 后端的 env 指针语义对齐，也是这里选按值的原因：
+    先保证三路一致，再谈可变捕获（那需要装箱，属于另一件事）。
+    """
+
+    __slots__ = ("ev", "fn", "caps")
+
+    def __init__(self, ev, fn, caps):
+        self.ev = ev
+        self.fn = fn
+        self.caps = list(caps)
+
+    def __call__(self, *args):
+        return self.ev._call_closure(self.fn, self.caps, list(args))
+
+    def __repr__(self):
+        return "<闭包 %s/%d>" % (self.fn.name, len(self.fn.params) - self.fn.ncap)
 
 
 class _FunctionRef:
@@ -492,6 +530,34 @@ class Evaluator:
         finally:
             self.frames.pop()
 
+    def _fn_by_name(self, name):
+        """按名字找 IRFunction（FNVAL 用）。找不到说明 lowering 漏登记了，直接报错。"""
+        for fn in self.module.funcs:
+            if fn.name == name:
+                return fn
+        if self.module.main is not None and self.module.main.name == name:
+            return self.module.main
+        raise IRError("FNVAL 找不到函数 %s" % name, self.cur_lineno, 0,
+                      self.module.filename, code="IR3008")
+
+    def _call_closure(self, fn, caps, args):
+        """调用闭包：前 ncap 个形参由捕获填，后面的才是真·实参。"""
+        want = len(fn.params) - fn.ncap
+        if len(args) != want:
+            raise IRError("闭包需要 %d 个参数，收到 %d 个" % (want, len(args)),
+                          code="IR3006", filename=self.module.filename,
+                          lineno=fn.lineno)
+        frame = _Frame()
+        for name, val in zip(fn.params[:fn.ncap], caps):
+            frame.locals[name] = val
+        for name, val in zip(fn.params[fn.ncap:], args):
+            frame.locals[name] = val
+        self.frames.append(frame)
+        try:
+            return self._exec_body(fn.body)
+        finally:
+            self.frames.pop()
+
     def _exec_body(self, body):
         labels = {}
         for idx, ins in enumerate(body):
@@ -554,6 +620,12 @@ class Evaluator:
                 self._store(a[0], a[1], self._resolve(a[2]))
             elif op == "MOVE":
                 cur_frame.locals[a[0]] = self._resolve(a[1])
+            elif op == "FNVAL":
+                # 建函数值：FNVAL dst, "函数名", 捕获0, 捕获1, ...
+                # 捕获是按值取的（见 _Closure 的说明），所以这里先 resolve 成值再装进闭包。
+                cur_frame.locals[a[0]] = _Closure(
+                    self, self._fn_by_name(_op_name(a[1])),
+                    [self._resolve(x) for x in a[2:]])
             elif op == "BINOP":
                 lhs = self._resolve(a[2])
                 rhs = self._resolve(a[3])

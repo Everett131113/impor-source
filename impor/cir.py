@@ -158,7 +158,7 @@ class _FnGen:
         if x in self.funcs:
             cname, arity = self.funcs[x]
             wname = "fw_" + cname
-            self.helpers.append((wname, cname, x, arity))
+            self.helpers.append((wname, cname, x, arity, 0))
             return "rt_fn_new(%s, NULL, 0, %s, %d)" % (wname, _cstr(x), arity)
         if x in BUILTINS:
             raise CIRUnsupported(
@@ -232,6 +232,34 @@ class _FnGen:
             self.emit("%s = %s(%s);" % (self.names[dst], fn, v))
         elif op == "CALL":
             self.emit(self._call_c(a, ln))
+        elif op == "FNVAL":
+            # 建闭包：FNVAL dst, "函数名", 捕获0..捕获n-1
+            # 运行时 rt_fn_new 只保存**指针**（Val**），所以捕获必须落在堆上：
+            # 一个 Val 数组存值，再来一个指针数组指向它们。这和 ctrans 走的是
+            # 同一个运行时接口，不是另造一套。
+            fnname = a[1].value if isinstance(a[1], Lit) else a[1]
+            if fnname not in self.funcs:
+                raise CIRUnsupported("FNVAL 函数 %s 未登记" % fnname, ln)
+            cname, arity = self.funcs[fnname]
+            ncap = len(a) - 2
+            dst = self.names[a[0]]
+            wname = "fw_" + cname
+            self.helpers.append((wname, cname, fnname, arity, ncap))
+            if ncap:
+                buf = "%s_cap" % dst
+                ptr = "%s_capp" % dst
+                self.emit("{ Val *%s = (Val *)malloc(sizeof(Val) * %d); "
+                          "Val **%s = (Val **)malloc(sizeof(Val *) * %d);"
+                          % (buf, ncap, ptr, ncap))
+                self.emit("if (!%s || !%s) rt_abort(\"内存不足\");" % (buf, ptr))
+                for i in range(ncap):
+                    self.emit("%s[%d] = %s;" % (buf, i, self.operand(a[2 + i], ln)))
+                    self.emit("%s[%d] = &%s[%d];" % (ptr, i, buf, i))
+                self.emit("%s = rt_fn_new(%s, %s, %d, %s, %d); }"
+                          % (dst, wname, ptr, ncap, _cstr(fnname), arity))
+            else:
+                self.emit("%s = rt_fn_new(%s, NULL, 0, %s, %d);"
+                          % (dst, wname, _cstr(fnname), arity))
         elif op == "PRINT":
             for k, x in enumerate(a):
                 if k:
@@ -494,7 +522,8 @@ def to_c(module, source_name=None, emit_main=True):
                                            for fn in [module.main] + module.funcs})
     funcs = {}
     for fn in module.funcs:
-        funcs[fn.name] = ("f_%d" % len(funcs), len(fn.params))
+        # 4.8：lambda 的前 ncap 个形参是捕获，不算函数值的实参个数。
+        funcs[fn.name] = ("f_%d" % len(funcs), len(fn.params) - fn.ncap)
 
     out = ["/* 由 Impor (I++) 4.5.0 IR 下降后端生成，勿手改 */",
            "/* 源：%s */" % (source_name or "<ir>"),
@@ -555,7 +584,7 @@ def to_c(module, source_name=None, emit_main=True):
         if meta["impl_fi"]:
             out.append("static Val %s(Val p0);" % meta["impl_fi"])
     seen_w = set()
-    for (wname, cname, impor_name, arity) in helpers:
+    for (wname, cname, impor_name, arity, _ncap) in helpers:
         if wname in seen_w:
             continue
         seen_w.add(wname)
@@ -597,13 +626,23 @@ def to_c(module, source_name=None, emit_main=True):
     # 函数值包装器（去重）
     seen = set()
     wrappers = []
-    for (wname, cname, impor_name, arity) in helpers:
+    for (wname, cname, impor_name, arity, ncap) in helpers:
         if wname in seen:
             continue
         seen.add(wname)
-        call = ", ".join("a[%d]" % i for i in range(arity))
-        wrappers.append("static Val %s(void *env, Val *a) { (void)env; (void)a; return %s(%s); }"
-                        % (wname, cname, call))
+        if ncap:
+            # 闭包包装器：env 里是捕获的 Val 指针数组，先解引用成值再当形参传进去，
+            # 之后接调用方给的实参。生成的函数签名收全部 params（捕获 + 实参），
+            # 所以这里要按 ncap + arity 拼参数表。
+            parts = ["*c[%d]" % i for i in range(ncap)]
+            parts += ["a[%d]" % i for i in range(arity)]
+            wrappers.append(
+                "static Val %s(void *env, Val *a) { Val **c = (Val **)env; "
+                "return %s(%s); }" % (wname, cname, ", ".join(parts)))
+        else:
+            call = ", ".join("a[%d]" % i for i in range(arity))
+            wrappers.append("static Val %s(void *env, Val *a) { (void)env; (void)a; return %s(%s); }"
+                            % (wname, cname, call))
     if wrappers:
         out.append("")
         out.append("/* 一等函数包装 */")

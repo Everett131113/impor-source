@@ -150,10 +150,24 @@ class TestRejections(unittest.TestCase):
         self.assertEqual(err.filename, "box.impor")
 
     def test_nested_def_rejected(self):
-        src = 'def outer()\n    def inner()\n        return 1\n    return inner()\nprint(outer())\n'
+        # 4.8 起嵌套 def 走闭包路径，不再整体拒绝；仍然拒绝的是"内层改捕获变量"
+        # （捕获按值，改它不会改到外层，支持它需要装箱，属于另一件事）。
+        src = ('def outer()\n    var n = 0\n    def inner()\n        set n = n + 1\n'
+               '    return inner()\nprint(outer())\n')
         with self.assertRaises(UnsupportedNode) as ctx:
             run_ir(src)
-        self.assertIn("嵌套 def", str(ctx.exception))
+        self.assertIn("捕获变量", str(ctx.exception))
+
+    def test_nested_def_captures_outer(self):
+        # 嵌套 def 捕获外层局部量：两路（参考求值 / 直译）都要给出 15
+        src = ('def outer(a)\n    def inner(b)\n        return a + b\n    return inner\n'
+               'var f = outer(10)\nprint(f(5))\n')
+        self.assertEqual(run_ir(src)[0], ["15"])
+
+    def test_lambda_value_and_capture(self):
+        src = ('var base = 10\nvar f = lambda x: x + base\nprint(f(5))\n'
+               'var g = [lambda x: x * 2]\nprint(g[0](21))\n')
+        self.assertEqual(run_ir(src)[0], ["15", "42"])
 
     def test_import_rejected(self):
         with self.assertRaises(UnsupportedNode):
@@ -193,11 +207,12 @@ class TestCLI(unittest.TestCase):
         self.assertEqual(expected, code_out)
 
     def test_cli_rejects_unsupported_with_exit_code(self):
-        # 用一个真正不支持的语法（lambda 闭包）验证拒绝路径，而非已支持的类示例
+        # 用一个**仍然**不支持的语法验证拒绝路径。lambda / 嵌套 def 在 4.8 已经支持了，
+        # 换用 match（模式匹配还没进 IR 建模），它依旧必须走"明确拒绝 + 退出码 2"。
         tmp = tempfile.mkdtemp()
         src_path = os.path.join(tmp, "unsupported.impor")
         with open(src_path, "w", encoding="utf-8") as fh:
-            fh.write("var f = lambda x: x + 1\nprint(f(2))\n")
+            fh.write("var x = 2\nswitch x:\n    case 2:\n        print(1)\n")
         r = self._run_cli(["ir", src_path])
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("IR 暂不支持", r.stderr)

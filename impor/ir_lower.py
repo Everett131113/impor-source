@@ -33,7 +33,8 @@ UNSUPPORTED_REASONS = {
     "FromImportNode": "模块系统在 IR 之前处理（IR 只描述单文件函数体）",
     "ExportNode": "模块系统在 IR 之前处理（IR 只描述单文件函数体）",
     "MatchNode": "模式匹配等待后续 IR 建模",
-    "Lambda": "闭包对象暂无 IR 表示（函数值目前只有具名函数引用）",
+    # "Lambda" 曾经在这里：4.8 起 lambda 降成"带捕获的 IRFunction + FNVAL"，
+    # 捕获按值、禁止对捕获赋值（那需要装箱），细节见 Lowerer._lambda。
     "Await": "协程/调度器暂无 IR 表示",
     "Defer": "延迟块与作用域退出语义暂无 IR 表示",
     # "Pipe" 曾经在这里：管道现在在 expr() 里脱糖成 CALL（x |> f(a) → f(x, a)），
@@ -47,6 +48,42 @@ _COMPOUND_OPS = {
     "+=": "+", "-=": "-", "*=": "*", "/=": "/", "%=": "%",
     "**=": "**", "|=": "|", "&=": "&",
 }
+
+
+def _scan_names(node):
+    """按源码顺序收集一棵 AST 里"读到的变量名"和"被赋值的名字"。
+
+    只服务闭包捕获分析：读到的名字里，落在外层作用域内的那几个就是捕获。
+    故意不做绑定分析（不做作用域重命名）——IR 里的名字本来就是扁平的，
+    这里只要一份"可能被引用"的候选，真正的判定交给 scope_names 求交集。
+    """
+    used, assigned = [], set()
+
+    def walk(nd):
+        if isinstance(nd, (list, tuple)):
+            for it in nd:
+                walk(it)
+            return
+        if isinstance(nd, A.Var):
+            if nd.name not in used:
+                used.append(nd.name)
+            return
+        if isinstance(nd, A.Assign):
+            assigned.add(nd.name)
+        elif isinstance(nd, A.CompoundAssign):
+            assigned.add(nd.name)
+        elif isinstance(nd, A.For):
+            assigned.add(nd.var)
+        for val in vars(nd).values():
+            if isinstance(val, A.AST):
+                walk(val)
+            elif isinstance(val, (list, tuple)):
+                for it in val:
+                    if isinstance(it, A.AST):
+                        walk(it)
+
+    walk(node)
+    return used, assigned
 
 
 # 5.18.0（S2）：只能在 raw 块内调用的内建。sizeof/offsetof 是编译期常量，不算。
@@ -72,6 +109,12 @@ class Lowerer:
         self._loop_stack = []     # [(continue_label, break_label)]
         # 5.18.0（S2）：raw 块嵌套深度。0 表示不在裸内存边界内。
         self.raw_depth = 0
+        # 4.8：闭包。scope_names 是"当前函数里已经存在的名字"（形参 + 赋值引入的），
+        # lambda 的自由变量只在这里面找——外面的全局名/函数名不捕获，按名字直接引用。
+        self.scope_names = set()
+        # lambda 降出来的 IRFunction 要进 module.funcs（C 后端要为它生成函数），
+        # 这里只是收着，由 lower_function / lower_class 交给调用方。
+        self.lam_sink = []
 
     # ---------- 基础 ----------
     def emit(self, op, *args, **kw):
@@ -131,6 +174,8 @@ class Lowerer:
             return dst
         if t is A.SuperCall:
             self.unsupported(n, "super 只能出现在 super().方法(...) 的接收者位置")
+        if t is A.Lambda:
+            return self._lambda(n)
         if t is A.Call:
             return self._call(n)
         if t is A.Pipe:
@@ -245,6 +290,69 @@ class Lowerer:
         self.emit("MOVE", dst, self.expr(n.false_expr), lineno=n.lineno)
         self.emit("LABEL", label_end, lineno=n.lineno)
         return dst
+
+    def _lambda(self, n):
+        """lambda → 一个真正带捕获的 IRFunction + 一条 FNVAL。
+
+        捕获规则（4.8 第一版，刻意保守）：
+          · 只捕获**外层函数里确实存在的名字**（形参、赋值过的局部量）。全局变量和
+            函数名不捕获，按名字直接引用，避免把 g_x 拷一份副本导致写不同步。
+          · 捕获是**按值**的：创建闭包那一刻取值。所以如果 lambda 内部对捕获变量赋值，
+            就会和"改外层变量"的直觉分叉 —— 这种情况明确拒绝，不静默改语义。
+        """
+        params = list(n.params or [])
+        used, assigned = _scan_names(n.expr)
+        caps = [x for x in used if x in self.scope_names and x not in params]
+        if not caps and not self.scope_names:
+            pass
+        movable = [c for c in caps if c in assigned]
+        if movable:
+            raise UnsupportedNode(
+                "lambda", n.lineno, n.col, self.filename,
+                "闭包对捕获变量赋值（%s）暂不支持：捕获是按值的，改它不会改到外层变量，"
+                "现在拒绝掉，避免两路语义分叉" % "、".join(movable))
+        name = "$lam%d" % len(self.lam_sink)
+        sub = Lowerer(self.filename)
+        sub.scope_names = set(params) | set(caps)
+        sub.lam_sink = self.lam_sink      # 嵌套 lambda 也要进同一份函数表
+        body_val = sub.expr(n.expr)
+        sub.emit("RETURN", body_val, lineno=n.lineno)
+        self.lam_sink.append(IRFunction(name, list(caps) + params, sub.instrs,
+                                        n.lineno, ncap=len(caps)))
+        dst = self.temp()
+        cap_vals = tuple(self.expr(A.Var(c)) for c in caps)
+        self.emit("FNVAL", dst, Lit(name), *cap_vals, lineno=n.lineno)
+        return dst
+
+    def _named_closure(self, n):
+        """嵌套 def → 函数值 + 绑定到名字（和 lambda 同一个闭包机制）。
+
+        与 lambda 的区别只有两点：函数体是语句块（隐式返回仍有），
+        并且要立刻 `STORE 名字 = 函数值`。
+        """
+        params = list(n.params or [])
+        used, assigned = _scan_names(list(n.body or []))
+        caps = [x for x in used if x in self.scope_names and x not in params]
+        movable = [c for c in caps if c in assigned]
+        if movable:
+            raise UnsupportedNode(
+                "嵌套 def", n.lineno, n.col, self.filename,
+                "内层函数对捕获变量赋值（%s）暂不支持：捕获按值，改它不会改到外层"
+                % "、".join(movable))
+        name = "$fn%d_%s" % (len(self.lam_sink), n.name)
+        sub = Lowerer(self.filename, cls=self.cur_class)
+        sub.scope_names = set(params) | set(caps)
+        sub.lam_sink = self.lam_sink
+        sub._stmts(list(n.body or []), implicit_return=True)
+        syn = sub.emit("RETURN", Lit(None), lineno=n.lineno)
+        syn.synthetic = True
+        self.lam_sink.append(IRFunction(name, list(caps) + params, sub.instrs,
+                                        n.lineno, ncap=len(caps)))
+        dst = self.temp()
+        cap_vals = tuple(self.expr(A.Var(c)) for c in caps)
+        self.emit("FNVAL", dst, Lit(name), *cap_vals, lineno=n.lineno)
+        self.scope_names.add(n.name)
+        self.emit("STORE", n.name, "local", dst, lineno=n.lineno)
 
     def _call(self, n, want_value=True):
         callee = n.callee
@@ -372,8 +480,10 @@ class Lowerer:
                 self._stmts(n.stmts)
             return
         if t is A.Def:
-            raise UnsupportedNode("嵌套 def", n.lineno, n.col, self.filename,
-                                  "IR 只支持顶层函数；嵌套函数需要闭包表示")
+            # 4.8：嵌套 def 和 lambda 走同一套闭包机制，区别只是函数体是语句块、
+            # 而且要立刻把函数值绑到名字上（lambda 的绑定交给外层 var 语句）。
+            self._named_closure(n)
+            return
         self.unsupported(n)
 
     def _try(self, n):
@@ -426,6 +536,8 @@ class Lowerer:
         scope = getattr(n, "scope", "local") or "local"
         if scope == "const":
             scope = "local"     # const 的只读校验留在语义层，IR 里等价于声明
+        # 4.8：赋值让这个名字进入当前作用域，内层 lambda 才认得它是"外层的变量"而捕获它。
+        self.scope_names.add(n.name)
         value = self.expr(n.expr)
         self.emit("STORE", n.name, scope, value, lineno=n.lineno)
 
@@ -496,25 +608,29 @@ class Lowerer:
             self.stmt(s)
 
 
-def lower_function(node, filename=None, cls=None):
+def lower_function(node, filename=None, cls=None, sink=None):
     """把顶层 `def`（或类方法）降成 `IRFunction`。
 
     `cls` 非空时是类方法：参数表首位补 `self`，并标记 is_method，
     让 C 后端按 (Obj *self, Val *args) 包装。
+    `sink` 是 lambda 降出来的函数要落进去的列表（= module.funcs）。
     """
     lw = Lowerer(filename, cls=cls)
     params = list(node.params or [])
     if cls:
         params = ["self"] + params
+    lw.scope_names = set(params)
     body = list(node.body or [])
     lw._stmts(body, implicit_return=True)
     _syn = lw.emit("RETURN", Lit(None), lineno=getattr(node, "lineno", 0))
     _syn.synthetic = True
+    if sink is not None:
+        sink.extend(lw.lam_sink)
     return IRFunction(node.name, params, lw.instrs,
                       getattr(node, "lineno", 0), is_method=bool(cls))
 
 
-def lower_class(node, filename=None):
+def lower_class(node, filename=None, sink=None):
     """类定义 → IRClass：方法进 methods，`set self.x = ...` 进字段初始化。
 
     5.18.0（系统语言 S1）：struct 声明体里的 `var 字段 = 默认值` 不再被拒；
@@ -528,7 +644,7 @@ def lower_class(node, filename=None):
     is_struct = bool(getattr(node, "is_struct", False))
     for s in node.body:
         if isinstance(s, A.Def):
-            methods.append(lower_function(s, filename, cls=cls))
+            methods.append(lower_function(s, filename, cls=cls, sink=sink))
         elif isinstance(s, A.Assign) and is_struct:
             if s.name in struct_fields:
                 raise UnsupportedNode("struct", getattr(s, "lineno", 0),
@@ -591,14 +707,15 @@ def lower_ast(ast, filename=None):
     stmts = list(getattr(ast, "stmts", []) or [])
     for s in stmts:
         if isinstance(s, A.Def):
-            module.funcs.append(lower_function(s, filename))
+            module.funcs.append(lower_function(s, filename, sink=module.funcs))
         elif isinstance(s, A.ClassDef):
-            module.classes.append(lower_class(s, filename))
+            module.classes.append(lower_class(s, filename, sink=module.funcs))
     lw = Lowerer(filename)
     main_body = [s for s in stmts if not isinstance(s, (A.Def, A.ClassDef))]
     lw._stmts(main_body)
     _msyn = lw.emit("RETURN", Lit(None), lineno=0)
     _msyn.synthetic = True
+    module.funcs.extend(lw.lam_sink)
     module.main = IRFunction("__main__", [], lw.instrs, 0, is_main=True)
     return module
 
