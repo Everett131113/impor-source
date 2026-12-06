@@ -36,7 +36,8 @@ UNSUPPORTED_REASONS = {
     "Lambda": "闭包对象暂无 IR 表示（函数值目前只有具名函数引用）",
     "Await": "协程/调度器暂无 IR 表示",
     "Defer": "延迟块与作用域退出语义暂无 IR 表示",
-    "Pipe": "管道语法尚未下降（可脱糖为 CALL，后续补）",
+    # "Pipe" 曾经在这里：管道现在在 expr() 里脱糖成 CALL（x |> f(a) → f(x, a)），
+    # 与解释器 visit_Pipe / ctrans 的 Pipe 分支同一套语义，不再是一处覆盖缺口。
     "ExitScript": "exit 会直接终止进程，IR 层不做进程级控制",
     "ClsOut": "清屏依赖宿主终端，不属于纯函数语义",
 }
@@ -132,6 +133,18 @@ class Lowerer:
             self.unsupported(n, "super 只能出现在 super().方法(...) 的接收者位置")
         if t is A.Call:
             return self._call(n)
+        if t is A.Pipe:
+            # 管道在 IR 层脱糖成普通调用，三处语义必须一致（解释器 visit_Pipe /
+            # ctrans 的 Pipe / 这里）：
+            #     x |> f(a)  →  f(x, a)
+            #     x |> f     →  f(x)
+            # 链式靠左结合自然穿过去：a |> f |> g 的 AST 是 Pipe(Pipe(a,f),g)，
+            # 外层先把内层降成一个值，再当 g 的第一个实参。
+            rhs = n.right
+            if isinstance(rhs, A.Call):
+                return self._call(A.Call(rhs.callee, [n.left] + list(rhs.args),
+                                         n.lineno, n.col))
+            return self._call(A.Call(rhs, [n.left], n.lineno, n.col))
         if t is A.ListLit:
             items = tuple(self.expr(x) for x in n.items)
             dst = self.temp()

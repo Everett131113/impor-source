@@ -74,26 +74,36 @@ def classify(files, gcc, tmp):
             continue
         path = os.path.join(ROOT, "examples", f)
         extra = ["--legacy-cn"] if f in LEGACY else []
+        # 解释器先跑：它的输出就是"正确答案"。
         rc_i, out_i, err_i = run([sys.executable, IMPOR, "run", "--no-native"]
                                  + extra + [path])
-        if rc_i != 0:
-            # 解释器自己都跑不起来：要么是"这条语法只有别的后端能编"（asm 块 → E2099，
-            # 属设计上的拒绝），要么是样本自身就是坏的（err_demo 那种故意留的语法错误）。
-            why = (err_i or out_i).strip().splitlines()
-            low = " ".join(why)
-            kind = "reject" if any(m in low for m in REJECT_MARKS) else "invalid"
-            rows.append({"file": f, "kind": kind,
-                         "note": why[0][:120] if why else "解释器 rc=%d" % rc_i})
-            continue
         exe = os.path.join(tmp, f.replace(".impor", ".exe"))
         rc_b, out_b, err_b = run([sys.executable, IMPOR, "ir", path, "--build", exe,
                                   "--cc", gcc] + extra)
         if rc_b != 0 or not os.path.isfile(exe):
+            # 分类只看**构建那一侧**的说法，不看解释器怎么挂的：
+            #   · 文案命中 REJECT_MARKS（"IR 覆盖范围" / E2099 ...）→ 拒绝，设计如此；
+            #   · 构建报的是别的东西，且解释器也跑不起来 → 样本自身无效（err_demo 的
+            #     `var y =` 这种），不是覆盖率缺口；
+            #   · 解释器能跑、只有构建挂 → 真·构建失败，这才是要修的债。
             why = (err_b or out_b).strip().splitlines()
             low = " ".join(why)
-            kind = "reject" if any(m in low for m in REJECT_MARKS) else "buildfail"
+            if any(m in low for m in REJECT_MARKS):
+                kind = "reject"
+            elif rc_i != 0:
+                kind = "invalid"
+            else:
+                kind = "buildfail"
             rows.append({"file": f, "kind": kind,
                          "note": why[-1][:120] if why else ""})
+            continue
+        if rc_i != 0:
+            # 解释器跑不起来、C 产物却编出来了：两边对同一份源码的判断不一致，
+            # 这是真问题（不是样本坏了），按不一致报。
+            why = (err_i or out_i).strip().splitlines()
+            rows.append({"file": f, "kind": "mismatch",
+                         "note": "解释器 rc=%d，产物却能构建：%s"
+                                 % (rc_i, why[0][:80] if why else "")})
             continue
         rc_e, out_e, _ = run([exe])
         if rc_e == rc_i and out_e == out_i:
