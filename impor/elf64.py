@@ -92,6 +92,13 @@ def _phdr(ptype, flags, offset, vaddr, filesz, memsz, align=PAGE):
         ptype, flags, offset, vaddr, vaddr, filesz, memsz, align)
 
 
+def _phdr32(ptype, flags, offset, vaddr, filesz, memsz, align=PAGE):
+    """ELFCLASS32 程序头（32 字节）。地址字段都是 32 位。"""
+    return struct.pack(
+        "<IIIIIIII",
+        ptype, offset, vaddr, vaddr, filesz, memsz, flags, align)
+
+
 def _shdr(name, stype, flags, addr, offset, size, link=0, info=0,
           addralign=1, entsize=0):
     return struct.pack(
@@ -237,3 +244,105 @@ def link_elf(asm, rodata, data, entry_symbol, compact=False, base=LOAD_BASE):
     out += shdrs
     return bytes(out)
 
+
+
+def link_elf32_kernel(asm, rodata, data, entry_symbol, base=0x100000):
+    """输出 **ELFCLASS32 容器**，里面装的仍是 x86-64 代码。
+
+    为什么非要是 32 位容器：Multiboot v1 规定映像头是 i386 ELF，QEMU 的
+    `-kernel` 也照此实现（`load_elf32`）——丢给它 ELFCLASS64 会直接拒绝：
+    "Cannot load x86-64 image, give a 32bit one"。容器是给加载器看的，
+    机器码是什么意思由我们自己切换长模式决定，两者不冲突。
+
+    布局与三段非紧凑布局一致（text 固定在 base+0x1000），因为 32 位入口里
+    的 GDT 指针、远跳目标都是按"文本段落在 base+0x1000"算出来的绝对地址。
+    不写节区头：内核不需要工具链去读它，少两百字节也少一处出错可能。
+    """
+    if base % PAGE:
+        raise ValueError("映像基址必须页对齐")
+    code = bytearray(asm.finish())
+
+    rb = _Blob()
+    rb.align(8)
+    for sym, content in rodata.items():
+        rb.align(8)
+        rb.add(content, sym)
+    db = _Blob()
+    db.align(8)
+    for sym, content in data.items():
+        db.align(8)
+        db.add(content, sym)
+
+    text_foff = PAGE
+    text_file = _align(len(code), PAGE)
+    rodata_foff = text_foff + text_file
+    ro_file = _align(len(rb.buf), PAGE)
+    data_foff = rodata_foff + ro_file
+    data_file = _align(len(db.buf), PAGE)
+
+    text_vaddr = base + text_foff
+    rodata_vaddr = base + rodata_foff
+    data_vaddr = base + data_foff
+
+    symbol_vaddr = {}
+    for sym, off in rb.off.items():
+        symbol_vaddr[sym] = rodata_vaddr + off
+    for sym, off in db.off.items():
+        symbol_vaddr[sym] = data_vaddr + off
+    for at, target, length, start in asm.extern_fixups():
+        if target not in symbol_vaddr:
+            raise ValueError("ELF 链接期未解析符号: %s" % target)
+        disp = symbol_vaddr[target] - (text_vaddr + at + length)
+        struct.pack_into("<i", code, at, disp)
+
+    if entry_symbol not in asm.labels:
+        raise ValueError("入口符号未定义: %s" % entry_symbol)
+    entry_vaddr = text_vaddr + asm.labels[entry_symbol]
+    if entry_vaddr > 0xFFFFFFFF:
+        raise ValueError("内核入口超出 32 位可寻址范围")
+
+    phnum = 3
+    phoff = 52
+    text_memsz = text_foff + text_file
+    # filesz 只算真实内容，memsz 才包含页内补齐——加载器按 memsz 清零，
+    # 若 filesz 也写补齐后的大小，文件其实没有那么多字节，QEMU 会直接拒绝。
+    phdrs = b"".join((
+        _phdr32(PT_LOAD, PF_R | PF_X, 0, base, text_memsz, text_memsz),
+        _phdr32(PT_LOAD, PF_R, rodata_foff, rodata_vaddr,
+                len(rb.buf), ro_file),
+        _phdr32(PT_LOAD, PF_R | PF_W, data_foff, data_vaddr,
+                len(db.buf), data_file),
+    ))
+
+    ident = b"\x7fELF" + bytes((1, 1, 1, 0, 0)) + b"\0" * 7   # CLASS32 / LSB
+    ehdr = struct.pack(
+        "<16sHHIIIIIHHHHHH",
+        ident, 2, 3, 1,                # ET_EXEC / EM_386 / EV_CURRENT
+        entry_vaddr, phoff, 0, 0,
+        52, 32, phnum, 0, 0, 0,
+    )
+
+    out = bytearray(ehdr)
+    out += phdrs
+    out += bytes(text_foff - len(out))
+    out += bytes(code)
+    out += bytes(rodata_foff - len(out))
+    out += bytes(rb.buf)
+    out += bytes(data_foff - len(out))
+    out += bytes(db.buf)
+
+    # 段表（5.34.0）：把三段边界刻进第 0 页 0xF00 处。
+    # 内核起来时唯一能拿到的"自己长什么样"的证据就是这张表——Multiboot 只给
+    # 模块表，不给内核自己的程序头。三段的边界必须**页对齐**：一段横跨页边界
+    # 就没法用页权限表达（上面 text_file/ro_file/data_file 都 _align 到 PAGE，正是为此）。
+    from .kern_rt import SEGTAB_OFF, SEGTAB_MAGIC
+    table = struct.pack(
+        "<7Q", SEGTAB_MAGIC,
+        text_vaddr, text_vaddr + text_file,
+        rodata_vaddr, rodata_vaddr + ro_file,
+        data_vaddr, data_vaddr + data_file)
+    end = SEGTAB_OFF + len(table)
+    if end > text_foff:
+        raise ValueError("段表放不下：%#x 越过 .text 起点 %#x" % (end, text_foff))
+    out[SEGTAB_OFF:end] = table
+    return bytes(out)

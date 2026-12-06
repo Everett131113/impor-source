@@ -566,6 +566,98 @@ def _native_cache_dir():
     return os.path.join(root, "run-cache")
 
 
+# ---------------------------------------------------------------------------
+# run-cache 卫生（5.17.10）
+#   以前的 run-cache 只写不删：编译器每失败一次、脚本每改一个字就落一个
+#   250 KB 的产物，实测这台机器上累积到 2199 个文件 / 490 MB；里面还混着
+#   `*.exe.upgrading`（后台满档升级的半成品）和 `*.exe.c`（转译中间文件）。
+#   这里加两件事：进程内只清理一次，按数量保留最近的产物；半成品直接删。
+# ---------------------------------------------------------------------------
+_PRUNE_STATE = [False]
+
+
+def _native_cache_prune(keep=160):
+    """run-cache 只保留最近 keep 个产物；半成品与中间 .c 一律回收。"""
+    if _PRUNE_STATE[0]:
+        return
+    _PRUNE_STATE[0] = True
+    cache_dir = _native_cache_dir()
+    items = []
+    try:
+        names = os.listdir(cache_dir)
+    except OSError:
+        return
+    cutoff = time.time() - 3600
+    for name in names:
+        path = os.path.join(cache_dir, name)
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        if name.endswith(".upgrading"):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+            continue
+        if name.endswith(".c"):
+            # 只删一小时前的中间文件，避免打断正在跑的满档编译
+            if st.st_mtime < cutoff:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+            continue
+        items.append((st.st_mtime, path))
+    if len(items) <= keep:
+        return
+    items.sort()
+    for _mtime, path in items[:-keep]:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def _native_fail_file():
+    return os.path.join(_native_cache_dir(), ".uncompilable.json")
+
+
+def _native_fail_load():
+    """读「这份源码编不出来」的记忆：{cache_key: 时间戳}。"""
+    import json
+    try:
+        with open(_native_fail_file(), "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _native_fail_hit(key, ttl=86400):
+    """一天内记住失败：否则每次 run 都要为同一份编不出来的源码再付一次编译钱。"""
+    try:
+        ts = float(_native_fail_load().get(key) or 0)
+    except (TypeError, ValueError):
+        return False
+    return ts > 0 and (time.time() - ts) < ttl
+
+
+def _native_fail_add(key):
+    import json
+    data = _native_fail_load()
+    data[key] = int(time.time())
+    if len(data) > 400:
+        keep = sorted(data.items(), key=lambda kv: kv[1])[-400:]
+        data = dict(keep)
+    try:
+        os.makedirs(os.path.dirname(_native_fail_file()), exist_ok=True)
+        with open(_native_fail_file(), "w", encoding="utf-8") as f:
+            json.dump(data, f)
+    except OSError:
+        note_swallowed("native fail cache write")
+
+
 def _spawn_bg_upgrade(cc_path, kind, cpath, out_exe, opt):
     """4.8.0：后台把快速档的 .c 重编成满档产物。
 
@@ -593,7 +685,8 @@ def _spawn_bg_upgrade(cc_path, kind, cpath, out_exe, opt):
         return False
 
 
-def _native_product(fname, src, ast, opt, backend="fast", cc_choice=None, verbose=False):
+def _native_product(fname, src, ast, opt, backend="fast", cc_choice=None, verbose=False,
+                    prefer_tcc=False, bg_upgrade=True):
     """产物路径（必要时编译并缓存）；这个后端承载不了返回 None。
 
     4.8.0 两级编译：默认先出「快速档」（-O1、无 LTO），同一份 .c 交给后台编
@@ -602,11 +695,24 @@ def _native_product(fname, src, ast, opt, backend="fast", cc_choice=None, verbos
     tcc（-O2、无 LTO、本就极快）与显式 -O0/-O1 仍走单级，不做无意义的后台任务。
     """
     import subprocess
+    cache_dir = _native_cache_dir()
+    _native_cache_prune()
+    # 先查缓存、再转译（5.17.10）：转译一份中等脚本要 0.3 s，而缓存命中时
+    # 这个 AST→C 的过程完全是白做——产物已经在盘上躺着了。缓存键只依赖
+    # (文件名, 源码, 优化档, 后端)，不需要 AST，所以完全可以把查表提到前面。
+    probed = os.path.join(cache_dir, _native_cache_key(fname, src, opt, backend) + ".exe")
+    if os.path.isfile(probed):
+        return probed
     try:
         csrc = _transpile_for_native(ast, src, fname, backend)
     except Exception:
         return None
-    cache_dir = _native_cache_dir()
+    # run 是「改一行就想马上看结果」的场景，编译时间直接算进等待：
+    # gcc 在这台机器上转译+编译 3 s 起（-O3 满档 21 s），tcc 只要 0.2 s 量级，
+    # 而产物执行速度实测几乎一样（同一脚本 tcc 0.385 s / gcc -O3 0.45 s）。
+    # 所以 run 默认用 tcc；显式 --cc 或 build 子命令仍然尊重用户选择。
+    if cc_choice is None and prefer_tcc:
+        cc_choice = "tcc"
     try:
         cc_path, kind, cc_opt = _resolve_build_cc(cc_choice, _find_tcc(), opt)
     except Exception:
@@ -614,7 +720,7 @@ def _native_product(fname, src, ast, opt, backend="fast", cc_choice=None, verbos
     if not cc_path or not os.path.isfile(cc_path):
         return None
 
-    two_stage = kind == "gcc" and opt >= 2
+    two_stage = kind == "gcc" and opt >= 2 and bg_upgrade
     full_exe = os.path.join(cache_dir, _native_cache_key(fname, src, opt, backend) + ".exe")
     if os.path.isfile(full_exe):
         return full_exe
@@ -655,9 +761,19 @@ def _native_product(fname, src, ast, opt, backend="fast", cc_choice=None, verbos
             except OSError:
                 note_swallowed("native product c cleanup")
     if p.returncode != 0 or not os.path.isfile(target):
-        first = ((p.stdout or "") + (p.stderr or "")).strip().splitlines()
+        lines = ((p.stdout or "") + (p.stderr or "")).strip().splitlines()
+        # 以前取的是「第一行」，可 gcc 第一行几乎总是 warning，真正的 error
+        # 在几十行之后，于是失败提示永远只显示一句无关的 warning。
+        real = None
+        for line in lines:
+            low = line.lower()
+            if "error" in low or "错误:" in line:
+                real = line
+                break
+        if real is None:
+            real = lines[-1] if lines else "退出码 %d" % p.returncode
         _err("[native] 编译失败（%s 后端），改用下一档：%s"
-             % (backend, first[0] if first else "退出码 %d" % p.returncode))
+             % (backend, real.strip()))
         if keep_c:
             try:
                 os.unlink(cpath)
@@ -718,14 +834,26 @@ def _native_run(fname, src, ast, script_args, cc_choice, opt, verbose=False):
         note_swallowed("run native const gate")
         return None
 
-    exe = _native_product(fname, src, ast, opt, "fast", cc_choice, verbose)
+    try:
+        fail_key = _native_cache_key(fname, src, opt, "full")
+    except Exception:
+        fail_key = None
+    if fail_key and not verbose and _native_fail_hit(fail_key):
+        # 这份源码一天内已经证实编不出来：别每次都再付一遍「转译 + 编译」的钱，
+        # 直接交给解释器（语义完全一样，只是少了两次必然失败的编译等待）。
+        return None
+    exe = _native_product(fname, src, ast, opt, "fast", cc_choice, verbose,
+                          prefer_tcc=True, bg_upgrade=False)
     if exe is None and not _has_module_import(ast):
         # 带 use/import std 模块的脚本不进完整后端：ctrans 的模块支持还不完整
         # （实测 demo_19_split_join 在完整后端里报「字符串无此方法」），
         # 让它接管等于把语义交给一个做不到的后端。这类脚本一律回落解释器，
         # 与 patch7 的行为一致；纯本地脚本（栈/循环/函数/字符串）才走 ctrans。
-        exe = _native_product(fname, src, ast, opt, "full", cc_choice, verbose)
+        exe = _native_product(fname, src, ast, opt, "full", cc_choice, verbose,
+                              prefer_tcc=True, bg_upgrade=False)
     if exe is None:
+        if fail_key:
+            _native_fail_add(fail_key)
         return None
     # 5.13.0：原生产物的工作目录必须与解释器一致（进程 cwd），
     # 否则同一个脚本 `impor run` 在原生/解释器两条路上读到的相对路径不一样，
@@ -4244,6 +4372,7 @@ def cmd_native(args):
     fname = None
     elf_mode = False
     fs_mode = False
+    kernel_mode = False
     base = None
     i = 0
     while i < len(args):
@@ -4254,6 +4383,16 @@ def cmd_native(args):
             continue
         if a in ("--elf", "--linux"):
             elf_mode = True
+            i += 1
+            continue
+        if a == "--kernel":
+            # 内核档（自 5.21.0）：隐含裸机档；入口是 32 位 Multiboot 前缀，
+            # 装进 1 MB，自带 GDT/页表/long mode 切换。tests/kern 靠它出货。
+            elf_mode = True
+            fs_mode = True
+            kernel_mode = True
+            if base is None:
+                base = 0x100000
             i += 1
             continue
         if a == "--freestanding":
@@ -4302,7 +4441,8 @@ def cmd_native(args):
             return EXIT_SYNTAX
         if elf_mode:
             data = build_elf_from_source(source, os.path.basename(fname),
-                                         freestanding=fs_mode, base=base)
+                                         freestanding=fs_mode, base=base,
+                                         kernel=kernel_mode)
         else:
             data = build_exe_from_source(source, os.path.basename(fname))
     except ImporException as e:
