@@ -726,6 +726,11 @@ def optimize_module(module, stats=None):
             # 模块全局中与本函数参数/局部同名者，在本函数内绑定局部，需排除。
             own_locals = _function_local_names(fn)
             nonlocal_names = func_names | (mod_globals - own_locals)
+        # 4.8 装箱变量：它们代表"内存"而不是"值"，SSA 一旦给它建版本
+        # （start → start_v0），闭包那条引用就和 cell 脱钩了。所以按非局部名处理，
+        # 原样保留、不建版本 —— 所有写入都落到同一个 cell 上。
+        if getattr(fn, "boxed", None):
+            nonlocal_names = nonlocal_names | set(fn.boxed)
         sf = _ssa.function_to_ssa(fn, nonlocal_names)
         _ssa.sccp(sf)
         _ssa.copy_propagate(sf)

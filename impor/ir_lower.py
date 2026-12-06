@@ -50,6 +50,56 @@ _COMPOUND_OPS = {
 }
 
 
+def _nonlocal_names(node):
+    """子树里所有 `nonlocal set x` 写到的名字（4.8 装箱判定用）。
+
+    `nonlocal` 是语言里已经存在的语法，正好是"我要改外层变量"的显式信号——
+    拿它当装箱依据，比猜"内层有没有赋值"更准，也不会误伤普通局部赋值。
+    """
+    out = set()
+
+    def walk(nd):
+        if isinstance(nd, (list, tuple)):
+            for it in nd:
+                walk(it)
+            return
+        if not isinstance(nd, A.AST):
+            return
+        if isinstance(nd, A.Assign) and getattr(nd, "scope", "") == "nonlocal":
+            out.add(nd.name)
+        for val in vars(nd).values():
+            if isinstance(val, (A.AST, list, tuple)):
+                walk(val)
+
+    walk(node)
+    return out
+
+
+def _local_names(stmts):
+    """本层（不含嵌套函数/lambda 内部）声明出来的名字。"""
+    out = set()
+
+    def walk(nd):
+        if isinstance(nd, (list, tuple)):
+            for it in nd:
+                walk(it)
+            return
+        if not isinstance(nd, A.AST):
+            return
+        if isinstance(nd, (A.Lambda, A.Def)):
+            return          # 内层作用域，不算本层
+        if isinstance(nd, A.Assign):
+            out.add(nd.name)
+        elif isinstance(nd, A.For):
+            out.add(nd.var)
+        for val in vars(nd).values():
+            if isinstance(val, (A.AST, list, tuple)):
+                walk(val)
+
+    walk(stmts)
+    return out
+
+
 def _scan_names(node):
     """按源码顺序收集一棵 AST 里"读到的变量名"和"被赋值的名字"。
 
@@ -115,6 +165,9 @@ class Lowerer:
         # lambda 降出来的 IRFunction 要进 module.funcs（C 后端要为它生成函数），
         # 这里只是收着，由 lower_function / lower_class 交给调用方。
         self.lam_sink = []
+        # 4.8：需要"装箱"的名字。被内层 nonlocal 改到的变量必须住在堆上一个 cell 里，
+        # 闭包捕获的是这个 cell 而不是当时的值，改的才是同一个变量。
+        self.boxed = set()
 
     # ---------- 基础 ----------
     def emit(self, op, *args, **kw):
@@ -306,21 +359,27 @@ class Lowerer:
         if not caps and not self.scope_names:
             pass
         movable = [c for c in caps if c in assigned]
-        if movable:
+        hard = [c for c in movable if c not in self.boxed]
+        if hard:
             raise UnsupportedNode(
                 "lambda", n.lineno, n.col, self.filename,
-                "闭包对捕获变量赋值（%s）暂不支持：捕获是按值的，改它不会改到外层变量，"
-                "现在拒绝掉，避免两路语义分叉" % "、".join(movable))
+                "闭包用普通赋值改捕获变量（%s）暂不支持：捕获是按值的，改它不会改到外层变量；"
+                "要改外层请写 `nonlocal set 名字 = ...`（会装箱共享）" % "、".join(hard))
         name = "$lam%d" % len(self.lam_sink)
         sub = Lowerer(self.filename)
         sub.scope_names = set(params) | set(caps)
+        sub.boxed = {c for c in caps if c in self.boxed}   # 内层也要认这些是共享 cell
         sub.lam_sink = self.lam_sink      # 嵌套 lambda 也要进同一份函数表
         body_val = sub.expr(n.expr)
         sub.emit("RETURN", body_val, lineno=n.lineno)
+        refs = frozenset(i for i, c in enumerate(caps) if c in self.boxed)
         self.lam_sink.append(IRFunction(name, list(caps) + params, sub.instrs,
-                                        n.lineno, ncap=len(caps)))
+                                        n.lineno, ncap=len(caps), refs=refs,
+                                        boxed=sorted(sub.boxed)))
         dst = self.temp()
-        cap_vals = tuple(self.expr(A.Var(c)) for c in caps)
+        # 装箱的捕获传 "&名字"（共享 cell），其余仍按值传
+        cap_vals = tuple(("&" + c) if c in self.boxed else self.expr(A.Var(c))
+                         for c in caps)
         self.emit("FNVAL", dst, Lit(name), *cap_vals, lineno=n.lineno)
         return dst
 
@@ -334,22 +393,27 @@ class Lowerer:
         used, assigned = _scan_names(list(n.body or []))
         caps = [x for x in used if x in self.scope_names and x not in params]
         movable = [c for c in caps if c in assigned]
-        if movable:
+        hard = [c for c in movable if c not in self.boxed]
+        if hard:
             raise UnsupportedNode(
                 "嵌套 def", n.lineno, n.col, self.filename,
-                "内层函数对捕获变量赋值（%s）暂不支持：捕获按值，改它不会改到外层"
-                % "、".join(movable))
+                "内层函数用普通赋值改捕获变量（%s）暂不支持：捕获按值，改它不会改到外层；"
+                "要改外层请写 `nonlocal set 名字 = ...`" % "、".join(hard))
         name = "$fn%d_%s" % (len(self.lam_sink), n.name)
         sub = Lowerer(self.filename, cls=self.cur_class)
         sub.scope_names = set(params) | set(caps)
+        sub.boxed = {c for c in caps if c in self.boxed}
         sub.lam_sink = self.lam_sink
         sub._stmts(list(n.body or []), implicit_return=True)
         syn = sub.emit("RETURN", Lit(None), lineno=n.lineno)
         syn.synthetic = True
+        refs = frozenset(i for i, c in enumerate(caps) if c in self.boxed)
         self.lam_sink.append(IRFunction(name, list(caps) + params, sub.instrs,
-                                        n.lineno, ncap=len(caps)))
+                                        n.lineno, ncap=len(caps), refs=refs,
+                                        boxed=sorted(sub.boxed)))
         dst = self.temp()
-        cap_vals = tuple(self.expr(A.Var(c)) for c in caps)
+        cap_vals = tuple(("&" + c) if c in self.boxed else self.expr(A.Var(c))
+                         for c in caps)
         self.emit("FNVAL", dst, Lit(name), *cap_vals, lineno=n.lineno)
         self.scope_names.add(n.name)
         self.emit("STORE", n.name, "local", dst, lineno=n.lineno)
@@ -621,13 +685,16 @@ def lower_function(node, filename=None, cls=None, sink=None):
         params = ["self"] + params
     lw.scope_names = set(params)
     body = list(node.body or [])
+    # 4.8：本函数里被内层 `nonlocal set` 改到的变量要装箱（住堆 cell）。
+    lw.boxed = _nonlocal_names(body) & (set(params) | _local_names(body))
     lw._stmts(body, implicit_return=True)
     _syn = lw.emit("RETURN", Lit(None), lineno=getattr(node, "lineno", 0))
     _syn.synthetic = True
     if sink is not None:
         sink.extend(lw.lam_sink)
     return IRFunction(node.name, params, lw.instrs,
-                      getattr(node, "lineno", 0), is_method=bool(cls))
+                      getattr(node, "lineno", 0), is_method=bool(cls),
+                      boxed=sorted(lw.boxed))
 
 
 def lower_class(node, filename=None, sink=None):
@@ -712,11 +779,13 @@ def lower_ast(ast, filename=None):
             module.classes.append(lower_class(s, filename, sink=module.funcs))
     lw = Lowerer(filename)
     main_body = [s for s in stmts if not isinstance(s, (A.Def, A.ClassDef))]
+    lw.boxed = _nonlocal_names(main_body) & _local_names(main_body)
     lw._stmts(main_body)
     _msyn = lw.emit("RETURN", Lit(None), lineno=0)
     _msyn.synthetic = True
     module.funcs.extend(lw.lam_sink)
-    module.main = IRFunction("__main__", [], lw.instrs, 0, is_main=True)
+    module.main = IRFunction("__main__", [], lw.instrs, 0, is_main=True,
+                             boxed=sorted(lw.boxed))
     return module
 
 

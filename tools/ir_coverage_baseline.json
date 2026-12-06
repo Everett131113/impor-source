@@ -1,10 +1,8 @@
 {
-  "match": 54,
+  "match": 56,
   "reject": [
     "ai_train.impor",
     "asm_demo.impor",
-    "closures.impor",
-    "demo_30_closures.impor",
     "stdlib.impor"
   ],
   "buildfail": [],

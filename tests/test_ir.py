@@ -173,6 +173,28 @@ class TestRejections(unittest.TestCase):
         with self.assertRaises(UnsupportedNode):
             run_ir('import math\nprint(1)\n')
 
+    def test_nonlocal_boxing_shares_cell(self):
+        """4.8 装箱：nonlocal 改的是外层那个变量，两个闭包各自一份状态。"""
+        src = ('def make_counter(start)\n'
+               '    def inc()\n'
+               '        nonlocal set start = start + 1\n'
+               '        return start\n'
+               '    return inc\n'
+               'var c1 = make_counter(0)\n'
+               'var c2 = make_counter(100)\n'
+               'print(c1(), c1(), c1())\n'
+               'print(c2())\n')
+        self.assertEqual(run_ir(src)[0], ["1 2 3", "101"])
+
+    def test_global_set_writes_module_var(self):
+        """global set 改的是模块作用域那个 var，不是函数内新建的局部。"""
+        src = ('var total = 0\n'
+               'def add(n)\n'
+               '    global set total = total + n\n'
+               'add(5)\nadd(10)\n'
+               'print(total)\n')
+        self.assertEqual(run_ir(src)[0], ["15"])
+
 
 class TestCLI(unittest.TestCase):
     def _run_cli(self, args):

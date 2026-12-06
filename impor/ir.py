@@ -143,10 +143,11 @@ class IRFunction:
     命名函数 ncap 恒为 0，行为与以前完全一样。
     """
 
-    __slots__ = ("name", "params", "body", "lineno", "is_main", "is_method", "ncap")
+    __slots__ = ("name", "params", "body", "lineno", "is_main", "is_method", "ncap",
+                 "refs", "boxed")
 
     def __init__(self, name, params=None, body=None, lineno=0, is_main=False,
-                 is_method=False, ncap=0):
+                 is_method=False, ncap=0, refs=None, boxed=None):
         self.name = name
         self.params = list(params or [])
         self.body = list(body or [])
@@ -154,6 +155,10 @@ class IRFunction:
         self.is_main = is_main
         self.is_method = is_method
         self.ncap = int(ncap or 0)
+        # 4.8 装箱：refs 是"按引用捕获"的参数下标（这些 params 是 cell 指针）；
+        # boxed 是本函数自身需要住在堆 cell 里的局部名。
+        self.refs = frozenset(refs or ())
+        self.boxed = list(boxed or [])
 
 
 class IRClass:
@@ -348,6 +353,19 @@ class _Instance:
         return "<%s 实例>" % self.cls.name
 
 
+class _Cell:
+    """4.8 装箱单元：被 `nonlocal` 改到的变量住在这里。
+
+    外层函数和闭包共享**同一个** _Cell 对象，所以内层改的是外层的那个变量。
+    求值器里所有读写都会穿过这层（_resolve 解包、_store 写回 .value）。
+    """
+
+    __slots__ = ("value",)
+
+    def __init__(self, value=None):
+        self.value = value
+
+
 class _Closure:
     """闭包值：一个带捕获环境的函数（FNVAL 建出来的东西）。
 
@@ -378,6 +396,7 @@ class _FunctionRef:
 
 
 _ITER_END = object()
+_MISSING = object()
 
 # Impor 的纯函数内建（不依赖解释器状态）直接从 builtins.py 取，
 # 避免 IR 求值器另写一套导致“数字对不上”的假分歧；
@@ -471,34 +490,82 @@ class Evaluator:
     def _resolve(self, operand):
         if isinstance(operand, Lit):
             return operand.value
-        if operand in self.frames[-1].locals:
-            return self.frames[-1].locals[operand]
+        val = self._lookup(operand)
+        if val is _MISSING:
+            raise IRError("变量 %s 未定义" % operand, self.cur_lineno, 0,
+                          self.module.filename, code="IR3002")
+        return val.value if isinstance(val, _Cell) else val
+
+    def _lookup(self, name):
+        """按名字找绑定（不穿过 cell）。找不到返回 _MISSING。"""
+        if name in self.frames[-1].locals:
+            return self.frames[-1].locals[name]
         for fr in reversed(self.frames[:-1]):
-            if operand in fr.locals:
-                return fr.locals[operand]
-        if operand in self.globals:
-            return self.globals[operand]
-        if operand in self.funcs:
-            return self.funcs[operand]
-        if operand in self.builtins:
-            return self.builtins[operand]
-        raise IRError("变量 %s 未定义" % operand, self.cur_lineno, 0,
-                      self.module.filename, code="IR3002")
+            if name in fr.locals:
+                return fr.locals[name]
+        if name in self.globals:
+            return self.globals[name]
+        if name in self.funcs:
+            return self.funcs[name]
+        if name in self.builtins:
+            return self.builtins[name]
+        return _MISSING
+
+    def _cell_of(self, name):
+        """取（必要时创建）某个名字的装箱单元。FNVAL 按引用捕获时用。"""
+        val = self._lookup(name)
+        if isinstance(val, _Cell):
+            return val
+        if val is _MISSING:
+            raise IRError("按引用捕获了未定义的变量 %s" % name, self.cur_lineno, 0,
+                          self.module.filename, code="IR3002")
+        cell = _Cell(val)
+        for fr in reversed(self.frames):
+            if name in fr.locals:
+                fr.locals[name] = cell
+                return cell
+        self.globals[name] = cell
+        return cell
 
     def _store(self, name, mode, value):
         if mode in ("local", "loop"):
-            self.frames[-1].locals[name] = value
+            old = self.frames[-1].locals.get(name)
+            if isinstance(old, _Cell):
+                old.value = value
+            else:
+                self.frames[-1].locals[name] = value
+            if len(self.frames) == 1:
+                # 模块作用域：顶层 var 就是全局，函数里的 global set 要能改到它
+                self.globals[name] = self.frames[-1].locals[name]
             return
         if mode == "global":
-            self.globals[name] = value
+            old = self.globals.get(name)
+            if isinstance(old, _Cell):
+                old.value = value
+            else:
+                self.globals[name] = value
+            # 同步主帧那份绑定（模块作用域的 var 在主帧里也有一个位置）
+            if self.frames and name in self.frames[0].locals \
+                    and self.frames[0] is not self.frames[-1]:
+                m = self.frames[0].locals[name]
+                if isinstance(m, _Cell):
+                    m.value = value
+                else:
+                    self.frames[0].locals[name] = value
             return
-        # update / const：向内查找已存在的绑定
+        # update / const / nonlocal：向内查找已存在的绑定
         for fr in reversed(self.frames):
             if name in fr.locals:
-                fr.locals[name] = value
+                if isinstance(fr.locals[name], _Cell):
+                    fr.locals[name].value = value
+                else:
+                    fr.locals[name] = value
                 return
         if name in self.globals:
-            self.globals[name] = value
+            if isinstance(self.globals[name], _Cell):
+                self.globals[name].value = value
+            else:
+                self.globals[name] = value
             return
         raise IRError("变量 %s 未定义（set 只能更新已声明变量）" % name,
                       self.cur_lineno, 0, self.module.filename, code="IR3003")
@@ -524,6 +591,8 @@ class Evaluator:
         frame = _Frame()
         for name, val in zip(fn.params, args):
             frame.locals[name] = val
+        for name in fn.boxed:            # 装箱变量：帧里放 cell，不放在值
+            frame.locals[name] = _Cell(frame.locals.get(name))
         self.frames.append(frame)
         try:
             return self._exec_body(fn.body)
@@ -549,9 +618,12 @@ class Evaluator:
                           lineno=fn.lineno)
         frame = _Frame()
         for name, val in zip(fn.params[:fn.ncap], caps):
-            frame.locals[name] = val
+            frame.locals[name] = val          # 引用捕获本来就是 _Cell，原样共享
         for name, val in zip(fn.params[fn.ncap:], args):
             frame.locals[name] = val
+        for name in fn.boxed:                 # 本层自己的装箱变量
+            if not isinstance(frame.locals.get(name), _Cell):
+                frame.locals[name] = _Cell(frame.locals.get(name))
         self.frames.append(frame)
         try:
             return self._exec_body(fn.body)
@@ -622,10 +694,16 @@ class Evaluator:
                 cur_frame.locals[a[0]] = self._resolve(a[1])
             elif op == "FNVAL":
                 # 建函数值：FNVAL dst, "函数名", 捕获0, 捕获1, ...
-                # 捕获是按值取的（见 _Closure 的说明），所以这里先 resolve 成值再装进闭包。
+                # 捕获默认按值取；名字前带 "&" 的是**按引用**捕获（4.8 装箱），
+                # 传的是外层那个 _Cell 对象本身，所以内层改的才是外层那个变量。
+                caps = []
+                for x in a[2:]:
+                    if isinstance(x, str) and x.startswith("&"):
+                        caps.append(self._cell_of(x[1:]))
+                    else:
+                        caps.append(self._resolve(x))
                 cur_frame.locals[a[0]] = _Closure(
-                    self, self._fn_by_name(_op_name(a[1])),
-                    [self._resolve(x) for x in a[2:]])
+                    self, self._fn_by_name(_op_name(a[1])), caps)
             elif op == "BINOP":
                 lhs = self._resolve(a[2])
                 rhs = self._resolve(a[3])

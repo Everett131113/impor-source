@@ -127,6 +127,7 @@ class _FnGen:
         self.globals_map = globals_map
         self.funcs = funcs            # impor 函数名 → (C 标识符, 参数个数)
         self.helpers = out_helpers    # 需要生成的函数值包装器（去重）
+        self.boxvars = {}             # 装箱名 → C 里的 Val*（FNVAL 按引用捕获时用）
         self.lines = []
         self.temps = []               # 函数体内出现的临时量（按出现顺序）
         self.iter_pairs = []          # [(键容器标识, 游标标识)]
@@ -158,7 +159,7 @@ class _FnGen:
         if x in self.funcs:
             cname, arity = self.funcs[x]
             wname = "fw_" + cname
-            self.helpers.append((wname, cname, x, arity, 0))
+            self.helpers.append((wname, cname, x, arity, 0, frozenset()))
             return "rt_fn_new(%s, NULL, 0, %s, %d)" % (wname, _cstr(x), arity)
         if x in BUILTINS:
             raise CIRUnsupported(
@@ -244,7 +245,9 @@ class _FnGen:
             ncap = len(a) - 2
             dst = self.names[a[0]]
             wname = "fw_" + cname
-            self.helpers.append((wname, cname, fnname, arity, ncap))
+            refs = frozenset(i for i in range(ncap)
+                             if isinstance(a[2 + i], str) and a[2 + i].startswith("&"))
+            self.helpers.append((wname, cname, fnname, arity, ncap, refs))
             if ncap:
                 buf = "%s_cap" % dst
                 ptr = "%s_capp" % dst
@@ -253,8 +256,16 @@ class _FnGen:
                           % (buf, ncap, ptr, ncap))
                 self.emit("if (!%s || !%s) rt_abort(\"内存不足\");" % (buf, ptr))
                 for i in range(ncap):
-                    self.emit("%s[%d] = %s;" % (buf, i, self.operand(a[2 + i], ln)))
-                    self.emit("%s[%d] = &%s[%d];" % (ptr, i, buf, i))
+                    arg = a[2 + i]
+                    if i in refs:
+                        # 按引用捕获（装箱）：直接把那个 cell 指针塞进 env，两边共享同一块内存
+                        bx = self.boxvars.get(arg[1:])
+                        if bx is None:
+                            raise CIRUnsupported("按引用捕获 %s 但该变量未装箱" % arg[1:], ln)
+                        self.emit("%s[%d] = %s;" % (ptr, i, bx))
+                    else:
+                        self.emit("%s[%d] = %s;" % (buf, i, self.operand(arg, ln)))
+                        self.emit("%s[%d] = &%s[%d];" % (ptr, i, buf, i))
                 self.emit("%s = rt_fn_new(%s, %s, %d, %s, %d); }"
                           % (dst, wname, ptr, ncap, _cstr(fnname), arity))
             else:
@@ -553,9 +564,7 @@ def to_c(module, source_name=None, emit_main=True):
 
     for fn in module.funcs:
         bodies.append(_gen_fn(module, fn, globals_map, funcs, helpers,
-                              "static Val f_%s(%s)" % (
-                                  funcs[fn.name][0].split("_")[1],
-                                  ", ".join("Val p%d" % i for i in range(len(fn.params))))))
+                              _fnsig(funcs[fn.name][0], fn)))
     for meta in cls_meta:
         c = meta["cls"]
         for mi, m in enumerate(c.methods):
@@ -575,8 +584,7 @@ def to_c(module, source_name=None, emit_main=True):
     out.append("/* 函数原型 */")
     for fn in module.funcs:
         cname = funcs[fn.name][0]
-        out.append("static Val %s(%s);" % (
-            cname, ", ".join("Val p%d" % i for i in range(len(fn.params)))))
+        out.append("%s;" % _fnsig(cname, fn))
     out.append("static Val f_main(void);")
     for meta in cls_meta:
         for mm in meta["methods"]:
@@ -584,7 +592,7 @@ def to_c(module, source_name=None, emit_main=True):
         if meta["impl_fi"]:
             out.append("static Val %s(Val p0);" % meta["impl_fi"])
     seen_w = set()
-    for (wname, cname, impor_name, arity, _ncap) in helpers:
+    for (wname, cname, impor_name, arity, _ncap, _refs) in helpers:
         if wname in seen_w:
             continue
         seen_w.add(wname)
@@ -626,15 +634,16 @@ def to_c(module, source_name=None, emit_main=True):
     # 函数值包装器（去重）
     seen = set()
     wrappers = []
-    for (wname, cname, impor_name, arity, ncap) in helpers:
+    for (wname, cname, impor_name, arity, ncap, refs) in helpers:
         if wname in seen:
             continue
         seen.add(wname)
         if ncap:
-            # 闭包包装器：env 里是捕获的 Val 指针数组，先解引用成值再当形参传进去，
-            # 之后接调用方给的实参。生成的函数签名收全部 params（捕获 + 实参），
-            # 所以这里要按 ncap + arity 拼参数表。
-            parts = ["*c[%d]" % i for i in range(ncap)]
+            # 闭包包装器：env 里是捕获的指针数组。
+            #  · 按值捕获：解引用成值传进去（*c[i]）
+            #  · 按引用捕获（装箱）：直接把 cell 指针传进去（c[i]，形参是 Val*）
+            parts = [("c[%d]" % i) if i in refs else ("*c[%d]" % i)
+                     for i in range(ncap)]
             parts += ["a[%d]" % i for i in range(arity)]
             wrappers.append(
                 "static Val %s(void *env, Val *a) { Val **c = (Val **)env; "
@@ -660,9 +669,34 @@ def to_c(module, source_name=None, emit_main=True):
     return "\n".join(out) + "\n"
 
 
+def _param_decl(fn):
+    """按 refs 拼参数表：按引用捕获/形参是 `Val *pN`（cell 指针），其余仍是 `Val pN`。"""
+    parts = [("Val *p%d" if i in fn.refs else "Val p%d") % i
+             for i in range(len(fn.params))]
+    return ", ".join(parts) if parts else "void"
+
+
+def _fnsig(cname, fn):
+    return "static Val %s(%s)" % (cname, _param_decl(fn))
+
+
 def _gen_fn(module, fn, globals_map, funcs, helpers, signature):
     names = _NameTable(_collect_names(fn, globals_map if fn.is_main else None))
+    refs = set(getattr(fn, "refs", ()) or ())
+    # 引用形参：C 里是 Val*，函数体一律写成 (*pN)，读和写都穿透到共享 cell
+    for i, p in enumerate(fn.params):
+        if i in refs:
+            names[p] = "(*p%d)" % i
+    # 4.8 装箱：本函数里被 nonlocal 改到的局部量住堆 cell，名字统一写成 (*b_N)
+    boxvars = {}
+    ref_pnames = {fn.params[i] for i in refs if i < len(fn.params)}
+    for name in (getattr(fn, "boxed", None) or ()):
+        if name not in names or name in boxvars or name in ref_pnames:
+            continue          # 引用形参本身就是 cell 指针，不用再开一个 box
+        boxvars[name] = "b_%d" % len(boxvars)
+        names[name] = "(*%s)" % boxvars[name]
     g = _FnGen(module, fn, names, globals_map, funcs, helpers)
+    g.boxvars = dict(boxvars)
     body = g.gen()
     lines = ["", "/* Impor %s */" % ("__main__" if fn.is_main else fn.name),
              signature + " {"]
@@ -670,7 +704,11 @@ def _gen_fn(module, fn, globals_map, funcs, helpers, signature):
                                if n not in fn.params and n not in g.temps]
     decls = []
     for n in order:
+        if names[n].startswith("(*"):     # 装箱 / 引用形参没有独立的 Val 变量
+            continue
         decls.append("Val %s = v_null();" % names[n])
+    for b in sorted(boxvars.values()):
+        decls.append("Val *%s = (Val *)malloc(sizeof(Val));" % b)
     for t in g.temps:
         decls.append("Val %s = v_null();" % t)
     for (key, cur) in g.iter_pairs:
@@ -678,8 +716,16 @@ def _gen_fn(module, fn, globals_map, funcs, helpers, signature):
         decls.append("long long %s = 0;" % cur)
     if decls:
         lines.append("    " + " ".join(decls))
+    for b in sorted(boxvars.values()):
+        lines.append("    if (!%s) rt_abort(\"内存不足\");" % b)
+        lines.append("    *%s = v_null();" % b)
     for i, p in enumerate(fn.params):
+        if names[p].startswith("(*"):
+            continue
         lines.append("    %s = p%d;" % (names[p], i))
+    for name, b in sorted(boxvars.items(), key=lambda kv: kv[1]):
+        if name in fn.params:             # 装箱的形参：把入参装进 cell
+            lines.append("    *%s = p%d;" % (b, fn.params.index(name)))
     lines.extend(body)
     lines.append("    return v_null();")
     lines.append("}")
