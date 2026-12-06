@@ -7,6 +7,7 @@
 """
 import os
 import re
+import sys
 
 from .ast_nodes import (
     AST, Assign, AttrGet, BindingPattern, Call, ClassDef, CompoundAssign, Def,
@@ -64,6 +65,32 @@ class _Module:
         self.cnames = {}
 
 
+def _python_origin(logical):
+    """这个名字能不能被宿主 Python 解析到（标准库或已安装/仓库内的 Python 包）。
+
+    解释器里的 `import math` / `import imporai` 取的是宿主 Python 的模块或包；
+    C 产物没有 Python 运行时，只能链 Impor 自己的 .impor 模块。两种情况失败原因
+    完全不同，报错必须分开说，否则会误导成"模块路径没配好"。
+    返回 None 表示 Python 也找不到（那就是真的模块名写错或缺文件）。
+    """
+    root = logical.split(".")[0]
+    if root in getattr(sys, "stdlib_module_names", frozenset()):
+        return "Python 标准库"
+    try:
+        import importlib.util
+        spec = importlib.util.find_spec(root)
+        if spec is None:
+            # 解释器把 imporai 这类包暴露成顶层名（实际在 impor.imporai），这里跟着走
+            spec = importlib.util.find_spec("impor." + root)
+    except (ImportError, ValueError, AttributeError):
+        return None
+    if spec is None:
+        return None
+    if getattr(spec, "origin", None):
+        return spec.origin
+    return "Python 包（%s）" % (", ".join(list(getattr(spec, "submodule_search_locations", None) or [])[:1]) or root)
+
+
 class Linker:
     def __init__(self, source_name=None, search_paths=None):
         self.modules = {}
@@ -103,6 +130,13 @@ class Linker:
             return self.modules[name]
         path = self.find(name)
         if path is None:
+            origin = _python_origin(name)
+            if origin:
+                raise LinkError(
+                    "`import %s` 只能由解释器提供：它解析到宿主 Python 的模块（%s）。"
+                    "IR→C 产物不链接 Python 运行时，属设计拒绝；要原生实现请用 Impor "
+                    "自己的模块，例如 import std.mathx / std.random / std.json"
+                    % (name, origin))
             raise LinkError(f"C 后端找不到模块 {name}（搜索路径: "
                             f"{', '.join(self.search_paths)}）")
         ast = _parse_file(path)

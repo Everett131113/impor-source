@@ -173,6 +173,17 @@ class TestRejections(unittest.TestCase):
         with self.assertRaises(UnsupportedNode):
             run_ir('import math\nprint(1)\n')
 
+    def test_python_only_import_reason_is_explicit(self):
+        """`import json` 解析到宿主 Python，不是"找不到文件"；报错必须说清原因。"""
+        with self.assertRaises(UnsupportedNode) as cm:
+            run_ir('import json\nprint(1)\n')
+        self.assertIn("只能由解释器提供", str(cm.exception))
+
+    def test_missing_module_still_reports_search_path(self):
+        with self.assertRaises(UnsupportedNode) as cm:
+            run_ir('import nosuchmod_xyz\nprint(1)\n')
+        self.assertIn("找不到模块", str(cm.exception))
+
     def test_nonlocal_boxing_shares_cell(self):
         """4.8 装箱：nonlocal 改的是外层那个变量，两个闭包各自一份状态。"""
         src = ('def make_counter(start)\n'

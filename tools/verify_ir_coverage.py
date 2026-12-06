@@ -37,7 +37,11 @@ REJECT_MARKS = ("IR 覆盖范围", "IR4001", "IR→C", "IR 暂不支持",
                 # E2099：asm 汇编块只有 native64 后端（n64c）实现，解释器与 C 后端
                 # 明确不实现。这是一条**设计上的拒绝**，不该混进「构建失败」——
                 # 混进去会让 buildfail 基线被一条合理拒绝长期占位。
-                "E2099")
+                "E2099",
+                # Python 标准库 / Python 包：解释器里 `import math`、`import imporai`
+                # 取的是宿主 Python 的东西，C 产物没有 Python 运行时，属设计拒绝
+                # （和 asm_demo 同一性质，不该混进 buildfail）。
+                "只能由解释器提供")
 # 中文关键字是 v5.3 的兼容层，默认关闭（--legacy-cn 才开）。这些示例要带着开关跑，
 # 否则会在词法阶段就挂掉，看起来像 C 后端的锅，其实是没给开关。
 LEGACY = {"cn_demo.impor"}
