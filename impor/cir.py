@@ -99,6 +99,24 @@ def _cid(s):
                    for c in str(s))
 
 
+class _NameTable(dict):
+    """impor 名 → C 标识符（im_N）。
+
+    为什么需要「取用即分配」：IR 里的目标名不只来自 STORE / CONST。SSA 的 Phi 拷贝
+    只以 MOVE 出现，元组解包有 `tu0_8` 这类名字，线程 / 迭代器内建的名字也只在 CALL
+    的目标位上出现过一次——预扫描把它们收全了才不会有洞，而漏一个就是整份产物生成失败
+    （`KeyError: 'low_v0_v0'` / `'tu0_8'`）。
+
+    读位置（c_name / operand）都是先 `in` 判断再取值，走不到 __missing__，
+    所以"未声明变量"不会被这里悄悄变成一个新变量。
+    """
+
+    def __missing__(self, key):
+        cname = _mangle(len(self))
+        self[key] = cname
+        return cname
+
+
 class _FnGen:
     """单函数代码生成：把 IR 指令序列翻成 C 语句。"""
 
@@ -418,6 +436,14 @@ def _collect_names(fn, exclude=None):
             # 不能因为名字形状像临时量就跳过——否则声明侧会漏掉它。
             if name0 not in names:
                 names[name0] = _mangle(len(names))
+        elif ins.op == "MOVE":
+            # SSA 的 Phi 拷贝只以 MOVE 出现：它的目标是**变量名**（不是 t1/t2 那种临时量），
+            # 而且这个变量名可能从来没当过 STORE 的目标——多版本变量被降成 `x_v0_v1`
+            # 这类新名之后，MOVE 是它唯一的定义点。漏收就会在 gen() 里炸
+            # KeyError: 'x_v0_v1'（demo_13_binary_search / condvar / threads 都是这么挂的）。
+            dst = ins.args[0]
+            if dst not in exclude and dst not in names:
+                names[dst] = _mangle(len(names))
         elif ins.op == "CATCH_BEGIN":
             if ins.args[1] in exclude or ins.args[1] in names:
                 continue
@@ -596,7 +622,7 @@ def to_c(module, source_name=None, emit_main=True):
 
 
 def _gen_fn(module, fn, globals_map, funcs, helpers, signature):
-    names = _collect_names(fn, globals_map if fn.is_main else None)
+    names = _NameTable(_collect_names(fn, globals_map if fn.is_main else None))
     g = _FnGen(module, fn, names, globals_map, funcs, helpers)
     body = g.gen()
     lines = ["", "/* Impor %s */" % ("__main__" if fn.is_main else fn.name),

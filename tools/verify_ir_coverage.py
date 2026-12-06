@@ -31,7 +31,11 @@ BASELINE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 # 需要交互输入（stdin）或读键盘，不进对拍
 INTERACTIVE = {"guess.impor", "snake.impor", "game.impor", "game_2048.impor",
                "test_fail_demo.impor", "_selfhost_demo.impor"}
-REJECT_MARKS = ("IR 覆盖范围", "IR4001", "IR→C", "IR 暂不支持")
+REJECT_MARKS = ("IR 覆盖范围", "IR4001", "IR→C", "IR 暂不支持",
+                # E2099：asm 汇编块只有 native64 后端（n64c）实现，解释器与 C 后端
+                # 明确不实现。这是一条**设计上的拒绝**，不该混进「构建失败」——
+                # 混进去会让 buildfail 基线被一条合理拒绝长期占位。
+                "E2099")
 # 产物本身非确定的：随机种子来自时间 / 图标渲染依赖终端，对拍无意义。
 # 明写在表里，并在报告里单列一类，不混进「不一致」也不静默丢弃。
 NONDET = {

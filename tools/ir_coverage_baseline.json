@@ -1,12 +1,12 @@
 {
-  "match": 50,
+  "match": 52,
   "reject": [
+    "ai_train.impor",
+    "asm_demo.impor",
     "channels.impor",
     "closures.impor",
-    "demo_26_struct_point.impor",
     "demo_30_closures.impor",
-    "stdlib.impor",
-    "struct.impor"
+    "stdlib.impor"
   ],
   "buildfail": [
     "cn_demo.impor",
