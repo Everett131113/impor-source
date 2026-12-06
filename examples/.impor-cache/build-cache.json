@@ -1,0 +1,803 @@
+{
+  "version": 1,
+  "entries": {
+    "fbdd1598b96146cf4aa95a46a7aa58c0f4af559d18bc12f234f36d41f88ba317|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds5\\hello.exe",
+      "size": 183296,
+      "out_sha": "a1bf36bfd79b9555963899543c09b6f9a1baa3c2e355d6b19918db1483c93339",
+      "time": "2026-12-06T09:02:49"
+    },
+    "87484f98942b2b101a471b68fc2f71fccab24ae1611905703ae5907a3301e109|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds5\\icon_demo.exe",
+      "size": 181248,
+      "out_sha": "e0f24e10f6e7c0cc95f93b134338089e9d908011c2ba16f19f7d542a51c04dc9",
+      "time": "2026-12-06T09:02:50"
+    },
+    "610040ce38ac2b41e83c8ddb647e4d0452f3c4056d4113bab8de3aee1c024d63|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds5\\oop.exe",
+      "size": 183296,
+      "out_sha": "f56ce5d755bf3f446f21d37186ea120987acf075e58af9f93920f15230c4aec4",
+      "time": "2026-12-06T09:02:56"
+    },
+    "eaf12ce351ed242c5112e6078a7725de22f8a5bac32c0eab10f99f3322fe9c50|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds5\\std_demo.exe",
+      "size": 220160,
+      "out_sha": "e316645e256813747df0727876cdc876d3c24444b12350f5ec2eb39b176fb510",
+      "time": "2026-12-06T09:02:59"
+    },
+    "df8057bd6bab3dd7963cdba5364d303be545817a382e3f38976ea39fb0b2f799|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds5\\std_v39_demo.exe",
+      "size": 209408,
+      "out_sha": "9298499f91e119bfbab2b3d86d45db98ed91e217a416ef50fa89fb9796064b50",
+      "time": "2026-12-06T09:03:01"
+    },
+    "6aa145ce8405c2bd565542fb2f92b1a48688cd80d709b774aaf58dbc9978bbcb|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds5\\struct.exe",
+      "size": 182784,
+      "out_sha": "e3db44b572901faf768a87978d93c1a04d713dece03a598800b9e43f77b9a044",
+      "time": "2026-12-06T09:03:02"
+    },
+    "167a75943081fb76e27bbdbf6b3d833ade81b9fce5a9e35bdfcf76e32900e451|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds5\\test_fail_demo.exe",
+      "size": 180736,
+      "out_sha": "3d3936fb025f574c67dd43b5d5bfca63cd62d31172d256fd71c79949c844cbf1",
+      "time": "2026-12-06T09:03:03"
+    },
+    "ebc5564748c742549a7da18ac5766b54ede1fe5855dffc1b941492dfb2a90c79|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds5\\test_math.exe",
+      "size": 181760,
+      "out_sha": "91b8afd275d8caec491998a76513bc697e863d0eea6beedbfa27d6070f04c5b0",
+      "time": "2026-12-06T09:03:05"
+    },
+    "bdd5fc7d10acae4833db8966bddff5602e49a1f77c23fcaa1ecfeb88ac4dd02a|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds5\\threads.exe",
+      "size": 184832,
+      "out_sha": "75c9ef8e3d828f662b202c783f878fb3810a251d1ef88492cad3d31428ffc3e2",
+      "time": "2026-12-06T09:03:06"
+    },
+    "4cf62879271af1cfffff9360f67e700fb7a949326f2f08b46d72c6c562580554|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\_selfhost_demo.exe",
+      "size": 193536,
+      "out_sha": "c31f1c5ca904de32eca11af703d4c0639fc6d773a8d6a99361d7ed74d8310228",
+      "time": "2026-12-06T09:26:41"
+    },
+    "e34fc85a2a62cca8e78a78e7fe10b44a55778cf475c0d1d57562b8ff3f25042a|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\channels.exe",
+      "size": 216064,
+      "out_sha": "77649ecb1a8b21eadb600cf6bb988800f3bc2e10ca125a0e3356132c875cd06b",
+      "time": "2026-12-06T09:26:44"
+    },
+    "e6a80d528ed774b4691a96e30b74a8068e5256faa78f49fd023e993a87e196b4|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\closures.exe",
+      "size": 193024,
+      "out_sha": "bf3b8ef181c5f9fe6f0b99f774ed0b3e1a74c47ecac8f894aeafd63325fdfb30",
+      "time": "2026-12-06T09:26:46"
+    },
+    "ed16d4c528d5162a13c1077625aa724cfd59406e764615acc5f4449486dd0bfd|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\condvar.exe",
+      "size": 217088,
+      "out_sha": "11cabb1be9cfd47db3efccc8a51dac8807bc7dfd91ccd806c16c383db3b884d3",
+      "time": "2026-12-06T09:26:48"
+    },
+    "61cfe29e7c69c7bc8239678e7bc5de90a2b230f0fca17d67d5f674b3f2bee283|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_01_variables.exe",
+      "size": 190464,
+      "out_sha": "fee2e59e07de857f6aa90d6b95fcf1c188d54c2ca8e573e36005cd1d86fdd3cc",
+      "time": "2026-12-06T09:26:49"
+    },
+    "145879caa1e6ca8d31979d60dae108b5bbe8d585ca4488f627a01bcc2183c109|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_02_arithmetic.exe",
+      "size": 190976,
+      "out_sha": "9bf2fc9c03e09b8302b4007fd1f0f7638ff2fc678c89787cde97e9094167d616",
+      "time": "2026-12-06T09:26:50"
+    },
+    "5bb695ba9b04eb44fd667830e3c681db8ef8d94ca3ed1b4a6d3501681f119e5e|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_03_strings.exe",
+      "size": 190976,
+      "out_sha": "d85d035bf8c2868fb4fa7c6ec177becba69aea30d27ff46f7553428c2507d64b",
+      "time": "2026-12-06T09:26:51"
+    },
+    "2001ee340fe5dde68275a6ea6a297e9999c55bd59a36cd934a014ace5713ffce|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_04_conditions.exe",
+      "size": 192000,
+      "out_sha": "1ef65d401e1e2093d1dfea12f22944a5152cb485f53b5258c9fbf65fce9b446b",
+      "time": "2026-12-06T09:26:52"
+    },
+    "2ad27941c65fe42bd9f41f05891f61a67be8b21580da74a5fc1bc19a4aa749d4|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_05_loops.exe",
+      "size": 190976,
+      "out_sha": "7ba7479fc524b4d48a35852caa5a25df32597a26bbc4d87860c73fcb59da3b48",
+      "time": "2026-12-06T09:26:53"
+    },
+    "86ad8afc8a886a43cf00e57060d9a121800ad7f18ae45bb54c3609f3105862e2|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_06_fizzbuzz.exe",
+      "size": 41984,
+      "out_sha": "27bb569c7910187312fbf57a79df7d5bc7c7255d62c393f700c9b89b2691985b",
+      "time": "2026-12-06T09:26:54"
+    },
+    "b36d96a636c9788c00ab3428c9e926fc186661839e4807faae446f72e1c168b2|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_07_multiplication_table.exe",
+      "size": 191488,
+      "out_sha": "37600e3bbc8c1e2e2692a543fc81af8f5afe307b5b7abf1bd4cb40fe9b968427",
+      "time": "2026-12-06T09:26:55"
+    },
+    "da6b6b0cdf274fdf6c81523814f818559bbad88d7a051e5d179335c2f20e4a64|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_08_factorial.exe",
+      "size": 41984,
+      "out_sha": "7327b32a67c5fc893bac3f32dfe4df371f53194f15777e1ca7d594d9c1f3d2a3",
+      "time": "2026-12-06T09:26:56"
+    },
+    "2fd09434ac39c0daa589068774687d39c1ed5c66a2be933a763b0023e711d218|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_09_fibonacci.exe",
+      "size": 41984,
+      "out_sha": "0863fd73fbf432994a2466f7fd3f327e12a2cb382924647e31a8a3629fc5c700",
+      "time": "2026-12-06T09:26:57"
+    },
+    "3b967ec2ab7dd315ba3fc6c5768e5f8c4c6fe9b4ae7c953d44828f3a278d9adb|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_10_primes.exe",
+      "size": 192000,
+      "out_sha": "c524159461c873e11d2a102bbef200d29ad070e8838261402f37f09b6f1faa1a",
+      "time": "2026-12-06T09:26:58"
+    },
+    "66a9c1e0df64f2cbff269a44bd76f2468aed0435ebae57f7be2e7b5f058dc26f|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_11_gcd_lcm.exe",
+      "size": 191488,
+      "out_sha": "c90b5fe7b8d72a57048d8e33fa0c22f97c394f3832d68cd07df45b8a9ee8d5c8",
+      "time": "2026-12-06T09:26:59"
+    },
+    "3b8870f354947e43490737a0acdfecbb013e57a652e75095a811fea571f5b786|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_12_bubble_sort.exe",
+      "size": 193024,
+      "out_sha": "46451b4cb13f2d395b78313d3df50ea8e3784a6b85a12e6c78b40d563a895bbd",
+      "time": "2026-12-06T09:27:00"
+    },
+    "edacb4a129bd0f99ec2921cc4a6a3c21af616e64e30afb06a81d5f83824fd5e7|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_13_binary_search.exe",
+      "size": 193024,
+      "out_sha": "629f6c2f3f03cbd9721bfa5d81027a9f6140da3199b2d8d91d344bbde3931524",
+      "time": "2026-12-06T09:27:01"
+    },
+    "d665becc52235dcd33a10b31a5be72ad370db094934462435caf3f0b6c70b9f3|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_14_matrix_add.exe",
+      "size": 194048,
+      "out_sha": "d9f4ed9b0b5eb55e5b1cdbd0c03cb5dd2003bf8ccee448bcfb85cad8d612168f",
+      "time": "2026-12-06T09:27:02"
+    },
+    "4847867f4a4d5816e47cdfbc6e84e4f746453a2dd1de54e144e1f4e6372b4b91|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_15_array_stats.exe",
+      "size": 190976,
+      "out_sha": "9ab46205ece84cc65918b6ac621bd37354490975497e937d279c07e732a8e714",
+      "time": "2026-12-06T09:27:03"
+    },
+    "490ff4f1adcd179e7019290623c8324ed7ecd301f5d98b0f903051064467e244|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_16_reverse_string.exe",
+      "size": 190976,
+      "out_sha": "5bd0baeeda8edf7c4bbeae59b1703fe2fb8d4aa62d8101aa9cbb7ba5aac63329",
+      "time": "2026-12-06T09:27:04"
+    },
+    "8bd68a2ac263db9cf4a3f47232eeb56d7ccbeb690eff16a81661bea826280a3c|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_17_palindrome.exe",
+      "size": 192000,
+      "out_sha": "6c5064d1a351ed6b20d97715dbe358d1a141bdcafba5ae39e09a408b009ac936",
+      "time": "2026-12-06T09:27:05"
+    },
+    "4aa4c3b310a08a0fd99cd49ba71d32966715ffb719b8695a1b1c99d910c57fcc|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_18_vowel_count.exe",
+      "size": 195584,
+      "out_sha": "d6e2b106467260081684c62fb116d80e3a8ef7b3f92e338f7771929dd815fc55",
+      "time": "2026-12-06T09:27:06"
+    },
+    "172efe1ebbded8c42be7cd0cb2e5de0caab852b8f7b530911d88817717086286|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_19_split_join.exe",
+      "size": 194560,
+      "out_sha": "adc97a9c779066451d1d5b81c94b92dc42fadbf215bf25862e4726406733b103",
+      "time": "2026-12-06T09:27:07"
+    },
+    "747e511d758b30b2501cd29de7e9d30607aba4e84a9ee547ba87cf3244a3ddc9|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_20_inventory_dict.exe",
+      "size": 191488,
+      "out_sha": "e9f94c3e0197223cc268e9f47a9f1088b05fd7753b1102bd77dd21e79d48f8ee",
+      "time": "2026-12-06T09:27:08"
+    },
+    "b1a3bad9135e46699b3f5105e92be7e004247648cfe95967aabe466e6d8f29e1|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_21_word_frequency.exe",
+      "size": 194048,
+      "out_sha": "1c38c865ffac1a7414dfa08b4408e20a04832dead7732813302800a640d3086c",
+      "time": "2026-12-06T09:27:10"
+    },
+    "a248b170039cbc27ad3c5b3cf8eac6e75feb87b3693fee90395ddb7278e1abc4|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_22_dict_stats.exe",
+      "size": 191488,
+      "out_sha": "dce4ad4173effc43e90d61bf204aeaf93e69704e9f1ccf55741e06fca9f127bd",
+      "time": "2026-12-06T09:27:11"
+    },
+    "ca25030a49fbed6338a051d75effede70ed594a696603ad876a0b9c1cfeeac03|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_23_stack.exe",
+      "size": 192000,
+      "out_sha": "f39b048ad102d707ca8d782ddfd2ad8a1a16e50ab7c1d0752a7fdf74c2714d90",
+      "time": "2026-12-06T09:27:12"
+    },
+    "d0705b30e29bea38fbfc07e7721a93d2e8347bd20ac239d54dbe4307c889f842|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_24_queue.exe",
+      "size": 192512,
+      "out_sha": "90c387b60dcaa7f96d576266bbba75faf9941232855de0aa9da5561a4dac6ec9",
+      "time": "2026-12-06T09:27:13"
+    },
+    "6930c865ba63e69875fb7e1b826b04a3a8c4b48e27c5ad461c533c9ca55bdba3|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_25_bank_account.exe",
+      "size": 192512,
+      "out_sha": "91c5aa63ad559e3b9c79dc0c1a129a18ad866081c4eb1deb27e1cedf3343620a",
+      "time": "2026-12-06T09:27:14"
+    },
+    "89ef96740bc8569322537e39b4ffe4538fae5398833969882b85796422f790f2|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_26_struct_point.exe",
+      "size": 190976,
+      "out_sha": "b3dd036ec7e765a5277c083308c94f90a1617eeba6bea2e5a09a5e02efdffe0b",
+      "time": "2026-12-06T09:27:15"
+    },
+    "f2c44d6a62a119ca8bd9255e36c813f9999bd3ce07f6b7893c7ab21cdb173bf4|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_27_enum.exe",
+      "size": 190464,
+      "out_sha": "d4e0a6d9bcf846bd2e31206a98281bc948284dd8a7b457f3e265982c0c72475a",
+      "time": "2026-12-06T09:27:16"
+    },
+    "cdee07989f52cfaeee5a972fb66ee44bfc2360df0beca375b28527de4c149b7d|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_28_inheritance.exe",
+      "size": 191488,
+      "out_sha": "9b8c59a23640ec1403e7c501854f6acd289f58bbf379d3943fe6ec1c4869763e",
+      "time": "2026-12-06T09:27:17"
+    },
+    "21ec064b9febcb419a50a2a4fe144c5414486d28318100a60905f926ff94b7cc|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_29_exceptions.exe",
+      "size": 190976,
+      "out_sha": "02fe412de3aa947b8f6645966a3ff14e5c249e5d92aaf42744266aef619ef37c",
+      "time": "2026-12-06T09:27:18"
+    },
+    "0bb691948e1f7ad6c635460cdaa7c7dc4072e72465686d41147587e3c5ac7af3|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_30_closures.exe",
+      "size": 190464,
+      "out_sha": "b19516c9134dd808ca1d58e0f362ed07810abe78e0360864386fb984da8f2bba",
+      "time": "2026-12-06T09:27:19"
+    },
+    "f06245c2ef4c0509cdc9ea02d0bb9b7285fc32d8cea2acd8a9dfb1c37599d102|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_31_higher_order.exe",
+      "size": 193536,
+      "out_sha": "46ab1cac34137dc499b7f08dfc4964309f1b678665fe459f89bde10e1b05c088",
+      "time": "2026-12-06T09:27:20"
+    },
+    "426834e3684bd424fdfffc3073659fcc0f2bf8efaa18184c50f3b4cb8ebcbc41|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_32_digit_sum.exe",
+      "size": 190464,
+      "out_sha": "e66270e2dad8807a9144affcdc4d6147d23d4f280a6aee5f8dc12ed167e8a553",
+      "time": "2026-12-06T09:27:21"
+    },
+    "bef427a4680a6e5e4a3cdeb6fd44c3e03e473e7a4ae9cb5f0a0507c9c3b70dd3|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_33_binary_convert.exe",
+      "size": 191488,
+      "out_sha": "61be3f3b409fba8d0133983660a963cf8de7d42850d29cf8a0c16073e649f1ae",
+      "time": "2026-12-06T09:27:22"
+    },
+    "0f357b07089fb3f14cc746a1fe37a8994caea1de02dd57acca9cec21a94dd390|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_34_temperature.exe",
+      "size": 192000,
+      "out_sha": "4cb4d42a0c2e34d26d1b8d41bf5d7667ced91f4110fe828cb8e7a46271479a2a",
+      "time": "2026-12-06T09:27:23"
+    },
+    "00b2ef7106f8092b7f247e25a12fec2e6c83cc80ea0e9e5d35450bc3889cb314|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_35_bmi.exe",
+      "size": 191488,
+      "out_sha": "9605edae9dc8d069489cd98814cb0ec83685f949eec813ca0b1ce4c48c17a8da",
+      "time": "2026-12-06T09:27:24"
+    },
+    "294b6b4c54106af3dd56e06d45d425ceba2e158d77730e8fb2d4936dca56ebd0|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_36_interest.exe",
+      "size": 190464,
+      "out_sha": "9163a763f90d3db530a9ab077499676e5a7fec877acf9435a2de321fff5b4a98",
+      "time": "2026-12-06T09:27:25"
+    },
+    "36c1158eb54292b3d06fd0e506069198831aaaf1c1e1145b5173de4c66336b5f|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_37_compound_interest.exe",
+      "size": 190976,
+      "out_sha": "964c3e602c527b81ad2258af80a1ccff3c756db99d9e5a1193258790c1d739b4",
+      "time": "2026-12-06T09:27:27"
+    },
+    "a1d205ab05ce264a005c2ade19a3782b14afbd664bcdbd955c96ea65dcf5ce97|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_38_dice.exe",
+      "size": 190976,
+      "out_sha": "5b733ab5d000ca6af7199bde8179539a97b552ee545604e545ddb1374e52f983",
+      "time": "2026-12-06T09:27:28"
+    },
+    "38b514821e06b012214f2e154bcdedf3a2cffee9131a155900edd5bba4ca7dd4|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_39_json.exe",
+      "size": 190464,
+      "out_sha": "4980bfc7be03a57aea8c24a089730c9d62a7c42fc497f1d5a2b2d2632051f045",
+      "time": "2026-12-06T09:27:29"
+    },
+    "fabcced9127886389596d00ad83763b85390609f614d38c89d23e6bc529523a3|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\demo_40_assertions.exe",
+      "size": 190464,
+      "out_sha": "1598d1b981ca1ed021dc0cd506f4a829ea9b0fc5accbf949da4fda75dac04ffa",
+      "time": "2026-12-06T09:27:30"
+    },
+    "d3ed34b149e2fda541ebdf00f0cd479e9ad0271534836e0a425cb14bf8e2c6c0|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\enum_demo.exe",
+      "size": 190976,
+      "out_sha": "cdf07683691948030aa3828497683560ab844de8ba3c9c72f97b7d4e31d34e4d",
+      "time": "2026-12-06T09:27:31"
+    },
+    "7852f822811b5648761343d4e679fc369c2edbac51f54c39326950ae31462233|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\errors.exe",
+      "size": 193024,
+      "out_sha": "a12e585a5ec35336c048fc271524801af9c6f695b645030bff14b340eed76d39",
+      "time": "2026-12-06T09:27:32"
+    },
+    "261cd3762fa8fbf49718c9042f72ce6f458a83a9673d71c6ed5a3a4f2a447fff|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\fib_0_20.exe",
+      "size": 41984,
+      "out_sha": "1b8e04dcad5a9f50e59a376fda5faaf076182c785c44b93e733d661265b8e1ff",
+      "time": "2026-12-06T09:27:33"
+    },
+    "6d734cf3dedcc179e26a2b25e3a3a87b472e5ef1407f264a7de6f560bfb7de57|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\fib.exe",
+      "size": 194560,
+      "out_sha": "7cd9a898405766f8eb4edc8623bcb612e0ee19b7bdbd8b6ab755f0305bbf716c",
+      "time": "2026-12-06T09:27:34"
+    },
+    "0a2b9878a6f4ba92c8ac4eb39634f54aa124d6fcece027d723e0dea6fabef4f5|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\game_2048.exe",
+      "size": 218112,
+      "out_sha": "a6cc56cf5dd542a9f6a1d3f67f0b383192f864f9b9f1b205b764e74692a94208",
+      "time": "2026-12-06T09:27:35"
+    },
+    "cb5d8c845e6e13ddcac27808c7889d6fa4abd7e9e95658bdb65ca25780532f1e|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\game.exe",
+      "size": 195072,
+      "out_sha": "3fb2dc27b3892042cf3f52f78a585669ae9f18ac0a21a90625a6f2eeeedb9076",
+      "time": "2026-12-06T09:27:36"
+    },
+    "a3d138f2468e95daef234c428f8fdc887cee76b646c4b98dee47219564da87d3|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\generics.exe",
+      "size": 191488,
+      "out_sha": "04af6b3e9c5d17348cba431f7d78be7060cda7c0093facc3432ff3f8615b11f9",
+      "time": "2026-12-06T09:27:38"
+    },
+    "d6a3df9178e81387f2ed10c2ad4163213f3ea1ef38c34ad0c9eab11c422c0f8d|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\grade.exe",
+      "size": 194560,
+      "out_sha": "e0a6c6706c9f916149f296430d4a8bb6a225668bf28fdb1f3032f72fbe14d276",
+      "time": "2026-12-06T09:27:39"
+    },
+    "b6818eeb5989f3200b9f39451c52639d4b8820af4333dcb0b4938255da77bd9f|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\guess.exe",
+      "size": 191488,
+      "out_sha": "5c186f5c7fdfabe103fb1830cedc31d36c85391d02fba90d937092c92c835159",
+      "time": "2026-12-06T09:27:40"
+    },
+    "e3cac264157d99d6df36ddad9d92730f4682312c65c561e1de72e9ee07dc1fe6|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\hello.exe",
+      "size": 192000,
+      "out_sha": "b441aa62bc8c8b3a42440fcc8712bb2194cd0969f34f422a8ebd10dcba22d705",
+      "time": "2026-12-06T09:27:42"
+    },
+    "50e8688d48b469f96088eb835ee03087c91ecc74d986380da6d81114bcde4456|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\icon_demo.exe",
+      "size": 189952,
+      "out_sha": "32eecbb9f2efb36f399f0ba6243ce89fd1e567505cb1ead5493416c7db2f65e6",
+      "time": "2026-12-06T09:27:43"
+    },
+    "ac22a55f43d0dce4ae24c074c5f309cb9bafe4676506b1cb43fbfaa88138f0a9|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\oop.exe",
+      "size": 192000,
+      "out_sha": "3af803d4e1812ebf2b2b24c1b8c99aa4270c5fb812d2cfd5484925d7346530e5",
+      "time": "2026-12-06T09:27:47"
+    },
+    "749922b9d9d8b83224eece514d98d24874f02fb5e73a1433a110ffd111279aa7|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\std_demo.exe",
+      "size": 229376,
+      "out_sha": "e16ffb46126ab43ef37e31a96e7c34e16a777784e76915f95ac527d186a16cb3",
+      "time": "2026-12-06T09:27:51"
+    },
+    "dcdb183a3b5c795a31c9a17a3f70e3e2ea99f6caf14c545ab0a25bfb2a132408|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\std_v39_demo.exe",
+      "size": 217600,
+      "out_sha": "ff1bbea3d2aa5a2c9ac6430140ae1506110f4060a69ff6fde61240c2b9bd08b6",
+      "time": "2026-12-06T09:27:52"
+    },
+    "d6420fcd4cce1ac3e54f875c073b8b2d034cba31e5353e2d1c053b1ee27d8022|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\struct.exe",
+      "size": 191488,
+      "out_sha": "e766c2c51c2c37801ef12d7f759e0d1b4507c6c1dd25d4d1e1971c6c51aca71b",
+      "time": "2026-12-06T09:27:54"
+    },
+    "1369491894b343a053ab1c7934ca3655d84132a112f3f3e494111a95d9fa57d5|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\test_fail_demo.exe",
+      "size": 189440,
+      "out_sha": "0dafdbd6c1239ea5e276899b538c308934558e97d373419f56e130612965a296",
+      "time": "2026-12-06T09:27:55"
+    },
+    "436af63774227891f12a4a19f187405dc43f437b7a04d9b0316afc95fd9a9c8a|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\test_math.exe",
+      "size": 190464,
+      "out_sha": "4def3a985a0a3b79e61edc43f2a4bcb2aaf767b7fd4a275f9fe1509e67ac031e",
+      "time": "2026-12-06T09:27:56"
+    },
+    "dabe9c18a3294baab15e4faf4a8c382b190d09470986cc996c21fa46ad6ae37c|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\threads.exe",
+      "size": 193536,
+      "out_sha": "1c05dc125b6c03d5d856461c0b74087a6d44046b863b97f8a1ff11e7611e2e54",
+      "time": "2026-12-06T09:27:57"
+    },
+    "d0ee883f6c7027bcb3917d0e3e44e3d2b11bb6730dcd02dafb878e5256f41586|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\_selfhost_demo.exe",
+      "size": 194048,
+      "out_sha": "d899c517653521352f75c5692140665adf985103fae15ed6423f674601f958df",
+      "time": "2026-12-06T09:41:32"
+    },
+    "e2f6bddd1edb0d93a3f6488f544c12aa2ec1dd34b44f5c2d46ff6941b1b2121c|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\channels.exe",
+      "size": 216064,
+      "out_sha": "0c7517cb58ebd388f9dd06ca4fe0b3e0f94a2f365e50549fda6a7c6c435b86c8",
+      "time": "2026-12-06T09:41:39"
+    },
+    "1278642a56d381f299e7cf7634f4482a87e46553b9d780062ddbc57d4b087af1|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\closures.exe",
+      "size": 194048,
+      "out_sha": "be3309bb3a610a177ab9119355297d7c6a7d380f1a2a3d87c245b56b9893f17c",
+      "time": "2026-12-06T09:41:43"
+    },
+    "4dc8acc60bfc40514da02a7f386602582581e1e0438ba08579eaea93137558a1|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\condvar.exe",
+      "size": 217088,
+      "out_sha": "70dab09a14144a8de4978ffc94cd6e0d22c4d5e7d3fdc78f6ecd239e1426066e",
+      "time": "2026-12-06T09:41:46"
+    },
+    "805664e551353a1e638be019cb7d76d7bfc4da5d96c158fbe4c445ce10e7b214|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_01_variables.exe",
+      "size": 190464,
+      "out_sha": "7284904225fbe42ea1f2589c42ebb80755bc634cc20f9dbbd573f64b820da2b2",
+      "time": "2026-12-06T09:41:48"
+    },
+    "e7efac00b209cc16b72b896f9c77175ace041607c5315aa879b9b86eb808c786|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_02_arithmetic.exe",
+      "size": 191488,
+      "out_sha": "832761f1f3552e156a578efdaa527d53d1a909f2d6612c9129c23989a44faaf5",
+      "time": "2026-12-06T09:41:50"
+    },
+    "de0bb1bf3cef853bb7cfaafcb0b00ff5b3f5acb643a11a3b4a387028c363da25|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_03_strings.exe",
+      "size": 191488,
+      "out_sha": "f99e288499390bd384747a57e3def6406f35ac03d52d6698d9dfdebe4ed1467c",
+      "time": "2026-12-06T09:41:53"
+    },
+    "d5db511160e7ba1bf4d7aabd486ba7f644a30b2255684ea8a9cf6eed21c5d052|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_04_conditions.exe",
+      "size": 192000,
+      "out_sha": "8c89f290bbb527242dcbdd01835cdae8cdb2dd600268cbc96475b78e5af50651",
+      "time": "2026-12-06T09:41:54"
+    },
+    "cd92b64c8aa4c598949b693665d4163391782259d2bbf233c52f6240872e4319|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_05_loops.exe",
+      "size": 190976,
+      "out_sha": "c1ca4556442996435a5abca7c2a707785b9284413695e1f8fa0dc734b89d42a3",
+      "time": "2026-12-06T09:41:56"
+    },
+    "97696ef8ff8b32e081fdf8c0dac596c7d029c23e574d0beb18ddfda207585c22|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_06_fizzbuzz.exe",
+      "size": 41984,
+      "out_sha": "27bb569c7910187312fbf57a79df7d5bc7c7255d62c393f700c9b89b2691985b",
+      "time": "2026-12-06T09:41:57"
+    },
+    "eaab678831da9223f690f737217a74a08aada7eb40f66722051226e5ee43e27a|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_07_multiplication_table.exe",
+      "size": 192000,
+      "out_sha": "d74df3800b8af7dd1ec02f2f734316060be9dd573e69ef72fc27c329e9423628",
+      "time": "2026-12-06T09:41:58"
+    },
+    "a375748fb18d314d2f21a5becf74b32ef23f41ab241983b638eb39692323a735|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_08_factorial.exe",
+      "size": 41984,
+      "out_sha": "7327b32a67c5fc893bac3f32dfe4df371f53194f15777e1ca7d594d9c1f3d2a3",
+      "time": "2026-12-06T09:42:00"
+    },
+    "3c0b4fce9c3f5dabaf983d0b8a46f21bedf88c11626ff81813125bc0118d9bcc|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_09_fibonacci.exe",
+      "size": 41984,
+      "out_sha": "0863fd73fbf432994a2466f7fd3f327e12a2cb382924647e31a8a3629fc5c700",
+      "time": "2026-12-06T09:42:02"
+    },
+    "2831b946b6b5981a1cc6114092044271f3e875535133c0cea78bb11e729f3bb0|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_10_primes.exe",
+      "size": 192000,
+      "out_sha": "2676895fd89a70177d438e8a4ba8b9e27fde389700b8ac5dc4ff40df244206a2",
+      "time": "2026-12-06T09:42:04"
+    },
+    "6183f4868b3c1326bb4566964a159306a1d4f8637c577621c430c5fbb0672e81|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_11_gcd_lcm.exe",
+      "size": 191488,
+      "out_sha": "3507c29f93d7061eef2783fd75cbcfe749774eb3fa44c03aa3dbf3ca5bbe79bc",
+      "time": "2026-12-06T09:42:06"
+    },
+    "a49028fc40c929a103fdcc7da60d18310cc3d0397f27f172225a0abf8bfd0e53|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_12_bubble_sort.exe",
+      "size": 193536,
+      "out_sha": "a56141b5f72a2756eb37e89769b80cfcecbdf34f435817cdd2b7348eb48eb2b2",
+      "time": "2026-12-06T09:42:08"
+    },
+    "407de79564f8ea595d735e5b6740d2b5e5a0014ab4820008d7386e7bbae0b5f3|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_13_binary_search.exe",
+      "size": 193024,
+      "out_sha": "60ab316af89f75ded7ce921621b519795ee6c64b385d70f6f6eeccaecf377832",
+      "time": "2026-12-06T09:42:09"
+    },
+    "2f3925d70857c70ab018021eba9f8e2f52e92a1a25dc8d349f2fcbd486cdf127|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_14_matrix_add.exe",
+      "size": 194560,
+      "out_sha": "31a2e5ce0e8bab409e31702e13359df5b8c3ce883f9839c745b4ff76e950dbd3",
+      "time": "2026-12-06T09:42:11"
+    },
+    "9e052804ad41ea81ce23d6728209b9783d8f2738821e5a27ed9a71119ac05892|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_15_array_stats.exe",
+      "size": 191488,
+      "out_sha": "4175924a3b08d25dfcab9a853ffe941f73a52206e0f73172e45f771c43a51be1",
+      "time": "2026-12-06T09:42:13"
+    },
+    "d99fc26ccb93ebe9aa4d1ba77633fa59c0f442e8837e622eede104e65b45b047|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_16_reverse_string.exe",
+      "size": 191488,
+      "out_sha": "c2863ba12ad4663722b54b3fe7172d7bc5395f20af72060c911343ee6af23cb7",
+      "time": "2026-12-06T09:42:14"
+    },
+    "005240d7339906fa0e8a392bade197d6867d3c3063f3e4174c5ed048e0876772|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_17_palindrome.exe",
+      "size": 192512,
+      "out_sha": "2a347ded15832dd265681e471634853832f5d4fb996624e152d203e7aeae758a",
+      "time": "2026-12-06T09:42:16"
+    },
+    "37df5912a4b7358231b1d2591fbba70ca71c9dc5c6748593e035ed23ec5fad23|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_18_vowel_count.exe",
+      "size": 196096,
+      "out_sha": "a5b031603a0cf4714e79bff786ca9303d2fd747ec35df55aff18f9ae42e02fea",
+      "time": "2026-12-06T09:42:18"
+    },
+    "1980af9f047c895ced0d3383cc390c363adb20dd424c7edae394be66eea0778c|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_19_split_join.exe",
+      "size": 195072,
+      "out_sha": "2b561f3c0c7aa83fcf176d79c4027a22d421395eecc7e67dec95e893134601bd",
+      "time": "2026-12-06T09:42:20"
+    },
+    "74807e0082b618b9caf907b7312bc4bcd638de7e2a90b27981c344c9ff52c763|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_20_inventory_dict.exe",
+      "size": 192000,
+      "out_sha": "fb7d421de82224ec5cc7cbd153dd6d4416ffa30db4cc4372124f7fe49d813fb0",
+      "time": "2026-12-06T09:42:21"
+    },
+    "231f36a4fbdf7bb5513553aa32874695a3a8621d17e8ea8fb849a09a81183d90|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_21_word_frequency.exe",
+      "size": 194560,
+      "out_sha": "58a4c1d4c1cd6962299b936dae6752610d15473f2a128d8f729dff4377d2c997",
+      "time": "2026-12-06T09:42:23"
+    },
+    "323a02b9abe7977785f9eac549e2d337c34621b07e2e865e552f2cbbdac83cbd|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_22_dict_stats.exe",
+      "size": 191488,
+      "out_sha": "5c311c0ff86155f7da544fcbf17b86d21829fe7cab542123c71a4fc69408c7ec",
+      "time": "2026-12-06T09:42:25"
+    },
+    "20cbe8a38485c7f91c70ad0ca8deb617bb1d405a75efba0d833e3d9bd3398267|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_23_stack.exe",
+      "size": 192000,
+      "out_sha": "af6f4d040ca21e8bbd0befc8e41f4dc7107ecfd56ca3a3af18686e2827d00775",
+      "time": "2026-12-06T09:42:26"
+    },
+    "219dd5c948da9f3fae9c7db0fa7d21a09cce601fe5ec33db2a17e8d5c594dcdc|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_24_queue.exe",
+      "size": 192512,
+      "out_sha": "06ef86a47f40d698aaacc04b51860b6fdd310313a4b4a9a118a583ca04d7f410",
+      "time": "2026-12-06T09:42:27"
+    },
+    "502ac1d12f9ad4127dbfd50576589be849a13d32299176970d65ee0b89554a1b|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_25_bank_account.exe",
+      "size": 193024,
+      "out_sha": "7d1d03dbb1e538e749c3c653b0a80581d76559e862f9ede6ca3b99a6ddeea36d",
+      "time": "2026-12-06T09:42:29"
+    },
+    "764f656b96a618d7cb2b042f8f09314d99a5ab4c82d1647c942528c0d47ec7de|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_26_struct_point.exe",
+      "size": 191488,
+      "out_sha": "82f5a6eae874c8d0100497f4a3f37a24d29b4725dcb5f2874920f396a3eeb026",
+      "time": "2026-12-06T09:42:30"
+    },
+    "a5da43e3ae00e4114341f358d587c8ec8ddc80c42607450a4c0c0333a677c51c|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_27_enum.exe",
+      "size": 190976,
+      "out_sha": "1d0f84a95968d52c6364c15dac79f1b05594e123716347a4091460f2bf1496b8",
+      "time": "2026-12-06T09:42:31"
+    },
+    "337fae65e0865d2bc111faa56abbbc8ce11f24174f5664e5f729fbf6c6760542|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_28_inheritance.exe",
+      "size": 192000,
+      "out_sha": "0d936f6e5164df850c4e771eee88863b2d0440b214c22b8ffe794e94035bddb2",
+      "time": "2026-12-06T09:42:32"
+    },
+    "edfc8f966ae2151d77849a6a257740688d04c22f4466b3379575aee182295688|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_29_exceptions.exe",
+      "size": 191488,
+      "out_sha": "a6e24175e9ec7b2f943df03fff98501c4deb4282199cf0447e9ff0421628bd01",
+      "time": "2026-12-06T09:42:33"
+    },
+    "d8208d064e5ffebe7b43b90f88226751d73c1e53264461d6cf6cb1dec4b51801|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_30_closures.exe",
+      "size": 190976,
+      "out_sha": "23a13b4470050f2f9529b70b17f7337561b6d823f4c8fadf4c17e5c25c03b0dd",
+      "time": "2026-12-06T09:42:34"
+    },
+    "44c6dfaf9317b53331077b3e1f5dbfb8c9096f1635e2f9bc90a04a87ae90f0b7|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_31_higher_order.exe",
+      "size": 194048,
+      "out_sha": "930a00d6187bb1b3824acc4f99c03670e1907f86285b4f40784a6fe5e59c11b2",
+      "time": "2026-12-06T09:42:35"
+    },
+    "c63588f7bd4dc0be5e12ca193f0e346805bee3204a6520610de91935775305a0|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_32_digit_sum.exe",
+      "size": 190976,
+      "out_sha": "1c3bccd7077b2a4ac8c8097a74eec5b7d465024882cb9d5b175253a4c7256485",
+      "time": "2026-12-06T09:42:36"
+    },
+    "f89135fd3ce9c26efc4c8a362dbccc60773ddc1fd9b43e7272e714af4b389b4d|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_33_binary_convert.exe",
+      "size": 192000,
+      "out_sha": "bc3c36db8475b2498e6a583783b262179c334d22bf241e5dda75b9222fe55e53",
+      "time": "2026-12-06T09:42:38"
+    },
+    "d8bb40303f2a62898b29a698ef1db5f7fd55abf2862dfb174a0f7cf9972bf3e4|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_34_temperature.exe",
+      "size": 192512,
+      "out_sha": "a2866cdb00ce3ff830cf0a73b7a294ece37200626628481f94c7d4f863fe18b6",
+      "time": "2026-12-06T09:42:39"
+    },
+    "f1c5342d225548c9d5d04c00c5b4facf24936551ce84e7f88d8096b9151725fd|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_35_bmi.exe",
+      "size": 192000,
+      "out_sha": "918c5592c498c6afbb8756708f79423967badd67fb421eb9f2b0cc9f282d88cc",
+      "time": "2026-12-06T09:42:41"
+    },
+    "c41b7822c872ccd55cd70c5a4ccedd9748a02847c001ff4a97b2cd793eaf9c04|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_36_interest.exe",
+      "size": 190976,
+      "out_sha": "231aad08f0c24019b3717fffb93b9c024eda68c07f430eb6a5dd13a08da8479d",
+      "time": "2026-12-06T09:42:42"
+    },
+    "eba1087e91b93c9a656505b5050c0847b5ea84a2da932ee76f834ebe32d2fa2d|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_37_compound_interest.exe",
+      "size": 191488,
+      "out_sha": "ca6ab75225b1288a3ec9fa29539c0f7a0314f83b42cf1e8fb6d77978a45ef984",
+      "time": "2026-12-06T09:42:43"
+    },
+    "c42ce107f56c98d505611dff81c48d1f486493d50ab367f74d7d889d36ce098d|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_38_dice.exe",
+      "size": 190976,
+      "out_sha": "3b067151981c2647273a926155a30ad4e0cae177c08e77ab2f14840e27dadcc0",
+      "time": "2026-12-06T09:42:45"
+    },
+    "62ef113ee6b70794bf4c86dbdd518675443abd84ec89f9eace54aa1c672e5b3b|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_39_json.exe",
+      "size": 190976,
+      "out_sha": "629760c526f8693fd64146a1439df84269e1cd60ab15609a938ba2a26b3af692",
+      "time": "2026-12-06T09:42:46"
+    },
+    "68e0eaa6720e02b1d7a74353ad08d7c5295e5738245470802a59c52e094c7cf1|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\demo_40_assertions.exe",
+      "size": 190976,
+      "out_sha": "0303588f91245df6fd8bd436a172b6462a2e5d76ec84d6d9f888572919901641",
+      "time": "2026-12-06T09:42:47"
+    },
+    "917f23368ca50147f9d68ace860d82fd6f2093cef68d108c0183b40b70d9a4ee|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\enum_demo.exe",
+      "size": 191488,
+      "out_sha": "f36e821b8bda7fa53095378d7bcffc7589c1c2a916ffd5a96ad4d4e80fee4dfc",
+      "time": "2026-12-06T09:42:48"
+    },
+    "125eb6765e0eee82028983d4911c65485b108fc74ee93ed12bdec3d411e6ec87|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\errors.exe",
+      "size": 193536,
+      "out_sha": "2be8881525bf8565d9b1ba05ba94ff1cc065598b4210f841d40f6dc3bf1f7ac1",
+      "time": "2026-12-06T09:42:50"
+    },
+    "bd2170158a7f934b38bd34baca71e310392db471e14712d644be736943381238|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\fib_0_20.exe",
+      "size": 41984,
+      "out_sha": "1b8e04dcad5a9f50e59a376fda5faaf076182c785c44b93e733d661265b8e1ff",
+      "time": "2026-12-06T09:42:51"
+    },
+    "55772d07d75c702f13b926739e051aba8bebc9cd7f5dca0bea964b10df5984bc|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\fib.exe",
+      "size": 195072,
+      "out_sha": "fb8931f284917cc713f0caf00f6530b24ca44a2f451cc8e82811564b6371bbe8",
+      "time": "2026-12-06T09:42:52"
+    },
+    "e4620853f7793a5633adafc44d266cf50e5c6033f83b221d03b22e1b8fba6510|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\game_2048.exe",
+      "size": 218112,
+      "out_sha": "b3ba35d932b76a4bd4b30233a6fb04c05645c598d0dc4e704b0134e502138cb8",
+      "time": "2026-12-06T09:42:54"
+    },
+    "945dc9d02c992419fc52159bf52f877c11fdcd69b381563b3a442a39cd1f7246|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\game.exe",
+      "size": 195584,
+      "out_sha": "fc04dfd426053a6cf5918fa0e8ac32ccfb736557fd049ed0fe038cc51e53c02e",
+      "time": "2026-12-06T09:42:55"
+    },
+    "8f7ced75f41bf188813292ec7e47fa96b49b650200d1b72c01f235a8858c7827|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\generics.exe",
+      "size": 192000,
+      "out_sha": "e7bc0e5d700dd39a40cef0366259b10c85c440461f4c1d8ecbd3559e69079cec",
+      "time": "2026-12-06T09:42:57"
+    },
+    "e22f4dae2d7b9ab22d29fa34fb717f285dbd898460c7818330c58fd084433d76|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\grade.exe",
+      "size": 195072,
+      "out_sha": "c1a8c79f637b6af7c5eb66372da36a9f9e4dd3f7f6dc9c693f5c7f5c85ac5279",
+      "time": "2026-12-06T09:42:58"
+    },
+    "225437c2c19e6f09406eef3ccfdec92af69a2163d8ebc80d61ec34f1ca67b20b|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\guess.exe",
+      "size": 192000,
+      "out_sha": "cc8555c1e698b1c48f6c182f9d050e76233045581b9d6d0a0b3905c949b19cad",
+      "time": "2026-12-06T09:42:59"
+    },
+    "338384371aaf906115bff6a75f081e71608e768834c7498e0808c83cbb7c7f35|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\hello.exe",
+      "size": 192000,
+      "out_sha": "648206a68db1b619c877c2a7c141e200b5f8eb8b9c3f38408b57dd53f4089beb",
+      "time": "2026-12-06T09:43:02"
+    },
+    "9f33f8abb906c5fd90a44839e9f38ddbf31f89921e0a9893720568e243bf5dc0|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\icon_demo.exe",
+      "size": 189952,
+      "out_sha": "049946526daae4110566c4d5de358a8aef8f6b33ae5883192b1240fe2bd75c67",
+      "time": "2026-12-06T09:43:03"
+    },
+    "de5adc049eee96e5eead361cd9ce1707119c1c1818f9c4621d58400ea48ac27a|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\oop.exe",
+      "size": 192512,
+      "out_sha": "4d13944ad28e216faea64d6c277783a9342c788645c60916b1224f69e5d0815e",
+      "time": "2026-12-06T09:43:08"
+    },
+    "7bbce7e17bb72a487bd8fdd91c18fe717478df4f1554010094469ed0f59c8fea|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\std_demo.exe",
+      "size": 229376,
+      "out_sha": "3fb6ad14dc6d49cd811cfbe10f4da1a9ff42552e219fce16620831e65b424a08",
+      "time": "2026-12-06T09:43:12"
+    },
+    "3d84154888a49af84f23dc4ae41a5befc9b2c7b9c9012db5a69f42cae395ccb6|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\std_v39_demo.exe",
+      "size": 218112,
+      "out_sha": "aaeca762088442c9524459c6af1603a98b4441ac569c8413d525717ee3a3c019",
+      "time": "2026-12-06T09:43:13"
+    },
+    "a631157484d9c2caf52fb903771da1b7f46347b1bfb4fa7c20ee45bb37614bf2|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\struct.exe",
+      "size": 191488,
+      "out_sha": "da897868b7d07b1aa746440af55c1a312f677992db75effcc742183ae945067d",
+      "time": "2026-12-06T09:43:15"
+    },
+    "3f51f7bb344c8db6956db8c87cf9fee111404d8603a7f83625b99c488c73dfed|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\test_fail_demo.exe",
+      "size": 189952,
+      "out_sha": "bb86ba0cdb0c8a0ac8aed7eb0cd9d1fd6793d296217ec19853a946eac5b99408",
+      "time": "2026-12-06T09:43:16"
+    },
+    "978d110c513e927ab3558aec8f16876b96dbab97ddc1660640e63a3646491c5a|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\test_math.exe",
+      "size": 190976,
+      "out_sha": "5e0509eba56f03298e4b370588ba6620b3a8581e1db1a15c7ea3a39ef1babfec",
+      "time": "2026-12-06T09:43:18"
+    },
+    "67be6818044e6009b60879f7e66f1afc39425cc775bc1441097f412ecb5f8773|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\threads.exe",
+      "size": 194048,
+      "out_sha": "e5c0804ef7e4a61e2a12eb4673318ad5aa3d71ac0a83b6ecca7e3d40fe9fe806",
+      "time": "2026-12-06T09:43:19"
+    }
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "entries": {
+    "b68149bfcb6985a285ee45ddf43b739cd69ffe6fb0fd6e3e23c5a5172a20775d|cc=gcc.exe|opt=3": {
+      "out": "C:\\TempShots\\cprobe.exe",
+      "size": 266752,
+      "out_sha": "b9467f4d78671d55b50132ecc68900b85f80e8b226d6e87eca25083e63250ed6",
+      "time": "2026-11-29T10:16:46"
+    }
+  }
+}

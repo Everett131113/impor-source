@@ -1,0 +1,3 @@
+# 发布公告：第一行会被 tools/pack_release.py 写进 update.json 的 notes 字段，
+# 编辑器的启动窗会把它直接显示出来。改这一行就够了。
+5.17.2 四路对齐：self 写不写都同一个答案、中文标识符能编了、imporc 认类型注解

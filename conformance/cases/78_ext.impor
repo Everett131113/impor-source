@@ -1,0 +1,9 @@
+important<<DAY<<english("English"):
+def label(x)
+    match x
+        case 6
+            return "hit"
+        default
+            return "miss"
+print(label(6))
+print(label(7))

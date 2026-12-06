@@ -1,0 +1,11 @@
+def g(x)
+    print(x)
+    return x
+
+print(g(1), g(2))
+
+def h(y)
+    print(y)
+    return y * 10
+
+print(h(3) + h(4))

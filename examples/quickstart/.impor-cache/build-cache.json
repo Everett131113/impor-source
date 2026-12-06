@@ -1,0 +1,131 @@
+{
+  "version": 1,
+  "entries": {
+    "f7e89f141389481265a0d95e4c0b0496840cb4896bb27cf289219ca58331e496|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds\\call_dll.exe",
+      "size": 173056,
+      "out_sha": "7aaecdae9fd6a17cb11c62b2dd10514bda5e28a77aace97b64e9dc6841cac3a3",
+      "time": "2026-12-06T08:03:15"
+    },
+    "3939f1a63b24a05c57445005d2fdead0a2ec316fb6cfcdf74e81b563f6a07f2f|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds\\hello.exe",
+      "size": 172032,
+      "out_sha": "9361f5150591f4d7aca0bcd9ec5b5c52b68460aea806a118cc6c4371c2d3bcf6",
+      "time": "2026-12-06T08:03:17"
+    },
+    "314f9f9437803d454310c77490bb8874f16a6ef614410a2a5988274f7deed146|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds\\read_file.exe",
+      "size": 172032,
+      "out_sha": "0374c60a054cadc86fe88d59f7492911a992f5b50bcdd9846c1ebee24bcb70bf",
+      "time": "2026-12-06T08:03:19"
+    },
+    "bf4a8579ceeb76ef022fa32559c583a4ccbbc253b5520253aa51c24fa0052a49|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds\\call_dll.exe",
+      "size": 174592,
+      "out_sha": "7c353b544d834235ec356dfb7048321138d3f4c5f6069a6f96f9d8a4bbf714fd",
+      "time": "2026-12-06T08:11:16"
+    },
+    "fb0345ef089b6ce631c227ee5f490b12438344af32b5d065bf76c90239659a32|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds\\hello.exe",
+      "size": 174080,
+      "out_sha": "be9d1335434afc09f45bab9052bf7c74f4bd0354913c65e9bb21edff14eed710",
+      "time": "2026-12-06T08:11:21"
+    },
+    "3d4006b9353ece3dc7b76f50fd715c3d1dcbba53673c4da235219a6f83b14177|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds\\read_file.exe",
+      "size": 173568,
+      "out_sha": "521c2317af8f220b3104d748116ffbf1125ff3561db8fbf346b72b5487411d5a",
+      "time": "2026-12-06T08:11:25"
+    },
+    "f28610b0bc688abb85cf38f723400bb47631e52e399bed686809f739892cfa1f|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds2\\call_dll.exe",
+      "size": 174592,
+      "out_sha": "7c353b544d834235ec356dfb7048321138d3f4c5f6069a6f96f9d8a4bbf714fd",
+      "time": "2026-12-06T08:24:40"
+    },
+    "1d4a8531cea5f4a8b8c4cf21af87491149765d4f24b5a34a06c5037dc5d9f435|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds2\\hello.exe",
+      "size": 174080,
+      "out_sha": "be9d1335434afc09f45bab9052bf7c74f4bd0354913c65e9bb21edff14eed710",
+      "time": "2026-12-06T08:24:46"
+    },
+    "cfbdcb3a5c3e57841a016c9037cb14b994dc9a79db8526c4cdf6bc391b538ff9|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds2\\read_file.exe",
+      "size": 173568,
+      "out_sha": "521c2317af8f220b3104d748116ffbf1125ff3561db8fbf346b72b5487411d5a",
+      "time": "2026-12-06T08:24:52"
+    },
+    "af4da757ec733531ee09d1948cae7127547840448cf1470fafbda0e43f6b6376|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds3\\call_dll.exe",
+      "size": 181760,
+      "out_sha": "c123b681c6ecf1d241f289cff953af32b2f3ea01023116eef64c4e7a3dbbe5bc",
+      "time": "2026-12-06T08:51:10"
+    },
+    "041dcc60e2d581893c68915d4f51bd8d5d82fedd2190c8c8ea1bbbd78dff929a|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds3\\hello.exe",
+      "size": 180736,
+      "out_sha": "238616f5280e0465386a3651c98ace476a53ab8e0f753eb91ae96eb4057557ff",
+      "time": "2026-12-06T08:51:12"
+    },
+    "00a25b75e317b53cbeb932294ad09e1e870927db160ec81bf3ab7afa00afdc13|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds3\\read_file.exe",
+      "size": 180736,
+      "out_sha": "116695bd0cae13a680d9f6651b2d5f179ecbec1ae60b4cbca3d9626d84556819",
+      "time": "2026-12-06T08:51:13"
+    },
+    "3c1f1854d2636037d3b98ae784b98b123e9181a2b7a185491dddbd2090680208|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds5\\call_dll.exe",
+      "size": 181760,
+      "out_sha": "c123b681c6ecf1d241f289cff953af32b2f3ea01023116eef64c4e7a3dbbe5bc",
+      "time": "2026-12-06T09:01:34"
+    },
+    "326eb9849d434178f1718e5e1c8221be5df0442c20e88dce6456b9a74cde7d2d|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds5\\hello.exe",
+      "size": 180736,
+      "out_sha": "238616f5280e0465386a3651c98ace476a53ab8e0f753eb91ae96eb4057557ff",
+      "time": "2026-12-06T09:02:48"
+    },
+    "6b2eaebb6ddc32863413348af4eddb4e3e6b8a5b728e55eb8dc45a4999211c4e|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds5\\read_file.exe",
+      "size": 180736,
+      "out_sha": "116695bd0cae13a680d9f6651b2d5f179ecbec1ae60b4cbca3d9626d84556819",
+      "time": "2026-12-06T09:02:57"
+    },
+    "519d1c5d85d87af49a6f41ba5429cf264196e39e140463bd7d53208db441d3b4|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\call_dll.exe",
+      "size": 190464,
+      "out_sha": "4bd74c283eb634db82953b4113b790cba5df5f0a2572c34a8f68ecad28fd8018",
+      "time": "2026-12-06T09:26:43"
+    },
+    "3d7e47d0295cfaa6408dad0f471815f5c2c91d44e70d671c1c2ffc162ebe6f66|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\hello.exe",
+      "size": 189440,
+      "out_sha": "cef013b26419f702ede3e8b46e965f54847c87ead562a404ee56114905363f66",
+      "time": "2026-12-06T09:27:41"
+    },
+    "4dd352c4b48893d681c407d456f0274d2b094ab33c172594b05e474b309996eb|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\read_file.exe",
+      "size": 189440,
+      "out_sha": "973e2cb335d471940d6fab1a587b9ef55fe1e4bf5d2096a5d132707ddd645a87",
+      "time": "2026-12-06T09:27:48"
+    },
+    "45276a2db1d265b28092df8b4c21d3eac6d511247abe2ec60e1300580db86f1b|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\call_dll.exe",
+      "size": 190976,
+      "out_sha": "1b62f01cb1a6048adbdbe5cc484b0d84f61ca318c9cfcd6d67d51d84eb942d0c",
+      "time": "2026-12-06T09:41:37"
+    },
+    "7dd3e4cd84264fc02690d7f3e1573e5ab825048e87b3cede9cfa83a5c79b9df9|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\hello.exe",
+      "size": 189952,
+      "out_sha": "dd1c66cb386c518602f88ff9209bd2b84a499bc3de572ab7b134fc7c8630b6ca",
+      "time": "2026-12-06T09:43:01"
+    },
+    "174db389e23763610765c1075f7874a1189d35507e75838f6e2654817081bc1e|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\read_file.exe",
+      "size": 189952,
+      "out_sha": "e2e51d8d7bf8d05a7bc0ac30ce4de4fb1e20c846a26b9c845a7246d597f333f1",
+      "time": "2026-12-06T09:43:09"
+    }
+  }
+}

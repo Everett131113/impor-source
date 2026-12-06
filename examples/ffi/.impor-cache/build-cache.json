@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "entries": {
+    "7bf12bd814f8714205104814c40a94268b7242660c4bd2c625b43b42e2c8848e|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds\\sqlite_demo.exe",
+      "size": 181248,
+      "out_sha": "8e5a9c76b97acf9de7eb4e681983a035e90afbcf20b2c3e6e3f9d9fca4078f3b",
+      "time": "2026-12-06T08:03:10"
+    },
+    "bc29befe1d99edf2dcc81183500c69896515defe5ac8443501e43d54c7ea2aa1|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds\\sqlite_demo.exe",
+      "size": 182784,
+      "out_sha": "42ab0f649e6cd0b2fe462875a54faa4b4451068aa6ef4b874ecc436e29512d00",
+      "time": "2026-12-06T08:11:02"
+    },
+    "66d8b0aa62e47e4c9b7aec7fcdbf0d2e5abf4722e624cd4f8e6b9d1252aa5c76|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds2\\sqlite_demo.exe",
+      "size": 182784,
+      "out_sha": "42ab0f649e6cd0b2fe462875a54faa4b4451068aa6ef4b874ecc436e29512d00",
+      "time": "2026-12-06T08:24:27"
+    },
+    "1d77fedb84c1791e0cfe41e6eb17d11448f462cec63041250dd152c320baf052|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds3\\sqlite_demo.exe",
+      "size": 189952,
+      "out_sha": "6b1ae8999c9c90c85473d5b908cb5df19a651a3de869cb1dc650b3041a77d15f",
+      "time": "2026-12-06T08:51:07"
+    },
+    "718615fcda7bfa29fe119a4e94ac816271fee71f912f9c682a0ecd82f0c99e6e|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds5\\sqlite_demo.exe",
+      "size": 189952,
+      "out_sha": "6b1ae8999c9c90c85473d5b908cb5df19a651a3de869cb1dc650b3041a77d15f",
+      "time": "2026-12-06T09:02:58"
+    },
+    "7aa0aef52845568c00051a0f255db10c124e37362939feb4b5587dfc1ea3d8d7|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds6\\sqlite_demo.exe",
+      "size": 198656,
+      "out_sha": "40303af98dc584cb2c3809f3a0640c078978168a69ed7f89ac6d5fb57b69112b",
+      "time": "2026-12-06T09:27:50"
+    },
+    "4cf7cf834afb7441e2e4e74d4b9c91cf6cc08d672e1abb5e0462bb83e0d00ee7|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds7\\sqlite_demo.exe",
+      "size": 199168,
+      "out_sha": "29b4e518db71287eb5e93014556762c4b5949cb6c968a060acf94cc82deb4716",
+      "time": "2026-12-06T09:43:11"
+    }
+  }
+}
