@@ -8,6 +8,8 @@
   - 不一致（rc 或 stdout 不同）一律失败，必须为 0；
   - 拒绝（lowering 明确报"IR 覆盖范围"）与构建失败的数量只能**减少**，不能新增；
     与 tools/ir_coverage_baseline.json 比对，新增即失败。
+  - 样本自己就跑不起来（解释器 rc≠0，比如 err_demo 故意留的语法错误）单列 invalid：
+    它不是"C 后端缺功能"，混进 buildfail 会让这条基线永远挂着两条假债。
   - 缺 gcc 时 SKIP（退出 0，明确打印原因，不静默算绿）。
 
 用法：
@@ -36,6 +38,9 @@ REJECT_MARKS = ("IR 覆盖范围", "IR4001", "IR→C", "IR 暂不支持",
                 # 明确不实现。这是一条**设计上的拒绝**，不该混进「构建失败」——
                 # 混进去会让 buildfail 基线被一条合理拒绝长期占位。
                 "E2099")
+# 中文关键字是 v5.3 的兼容层，默认关闭（--legacy-cn 才开）。这些示例要带着开关跑，
+# 否则会在词法阶段就挂掉，看起来像 C 后端的锅，其实是没给开关。
+LEGACY = {"cn_demo.impor"}
 # 产物本身非确定的：随机种子来自时间 / 图标渲染依赖终端，对拍无意义。
 # 明写在表里，并在报告里单列一类，不混进「不一致」也不静默丢弃。
 NONDET = {
@@ -68,10 +73,21 @@ def classify(files, gcc, tmp):
             rows.append({"file": f, "kind": "nondet", "note": NONDET[f]})
             continue
         path = os.path.join(ROOT, "examples", f)
-        rc_i, out_i, err_i = run([sys.executable, IMPOR, "run", "--no-native", path])
+        extra = ["--legacy-cn"] if f in LEGACY else []
+        rc_i, out_i, err_i = run([sys.executable, IMPOR, "run", "--no-native"]
+                                 + extra + [path])
+        if rc_i != 0:
+            # 解释器自己都跑不起来：要么是"这条语法只有别的后端能编"（asm 块 → E2099，
+            # 属设计上的拒绝），要么是样本自身就是坏的（err_demo 那种故意留的语法错误）。
+            why = (err_i or out_i).strip().splitlines()
+            low = " ".join(why)
+            kind = "reject" if any(m in low for m in REJECT_MARKS) else "invalid"
+            rows.append({"file": f, "kind": kind,
+                         "note": why[0][:120] if why else "解释器 rc=%d" % rc_i})
+            continue
         exe = os.path.join(tmp, f.replace(".impor", ".exe"))
         rc_b, out_b, err_b = run([sys.executable, IMPOR, "ir", path, "--build", exe,
-                                  "--cc", gcc])
+                                  "--cc", gcc] + extra)
         if rc_b != 0 or not os.path.isfile(exe):
             why = (err_b or out_b).strip().splitlines()
             low = " ".join(why)
@@ -123,17 +139,19 @@ def main(argv=None):
     shutil.rmtree(tmp, ignore_errors=True)
 
     counts = {k: sum(1 for r in rows if r["kind"] == k)
-              for k in ("match", "reject", "buildfail", "nondet", "mismatch")}
-    print("\n一致 %d / 拒绝 %d / 构建失败 %d / 非确定跳过 %d / 不一致 %d"
+              for k in ("match", "reject", "buildfail", "invalid", "nondet",
+                        "mismatch")}
+    print("\n一致 %d / 拒绝 %d / 构建失败 %d / 样本无效 %d / 非确定跳过 %d / 不一致 %d"
           % (counts["match"], counts["reject"], counts["buildfail"],
-             counts["nondet"], counts["mismatch"]))
+             counts["invalid"], counts["nondet"], counts["mismatch"]))
 
     problems = []
     for r in rows:
         if r["kind"] == "mismatch":
             problems.append("不一致：%s（%s）" % (r["file"], r["note"]))
     cur = {"reject": sorted(r["file"] for r in rows if r["kind"] == "reject"),
-           "buildfail": sorted(r["file"] for r in rows if r["kind"] == "buildfail")}
+           "buildfail": sorted(r["file"] for r in rows if r["kind"] == "buildfail"),
+           "invalid": sorted(r["file"] for r in rows if r["kind"] == "invalid")}
 
     if args.update_baseline:
         io.open(BASELINE, "w", encoding="utf-8", newline="\n").write(json.dumps(
@@ -146,7 +164,7 @@ def main(argv=None):
         if base is None:
             print("（无基线，跳过「拒绝不得新增」的比对；用 --update-baseline 建立基线）")
         else:
-            for kind in ("reject", "buildfail"):
+            for kind in ("reject", "buildfail", "invalid"):
                 added = set(cur[kind]) - set(base.get(kind) or [])
                 gone = set(base.get(kind) or []) - set(cur[kind])
                 if added:

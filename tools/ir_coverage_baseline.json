@@ -5,11 +5,12 @@
     "asm_demo.impor",
     "channels.impor",
     "closures.impor",
+    "cn_demo.impor",
     "demo_30_closures.impor",
     "stdlib.impor"
   ],
-  "buildfail": [
-    "cn_demo.impor",
+  "buildfail": [],
+  "invalid": [
     "err_demo.impor"
   ],
   "nondet": [

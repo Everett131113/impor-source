@@ -30,7 +30,10 @@ CN_TO_EN = {
     "如果": "if", "否则": "else", "否则如果": "elseif", "否则若": "elseif", "否则当": "elseif",
     "当": "while", "循环": "loop", "对于": "for", "遍历": "for", "每": "for", "重复": "for",
     "在": "in", "打断": "break", "继续": "continue",
-    "函数": "func", "定义": "def", "变量": "var", "设置": "set", "为": "set", "将": "set",
+    # 函数 → def：原来映到 "func"，而 func 在 v4.0.0 就已经删了（现名 def），
+    # 于是旧写法 `函数 f(x)` 被替成一个已不存在的关键字，解析器当场 E2002，
+    # examples/cn_demo.impor 因此一直编不出来。兼容层映到的必须是**现役**关键字。
+    "函数": "def", "定义": "def", "变量": "var", "设置": "set", "为": "set", "将": "set",
     "把": "set", "让": "set", "类": "class", "新": "new", "异常": "exception",
     "导出": "export", "导入": "import", "从": "from", "用": "use",
     "返回": "return", "真": "true", "假": "false", "并且": "and", "且": "and",
