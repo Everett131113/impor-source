@@ -1,0 +1,12 @@
+# 类型标注参与运行语义（v7.4 口径）。
+# 来源：tests/test_v74_annotations.py
+# 关键点：`var a: float = 1` 得 1.0；`set a = 3` 之后仍是 3.0，不能被改回 int；
+# 没有标注的变量行为完全不变。
+var a: float = 1
+print(a)
+print(a / 2)
+set a = 3
+print(a)
+var e = 1
+print(e)
+print(e / 2)

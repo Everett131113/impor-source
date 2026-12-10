@@ -119,20 +119,55 @@ class Parser:
         while self.peek().type in (TOK_NEWLINE, TOK_INDENT, TOK_DEDENT):
             self.consume()
 
-    def _peek_continuation(self, words):
+    def _peek_continuation(self, words, same_line_only=False, allow_dedent=True):
         """块收尾后探测：换行之后紧跟的是不是 words 里的关键字。
 
         5.17.3：修「`}` 之后换行写 else / elif 报 E2002」。
         块解析完游标停在 NEWLINE（多行块还可能残留 INDENT / DEDENT）上，
         直接找 elif/else 永远找不到，于是块被提前收束、下一行的关键字成了孤儿。
 
+        5.17.2-fix：单行块体（`if c print(1)`）后面**不许**跨行接 else/elif。
+        以前这里无差别跳过排版记号，于是
+
+            if c print(1)
+            else print(2)
+
+        被静默绑成 if-else（rc=0、只打印 1），违反「单行块只覆盖同一行」这条契约。
+        现在由 same_line_only=True 拒绝：一旦遇到 NEWLINE 就判定"不属于本 if"，
+        由语句分派把孤儿 else 报成 E2002 并给出改法。
+
         这里先临时跳过排版记号看下一个 token；命中就停在那里由调用方 consume，
         不命中就把游标原样恢复——**必须恢复**，否则会把「块结束的换行」一起吃掉，
         让 `if c { ... }` 后面紧跟的独立语句和 if 粘连（这是照抄 try 的
         _skip_fill 会踩的坑：try 后面 catch 必须存在，吃掉换行没副作用，if 不是）。
+
+        5.17.4-fix（allow_dedent）：缩进块收尾后**不许**跨 DEDENT 找 else。
+        缩进块解析完 `expect(DEDENT)` 已经把本层降级记号吃掉，此时同一层的
+        else 就在紧后面；若再跳 DEDENT，等于把「比本 if 更外层」的 else 抢过来：
+
+            if a                      # 第 1 层
+                if b                  # 第 2 层
+                    x()
+            else:                     # 第 1 层的 else
+                y()
+
+        内层 if b 的块结束时会先吐出 DEDENT(2→1)，旧逻辑无差别跳过它，
+        于是 else 被内层 if b 抢走，外层 if a 变成无 else，整个块结构随之错位
+        （典型症状：几百行之后才在某个 else 上炸 E2002，报错行和真凶无关）。
+        现在 by 块体形态区分：大括号块跨排版记号安全（`}` 本身就闭合了层级），
+        缩进块只允许跨 NEWLINE / INDENT，遇到 DEDENT 就停。
         """
         saved = self.pos
-        self._skip_layout()
+        if same_line_only:
+            t = self.peek()
+            if t.type in (TOK_NEWLINE, TOK_EOF):
+                return False
+            return self._is_key(words)
+        if allow_dedent:
+            self._skip_layout()
+        else:
+            while self.peek().type in (TOK_NEWLINE, TOK_INDENT):
+                self.consume()
         if self._is_key(words):
             return True
         self.pos = saved
@@ -228,20 +263,37 @@ class Parser:
             n = Pipe(n, self.or_expr(), ln, cl)
         return n
 
+    def _reject_legacy_bool_op(self, op, word):
+        """v4.0.0 已删除 `&&` / `||`；5.17.4 补上语法层拒绝。
+
+        词法层仍把 `&&` `||` 归进 TWO_CHAR_OPS（编辑器高亮与 lint 要认得出它们），
+        但语法层必须拒绝——否则 `if a && b {}` 会静默当成 `and` 跑，和「v4.0 删掉
+        符号别名」的承诺相反。
+        """
+        t = self.peek()
+        if t.type == TOK_OP and t.value == op:
+            raise ImporSyntaxError(
+                f"已删除的历史写法 {op}（v4.0.0 起改用 {word}）",
+                t.line, t.col, self.filename,
+                f"把 {op} 改成 {word}：if a {word} b {{ ... }}。"
+                f"{op} 属于 v4.0.0 删除的 12 类历史写法之一，不再静默当作 {word}。")
+
     def or_expr(self):
         n = self.and_expr()
-        while self._is_key("or") or self._is_op("||"):
+        while self._is_key("or"):
             ln, cl = self._peek_ln_col()
             self.consume()
             n = BinOp(n, "or", self.and_expr(), ln, cl)
+        self._reject_legacy_bool_op("||", "or")
         return n
 
     def and_expr(self):
         n = self.not_expr()
-        while self._is_key("and") or self._is_op("&&"):
+        while self._is_key("and"):
             ln, cl = self._peek_ln_col()
             self.consume()
             n = BinOp(n, "and", self.not_expr(), ln, cl)
+        self._reject_legacy_bool_op("&&", "and")
         return n
 
     def _await_has_operand(self):
@@ -261,10 +313,14 @@ class Parser:
         if self._is_key("not") or self._is_op("!"):
             ln, cl = self._peek_ln_col()
             self.consume()
-            return UnaryOp("not", self.neg(), ln, cl)
-        return self.neg()
+            return UnaryOp("not", self.not_expr(), ln, cl)
+        return self.cmp()
 
     def neg(self):
+        # 5.17.9：一元正负号只作用于紧跟的操作数，不能吞掉后面的 + - 链。
+        # 以前这里回落到 self.cmp()，于是 `-7 - 3` 被解析成 `-(7 - 3)` 得 -4
+        # （正确是 -10）、`-2 + 5` 得 -7（正确是 3）、`-7 % 3` 得 -1（正确是 2）。
+        # 该收在 mul 层：`-7 * 3` 得 -21 只是碰巧对，`-7 + 3` 立刻就错。
         if self._is_op("-"):
             ln, cl = self._peek_ln_col()
             self.consume()
@@ -273,7 +329,7 @@ class Parser:
             ln, cl = self._peek_ln_col()
             self.consume()
             return UnaryOp("+", self.neg(), ln, cl)
-        return self.cmp()
+        return self.primary()
 
     def _rhs(self, lower):
         """二元/比较运算符右侧：支持一元正负号（语法宽松，如 a != -1、x * -2）。"""
@@ -303,6 +359,18 @@ class Parser:
                 self.consume()
                 n = TypeTest(n, ty.value, ln, cl)
                 continue
+            # 5.17.6：成员运算 `x in xs` / `x not in xs`。`in` 本来就是关键字
+            # （for 在用），这里只补表达式层：列表按值、字典按键、字符串按子串。
+            if self._is_key("in"):
+                op = self.consume()
+                n = BinOp(n, "in", self._rhs(self.add), op.line, op.col)
+                continue
+            if self._is_key("not") and self.peek(1).value == "in":
+                ln, cl = self._peek_ln_col()
+                self.consume()                     # not
+                self.consume()                     # in
+                n = BinOp(n, "not in", self._rhs(self.add), ln, cl)
+                continue
             return n
 
     def add(self):
@@ -313,10 +381,10 @@ class Parser:
         return n
 
     def mul(self):
-        n = self.primary()
+        n = self.neg()
         while self._is_op(("*", "/", "%")):
             op = self.consume()
-            n = BinOp(n, op.value, self._rhs(self.primary), op.line, op.col)
+            n = BinOp(n, op.value, self._rhs(self.neg), op.line, op.col)
         return n
 
     def _parse_call_args(self):
@@ -373,6 +441,15 @@ class Parser:
 
     def primary(self):
         t = self.peek()
+
+        # 6.1：yield 进入表达式位置——`var got = yield i` 才能接住 send 的值。
+        # 操作数按整条表达式解析（`yield i + 1` = yield (i+1)），与语句位置一致。
+        if t.type in (TOK_KEY, TOK_ID) and t.value == "yield":
+            ln, cl = t.line, t.col
+            self.consume()
+            if self.peek().type in (TOK_NEWLINE, TOK_DEDENT, TOK_EOF):
+                return YieldNode(None, ln, cl)
+            return YieldNode(self.expr(), ln, cl)
 
         # v5.3：lambda (a, b): a + b；也接受 lambda x: x * 2
         # v3.7.1：lambda 解封后可作普通标识符；只有后接参数或 '(' 时才按 lambda 表达式解析。
@@ -627,6 +704,26 @@ class Parser:
             st.append(self._stmt_with_doc())
         return st
 
+    def _block_kind(self):
+        """5.17.4：在当前游标处预判紧随其后的块体形态（不改动游标）。
+
+        返回值用于决定 else / elif 能跨哪些排版记号：
+          "brace"  大括号块——`}` 已闭合层级，后面的 NEWLINE / DEDENT 可放心跳过
+          "indent" 缩进块——层级由 DEDENT 表示，跨过去就会抢外层的 else
+          "quick"  单行块——只覆盖同一行，绝不能跨行接 else
+        """
+        if self._is_op("{"):
+            return "brace"
+        if self.peek().type == TOK_NEWLINE:
+            j = 1
+            while self.peek(j).type in (TOK_NEWLINE, TOK_INDENT, TOK_DEDENT):
+                j += 1
+            nxt = self.peek(j)
+            if nxt.type == TOK_OP and nxt.value == "{":
+                return "brace"
+            return "indent"
+        return "quick"
+
     def _parse_block(self):
         """v2.10 代码块（三种形式，向后兼容）：
         1. 大括号块（新标准）：if x > 0 { print(x) }，块内缩进被忽略
@@ -650,6 +747,19 @@ class Parser:
             return bd
         # quick 单行：同一行剩余内容作为语句块体（v3.4 支持 ; 分隔多条）
         return self._quick_block()
+
+    def _soft_block(self):
+        """5.17.5：二级关键字（bench / test / …）的块体，大括号块与缩进块都吃。
+
+        peek() 默认会跨过 NEWLINE，所以缩进块在这里表现为直接拿到 INDENT，
+        必须自己吃掉 INDENT / DEDENT，不能指望 _parse_block 的换行分支。
+        """
+        if self.peek().type == TOK_INDENT:
+            self.consume()
+            bd = self.block()
+            self.expect(TOK_DEDENT)
+            return bd
+        return self._parse_block()
 
     def _reject_defer_control(self, body, ln, cl):
         """defer 体是退出时执行的清理块，不能 return/break/continue 到外层。"""
@@ -1058,6 +1168,132 @@ class Parser:
             bd = self._parse_block()
             return WithNode(expr, name, bd, ln, cl)
 
+        # 5.17.5：guard 条件 else { ... } —— 条件不成立就离场，else 不能省。
+        # 解析期直接降级成 If（cond 为真什么都不做，假则执行 elseb），所以解释器 /
+        # ctrans / native64 / WASM 看到的是同一个 If 节点，不会出现"某一路后端悄悄不认"。
+        if t.type in (TOK_ID, TOK_KEY) and t.value == "guard":
+            ln, cl = t.line, t.col
+            self.consume()
+            cond = self.expr()
+            nt = self.peek()
+            if not (nt.type in (TOK_ID, TOK_KEY) and nt.value == "else"):
+                raise ImporSyntaxError(
+                    "guard 需要 else 分支：guard 条件 else { ... }",
+                    ln, cl, self.filename,
+                    "guard 的意义是「不满足就必须离场」，所以 else 不能省略；"
+                    "只想分支执行请改用 if 条件 { ... }。")
+            self.consume()                     # else
+            self._opt_colon()
+            elseb = self._parse_block()
+            _last = elseb[-1] if elseb else None
+            if not isinstance(_last, (Return, Raise, ExitScript, Break, Continue)):
+                raise ImporSyntaxError(
+                    "guard 的 else 分支必须以 return / raise / exit / break / continue 结束",
+                    ln, cl, self.filename,
+                    "guard 保证「条件不成立就离场」；在 else 末尾补一条离场语句，"
+                    "或者改用 if 条件 { ... }。")
+            return If(cond, [], [], elseb, ln, cl)
+
+        # 5.17.5：unsafe { ... } —— 裸内存 / FFI 危险区的标记，不改语义，
+        # 降级成普通 Block（四路后端天然一致），留给将来的静态检查当锚点。
+        if t.type in (TOK_ID, TOK_KEY) and t.value == "unsafe":
+            ln, cl = t.line, t.col
+            self.consume()
+            if not (self.peek().type == TOK_OP and self.peek().value == "{"):
+                raise ImporSyntaxError(
+                    "unsafe 需要块写法 `unsafe { ... }`",
+                    ln, cl, self.filename,
+                    "示例：unsafe { p = peek64(addr) }")
+            bln, bcl = self._peek_ln_col()
+            self.consume()
+            bd = self._brace_block(bln)
+            return Block(bd, ln, cl)
+
+        # 5.17.5：embed 名字 = "路径" —— 编译期把文件读成字符串常量，
+        # 单文件发布不必再带资源文件。路径相对源码文件所在目录。
+        if t.type in (TOK_ID, TOK_KEY) and t.value == "embed":
+            import os as _os
+            ln, cl = t.line, t.col
+            self.consume()
+            name_t = self.expect(TOK_ID)
+            if not (self.peek().type == TOK_OP and self.peek().value == "="):
+                raise ImporSyntaxError(
+                    'embed 需要写成 `embed 名字 = "文件路径"`',
+                    ln, cl, self.filename,
+                    '示例：embed 说明 = "assets/readme.txt"')
+            self.consume()                     # =
+            pt = self.peek()
+            if pt.type != TOK_STR:
+                raise ImporSyntaxError(
+                    "embed 的路径必须是字符串字面量（编译期就要把文件读进来）",
+                    pt.line, pt.col, self.filename,
+                    '先把路径写成常量字符串：embed 说明 = "assets/readme.txt"')
+            self.consume()
+            rel = unescape_impor(pt.value)
+            base = _os.path.dirname(_os.path.abspath(self.filename)) if self.filename else _os.getcwd()
+            full = rel if _os.path.isabs(rel) else _os.path.join(base, rel)
+            try:
+                with open(full, 'rb') as _f:
+                    text = _f.read().decode('utf-8')
+            except OSError as _e:
+                raise ImporSyntaxError(
+                    f"embed 读不到文件：{rel}（{getattr(_e, 'strerror', None) or _e}）",
+                    ln, cl, self.filename,
+                    "路径相对 .impor 文件所在目录；确认文件存在，或改用绝对路径。")
+            except UnicodeDecodeError:
+                raise ImporSyntaxError(
+                    f"embed 只嵌入 UTF-8 文本，{rel} 不是文本文件",
+                    ln, cl, self.filename,
+                    "二进制资源暂不支持；先转成文本（如 base64）再嵌入。")
+            return Assign(name_t.value, Str(text, ln, cl), 'local', ln, cl)
+
+        # 5.17.5：bench [次数] { ... } —— 就地计时。解析期降级成
+        #     __impor_bench_t0 = now()
+        #     for __impor_bench_i in range(次数) { ... }
+        #     print("bench", 次数, "次，总耗时", now() - __impor_bench_t0, "秒")
+        # 不改后端语义，四端结果一致；次数省略默认 1000。
+        if (t.type in (TOK_ID, TOK_KEY) and t.value == "bench"
+                and (self.peek(1).type == TOK_NUM
+                     or (self.peek(1).type == TOK_OP and self.peek(1).value == "{"))):
+            # 注意：`bench = 1` 这类当普通变量用的写法不进这里（peek(1) 是 = ）
+            ln, cl = t.line, t.col
+            self.consume()
+            count = 1000
+            if self.peek().type == TOK_NUM:
+                _nt = self.consume()
+                try:
+                    count = int(float(_nt.value))
+                except (TypeError, ValueError):
+                    count = -1
+                if count <= 0:
+                    raise ImporSyntaxError(
+                        "bench 的次数必须是正整数",
+                        _nt.line, _nt.col, self.filename,
+                        "写法：bench 10000 { 被测代码 }；省略次数默认跑 1000 次。")
+            bd = self._soft_block()
+            return Block([
+                Assign("__impor_bench_t0",
+                       Call(Var("clock", ln, cl), [], ln, cl), 'local', ln, cl),
+                For("__impor_bench_i",
+                    Call(Var("range", ln, cl), [Num(count, ln, cl)], ln, cl),
+                    bd, ln, cl),
+                Print([Str("bench"), Num(count, ln, cl), Str("次，总耗时"),
+                       BinOp(Call(Var("clock", ln, cl), [], ln, cl), "-",
+                             Var("__impor_bench_t0", ln, cl), ln, cl),
+                       Str("秒")], ln, cl),
+            ], ln, cl)
+
+        # 5.17.5：test "名字" { ... } —— 用例块。名字暂作文档用；
+        # 执行语义就是块本身：正常结束=通过，抛异常=失败。
+        # 配合已有的 `impor test`（扫 tests/*.impor 按文件判定通过/失败）即可用。
+        if (t.type in (TOK_ID, TOK_KEY) and t.value == "test"
+                and self.peek(1).type == TOK_STR):
+            ln, cl = t.line, t.col
+            self.consume()                     # test
+            self.consume()                     # 名字
+            bd = self._soft_block()
+            return Block(bd, ln, cl)
+
         # 6.0：yield [表达式]
         if t.type in (TOK_KEY, TOK_ID) and t.value == "yield":
             ln, cl = t.line, t.col
@@ -1065,6 +1301,19 @@ class Parser:
             if self.peek().type in (TOK_NEWLINE, TOK_DEDENT, TOK_EOF):
                 return YieldNode(None, ln, cl)
             return YieldNode(self.expr(), ln, cl)
+
+        # 5.17.2-fix：孤儿 else / elif。最常见的成因是单行块后面另起一行写 else：
+        #     if c print(1)
+        #     else print(2)
+        # 以前会被静默绑到上面的 if 上（rc=0，只打印 1）。现在语法层拒绝，
+        # 这里给一条能照着改的文案，而不是泛泛的"无法解析的记号"。
+        if t.type in (TOK_KEY, TOK_ID) and t.value in ("else", "elseif", "elif"):
+            raise ImporSyntaxError(
+                f"{t.value} 前面没有配对的 if（若上面的 if 用的是单行写法，"
+                f"它的块体只覆盖同一行，不能跨行接 {t.value}）",
+                t.line, t.col, self.filename,
+                f"改法一：把 {t.value} 挪到同一行——if c print(1) else print(2)。\n"
+                f"改法二：用大括号块——if c {{ print(1) }} {t.value} {{ print(2) }}。")
 
         # v3.8.4 / v3.11：语义诚实——保留关键字未实现时必须在语法阶段拒绝。
         # defer { ... } 已在 v3.7.8 实现（LIFO 作用域退出执行），必须保留；
@@ -1252,18 +1501,26 @@ class Parser:
             self.consume()
             cond = self.expr()
             self._opt_colon()
+            # 5.17.2-fix：先记下块体是"单行块"还是"大括号/缩进块"。
+            # 单行块只覆盖同一行那一条语句，后面的 else/elif 不许跨行再接上来。
+            # 5.17.4-fix：缩进块的 else 也不许跨 DEDENT，否则会抢外层 if 的 else。
+            _kind = self._block_kind()
             bd = self._parse_block()
             eif_list = []
             # 5.17.3：允许 `}` 换行后再写 elif / else（原来只认同一行的 `} elif {`）
-            while self._peek_continuation(("elseif", "elif")):
+            while self._peek_continuation(("elseif", "elif"),
+                                          same_line_only=(_kind == "quick"),
+                                          allow_dedent=(_kind == "brace")):
                 eln, cl = self._peek_ln_col()
                 self.consume()
                 ec = self.expr()
                 self._opt_colon()
+                _kind = self._block_kind()
                 ebd = self._parse_block()
                 eif_list.append((ec, ebd))
             elsbd = []
-            if self._peek_continuation("else"):
+            if self._peek_continuation("else", same_line_only=(_kind == "quick"),
+                                       allow_dedent=(_kind == "brace")):
                 self.consume()
                 self._opt_colon()
                 elsbd = self._parse_block()
@@ -1779,6 +2036,7 @@ class Parser:
             self.expect(TOK_NEWLINE)
             self.expect(TOK_INDENT)
         cases = []
+        guards = []          # 5.17.5：case 守卫，与 cases 一一对应（None = 无守卫）
         elseb = None
         while True:
             t = self.peek()
@@ -1793,9 +2051,15 @@ class Parser:
             if (t.type in (TOK_ID, TOK_KEY) and t.value == "case"):
                 self.consume()
                 pattern = self._parse_pattern()
+                # 5.17.5：case 模式 after 可选守卫 `when 表达式`
+                _guard = None
+                if self.peek().type in (TOK_ID, TOK_KEY) and self.peek().value == "when":
+                    self.consume()
+                    _guard = self.expr()
                 self._opt_colon()
                 body = self._parse_block()
                 cases.append((pattern, body))
+                guards.append(_guard)
                 continue
             # 兜底分支：else: / default:（必须位于最后一个分支）
             if (t.type == TOK_KEY and t.value == "else") or \
@@ -1812,7 +2076,9 @@ class Parser:
             while self.peek().type in (TOK_NEWLINE, TOK_INDENT, TOK_DEDENT):
                 self.consume()
             self.expect(TOK_OP, "}")
-        return MatchNode(subject, cases, ln, elseb, cl)
+        _node = MatchNode(subject, cases, ln, elseb, cl)
+        _node.case_guards = guards
+        return _node
 
     def _parse_pattern(self):
         t = self.peek()

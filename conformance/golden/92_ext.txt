@@ -1,0 +1,2 @@
+int float str bool list
+123 124

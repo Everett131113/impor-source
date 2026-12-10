@@ -1,0 +1,4 @@
+def g(a, b = 1) {
+    return a
+}
+print(g(1))

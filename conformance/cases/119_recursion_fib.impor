@@ -1,0 +1,7 @@
+# 递归：fib(10) = 55，带参数与返回类型标注。
+# 来源：tests/test_v63_mem_run.py::test_recursion_is_guarded
+def fib(n: int) -> int
+    if n < 2
+        return n
+    return fib(n - 1) + fib(n - 2)
+print(fib(10))

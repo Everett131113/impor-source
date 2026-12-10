@@ -1,0 +1,18 @@
+important<<DAY<<english("English"):
+var a = [1, 2, 3]
+print(2 in a, 9 in a, 9 not in a)
+var d = { "x": 1, "y": 2 }
+print("x" in d, "z" in d, "z" not in d)
+print("ell" in "hello", "" in "hello", "zz" in "hello")
+var n = 0
+for k in a
+    if k in a
+        set n = n + 1
+print(n)
+var hit = 0
+for k in a
+    if k not in a
+        set hit = hit + 1
+print(hit)
+if 2 in a and "x" in d
+    print("both")

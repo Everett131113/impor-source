@@ -1,0 +1,12 @@
+def add(a: int, b: int) -> int {
+    return a + b
+}
+var n = 5
+var name = "imp"
+print("value {n}")
+print("sum {n + 1}")
+print("call {add(1, 2)}")
+print("brace {{n}}")
+print("plain")
+print('single {name}')
+print("nested {add(n, 1)} and {name}")

@@ -1,0 +1,10 @@
+# `this` 与 `self` 等价，在方法内可直接读实例属性。
+# 来源：tests/test_semantic_honesty.py::test_this_alias_works
+class A {
+    var x = 5
+    def get() {
+        return this.x
+    }
+}
+var a = new A()
+print(a.get())

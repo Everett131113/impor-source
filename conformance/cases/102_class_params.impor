@@ -1,0 +1,25 @@
+important<<DAY<<english("English"):
+# 方法参数 / 构造函数参数的取值必须按显式实参下标走（self 不占 args）。
+# imporc 曾把 self 也算进 gparams，导致所有参数整体偏一位：
+# `set self.name = name` 实际取到第二个实参，最后一个参数读越界得到空值。
+class Point
+    def __init__(self, x, y)
+        set self.x = x
+        set self.y = y
+
+    def shifted(self, dx, dy)
+        return new Point(self.x + dx, self.y + dy)
+
+    def show(self)
+        return to_str(self.x) + "," + to_str(self.y)
+
+var p = new Point(1, 2)
+print(p.show())
+print(p.x, p.y)
+
+var q = p.shifted(10, 20)
+print(q.show())
+print(q.x + q.y)
+
+var r = new Point("左", "右")
+print(r.show())

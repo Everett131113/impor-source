@@ -1,0 +1,2 @@
+def h(*args)
+    return 1

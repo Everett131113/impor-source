@@ -1,0 +1,25 @@
+exception Boom
+
+try {
+    raise Boom("boom")
+} catch {
+    print("wild")
+}
+try {
+    raise Boom("x")
+} catch (err) {
+    print("paren " + err.msg)
+}
+try {
+    print("no error")
+} catch (e) {
+    print("should not run")
+}
+try {
+    raise Boom("after")
+} catch (e) {
+    print("second " + e.msg)
+}
+finally {
+    print("done")
+}

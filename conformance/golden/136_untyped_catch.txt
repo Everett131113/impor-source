@@ -1,0 +1,5 @@
+wild
+paren x
+no error
+second after
+done

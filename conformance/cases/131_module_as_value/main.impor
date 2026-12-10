@@ -1,0 +1,13 @@
+# 模块对象作为值：可以赋给变量、当参数传、读属性、比较身份。
+# 来源：tests/test_v42_module.py::TestModuleValue
+import modx as m
+
+def apply_mod(x)
+    return x.add(1, 2) + x.base
+
+var mm = m
+print(apply_mod(mm))
+print(mm.add(10, 20))
+print(type_of(mm))
+print(mm)
+print(mm == m)

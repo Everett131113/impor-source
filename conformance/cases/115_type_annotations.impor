@@ -1,0 +1,14 @@
+# 类型注解：变量、参数、返回值三处都参与编译，运行结果必须不变。
+# 来源：tests/test_v42.py（TestTypeAnnotations）
+var x: int = 5
+var y: str = "s"
+
+def add(a: int, b: int) -> int {
+  return a + b
+}
+
+print(add(x, 2), y)
+
+# 无初始化的 var 默认是 none
+var q
+print(type(q))

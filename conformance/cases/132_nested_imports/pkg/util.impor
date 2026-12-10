@@ -1,0 +1,3 @@
+export twice
+def twice(x)
+    return x * 2

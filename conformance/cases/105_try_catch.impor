@@ -1,0 +1,38 @@
+important<<DAY<<english("English"):
+// 自定义异常、类型化 catch、finally 与类型不匹配时的外抛
+exception AppError
+exception SmallError
+
+def risky(n)
+    if n < 0
+        raise AppError("负值")
+    if n == 0
+        raise SmallError("零")
+    return n * 2
+
+try
+    print(risky(3))
+    risky(-1)
+catch AppError e
+    print("A:" + e.msg)
+finally
+    print("f1")
+
+try
+    risky(0)
+catch AppError e
+    print("不该到这")
+catch SmallError e
+    print("S:" + e.msg)
+finally
+    print("f2")
+
+try
+    try
+        raise AppError("内层")
+    catch SmallError e
+        print("内层不该接")
+catch AppError e
+    print("外层接到:" + e.msg)
+
+print("end")

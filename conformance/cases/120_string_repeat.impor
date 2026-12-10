@@ -1,0 +1,4 @@
+# 字符串重复："ab" * 3。
+# 来源：tests/test_v63_mem_run.py::test_str_repeat_takes_mem_path
+print("ab" * 3)
+print(len("ab" * 3))

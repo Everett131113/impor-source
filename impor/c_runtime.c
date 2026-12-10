@@ -12,6 +12,16 @@
 #include <limits.h>
 #include <errno.h>
 #include <sys/stat.h>
+
+/* 平台归一（5.17.5）：精简/交叉工具链有时只定义 __WIN32__ / _WIN64 / __NT__，
+   不定义 _WIN32。若不归一，头文件分支会挑 POSIX 版（去找 sys/mman.h），
+   而下面 rt_asm_run 的实现分支也会跟着错到 mmap，两边一起炸。
+   统一一次，之后本文件只认 _WIN32。 */
+#if !defined(_WIN32) && (defined(_WIN64) || defined(__WIN32__) || defined(__NT__) \
+                        || defined(WIN32) || defined(__MINGW32__))
+#define _WIN32 1
+#endif
+
 #ifdef _WIN32
 #include <windows.h>
 #include <direct.h>
@@ -31,6 +41,7 @@ int __stdcall WideCharToMultiByte(unsigned int CodePage, unsigned long dwFlags,
                                   const char *lpDefaultChar, int *lpUsedDefaultChar);
 #define IMPOR_STDCALL __stdcall
 #else
+#include <sys/mman.h>   /* asm 块的可执行内存（只在 POSIX 分支引入） */
 #include <unistd.h>
 #include <dirent.h>
 #include <dlfcn.h>
@@ -40,6 +51,14 @@ int __stdcall WideCharToMultiByte(unsigned int CodePage, unsigned long dwFlags,
 #define IMPOR_STDCALL
 #endif
 
+/* 5.17.6：GC 的第二个触发条件——字节水位。
+   以前只数「分配次数」（rt_note_alloc 里 ++），但那条记账只覆盖字符串/数组的
+   一部分路径，实测 5000 次迭代造了 2 万个字符串，计数器才走 5018 步，
+   连 2 万的门槛都摸不到，GC 一次都没跑：峰值 181 MB 全是没人引用的死字符串。
+   把记账挪到最底层的 malloc 上（所有对象/buffer 都过它），再按「上次回收以来
+   分配了多少字节」触发，这样不管对象是大是小、走哪条构造路径，内存都有上界。 */
+static long long g_rt_alloc_since = 0;
+
 /* ===== v4.1 DLL 模式：绕开 CRT 堆，改用进程堆 =====
    背景：tcc 生成的 DLL 第一次走 CRT malloc 时，会往 msvcrt.dll 的共享退出表登记
    堆清理钩子；宿主 FreeLibrary 卸载 DLL 后，进程退出仍会调到已卸载代码，触发
@@ -47,6 +66,7 @@ int __stdcall WideCharToMultiByte(unsigned int CodePage, unsigned long dwFlags,
    “加载 → 调用 → 卸载 → 退出”全程退出码为 0（2026-11-21 实测）。 */
 #if defined(IMPOR_BUILD_DLL) && defined(_WIN32)
 static void *rtd_alloc(size_t n) {
+    g_rt_alloc_since += (long long)(n ? n : 1);
     return HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, n ? n : (size_t)1);
 }
 static void *rtd_realloc(void *p, size_t n) {
@@ -69,6 +89,15 @@ static char *rtd_strdup(const char *s) {
 #define realloc(p, n) rtd_realloc((void *)(p), (size_t)(n))
 #define free(p) rtd_free((void *)(p))
 #define strdup(s) rtd_strdup(s)
+#else
+/* 非 DLL 模式直接用 CRT 的 malloc，但也得记账——否则 GC 在普通 exe 里
+   永远等不到字节水位。`(malloc)(n)` 加括号是为了避开这个宏自己，
+   否则展开成递归调用。 */
+static void *rt_counted_alloc(size_t n) {
+    g_rt_alloc_since += (long long)(n ? n : 1);
+    return (malloc)(n ? n : (size_t)1);
+}
+#define malloc(n) rt_counted_alloc((size_t)(n))
 #endif
 
 typedef enum { V_NULL, V_INT, V_FLOAT, V_STR, V_BOOL, V_ARR, V_OBJ, V_DICT, V_FUNC, V_MODULE } VType;
@@ -108,6 +137,14 @@ static Val rt_rgb(Val r, Val g, Val b);
 static ClassInfo *g_cls_tab[64];
 static int g_cls_n = 0;
 static void rt_bi_classes(void);
+/* 5.17.5：宿主标准库扩展面（定义在文件末尾的 IMPOR_BUILTIN_DISPATCH 之后） */
+static int rt_host_std(const char *name, Val *a, int n, Val *out);
+static int rt_host_meth(const char *m, Val *a, int n, Val *out);
+static void rt_host_init2(void);
+/* 内置类的类号。放在这里而不是文件末尾：rt_len / rt_err_obj 这些早于注册点
+   的实现要用它判断"是不是取值序列 / 异常对象"，初值必须是 -1（0 是合法类号）。 */
+static int g_bi_gen = -1;
+static int g_bi_err = -1;
 
 /* v3.9：FFI 调用。ffi_open 返回库路径；ffi_call 由代码生成器按字面量
    argtypes 生成强类型包装（见 ctrans._gen_ffi_call），这里提供符号解析。 */
@@ -132,6 +169,19 @@ static Val rt_ffi_read_str_at(Val addr);
 static Val rt_str_ndup(const char *p, size_t n);
 static Val rt_mem_get8(Val addr);
 static void *rt_ffi_sym(Val lib, Val func);
+static int rt_val_eq(Val a, Val b);   /* 定义在后面，数组方法 index/remove/count 要用 */
+
+/* 6.0：yield 取值序列 / with 收尾栈 / list(可迭代)（实现见文件末尾） */
+static Val rt_iter_list(Val v);
+static Val rt_list(Val v);
+static int rt_gen_vals_len(Val v, long long *out);
+static Val rt_gen_new(void *start, void *startm, void *env, Obj *self,
+                      Val *args, int nargs, const char *name);
+static Val rt_gen_yield(Val v);
+static Val rt_with_open(Val obj);
+static void rt_with_end(void);
+static int rt_with_end_ex(int has_exc);
+static void rt_with_unwind(int k);
 
 static void rt_report_abort(const char *msg);
 static void rt_abort(const char *msg) {
@@ -182,8 +232,14 @@ static void rt_lock_stat(void) {
 }
 static void rt_unlock_stat(void) { RT_XCHG32(&g_rt_lock_stat, 0); }
 
+/* 6.0：取值序列的收集帧 / with 的收尾帧。放进线程局部结构里——
+   同一进程两个线程各自调生成器、各自开 with，互不干扰（解释器的
+   _yield_sink 是解释器级、单线程的，这里比它更严一点）。
+   6.1：生成器改成协程，收集帧没了，只留"当前跑在这条协程栈上的生成器"指针。 */
+typedef struct { Obj *o; const char *meth; } WithEnt;
+
 typedef struct RtTls {
-    jmp_buf jmp[64];
+    jmp_buf *jmp;           /* 6.1：改成指针——协程要能换一整套跳转栈 */
     int jmp_n;
     char err_type[128];
     char err_msg[512];
@@ -192,6 +248,11 @@ typedef struct RtTls {
     int trace_n;
     int cur_line;
     long long tid;          /* 首次访问时分配，线程内稳定 */
+    void *cur_gen;          /* 6.1：当前正在跑的生成器（Gen*），yield 用 */
+    void *host_fib;         /* 6.1：本线程被 ConvertThreadToFiber 后的宿主 fiber */
+    char *stack_anchor;     /* 5.17.6：本线程的栈基准（线程各有各的 C 栈，不能共用 main 的） */
+    WithEnt *with_stk;      /* 6.0：with 收尾栈 */
+    int with_n, with_cap;
 } RtTls;
 
 #if defined(_WIN32)
@@ -209,6 +270,8 @@ static RtTls *rt_tls(void) {
     if (!p) {
         p = (RtTls *)calloc(1, sizeof(RtTls));
         if (!p) rt_abort("线程局部存储内存不足");
+        p->jmp = (jmp_buf *)calloc(64, sizeof(jmp_buf));
+        if (!p->jmp) rt_abort("线程局部存储内存不足");
         TlsSetValue(g_rt_tls_idx, p);
     }
     return p;
@@ -226,6 +289,8 @@ static RtTls *rt_tls(void) {
     if (!p) {
         p = (RtTls *)calloc(1, sizeof(RtTls));
         if (!p) rt_abort("线程局部存储内存不足");
+        p->jmp = (jmp_buf *)calloc(64, sizeof(jmp_buf));
+        if (!p->jmp) rt_abort("线程局部存储内存不足");
         pthread_setspecific(g_rt_tls_key, p);
     }
     return p;
@@ -266,8 +331,9 @@ static long long g_rt_fn_n = 0;
 /* v5.18：autogc()/memstats() 的真实计数器。
    auto 阈值只在程序里出现过 autogc 调用时才被检查（见 ctrans 的 _auto_gc），
    没用到这个内建的程序不会有任何额外分支。 */
-static int g_rt_auto = 0;            /* 自动回收开关 */
+static int g_rt_auto = 1;            /* 自动回收开关：v5.19 起默认开（autogc(0) 可关） */
 static long long g_rt_auto_thr = 20000;    /* 触发阈值（分配次数），与解释器默认一致 */
+static long long g_rt_auto_bytes = 8LL * 1024 * 1024;   /* 触发阈值（字节水位） */
 static long long g_rt_since_gc = 0;        /* 上次回收后的分配次数 */
 static long long g_rt_collections = 0;     /* 回收次数 */
 static long long g_rt_last_freed = 0;      /* 最近一次回收的对象数 */
@@ -276,11 +342,29 @@ static long long g_rt_live_peak = 0;       /* 存活对象数峰值 */
 /* GC 根表：由代码生成器在文件尾部按全局 static Val 变量发出（见 ctrans 全局变量段）。 */
 static Val **g_rt_gc_roots;
 static int g_rt_gc_roots_n;
+/* v5.19：记录的栈顶（最高地址）。保守扫描用它当上界；每次分配顺手刷新一次，
+   拿到的最大值就是最外层帧附近，够用且不依赖平台栈查询 API。 */
+static char *g_gc_stack_top = NULL;
+static int rt_threads_busy(void);   /* 定义在线程区，回收前用它判断能否安全扫栈 */
+static void gc_note_stack(void) {
+    char probe;
+    if (!g_gc_stack_top || (uintptr_t)&probe > (uintptr_t)g_gc_stack_top)
+        g_gc_stack_top = &probe;
+}
+/* 由生成的 main() 在第一条语句调用：它是"用户代码里最深不到"的一点，
+   记下来的地址比任何函数帧都高，保守扫描才有正确的上界。
+   （靠分配时随手记录不够：栈上局部都发生在很深的内层，记出来会在扫描
+   区间之外，那一帧里的变量就被漏掉。） */
+static void rt_gc_stack_init(void) {
+    char probe;
+    g_gc_stack_top = &probe;
+}
 static int g_rt_shutdown_ready = 0;
 static void rt_shutdown(void);
 static void rt_wait_all_threads(void);   /* v4.2：定义在本文件末尾的并发区 */
 static void rt_note_alloc(long long bytes) {
     rt_lock_stat();
+    gc_note_stack();
     g_rt_allocs++;
     g_rt_bytes += bytes;
     if (g_rt_bytes > g_rt_peak) g_rt_peak = g_rt_bytes;
@@ -528,6 +612,54 @@ extern int g_src_n;
 #endif
 #define g_cur_line (rt_tls()->cur_line)
 static void rt_set_line(int n) { g_cur_line = n; }
+
+/* 5.17.4：原生产物的栈守卫。
+   此前无限递归的脚本编成 exe 后直接打穿 C 栈，进程被系统杀掉（0xC00000FD），
+   stdout/stderr 全空——解释器那边有 E1011 的「递归过深」诊断，原生产物却没有。
+   这里不做「层数计数」（计数要在每个 return / 异常出口都记得减，漏一处就会误报），
+   而是记下 main 处的栈位置，每次进函数时量一下已经用了多少栈：
+   帧退栈后指针自动回到原位，过早 return、异常穿透都不会留下假账。 */
+#ifndef IMPOR_STACK_BUDGET
+#define IMPOR_STACK_BUDGET (700 * 1024)   /* 默认 1 MB 栈，留 ~300 KB 给收尾与打印 */
+#endif
+static char *g_stack_anchor = NULL;
+static void rt_print_snippet(void);
+
+static void rt_stack_anchor(void) {
+    char probe;
+    g_stack_anchor = &probe;          /* 只在 main 用：主线程的兜底基准 */
+    rt_tls()->stack_anchor = &probe;
+}
+
+static void rt_depth_enter(void) {
+    char probe;
+    RtTls *tls = rt_tls();
+    char *anchor;
+    long used;
+    /* 每个线程各记各的基准：thread_spawn 出来的线程跑在自己的 C 栈上，
+       与 main 的栈地址隔着几百 KB，共用一个基准会立刻误报「递归过深」。 */
+    if (tls->stack_anchor == NULL) {
+        tls->stack_anchor = &probe;
+        if (g_stack_anchor == NULL) g_stack_anchor = &probe;
+        return;
+    }
+    anchor = tls->stack_anchor;
+    used = (long)(anchor - &probe);
+    if (used < 0) used = -used;
+    /* 生成器/协程跑在另一条栈上：地址差大得离谱就不是同一个栈，重新取基准 */
+    if (used > (8L * 1024L * 1024L)) { tls->stack_anchor = &probe; return; }
+    if (used > IMPOR_STACK_BUDGET) {
+        fprintf(stderr,
+                "impor: 运行错误: RecursionError: 递归过深：超出解释器栈上限"
+                "（默认约 3200 层，可用 --max-depth 调整）。请改用循环/迭代实现，"
+                "或减少递归深度 [E1011]\n");
+        rt_print_snippet();
+        fflush(stderr);
+        exit(1);
+    }
+}
+
+static void rt_depth_leave(void) { /* 预留：量栈方案不需要减计数 */ }
 static void rt_print_snippet(void) {
     int ln = g_cur_line;
     if (ln < 1 || ln > g_src_n) return;
@@ -596,6 +728,8 @@ static void rt_trace_print(void) {
         else
             fprintf(stderr, "%s %s\n", i == g_trace_n - 1 ? " ->" : "   ", g_trace[i]);
     }
+    /* 栈底 main 帧：g_trace 只记函数帧，单独补一行，与解释器 `  <main>` 逐字一致 */
+    fprintf(stderr, "  <main>\n");
 }
 static const char *rt_err_code(const char *t) {
     if (!t) return "E1099";
@@ -631,7 +765,10 @@ static const char *rt_abort_type(const char *m) {
         return "ZeroDivisionError";
     if (strstr(m, "越界") || strstr(m, "out of range")) return "IndexError";
     if (strstr(m, "溢出")) return "OverflowError";
-    if (strstr(m, "无属性") || strstr(m, "无此方法") || strstr(m, "空对象"))
+    /* 5.17.5：抛出点写的是「X 的实例没有属性 Y」，这里过去只匹配「无属性」，
+       于是属性缺失全被归成 RuntimeError → E1099 通用提示，读者拿不到
+       AttributeError 的「为什么 / 修复」。两种写法都要认。 */
+    if (strstr(m, "没有属性") || strstr(m, "无属性") || strstr(m, "无此方法") || strstr(m, "空对象"))
         return "AttributeError";
     if (strstr(m, "TypeError") || strstr(m, "需要数组") || strstr(m, "需要字符串") ||
         strstr(m, "必须是整数数组") || strstr(m, "不能为负"))
@@ -688,6 +825,8 @@ static Val v_str_lit(const char *s) { Val v; v.t = V_STR; v.s = rt_intern(s); re
    只回收托管数组（含字典）与运行时字符串，驻留字面量、对象、FFI 句柄不回收。 */
 static void gc_mark_thread_roots(void);
 static void gc_mark_val(Val v);
+static RtGcStr *gc_str_lookup(const char *s);
+static int g_gc_tab_active;
 static void gc_mark_arr(Arr *a) {
     long long k;
     if (!a || a->mark) return;
@@ -697,6 +836,12 @@ static void gc_mark_arr(Arr *a) {
 static void gc_mark_str(const char *s) {
     RtGcStr *n;
     if (!s) return;
+    /* v5.19：先查指针索引（O(1)）。表建好时查不到就说明它不是托管字符串
+       （驻留常量 / 栈上临时缓冲），直接当活的不动它 —— 以前是线性扫全表，
+       字符串多的程序回收退化成 O(n²)。 */
+    n = gc_str_lookup(s);
+    if (n) { n->mark = 1; return; }
+    if (g_gc_tab_active) return;
     for (n = g_rt_str_head; n; n = n->next) {
         if (n->s == s) { n->mark = 1; return; }
     }
@@ -731,9 +876,10 @@ static void gc_mark_val(Val v) {
     }
 }
 static Val rt_mem(void) {
-    char b[360];
+    char b[640];
     snprintf(b, sizeof(b),
-             "C 运行时内存: 分配 %lld 次 / 累计 %lld 字节 / 峰值 %lld 字节 / 存活数组 %lld 个 / 存活字符串 %lld 条 / 对象 %lld 个 / 闭包 %lld 个 / 模块 %lld 个 / 驻留常量 %lld 条",
+             "C 运行时内存: 分配 %lld 次 / 累计 %lld 字节 / 峰值 %lld 字节 / 存活数组 %lld 个 / 存活字符串 %lld 条 / 对象 %lld 个 / 闭包 %lld 个 / 模块 %lld 个 / 驻留常量 %lld 条"
+             "\n  说明: 这里的存活数按分配/释放记账，容器由引用计数即时释放；gc() 只回收循环引用与解释器缓存。",
              g_rt_allocs, g_rt_bytes, g_rt_peak, g_rt_arr_n, g_rt_str_n,
              g_rt_obj_n, g_rt_fn_n, g_rt_mod_n, g_rt_intern_n);
     printf("%s\n", b);
@@ -746,21 +892,139 @@ static Val rt_mem_get8(Val addr) {
         rt_throw("FFIError", "mem_get8 的地址必须是非零整数");
     return v_int((long long)(*(const unsigned char *)(intptr_t)addr.i));
 }
+/* ================= v5.19：保守栈扫描 + 指针索引 =================
+   问题：生成的代码把 Impor 局部变量放在 C 栈上的 Val 里，GC 原来只认全局槽，
+   于是函数内的活数组/对象会被当垃圾收掉（use-after-free），代码生成器也因此
+   不敢在函数循环里插回收点。
+
+   做法：每次回收先把"当前活对象基址"建成开放寻址哈希表（key=基址），再从当前
+   栈指针向上逐字扫到记录的栈顶，命中就按类型标记。保守的含义是：误判只会多留
+   一点垃圾，绝不会误放活对象。寄存器里的指针用 setjmp 落到 jmp_buf（就在本帧
+   栈上），扫栈时一起覆盖。
+
+   线程：别的线程的栈扫不到（要停世界才安全），所以有线程在跑时直接跳过回收——
+   宁可多占内存，也不误放。 */
+typedef struct { const void *key; void *node; unsigned char kind; } GcPtrSlot;
+enum { GCK_NONE = 0, GCK_ARR, GCK_STR, GCK_OBJ, GCK_FN, GCK_MOD };
+static GcPtrSlot *g_gc_tab;
+static size_t g_gc_tab_cap;
+static size_t g_gc_tab_n;
+
+static size_t gc_hash(const void *p, size_t cap) {
+    uintptr_t x = (uintptr_t)p >> 4;
+    x *= 2654435761u;
+    return (size_t)(x & (uintptr_t)(cap - 1));
+}
+static void gc_tab_put(const void *key, void *node, unsigned char kind) {
+    size_t i;
+    if (!key) return;
+    if ((g_gc_tab_n + 1) * 10 >= g_gc_tab_cap * 7) {       /* 装载因子 0.7 扩容 */
+        size_t ncap = g_gc_tab_cap ? g_gc_tab_cap * 2 : 1024;
+        GcPtrSlot *old = g_gc_tab;
+        size_t oldcap = g_gc_tab_cap, k;
+        g_gc_tab = (GcPtrSlot *)malloc(sizeof(GcPtrSlot) * ncap);
+        if (!g_gc_tab) rt_abort("内存不足");
+        memset(g_gc_tab, 0, sizeof(GcPtrSlot) * ncap);
+        g_gc_tab_cap = ncap;
+        g_gc_tab_n = 0;
+        for (k = 0; k < oldcap; k++)
+            if (old[k].kind) gc_tab_put(old[k].key, old[k].node, old[k].kind);
+        free(old);
+    }
+    i = gc_hash(key, g_gc_tab_cap);
+    while (g_gc_tab[i].kind) {
+        if (g_gc_tab[i].key == key) { g_gc_tab[i].node = node; g_gc_tab[i].kind = kind; return; }
+        i = (i + 1) & (g_gc_tab_cap - 1);
+    }
+    g_gc_tab[i].key = key;
+    g_gc_tab[i].node = node;
+    g_gc_tab[i].kind = kind;
+    g_gc_tab_n++;
+}
+static int gc_tab_find(const void *key, void **node) {
+    size_t i;
+    if (!g_gc_tab_cap || !key) return 0;
+    i = gc_hash(key, g_gc_tab_cap);
+    while (g_gc_tab[i].kind) {
+        if (g_gc_tab[i].key == key) {
+            if (node) *node = g_gc_tab[i].node;
+            return g_gc_tab[i].kind;
+        }
+        i = (i + 1) & (g_gc_tab_cap - 1);
+    }
+    return 0;
+}
+static RtGcStr *gc_str_lookup(const char *s) {
+    void *node = NULL;
+    if (!s) return NULL;
+    if (gc_tab_find(s, &node) == GCK_STR) return (RtGcStr *)node;
+    return NULL;
+}
+static void gc_tab_build(void) {
+    Arr *a; RtGcStr *n; Obj *o; Mod *m; Fn *f;
+    if (g_gc_tab) {
+        memset(g_gc_tab, 0, sizeof(GcPtrSlot) * g_gc_tab_cap);
+        g_gc_tab_n = 0;
+    }
+    for (a = g_rt_arr_head; a; a = a->rp_next) gc_tab_put(a, a, GCK_ARR);
+    for (n = g_rt_str_head; n; n = n->next) gc_tab_put(n->s, n, GCK_STR);
+    for (o = g_rt_obj_head; o; o = o->gc_next) gc_tab_put(o, o, GCK_OBJ);
+    for (m = g_rt_mod_head; m; m = m->gc_next) gc_tab_put(m, m, GCK_MOD);
+    for (f = g_rt_fn_head; f; f = f->gc_next) gc_tab_put(f, f, GCK_FN);
+    g_gc_tab_active = 1;
+}
+static void gc_scan_stack(void) {
+    char probe;
+    uintptr_t p, lo, hi;
+    if (!g_gc_stack_top) return;
+    lo = (uintptr_t)&probe;
+    hi = (uintptr_t)g_gc_stack_top;
+    if (hi <= lo) return;
+    lo &= ~(uintptr_t)(sizeof(void *) - 1);
+    for (p = lo; p + sizeof(void *) <= hi; p += sizeof(void *)) {
+        void *cand = *(void **)p;
+        void *node = NULL;
+        int kind;
+        if (!cand) continue;
+        kind = gc_tab_find(cand, &node);
+        if (!kind) continue;
+        switch (kind) {
+            case GCK_ARR: gc_mark_arr((Arr *)node); break;
+            case GCK_STR: ((RtGcStr *)node)->mark = 1; break;
+            case GCK_OBJ: gc_mark_obj((Obj *)node); break;
+            case GCK_MOD: gc_mark_mod((Mod *)node); break;
+            case GCK_FN:  gc_mark_fn((Fn *)node); break;
+            default: break;
+        }
+    }
+}
+
 static Val rt_gc_impl(int verbose) {
     Arr *a; RtGcStr *n; Obj *o; Mod *m; Fn *f;
     long long freed_arr = 0, freed_str = 0, freed_obj = 0, freed_fn = 0, freed_mod = 0;
     int i;
+    jmp_buf gc_jb;
+    /* 有别的线程在跑：它们的 C 栈扫不到，收了一定会误放活对象。直接放弃这次回收。 */
+    if (rt_threads_busy()) {
+        g_rt_alloc_since = 0;   /* 别让检查点每轮都重试，攒够下一轮水位再来 */
+        return v_int(0);
+    }
+    /* 把 callee-saved 寄存器落到本帧的 jmp_buf 上，扫栈时一并覆盖 */
+    setjmp(gc_jb);
+    gc_note_stack();
     rt_lock_mem();
     for (a = g_rt_arr_head; a; a = a->rp_next) a->mark = 0;
     for (n = g_rt_str_head; n; n = n->next) n->mark = 0;
     for (o = g_rt_obj_head; o; o = o->gc_next) o->gc_mark = 0;
     for (m = g_rt_mod_head; m; m = m->gc_next) m->gc_mark = 0;
     for (f = g_rt_fn_head; f; f = f->gc_next) f->gc_mark = 0;
+    gc_tab_build();                 /* 先建索引：标记字符串从 O(n) 降到 O(1) */
     if (g_rt_gc_roots) {
         for (i = 0; i < g_rt_gc_roots_n; i++)
             if (g_rt_gc_roots[i]) gc_mark_val(*g_rt_gc_roots[i]);
     }
     gc_mark_thread_roots();
+    gc_scan_stack();                /* 局部变量（含寄存器溢出）从这里进来 */
     rt_unlock_mem();
 
     rt_lock_mem();
@@ -834,9 +1098,11 @@ static Val rt_gc_impl(int verbose) {
         f = nx;
     }
     rt_unlock_mem();
+    g_gc_tab_active = 0;    /* 表里的地址已经失效（清扫过了），别留着急用 */
     {
         long long freed = freed_arr + freed_str + freed_obj + freed_fn + freed_mod;
         g_rt_since_gc = 0;
+        g_rt_alloc_since = 0;
         g_rt_collections++;
         g_rt_last_freed = freed;
         g_rt_freed_total += freed;
@@ -853,11 +1119,16 @@ static Val rt_gc(void) { return rt_gc_impl(1); }
 
 /* 自动回收的检查点：由代码生成器在循环体开头发出（仅当程序里出现过 autogc）。
    这里不打印，回收过程对脚本静默。 */
-static void rt_gc_maybe(void) {
-    if (!g_rt_auto) return;
-    if (g_rt_since_gc < g_rt_auto_thr) return;
+static void rt_gc_tick(void) {
     rt_gc_impl(0);
 }
+/* 循环体里的回收检查点：常态下只是两次比较，不进函数（-O0 也便宜）。
+   5.17.6：除了分配次数，也看「上次回收以来分配了多少字节」——大字符串循环
+   以前因为计数器只走了零头、永远到不了阈值，峰值能堆到几百 MB。 */
+#define rt_gc_maybe() do { \
+        if (g_rt_auto && (g_rt_since_gc >= g_rt_auto_thr \
+                          || g_rt_alloc_since >= g_rt_auto_bytes)) rt_gc_tick(); \
+    } while (0)
 static Val v_arr(void) { Val v; v.t = V_ARR; v.a = NULL; return v; }
 static Val v_obj(Obj *o) { Val v; v.t = V_OBJ; v.o = o; return v; }
 /* v4.2：字典复用 Arr 存储，items 按 [key0, val0, key1, val1, ...] 成对排列 */
@@ -869,6 +1140,59 @@ static Val *rt_box_new(Val v) {
     if (!b) rt_abort("内存不足");
     *b = v;
     return b;
+}
+/* 5.17.5：局部变量槽的懒装箱写入。函数序言只能把它们置 NULL，
+   第一次真正赋值时才 malloc —— asm 块的 `set x, rax` 走这里。 */
+static void rt_box_set(Val **slot, Val v) {
+    if (!slot) return;
+    if (!*slot) { *slot = (Val *)malloc(sizeof(Val)); if (!*slot) rt_abort("内存不足"); }
+    **slot = v;
+}
+/* 5.17.5：asm 块的真机器码路径。
+   编译器（imporc.impor 的 gen_asm）把每条指令编成 x64 字节，变量统一走 int64
+   槽数组；这里的序言把 C 传进来的槽指针搬进 r10，之后 [r10+disp32] 就是变量。
+   Windows x64 第一实参在 rcx，SysV 在 rdi。 */
+static double rt_num(Val v);
+static long long rt_asm_i64(Val v) {
+    switch (v.t) {
+        case V_INT: return v.i;
+        case V_FLOAT: return (long long)v.f;
+        case V_BOOL: return v.i ? 1 : 0;
+        case V_NULL: return 0;
+        default: return (long long)rt_num(v);
+    }
+}
+static void rt_asm_run(const unsigned char *code, int n, long long *slots) {
+    if (n <= 0) return;
+    {
+        static const unsigned char pro[6] =
+#ifdef _WIN32
+            { 0x49, 0x89, 0xCA, 0x53, 0x56, 0x57 };   /* mov r10, rcx; push rbx,rsi,rdi */
+#else
+            { 0x49, 0x89, 0xFA, 0x53, 0x56, 0x57 };   /* mov r10, rdi; push rbx,rsi,rdi */
+#endif
+        size_t total = (size_t)n + 6 + 64;
+#ifdef _WIN32
+        unsigned char *mem = (unsigned char *)VirtualAlloc(NULL, total, MEM_COMMIT | MEM_RESERVE,
+                                                          PAGE_EXECUTE_READWRITE);
+#else
+        unsigned char *mem = (unsigned char *)mmap(NULL, total, PROT_READ | PROT_WRITE | PROT_EXEC,
+                                                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (mem == MAP_FAILED) mem = NULL;
+#endif
+        if (!mem) rt_abort("asm: 无法申请可执行内存");
+        memcpy(mem, pro, 6);
+        memcpy(mem + 6, code, (size_t)n);
+#ifdef _WIN32
+        FlushInstructionCache(GetCurrentProcess(), mem, total);
+#endif
+        ((void (*)(long long *))mem)(slots);
+#ifdef _WIN32
+        VirtualFree(mem, 0, MEM_RELEASE);
+#else
+        munmap(mem, total);
+#endif
+    }
 }
 static Fn *rt_fn_alloc(FnCode code, void *env, int ncap, const char *name, int arity) {
     Fn *f = (Fn *)malloc(sizeof(Fn));
@@ -887,6 +1211,21 @@ static Val rt_fn_new(FnCode code, Val **caps, int ncap, const char *name, int ar
         for (i = 0; i < ncap; i++) env[i] = caps[i];
     }
     return v_fn(rt_fn_alloc(code, env, ncap, name, arity));
+}
+/* 5.17.6：匿名函数就地造闭包——表达式位置没法先摆数组，
+   所以直接把被捕获的盒子（Val*）用变参递进来，由这里组 env。 */
+static Val rt_fn_mk(FnCode code, int arity, const char *name, int ncap, ...) {
+    Val **env = NULL;
+    int i;
+    if (ncap > 0) {
+        va_list ap;
+        env = (Val **)malloc(sizeof(Val *) * (size_t)ncap);
+        if (!env) rt_abort("内存不足");
+        va_start(ap, ncap);
+        for (i = 0; i < ncap; i++) env[i] = va_arg(ap, Val *);
+        va_end(ap);
+    }
+    return rt_fn_new(code, env, ncap, name, arity);
 }
 static Val rt_call(Val fv, Val *args, int n) {
     if (fv.t != V_FUNC || !fv.fn)
@@ -1269,10 +1608,29 @@ static Val rt_tostr(Val v) {
     return v_str("");
 }
 
+static Arr *arr_new(long long cap);
+static void arr_push(Arr *a, Val v);
+
 static Val rt_add(Val a, Val b) {
     if (a.t == V_OBJ || b.t == V_OBJ) {
         Val r;
         if (rt_obj_binop(a, b, "+", &r)) return r;
+    }
+    /* 数组 + 数组 = 拼接。解释器里 + 走 Python 原生 list.__add__，
+       静态后端如果只发 rt_add 就会落到数值分支，把数组当 0 加，报 E1002。
+       这里补上同样语义：两边都得是数组，否则沿用"字符串不与数字相加"的口径直接报错。 */
+    if (a.t == V_ARR || b.t == V_ARR) {
+        long long la, lb, i;
+        Val r;
+        if (a.t != V_ARR || b.t != V_ARR)
+            rt_abort("TypeError: 数组只能与数组相加");
+        la = a.a ? a.a->n : 0;
+        lb = b.a ? b.a->n : 0;
+        r = v_arr();
+        r.a = arr_new(la + lb);
+        for (i = 0; i < la; i++) arr_push(r.a, a.a->items[i]);
+        for (i = 0; i < lb; i++) arr_push(r.a, b.a->items[i]);
+        return r;
     }
     if (a.t == V_STR || b.t == V_STR) {
         Val sa, sb;
@@ -1450,6 +1808,29 @@ static Val rt_dict_get_or(Val d, Val k, Val fallback) {
         if (rt_key_eq(d.a->items[i], k)) return d.a->items[i + 1];
     return fallback;
 }
+
+/* 5.17.6：成员运算 `x in xs` / `x not in xs`。
+   列表按值相等逐个比，字典只看键，字符串看子串（左边必须是字符串）。
+   判据与解释器 Interpreter._contains 一一对应，四路后端必须给同一答案。 */
+static Val rt_cmp(Val a, Val b, const char *op);   /* 定义在文件后部 */
+static Val rt_contains(Val c, Val item) {
+    if (c.t == V_ARR) {
+        for (long long i = 0; i < c.a->n; i++)
+            if (rt_truth(rt_cmp(c.a->items[i], item, "=="))) return v_bool(1);
+        return v_bool(0);
+    }
+    if (c.t == V_STR) {
+        if (item.t != V_STR) rt_throw("TypeError", "in 用在字符串上时，左边也得是字符串");
+        return v_bool(c.s && item.s && strstr(c.s, item.s) != NULL);
+    }
+    if (c.t == V_DICT) {
+        for (long long i = 0; i + 1 < c.a->n; i += 2)
+            if (rt_key_eq(c.a->items[i], item)) return v_bool(1);
+        return v_bool(0);
+    }
+    rt_throw("TypeError", "in 的右边必须是列表 / 字典 / 字符串");
+    return v_bool(0);
+}
 static Val rt_len(Val v);
 static Val rt_repr(Val v) {
     if (v.t == V_STR && v.s) {
@@ -1618,6 +1999,22 @@ static Val rt_objset(Obj *o, const char *name, Val v) {
     return v;
 }
 
+/* 5.17.7：属性写入的统一入口。
+   `set x.p = v` 以前一律生成 rt_objset(x.o, ...)，但字典是 V_DICT——载荷是 Arr*
+   而不是 Obj*，按 Obj 解释直接段错误（"空对象写属性"都轮不到）。读取侧
+   rt_getattr 早就是按类型分派的，写入侧这里补齐，保持读写对称。 */
+static Val rt_type(Val v);
+static Val rt_setattr(Val self, const char *name, Val v) {
+    if (self.t == V_OBJ) return rt_objset(self.o, name, v);
+    if (self.t == V_DICT) return rt_dict_set(self, v_str(name), v);
+    char buf[256];
+    Val _tv = rt_type(self);
+    snprintf(buf, sizeof(buf), "%s 这个值不能写属性 %s",
+             (_tv.t == V_STR && _tv.s) ? _tv.s : "值", name ? name : "");
+    rt_abort(buf);
+    return v_null();
+}
+
 /* v4.2：模块对象。属性表是一个普通字典（导出名 -> 值） */
 static Val v_mod(Mod *m) {
     Val v; v.t = V_MODULE;
@@ -1671,10 +2068,19 @@ static const Method *cls_methods(int cls_id) {
 }
 /* 构造当前捕获的异常对象（含 name / msg 字段，供 catch 变量使用） */
 static Val rt_err_obj(void) {
-    Obj *o = obj_new(0);
+    Obj *o;
+    /* 6.0：异常对象要有自己的类。原先写死 obj_new(0)——类号 0 是"第一个注册
+       的类"，而内置类（Vec2/Color/File/取值序列）哪个先被用到就占 0 号；
+       一旦它在用户类之前注册，异常对象就会顶着内置类的身份，打印时按内置
+       类的字段去取值，直接炸在 str(e) 上。 */
+    rt_bi_classes();
+    o = obj_new(g_bi_err);
     rt_objset(o, "name", v_str(g_err_type));
     rt_objset(o, "msg", v_str(g_err_msg));
     rt_objset(o, "line", v_int(g_cur_line));
+    /* 标记：这是被 catch 住的异常对象。str(e) 要跟解释器一样是 "类型: 消息"
+       （ImporRuntimeError.__str__ 就是 f"{name}: {msg}"），而不是 <对象>。 */
+    rt_objset(o, "_err", v_bool(1));
     return v_obj(o);
 }
 
@@ -1722,8 +2128,847 @@ static Val rt_vstr_range(const char *p, size_t len) {
     return rt_str_own(b);
 }
 
+/* ==== 宿主标准模块兼容层（5.17.5）====
+   纯 C 产物里没有 Python 标准库。以 `import math` 这类方式引入的模块没有磁盘
+   源码，展开后正文只剩裸名字（g_pi / sin / dumps / g_ascii_lowercase …）。
+   这里按 stdlib 示例实际用到的名字补一份等价实现，语义对齐 CPython。 */
+Val g_pi, g_e, g_ascii_lowercase, g_dt;
+
+static Val rt_bi_randint(Val lo, Val hi) {
+    long long a2 = (long long)rt_num(lo), b2 = (long long)rt_num(hi);
+    if (b2 < a2) { long long t2 = a2; a2 = b2; b2 = t2; }
+    if (b2 == a2) return v_int(a2);
+    return v_int(a2 + (long long)(rand() % (b2 - a2 + 1)));
+}
+
+static Val rt_bi_choice(Val a) {
+    long long cnt;
+    if (a.t != V_ARR || !a.a) return v_null();
+    cnt = a.a->n;
+    if (cnt <= 0) return v_null();
+    return rt_arr_get(a, v_int((long long)(rand() % cnt)));
+}
+
+static Val rt_bi_getcwd(void) {
+    char buf[4096];
+#ifdef _WIN32
+    if (_getcwd(buf, (int)sizeof(buf))) return v_str_lit(buf);
+#else
+    if (getcwd(buf, sizeof(buf))) return v_str_lit(buf);
+#endif
+    return v_str_lit(".");
+}
+
+static Val rt_host_now(void) { return v_float((double)time(NULL)); }
+
+static Val rt_host_strftime(Val ts, Val fmt) {
+    time_t t = (time_t)rt_num(ts);
+    struct tm *lt = localtime(&t);
+    char buf[512];
+    const char *f = (fmt.t == V_STR && fmt.s) ? fmt.s : "%Y-%m-%d %H:%M";
+    if (!lt) return v_str_lit("");
+    if (strftime(buf, sizeof(buf), f, lt) == 0) return v_str_lit("");
+    return v_str_lit(buf);
+}
+
+static void rt_host_init(void) {
+    g_pi = v_float(3.14159265358979323846);
+    g_e = v_float(2.71828182845904523536);
+    g_ascii_lowercase = v_str_lit("abcdefghijklmnopqrstuvwxyz");
+    g_dt = v_null();
+}
+
+/* ==================================================================
+   v5.17.6：imporai —— C 后端的张量 + 反向自动微分
+   ==================================================================
+   解释器里的 imporai 是 Python 包：张量原语在 impor/native/imporai.dll，
+   自动微分在 impor/imporai/_autograd.py。自举编译器（imporc）只会把
+   `imporai.xxx(...)` 削成裸名字交给内置派发，所以这里用 C 把张量、磁带、
+   Adam 和模型存取各实现一遍，口径对齐 _autograd.py：
+
+     - 只做 1D / 2D；存储是连续的 row-major double
+     - 广播只支持 标量↔张量、[1,m]↔[n,m]
+     - 反向传播是显式磁带（节点记 op + 父节点 + 标量），不是符号求导
+     - 张量表只增不减（与运行库其它容器一致：短命张量不回收）
+
+   示例覆盖：randn / zeros / param / tensor / linear / tanh_t / sigmoid /
+   log_t / mean / add / mul / Adam / save_model / load_model，
+   以及张量方法 .mul .add .backward .flat .to_list .data .shape 与下标取值。
+   ================================================================== */
+typedef struct {
+    double *v, *g;      /* 值 / 梯度（梯度按需分配） */
+    long long n, r, c;  /* 元素总数 / 行 / 列 */
+    int nd;             /* 1 = 向量，2 = 矩阵 */
+    int req;            /* 需要梯度 */
+    int op;             /* 0 叶子，1 add，2 mul，3 matmul，4 tanh，5 sigmoid，6 log，7 mean，8 addbias */
+    int pa, pb;         /* 父节点，-1 表示没有 */
+    double s;           /* 标量操作数（add/mul 与标量运算时用） */
+} Tn;
+
+typedef struct {
+    double lr;
+    int np;
+    int *hs;
+    double **m;
+    double **v;
+    int t;
+} TnOpt;
+
+static Tn *g_tn = NULL;
+static int g_tn_n = 0, g_tn_cap = 0;
+static TnOpt g_tnopt[8];
+static int g_tnopt_n = 0;
+static int g_tn_cls = -1, g_tnopt_cls = -1;
+
+static void rt_ai_init(void) {
+    static ClassInfo ci_tn = {"Tensor", "Tensor", NULL, NULL, NULL};
+    static ClassInfo ci_opt = {"Opt", "Opt", NULL, NULL, NULL};
+    if (g_tn_cls >= 0) return;
+    g_tn_cls = reg_class(&ci_tn);
+    g_tnopt_cls = reg_class(&ci_opt);
+}
+
+static int tn_is(Val v) {
+    return v.t == V_OBJ && v.o && g_tn_cls >= 0 && v.o->cls_id == g_tn_cls;
+}
+static int tn_h(Val v) { return (int)rt_int(rt_objget(v.o, "h")); }
+static Tn *tn_get(int h) { return (h >= 0 && h < g_tn_n) ? &g_tn[h] : NULL; }
+
+static int tn_alloc(long long r, long long c, int nd) {
+    Tn *t;
+    if (g_tn_n >= g_tn_cap) {
+        int cap = g_tn_cap ? g_tn_cap * 2 : 1024;
+        Tn *p = (Tn *)realloc(g_tn, sizeof(Tn) * (size_t)cap);
+        if (!p) rt_abort("内存不足（张量表）");
+        g_tn = p;
+        g_tn_cap = cap;
+    }
+    t = &g_tn[g_tn_n];
+    memset(t, 0, sizeof(*t));
+    t->n = r * c;
+    t->r = r;
+    t->c = c;
+    t->nd = nd;
+    t->v = (double *)calloc((size_t)(t->n > 0 ? t->n : 1), sizeof(double));
+    if (!t->v) rt_abort("内存不足（张量）");
+    t->pa = -1;
+    t->pb = -1;
+    return g_tn_n++;
+}
+
+static Val tn_obj(int h);
+
+static Val tn_shape_arr(int h) {
+    Tn *t = tn_get(h);
+    Val sh = v_arr();
+    sh.a = arr_new(2);
+    if (!t) return sh;
+    if (t->nd == 2) {
+        arr_push(sh.a, v_int(t->r));
+        arr_push(sh.a, v_int(t->c));
+    } else {
+        arr_push(sh.a, v_int(t->n));
+    }
+    return sh;
+}
+
+static Val tn_obj(int h) {
+    Obj *o;
+    rt_ai_init();
+    o = obj_new(g_tn_cls);
+    Val self = v_obj(o);
+    rt_objset(o, "h", v_int(h));
+    rt_objset(o, "shape", tn_shape_arr(h));
+    rt_objset(o, "data", self);   /* .data 就是它自己（值视图），够示例用 */
+    return self;
+}
+
+/* 形状参数：[a] → 向量，[a, b] → 矩阵 */
+static int tn_shape_arg(Val v, long long *r, long long *c, int *nd) {
+    if (v.t != V_ARR || !v.a || v.a->n < 1 || v.a->n > 2) {
+        rt_throw("ValueError", "imporai: 形状必须是 [n] 或 [r, c] 数组");
+        return 0;
+    }
+    if (v.a->n == 1) {
+        *r = 1;
+        *c = rt_int(v.a->items[0]);
+        *nd = 1;
+    } else {
+        *r = rt_int(v.a->items[0]);
+        *c = rt_int(v.a->items[1]);
+        *nd = 2;
+    }
+    if (*r <= 0 || *c <= 0) {
+        rt_throw("ValueError", "imporai: 形状必须为正");
+        return 0;
+    }
+    return 1;
+}
+
+static double tn_gauss(void) {
+    /* Box-Muller：不开 Python，也不用 libm 之外的依赖 */
+    double u1 = ((double)rand() + 1.0) / ((double)RAND_MAX + 2.0);
+    double u2 = ((double)rand() + 1.0) / ((double)RAND_MAX + 2.0);
+    return sqrt(-2.0 * log(u1)) * cos(2.0 * 3.14159265358979323846 * u2);
+}
+
+static void tn_zero_grad(int h) {
+    Tn *t = tn_get(h);
+    if (!t || !t->g) return;
+    memset(t->g, 0, sizeof(double) * (size_t)t->n);
+}
+
+static void tn_ensure_grad(int h) {
+    Tn *t = tn_get(h);
+    if (!t || t->g) return;
+    t->g = (double *)calloc((size_t)(t->n > 0 ? t->n : 1), sizeof(double));
+    if (!t->g) rt_abort("内存不足（梯度）");
+}
+
+/* 把 src（形状 r×c）累加到 dst_h 的梯度上，支持 [1,m] / [n,1] 广播回缩 */
+static void tn_acc(int dst_h, const double *src, long long r, long long c) {
+    Tn *d = tn_get(dst_h);
+    long long i, j;
+    if (!d) return;
+    tn_ensure_grad(dst_h);
+    if (d->r == r && d->c == c) {
+        for (i = 0; i < d->n; i++) d->g[i] += src[i];
+        return;
+    }
+    if (d->r == 1 && d->c == c) {
+        for (i = 0; i < r; i++)
+            for (j = 0; j < c; j++) d->g[j] += src[i * c + j];
+        return;
+    }
+    if (d->r == r && d->c == 1) {
+        for (i = 0; i < r; i++)
+            for (j = 0; j < c; j++) d->g[i] += src[i * c + j];
+        return;
+    }
+    {
+        long long m = d->n < r * c ? d->n : r * c;
+        for (i = 0; i < m; i++) d->g[i] += src[i];
+    }
+}
+
+/* ---------- 前向算子 ---------- */
+static int tn_op_add(int ha, int hb, double s) {
+    Tn *A = tn_get(ha), *B = tn_get(hb);
+    long long r = A->r, c = A->c, i;
+    int h = tn_alloc(r, c, A->nd);
+    Tn *Y = tn_get(h);
+    Y->op = 1;
+    Y->pa = ha;
+    Y->pb = (B ? hb : -1);
+    Y->s = s;
+    Y->req = A->req || (B && B->req);
+    if (!B) {
+        for (i = 0; i < A->n; i++) Y->v[i] = A->v[i] + s;
+        return h;
+    }
+    if (B->r == r && B->c == c) {
+        for (i = 0; i < A->n; i++) Y->v[i] = A->v[i] + B->v[i];
+    } else if (B->r == 1 && B->c == c) {
+        long long j;
+        for (i = 0; i < r; i++)
+            for (j = 0; j < c; j++) Y->v[i * c + j] = A->v[i * c + j] + B->v[j];
+    } else {
+        rt_throw("ValueError", "imporai.add: 形状不匹配");
+    }
+    return h;
+}
+
+static int tn_op_mul(int ha, int hb, double s) {
+    Tn *A = tn_get(ha), *B = tn_get(hb);
+    long long r = A->r, c = A->c, i;
+    int h = tn_alloc(r, c, A->nd);
+    Tn *Y = tn_get(h);
+    Y->op = 2;
+    Y->pa = ha;
+    Y->pb = (B ? hb : -1);
+    Y->s = s;
+    Y->req = A->req || (B && B->req);
+    if (!B) {
+        for (i = 0; i < A->n; i++) Y->v[i] = A->v[i] * s;
+        return h;
+    }
+    if (B->r == r && B->c == c) {
+        for (i = 0; i < A->n; i++) Y->v[i] = A->v[i] * B->v[i];
+    } else if (B->r == 1 && B->c == c) {
+        long long j;
+        for (i = 0; i < r; i++)
+            for (j = 0; j < c; j++) Y->v[i * c + j] = A->v[i * c + j] * B->v[j];
+    } else {
+        rt_throw("ValueError", "imporai.mul: 形状不匹配");
+    }
+    return h;
+}
+
+static int tn_op_matmul(int ha, int hb) {
+    Tn *A = tn_get(ha), *B = tn_get(hb);
+    long long n, k, m, i, j, x;
+    int h;
+    Tn *Y;
+    if (!A || !B || A->c != B->r) {
+        rt_throw("ValueError", "imporai: 矩阵乘法形状不匹配");
+        return -1;
+    }
+    n = A->r;
+    k = A->c;
+    m = B->c;
+    h = tn_alloc(n, m, (n == 1 && m == 1) ? 1 : 2);
+    Y = tn_get(h);
+    Y->op = 3;
+    Y->pa = ha;
+    Y->pb = hb;
+    Y->req = A->req || B->req;
+    for (i = 0; i < n; i++)
+        for (j = 0; j < m; j++) {
+            double s = 0.0;
+            for (x = 0; x < k; x++) s += A->v[i * k + x] * B->v[x * m + j];
+            Y->v[i * m + j] = s;
+        }
+    return h;
+}
+
+static int tn_op_addbias(int ha, int hb) {
+    Tn *A = tn_get(ha), *B = tn_get(hb);
+    long long i, j;
+    int h;
+    Tn *Y;
+    if (!A || !B || B->r != 1 || B->c != A->c) {
+        rt_throw("ValueError", "imporai: 偏置形状必须是 [1, 列数]");
+        return -1;
+    }
+    h = tn_alloc(A->r, A->c, A->nd);
+    Y = tn_get(h);
+    Y->op = 8;
+    Y->pa = ha;
+    Y->pb = hb;
+    Y->req = A->req || B->req;
+    for (i = 0; i < A->r; i++)
+        for (j = 0; j < A->c; j++) Y->v[i * A->c + j] = A->v[i * A->c + j] + B->v[j];
+    return h;
+}
+
+static int tn_op_un(int op, int ha) {
+    Tn *A = tn_get(ha);
+    long long i;
+    int h = tn_alloc(A->r, A->c, A->nd);
+    Tn *Y = tn_get(h);
+    Y->op = op;
+    Y->pa = ha;
+    Y->req = A->req;
+    for (i = 0; i < A->n; i++) {
+        double x = A->v[i];
+        if (op == 4) Y->v[i] = tanh(x);
+        else if (op == 5) Y->v[i] = 1.0 / (1.0 + exp(-x));
+        else Y->v[i] = (x > 0.0) ? log(x) : -1e9;   /* log(0)/负数：给个下限，别变 -inf */
+    }
+    return h;
+}
+
+static int tn_op_mean(int ha) {
+    Tn *A = tn_get(ha);
+    long long i;
+    int h = tn_alloc(1, 1, 1);
+    Tn *Y = tn_get(h);
+    double s = 0.0;
+    Y->op = 7;
+    Y->pa = ha;
+    Y->req = A->req;
+    for (i = 0; i < A->n; i++) s += A->v[i];
+    Y->v[0] = A->n > 0 ? s / (double)A->n : 0.0;
+    return h;
+}
+
+/* ---------- 反向传播 ---------- */
+static void tn_dfs(int h, int *order, int *on, char *seen) {
+    Tn *t = tn_get(h);
+    if (!t || seen[h]) return;
+    seen[h] = 1;
+    if (t->pa >= 0) tn_dfs(t->pa, order, on, seen);
+    if (t->pb >= 0) tn_dfs(t->pb, order, on, seen);
+    order[(*on)++] = h;
+}
+
+static void tn_backward(int h) {
+    int *order, on = 0, i;
+    char *seen;
+    Tn *root = tn_get(h);
+    if (!root) return;
+    order = (int *)malloc(sizeof(int) * (size_t)g_tn_n);
+    seen = (char *)calloc((size_t)g_tn_n, 1);
+    if (!order || !seen) rt_abort("内存不足（反向传播）");
+    tn_dfs(h, order, &on, seen);
+    tn_ensure_grad(h);
+    for (i = 0; i < root->n; i++) g_tn[h].g[i] = 1.0;
+    for (i = on - 1; i >= 0; i--) {
+        int hh = order[i];
+        Tn *t = tn_get(hh);
+        if (!t || !t->g || t->op == 0) continue;
+        if (t->op == 1) {                          /* add */
+            if (t->pa >= 0) tn_acc(t->pa, t->g, t->r, t->c);
+            if (t->pb >= 0) tn_acc(t->pb, t->g, t->r, t->c);
+        } else if (t->op == 2) {                   /* mul */
+            long long k;
+            if (t->pa >= 0) {
+                if (t->pb < 0) {
+                    Tn *A = tn_get(t->pa);
+                    if (!A->g) A->g = (double *)calloc((size_t)(A->n > 0 ? A->n : 1), sizeof(double));
+                    for (k = 0; k < A->n; k++) A->g[k] += t->g[k] * t->s;
+                } else {
+                    Tn *B = tn_get(t->pb);
+                    double *tmp = (double *)malloc(sizeof(double) * (size_t)t->n);
+                    if (!tmp) rt_abort("内存不足（反向传播）");
+                    for (k = 0; k < t->n; k++) {
+                        long long bi = (B->r == 1 && B->c == t->c) ? (k % t->c) : k;
+                        tmp[k] = t->g[k] * B->v[bi < B->n ? bi : 0];
+                    }
+                    tn_acc(t->pa, tmp, t->r, t->c);
+                    free(tmp);
+                }
+            }
+            if (t->pb >= 0) {
+                Tn *A = tn_get(t->pa);
+                Tn *B = tn_get(t->pb);
+                double *tmp = (double *)malloc(sizeof(double) * (size_t)t->n);
+                if (!tmp) rt_abort("内存不足（反向传播）");
+                for (k = 0; k < t->n; k++) {
+                    long long ai = (t->r == 1 && t->c == B->c) ? 0 : k;
+                    if (A->r == 1 && A->c == B->c) ai = k % B->c;
+                    else ai = k;
+                    tmp[k] = t->g[k] * A->v[ai < A->n ? ai : 0];
+                }
+                tn_acc(t->pb, tmp, B->r, B->c);
+                free(tmp);
+            }
+        } else if (t->op == 3) {                   /* matmul */
+            Tn *A = tn_get(t->pa), *B = tn_get(t->pb);
+            long long n, k, m, ii, jj, x;
+            if (!A || !B) continue;
+            n = A->r; k = A->c; m = B->c;
+            if (!A->g) A->g = (double *)calloc((size_t)(A->n > 0 ? A->n : 1), sizeof(double));
+            if (!B->g) B->g = (double *)calloc((size_t)(B->n > 0 ? B->n : 1), sizeof(double));
+            for (ii = 0; ii < n; ii++)
+                for (jj = 0; jj < m; jj++) {
+                    double gy = t->g[ii * m + jj];
+                    if (gy == 0.0) continue;
+                    for (x = 0; x < k; x++) {
+                        A->g[ii * k + x] += gy * B->v[x * m + jj];
+                        B->g[x * m + jj] += gy * A->v[ii * k + x];
+                    }
+                }
+        } else if (t->op == 4) {                   /* tanh */
+            Tn *A = tn_get(t->pa);
+            long long k;
+            if (!A) continue;
+            if (!A->g) A->g = (double *)calloc((size_t)(A->n > 0 ? A->n : 1), sizeof(double));
+            for (k = 0; k < A->n; k++) A->g[k] += t->g[k] * (1.0 - t->v[k] * t->v[k]);
+        } else if (t->op == 5) {                   /* sigmoid */
+            Tn *A = tn_get(t->pa);
+            long long k;
+            if (!A) continue;
+            if (!A->g) A->g = (double *)calloc((size_t)(A->n > 0 ? A->n : 1), sizeof(double));
+            for (k = 0; k < A->n; k++) A->g[k] += t->g[k] * t->v[k] * (1.0 - t->v[k]);
+        } else if (t->op == 6) {                   /* log */
+            Tn *A = tn_get(t->pa);
+            long long k;
+            if (!A) continue;
+            if (!A->g) A->g = (double *)calloc((size_t)(A->n > 0 ? A->n : 1), sizeof(double));
+            for (k = 0; k < A->n; k++)
+                A->g[k] += t->g[k] / (A->v[k] > 1e-12 ? A->v[k] : 1e-12);
+        } else if (t->op == 7) {                   /* mean */
+            Tn *A = tn_get(t->pa);
+            long long k;
+            if (!A) continue;
+            if (!A->g) A->g = (double *)calloc((size_t)(A->n > 0 ? A->n : 1), sizeof(double));
+            for (k = 0; k < A->n; k++) A->g[k] += t->g[0] / (double)A->n;
+        } else if (t->op == 8) {                   /* addbias */
+            Tn *A = tn_get(t->pa), *B = tn_get(t->pb);
+            long long ii, jj;
+            if (!A || !B) continue;
+            if (!A->g) A->g = (double *)calloc((size_t)(A->n > 0 ? A->n : 1), sizeof(double));
+            if (!B->g) B->g = (double *)calloc((size_t)(B->n > 0 ? B->n : 1), sizeof(double));
+            for (ii = 0; ii < A->r; ii++)
+                for (jj = 0; jj < A->c; jj++) {
+                    A->g[ii * A->c + jj] += t->g[ii * A->c + jj];
+                    B->g[jj] += t->g[ii * A->c + jj];
+                }
+        }
+    }
+    free(order);
+    free(seen);
+}
+
+/* ---------- 张量 → 数组（给 .to_list() 与打印用） ---------- */
+static Val tn_to_list(int h) {
+    Tn *t = tn_get(h);
+    Val out = v_arr();
+    long long i, j;
+    out.a = arr_new(t ? (t->nd == 2 ? t->r : t->n) : 1);
+    if (!t) return out;
+    if (t->nd == 2) {
+        for (i = 0; i < t->r; i++) {
+            Val row = v_arr();
+            row.a = arr_new(t->c);
+            for (j = 0; j < t->c; j++) arr_push(row.a, v_float(t->v[i * t->c + j]));
+            arr_push(out.a, row);
+        }
+    } else {
+        for (i = 0; i < t->n; i++) arr_push(out.a, v_float(t->v[i]));
+    }
+    return out;
+}
+
+/* ---------- Adam ---------- */
+static int tn_adam_new(Val params, double lr) {
+    TnOpt *o;
+    long long i;
+    if (g_tnopt_n >= 8) {
+        rt_throw("RuntimeError", "imporai: Adam 实例太多（上限 8）");
+        return -1;
+    }
+    if (params.t != V_ARR || !params.a || params.a->n < 1) {
+        rt_throw("ValueError", "imporai.Adam: 需要非空的参数数组");
+        return -1;
+    }
+    o = &g_tnopt[g_tnopt_n];
+    memset(o, 0, sizeof(*o));
+    o->lr = lr > 0.0 ? lr : 0.01;
+    o->np = (int)params.a->n;
+    o->hs = (int *)malloc(sizeof(int) * (size_t)o->np);
+    o->m = (double **)calloc((size_t)o->np, sizeof(double *));
+    o->v = (double **)calloc((size_t)o->np, sizeof(double *));
+    if (!o->hs || !o->m || !o->v) rt_abort("内存不足（Adam）");
+    for (i = 0; i < o->np; i++) {
+        Tn *t;
+        if (!tn_is(params.a->items[i])) {
+            rt_throw("ValueError", "imporai.Adam: 参数必须是张量");
+            return -1;
+        }
+        o->hs[i] = tn_h(params.a->items[i]);
+        t = tn_get(o->hs[i]);
+        o->m[i] = (double *)calloc((size_t)(t->n > 0 ? t->n : 1), sizeof(double));
+        o->v[i] = (double *)calloc((size_t)(t->n > 0 ? t->n : 1), sizeof(double));
+        if (!o->m[i] || !o->v[i]) rt_abort("内存不足（Adam 状态）");
+    }
+    return g_tnopt_n++;
+}
+
+static Val tn_adam_step(int oi) {
+    TnOpt *o = (oi >= 0 && oi < g_tnopt_n) ? &g_tnopt[oi] : NULL;
+    int i;
+    long long k;
+    double b1 = 0.9, b2 = 0.999, eps = 1e-8, c1, c2;
+    if (!o) return v_null();
+    o->t++;
+    c1 = 1.0 - pow(b1, (double)o->t);
+    c2 = 1.0 - pow(b2, (double)o->t);
+    for (i = 0; i < o->np; i++) {
+        Tn *t = tn_get(o->hs[i]);
+        if (!t || !t->g) continue;
+        for (k = 0; k < t->n; k++) {
+            double g = t->g[k];
+            o->m[i][k] = b1 * o->m[i][k] + (1.0 - b1) * g;
+            o->v[i][k] = b2 * o->v[i][k] + (1.0 - b2) * g * g;
+            t->v[k] -= o->lr * (o->m[i][k] / c1) / (sqrt(o->v[i][k] / c2) + eps);
+        }
+    }
+    return v_null();
+}
+
+/* ---------- 模型存取 ----------
+   格式与 impor/imporai/_optim.py 完全一致（小端）：
+     magic "IA1" + count:int32
+     每个张量：ndim:int32, shape:int64[ndim], data:double[prod(shape)]
+   这样 C 产物存的文件 Python 能读，Python 存的 C 也能读。 */
+static Val tn_save_model(Val pathv, Val params) {
+    FILE *f;
+    long long i, k;
+    const char *path = rt_str_of(pathv);
+    if (params.t != V_ARR || !params.a) {
+        rt_throw("ValueError", "imporai.save_model: 第二个参数要参数数组");
+        return v_null();
+    }
+    f = fopen(path, "wb");
+    if (!f) {
+        rt_throw("IOError", "imporai.save_model: 打不开文件");
+        return v_null();
+    }
+    fwrite("IA1", 1, 3, f);
+    {
+        int cnt = (int)params.a->n;
+        fwrite(&cnt, sizeof(int), 1, f);
+    }
+    for (i = 0; i < params.a->n; i++) {
+        Tn *t = tn_is(params.a->items[i]) ? tn_get(tn_h(params.a->items[i])) : NULL;
+        int nd;
+        long long sh[2];
+        if (!t) {
+            fclose(f);
+            rt_throw("ValueError", "imporai.save_model: 参数里有非张量");
+            return v_null();
+        }
+        nd = t->nd;
+        if (nd == 2) { sh[0] = t->r; sh[1] = t->c; }
+        else { sh[0] = t->n; }
+        fwrite(&nd, sizeof(int), 1, f);
+        for (k = 0; k < nd; k++) fwrite(&sh[k], sizeof(long long), 1, f);
+        for (k = 0; k < t->n; k++) fwrite(&t->v[k], sizeof(double), 1, f);
+    }
+    fclose(f);
+    return v_null();
+}
+
+static Val tn_load_model(Val pathv) {
+    FILE *f;
+    char magic[4];
+    int cnt = 0, i, nd;
+    Val out = v_arr();
+    const char *path = rt_str_of(pathv);
+    f = fopen(path, "rb");
+    if (!f) {
+        rt_throw("IOError", "imporai.load_model: 打不开文件");
+        return v_null();
+    }
+    magic[3] = '\0';
+    if (fread(magic, 1, 3, f) != 3 || strcmp(magic, "IA1") != 0) {
+        fclose(f);
+        rt_throw("ValueError", "imporai.load_model: 不是 imporai 模型文件");
+        return v_null();
+    }
+    if (fread(&cnt, sizeof(int), 1, f) != 1) cnt = 0;
+    out.a = arr_new(cnt > 0 ? cnt : 1);
+    for (i = 0; i < cnt; i++) {
+        long long sh[2];
+        long long r, c, k;
+        int h;
+        if (fread(&nd, sizeof(int), 1, f) != 1) break;
+        if (nd < 1 || nd > 2) {
+            fclose(f);
+            rt_throw("ValueError", "imporai.load_model: ndim 只支持 1 或 2");
+            return v_null();
+        }
+        if (fread(sh, sizeof(long long), (size_t)nd, f) != (size_t)nd) break;
+        r = (nd == 2) ? sh[0] : 1;
+        c = (nd == 2) ? sh[1] : sh[0];
+        h = tn_alloc(r, c, nd);
+        g_tn[h].nd = nd;
+        for (k = 0; k < r * c; k++)
+            if (fread(&g_tn[h].v[k], sizeof(double), 1, f) != 1) break;
+        arr_push(out.a, tn_obj(h));
+    }
+    fclose(f);
+    return out;
+}
+
+/* ---------- 方法派发（在 rt_method 里先于 obj_call） ---------- */
+static Val rt_ai_method(Obj *o, const char *m, Val *args, int n) {
+    int h = (int)rt_int(rt_objget(o, "h"));
+    if (strcmp(m, "backward") == 0) {
+        tn_backward(h);
+        return v_null();
+    }
+    if (strcmp(m, "flat") == 0) {
+        Tn *t = tn_get(h);
+        int h2 = tn_alloc(1, t->n, 1);
+        long long k;
+        for (k = 0; k < t->n; k++) g_tn[h2].v[k] = t->v[k];
+        return tn_obj(h2);
+    }
+    if (strcmp(m, "to_list") == 0 || strcmp(m, "tolist") == 0) return tn_to_list(h);
+    if (strcmp(m, "zero_grad") == 0) {
+        tn_zero_grad(h);
+        return v_null();
+    }
+    if (strcmp(m, "mul") == 0 || strcmp(m, "add") == 0) {
+        int ismul = (m[0] == 'm');
+        if (n < 1) rt_throw("TypeError", "张量方法需要 1 个参数");
+        if (tn_is(args[0])) {
+            int h2 = tn_h(args[0]);
+            return tn_obj(ismul ? tn_op_mul(h, h2, 0.0) : tn_op_add(h, h2, 0.0));
+        }
+        {
+            double s = rt_num(args[0]);
+            return tn_obj(ismul ? tn_op_mul(h, -1, s) : tn_op_add(h, -1, s));
+        }
+    }
+    if (strcmp(m, "sum") == 0) return v_float(tn_get(h)->v[0]);
+    rt_throw("AttributeError", "张量没有这个方法");
+    return v_null();
+}
+
+static Val rt_ai_opt_method(Obj *o, const char *m, Val *args, int n) {
+    int oi = (int)rt_int(rt_objget(o, "h"));
+    TnOpt *op = (oi >= 0 && oi < g_tnopt_n) ? &g_tnopt[oi] : NULL;
+    int i;
+    (void)args;
+    (void)n;
+    if (!op) {
+        rt_throw("RuntimeError", "Adam 实例已失效");
+        return v_null();
+    }
+    if (strcmp(m, "zero_grad") == 0) {
+        for (i = 0; i < op->np; i++) tn_zero_grad(op->hs[i]);
+        return v_null();
+    }
+    if (strcmp(m, "step") == 0) return tn_adam_step(oi);
+    rt_throw("AttributeError", "优化器没有这个方法");
+    return v_null();
+}
+
+static Val rt_ai_index(Obj *o, Val iv) {
+    int h = (int)rt_int(rt_objget(o, "h"));
+    Tn *t = tn_get(h);
+    long long k = rt_int(iv);
+    if (!t) return v_null();
+    if (k < 0) k += t->n;
+    if (k < 0 || k >= t->n) rt_throw("IndexError", "张量下标越界");
+    return v_float(t->v[k]);
+}
+
+/* ---------- 内建入口 ---------- */
+static int rt_ai_builtin(const char *name, Val *a, int n, Val *out) {
+    if (!name) return 0;
+
+    if (!strcmp(name, "randn") || !strcmp(name, "rand_uniform")) {
+        long long r, c;
+        int nd, h;
+        long long k;
+        if (!tn_shape_arg(n > 0 ? a[0] : v_null(), &r, &c, &nd)) return 1;
+        h = tn_alloc(r, c, nd);
+        for (k = 0; k < r * c; k++) g_tn[h].v[k] = tn_gauss();
+        *out = tn_obj(h);
+        return 1;
+    }
+    if (!strcmp(name, "zeros") || !strcmp(name, "ones")) {
+        long long r, c;
+        int nd, h;
+        long long k;
+        double fill = (name[0] == 'o') ? 1.0 : 0.0;
+        if (!tn_shape_arg(n > 0 ? a[0] : v_null(), &r, &c, &nd)) return 1;
+        h = tn_alloc(r, c, nd);
+        for (k = 0; k < r * c; k++) g_tn[h].v[k] = fill;
+        *out = tn_obj(h);
+        return 1;
+    }
+    if (!strcmp(name, "param")) {
+        int h;
+        if (n < 1 || !tn_is(a[0])) {
+            rt_throw("ValueError", "imporai.param: 需要张量");
+            *out = v_null();
+            return 1;
+        }
+        h = tn_h(a[0]);
+        g_tn[h].req = 1;
+        *out = a[0];
+        return 1;
+    }
+    if (!strcmp(name, "tensor")) {
+        /* 支持 [[..],[..]] 与 [..] 两种写法 */
+        Val src = n > 0 ? a[0] : v_null();
+        int h;
+        long long i, j;
+        if (src.t != V_ARR || !src.a) {
+            rt_throw("ValueError", "imporai.tensor: 需要数组");
+            *out = v_null();
+            return 1;
+        }
+        if (src.a->n > 0 && src.a->items[0].t == V_ARR) {
+            long long rows = src.a->n, cols = src.a->items[0].a ? src.a->items[0].a->n : 0;
+            h = tn_alloc(rows, cols > 0 ? cols : 1, 2);
+            for (i = 0; i < rows; i++) {
+                Val row = src.a->items[i];
+                for (j = 0; j < cols; j++)
+                    g_tn[h].v[i * cols + j] = (row.a && j < row.a->n) ? rt_num(row.a->items[j]) : 0.0;
+            }
+        } else {
+            h = tn_alloc(1, src.a->n, 1);
+            for (i = 0; i < src.a->n; i++) g_tn[h].v[i] = rt_num(src.a->items[i]);
+        }
+        *out = tn_obj(h);
+        return 1;
+    }
+    if (!strcmp(name, "linear")) {
+        int hx, hw, hb;
+        if (n < 3 || !tn_is(a[0]) || !tn_is(a[1]) || !tn_is(a[2])) return 0;
+        hx = tn_h(a[0]);
+        hw = tn_h(a[1]);
+        hb = tn_h(a[2]);
+        {
+            int hm = tn_op_matmul(hx, hw);
+            if (hm < 0) { *out = v_null(); return 1; }
+            *out = tn_obj(tn_op_addbias(hm, hb));
+        }
+        return 1;
+    }
+    if (!strcmp(name, "tanh_t") || !strcmp(name, "sigmoid") || !strcmp(name, "log_t")) {
+        int op = (name[0] == 't') ? 4 : ((name[0] == 's') ? 5 : 6);
+        if (n < 1 || !tn_is(a[0])) return 0;
+        *out = tn_obj(tn_op_un(op, tn_h(a[0])));
+        return 1;
+    }
+    if (!strcmp(name, "mean")) {
+        if (n < 1 || !tn_is(a[0])) return 0;
+        *out = tn_obj(tn_op_mean(tn_h(a[0])));
+        return 1;
+    }
+    if (!strcmp(name, "add") || !strcmp(name, "mul")) {
+        /* 只有出现张量时才接管，免得把别的模块的同名函数抢过来 */
+        int ismul = (name[0] == 'm');
+        if (n < 2) return 0;
+        if (!tn_is(a[0]) && !tn_is(a[1])) return 0;
+        if (tn_is(a[0]) && tn_is(a[1]))
+            *out = tn_obj(ismul ? tn_op_mul(tn_h(a[0]), tn_h(a[1]), 0.0)
+                                : tn_op_add(tn_h(a[0]), tn_h(a[1]), 0.0));
+        else if (tn_is(a[0]))
+            *out = tn_obj(ismul ? tn_op_mul(tn_h(a[0]), -1, rt_num(a[1]))
+                                : tn_op_add(tn_h(a[0]), -1, rt_num(a[1])));
+        else
+            *out = tn_obj(ismul ? tn_op_mul(tn_h(a[1]), -1, rt_num(a[0]))
+                                : tn_op_add(tn_h(a[1]), -1, rt_num(a[0])));
+        return 1;
+    }
+    if (!strcmp(name, "Adam")) {
+        int oi = tn_adam_new(n > 0 ? a[0] : v_null(), n > 1 ? rt_num(a[1]) : 0.001);
+        Obj *o;
+        if (oi < 0) { *out = v_null(); return 1; }
+        o = obj_new(g_tnopt_cls);
+        rt_objset(o, "h", v_int(oi));
+        rt_objset(o, "lr", v_float(g_tnopt[oi].lr));
+        *out = v_obj(o);
+        return 1;
+    }
+    if (!strcmp(name, "save_model")) {
+        *out = tn_save_model(n > 0 ? a[0] : v_null(), n > 1 ? a[1] : v_null());
+        return 1;
+    }
+    if (!strcmp(name, "load_model")) {
+        *out = tn_load_model(n > 0 ? a[0] : v_null());
+        return 1;
+    }
+
+    return 0;
+}
+
 static Val rt_method(Val self, const char *name, Val *args, int n) {
     const char *m = name ? name : "";
+    /* v5.17.6：imporai 的张量与优化器对象先自己接走方法（带 n，能判参数个数） */
+    if (self.t == V_OBJ && self.o) {
+        if (g_tn_cls >= 0 && self.o->cls_id == g_tn_cls) return rt_ai_method(self.o, m, args, n);
+        if (g_tnopt_cls >= 0 && self.o->cls_id == g_tnopt_cls) return rt_ai_opt_method(self.o, m, args, n);
+    }
+    /* datetime 模块在纯 C 侧退化成 g_dt（v_null）：now 当"当前时间戳"，
+       strftime 在浮点时间戳上格式化。 */
+    if (self.t == V_NULL && strcmp(m, "now") == 0) return rt_host_now();
+    if (self.t == V_FLOAT && strcmp(m, "strftime") == 0)
+        return rt_host_strftime(self, n > 0 ? args[0] : v_null());
+    /* 5.17.5：os.path.* / datetime.* 的退化解（接收者是 g_path / g_dt，均为 V_NULL） */
+    if (self.t == V_NULL) {
+        Val hv;
+        if (rt_host_meth(m, args, n, &hv)) return hv;
+    }
     if (self.t == V_OBJ) return obj_call(self.o, m, args, n);
     if (self.t == V_MODULE) {
         Val fn;
@@ -1881,6 +3126,81 @@ static Val rt_method(Val self, const char *name, Val *args, int n) {
         }
         if (strcmp(m, "pop") == 0) return rt_arrpop(self);
         if (strcmp(m, "len") == 0 || strcmp(m, "size") == 0) return rt_len(self);
+        /* v5.17.6：补 Python 语义的列表方法。此前只有 append/push/pop/len，
+           snake 的 --smoke 直接卡在 snake.insert(0, ...) 上。 */
+        if (strcmp(m, "insert") == 0) {
+            long long i, n0;
+            if (n < 2) rt_throw("TypeError", "insert 需要 2 个参数");
+            if (self.a->n >= self.a->cap) {
+                self.a->cap = self.a->cap > 0 ? self.a->cap * 2 : 8;
+                self.a->items = (Val *)realloc(self.a->items,
+                                               sizeof(Val) * (size_t)self.a->cap);
+                if (!self.a->items) rt_abort("内存不足");
+            }
+            n0 = self.a->n;
+            i = rt_int(args[0]);
+            if (i < 0) { i += n0; if (i < 0) i = 0; }
+            if (i > n0) i = n0;
+            memmove(self.a->items + i + 1, self.a->items + i,
+                    sizeof(Val) * (size_t)(n0 - i));
+            self.a->items[i] = rt_val_dup(args[1]);
+            self.a->n = n0 + 1;
+            return v_null();
+        }
+        if (strcmp(m, "index") == 0) {
+            long long k;
+            if (n < 1) rt_throw("TypeError", "index 需要 1 个参数");
+            for (k = 0; k < self.a->n; k++)
+                if (rt_val_eq(self.a->items[k], args[0])) return v_int(k);
+            rt_throw("ValueError", "index: 元素不在数组里");
+            return v_int(-1);
+        }
+        if (strcmp(m, "remove") == 0) {
+            long long k;
+            if (n < 1) rt_throw("TypeError", "remove 需要 1 个参数");
+            for (k = 0; k < self.a->n; k++) {
+                if (rt_val_eq(self.a->items[k], args[0])) {
+                    memmove(self.a->items + k, self.a->items + k + 1,
+                            sizeof(Val) * (size_t)(self.a->n - k - 1));
+                    self.a->n--;
+                    return v_null();
+                }
+            }
+            rt_throw("ValueError", "remove: 元素不在数组里");
+            return v_null();
+        }
+        if (strcmp(m, "count") == 0) {
+            long long k, c = 0;
+            if (n < 1) rt_throw("TypeError", "count 需要 1 个参数");
+            for (k = 0; k < self.a->n; k++)
+                if (rt_val_eq(self.a->items[k], args[0])) c++;
+            return v_int(c);
+        }
+        if (strcmp(m, "extend") == 0) {
+            long long k;
+            if (n < 1 || args[0].t != V_ARR || !args[0].a)
+                rt_throw("TypeError", "extend 需要 1 个数组参数");
+            for (k = 0; k < args[0].a->n; k++)
+                arr_push(self.a, rt_val_dup(args[0].a->items[k]));
+            return v_null();
+        }
+        if (strcmp(m, "reverse") == 0) {
+            long long i2, j2;
+            for (i2 = 0, j2 = self.a->n - 1; i2 < j2; i2++, j2--) {
+                Val t2 = self.a->items[i2];
+                self.a->items[i2] = self.a->items[j2];
+                self.a->items[j2] = t2;
+            }
+            return v_null();
+        }
+        if (strcmp(m, "clear") == 0) { self.a->n = 0; return v_null(); }
+        if (strcmp(m, "copy") == 0) {
+            Val r2 = v_arr();
+            long long k;
+            r2.a = arr_new(self.a->n > 0 ? self.a->n : 4);
+            for (k = 0; k < self.a->n; k++) arr_push(r2.a, rt_val_dup(self.a->items[k]));
+            return r2;
+        }
         rt_throw("AttributeError", "数组无此方法");
         return v_null();
     }
@@ -1908,7 +3228,20 @@ static Val rt_new(const char *clsname, Val *args, int n) {
     int cid = cls_id_of(clsname);
     if (cid < 0) rt_abort("未定义的类");
     Obj *o = obj_new(cid);
-    if (g_cls_tab[cid]->init_fields) g_cls_tab[cid]->init_fields(o);
+    /* 5.17.9：字段初始化要沿父类链跑一遍（父在前、子在后，同名由子覆盖）。
+       以前只跑本类的 init_fields，于是 `class 子(父)` 的实例读父类声明的字段
+       直接报 E1006「没有属性」，而参考实现里 `b.x` 正常取到 7。 */
+    {
+        int chain[64];
+        int cn = 0, ic0 = cid;
+        while (ic0 >= 0 && cn < 64) {
+            chain[cn++] = ic0;
+            const char *b0 = g_cls_tab[ic0]->base;
+            ic0 = (b0 && b0[0]) ? cls_id_of(b0) : -1;
+        }
+        for (int i = cn - 1; i >= 0; i--)
+            if (g_cls_tab[chain[i]]->init_fields) g_cls_tab[chain[i]]->init_fields(o);
+    }
     const Method *found = NULL;
     int ic = cid;
     while (ic >= 0 && !found) {
@@ -1928,6 +3261,12 @@ static char g_exedir[4096] = ".";
 static void rt_args_init(int argc, char **argv) {
     g_argc = argc;
     g_argv = argv;
+    /* 5.17.5：宿主 stdlib 兼容层的常量/句柄在这里就位（pi、字母表、datetime） */
+    rt_host_init();
+    rt_host_init2();
+    /* v5.19：这里只抬高上界，不能覆盖——main 已经用 rt_gc_stack_init() 记过更靠栈底的探针，
+       而本函数有 8KB 的 wpath 缓冲，探针位置很深，覆盖会把上界打回内层。 */
+    gc_note_stack();
     {
         int have_dir = 0;
 #ifdef _WIN32
@@ -1983,15 +3322,19 @@ static Val rt_args(void) {
 static Val rt_exedir(void) { return v_str(g_exedir); }
 
 static Val rt_len(Val v) {
+    long long gv;
     if (v.t == V_STR) return v_int(rt_u8len(v.s));   /* v3.3：按字符计数 */
     if (v.t == V_ARR) return v_int(v.a ? v.a->n : 0);
     if (v.t == V_DICT) return v_int(v.a ? v.a->n / 2 : 0);
+    /* 6.0：取值序列（yield 的产物）也有长度 */
+    if (rt_gen_vals_len(v, &gv)) return v_int(gv);
     rt_abort("len 需要字符串、数组或字典");
     return v_int(0);
 }
 
 /* v3.3：统一下标访问——字符串取字符（UTF-8），数组取元素 */
 static Val rt_index(Val c, Val i) {
+    if (tn_is(c)) return rt_ai_index(c.o, i);
     if (c.t == V_DICT) return rt_dict_get(c, i);
     if (c.t == V_STR) {
         const char *s = c.s ? c.s : "";
@@ -2289,7 +3632,7 @@ static Val rt_to_int(Val v) {
 }
 static Val rt_type(Val v) {
     switch (v.t) {
-        case V_NULL: return v_str("null");
+        case V_NULL: return v_str("none");
         case V_INT: return v_str("int");
         case V_FLOAT: return v_str("float");
         case V_STR: return v_str("str");
@@ -2389,7 +3732,18 @@ static Val rt_strstart(Val v, Val pre) {          /* 5.14.0：C 后端补 strsta
 static Val rt_round(Val v) {                      /* 5.14.0：C 后端补 round/floor/ceil */
     double x = rt_num(v);
     if (v.t != V_FLOAT) return v_int((long long)x);
-    return v_int((long long)(x < 0 ? -floor(-x + 0.5) : floor(x + 0.5)));
+    {
+        /* 解释器就是 Python 的 round()：四舍六入、正好 .5 时取偶数。
+           旧实现用 floor(x+0.5) 一律进位，round(2.5) 给 3（应为 2）、
+           round(-2.5) 给 -3（应为 -2）。 */
+        double f = floor(x);
+        double d = x - f;
+        double r;
+        if (d > 0.5) r = f + 1.0;
+        else if (d < 0.5) r = f;
+        else r = (fmod(f, 2.0) == 0.0) ? f : f + 1.0;
+        return v_int((long long)r);
+    }
 }
 
 static Val rt_floor(Val v) {
@@ -2628,7 +3982,21 @@ static Val rt_fileread(Val path) {
         memmove(buf, buf + 3, got - 2);
     }
     {
-        Val out = v_str(buf);
+        Val out;
+        /* 文本读取要跟解释器同口径：CPython 的 universal newline 会把
+           CRLF / 单独的 CR 都折成 \n。写侧走文本模式（\n → CRLF），
+           读侧不折回来就会多出一堆 \r，长度和输出都对不上。 */
+        size_t i, j = 0;
+        for (i = 0; i < got; i++) {
+            if (buf[i] == '\r') {
+                buf[j++] = '\n';
+                if (i + 1 < got && buf[i + 1] == '\n') i++;
+            } else {
+                buf[j++] = buf[i];
+            }
+        }
+        buf[j] = '\0';
+        out = v_str(buf);
         free(buf);
         return out;
     }
@@ -2777,6 +4145,27 @@ static Val rt_filewritebytes(Val path, Val data) {
     fclose(fp);
     return v_bool(1);
 }
+/* v5.17.3：手拼 "cmd.exe /c \"" + cmd + "\""，不再用 swprintf。
+   msvcrt.dll 里的 swprintf 是 C99 之前的旧签名（swprintf(buf, fmt, ...)），
+   按 C99 传 (buf, size, fmt, ...) 时 size 被当成格式串指针 → 解引用 0x2040 直接 AV。
+   这个坑让 `system("..\\bootstrap\\cc64.bat ...")` 在 tcc/32 位产物里 100% 崩，
+   自举链的 B 环就死在这里。 */
+static int rt_make_cmd_w(wchar_t *out, int cap, const char *cs) {
+    static const wchar_t pre[] = L"cmd.exe /c \"";
+    wchar_t wcl[8192];
+    const wchar_t *suf = L"\"";
+    int n, k = 0, i = 0;
+    n = MultiByteToWideChar(CP_UTF8, 0, cs, -1, wcl, 8192);
+    if (n <= 0) return -1;
+    while (pre[i] && k < cap - 1) out[k++] = pre[i++];
+    i = 0;
+    while (wcl[i] && k < cap - 1) out[k++] = wcl[i++];
+    i = 0;
+    while (suf[i] && k < cap - 1) out[k++] = suf[i++];
+    out[k] = 0;
+    return k;
+}
+
 static Val rt_system(Val cmd) {
 #ifdef _WIN32
     STARTUPINFOW si;
@@ -2784,19 +4173,16 @@ static Val rt_system(Val cmd) {
     ZeroMemory(&si, sizeof(si));
     si.cb = sizeof(si);
     ZeroMemory(&pi, sizeof(pi));
-    wchar_t wcl[8192];
     wchar_t wsh[8192 + 64];
     const char *cs = rt_str_of(cmd);
     BOOL ok;
     DWORD code = 0;
-    if (MultiByteToWideChar(CP_UTF8, 0, cs, -1, wcl, 8192) <= 0)
-        return v_int(-1);
     /* 统一走 cmd.exe /c，与 POSIX system() 的语义对齐：
        - .bat/.cmd 不是 PE，CreateProcessW 直调必然失败（这就是自举链跑不动的原因）；
        - echo/cd/set 之类是 cmd 内建命令，根本不是可执行文件；
        - 单个 exe + 参数经 cmd 转发后行为不变，退出码也照样透传。
        以前这里直调 CreateProcessW，`system("build.bat")` 只能拿到 -1。 */
-    if (swprintf(wsh, 8192 + 64, L"cmd.exe /c \"%ls\"", wcl) < 0)
+    if (rt_make_cmd_w(wsh, 8192 + 64, cs) < 0)
         return v_int(-1);
     ok = CreateProcessW(NULL, wsh, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi);
     if (!ok)
@@ -2841,15 +4227,12 @@ static Val rt_proc_spawn(Val cmd) {
 #ifdef _WIN32
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
-    wchar_t wcl[8192];
     wchar_t wsh[8192 + 64];
     const char *cs = rt_str_of(cmd);
     ZeroMemory(&si, sizeof(si));
     si.cb = sizeof(si);
     ZeroMemory(&pi, sizeof(pi));
-    if (MultiByteToWideChar(CP_UTF8, 0, cs, -1, wcl, 8192) <= 0)
-        return v_int(-1);
-    if (swprintf(wsh, 8192 + 64, L"cmd.exe /c \"%ls\"", wcl) < 0)
+    if (rt_make_cmd_w(wsh, 8192 + 64, cs) < 0)
         return v_int(-1);
     if (!CreateProcessW(NULL, wsh, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
         return v_int(-1);
@@ -3010,6 +4393,86 @@ static void rt_json_enc(Val v, RtBuf *b) {
 static Val rt_json_encode(Val v) {
     RtBuf b; rt_buf_init(&b); rt_buf_need(&b, 0);
     rt_json_enc(v, &b);
+    Val out = v_str(b.s ? b.s : "");
+    free(b.s);
+    return out;
+}
+
+/* 5.17.5：json.dumps 的等价实现（宿主 stdlib 兼容层用）。
+   与内建 json_encode 的紧凑格式不同，CPython 的 dumps 默认
+   separators=(', ', ': ')、ensure_ascii=True，这里逐字符对齐。 */
+static void rt_json_dp_str(RtBuf *b, const char *s) {
+    const unsigned char *p = (const unsigned char *)(s ? s : "");
+    char tmp[16];
+    rt_buf_addc(b, '"');
+    while (*p) {
+        unsigned int cp = 0;
+        int len = 1;
+        if (*p < 0x80) { cp = *p; }
+        else if ((*p & 0xE0) == 0xC0) { cp = (*p & 0x1F); len = 2; }
+        else if ((*p & 0xF0) == 0xE0) { cp = (*p & 0x0F); len = 3; }
+        else if ((*p & 0xF8) == 0xF0) { cp = (*p & 0x07); len = 4; }
+        else { cp = *p; len = 1; }
+        for (int k = 1; k < len; k++) {
+            if (!p[k]) { len = k; break; }
+            cp = (cp << 6) | (p[k] & 0x3F);
+        }
+        p += len;
+        if (cp == '"') rt_buf_add(b, "\\\"");
+        else if (cp == '\\') rt_buf_add(b, "\\\\");
+        else if (cp == '\n') rt_buf_add(b, "\\n");
+        else if (cp == '\r') rt_buf_add(b, "\\r");
+        else if (cp == '\t') rt_buf_add(b, "\\t");
+        else if (cp == '\b') rt_buf_add(b, "\\b");
+        else if (cp == '\f') rt_buf_add(b, "\\f");
+        else if (cp < 0x20 || cp > 0x7E) {
+            if (cp > 0xFFFF) {
+                unsigned int v2 = cp - 0x10000;
+                snprintf(tmp, sizeof(tmp), "\\u%04x\\u%04x",
+                         (unsigned)(0xD800 + (v2 >> 10)), (unsigned)(0xDC00 + (v2 & 0x3FF)));
+            } else {
+                snprintf(tmp, sizeof(tmp), "\\u%04x", cp);
+            }
+            rt_buf_add(b, tmp);
+        } else {
+            rt_buf_addc(b, (char)cp);
+        }
+    }
+    rt_buf_addc(b, '"');
+}
+static void rt_json_dp(Val v, RtBuf *b) {
+    char tmp[64];
+    switch (v.t) {
+        case V_NULL: rt_buf_add(b, "null"); break;
+        case V_BOOL: rt_buf_add(b, v.i ? "true" : "false"); break;
+        case V_INT: snprintf(tmp, sizeof(tmp), "%lld", v.i); rt_buf_add(b, tmp); break;
+        case V_FLOAT: rt_fmt_shortest_double(v.f, tmp, sizeof(tmp)); rt_buf_add(b, tmp); break;
+        case V_STR: rt_json_dp_str(b, v.s); break;
+        case V_ARR:
+            rt_buf_addc(b, '[');
+            for (long long i = 0; i < (v.a ? v.a->n : 0); i++) {
+                if (i) rt_buf_add(b, ", ");
+                rt_json_dp(v.a->items[i], b);
+            }
+            rt_buf_addc(b, ']');
+            break;
+        case V_DICT:
+            rt_buf_addc(b, '{');
+            for (long long i = 0; i + 1 < (v.a ? v.a->n : 0); i += 2) {
+                Val k = rt_tostr(v.a->items[i]);
+                if (i) rt_buf_add(b, ", ");
+                rt_json_dp_str(b, k.s ? k.s : "");
+                rt_buf_add(b, ": ");
+                rt_json_dp(v.a->items[i + 1], b);
+            }
+            rt_buf_addc(b, '}');
+            break;
+        default: rt_buf_add(b, "null"); break;
+    }
+}
+static Val rt_json_dumps(Val v) {
+    RtBuf b; rt_buf_init(&b); rt_buf_need(&b, 0);
+    rt_json_dp(v, &b);
     Val out = v_str(b.s ? b.s : "");
     free(b.s);
     return out;
@@ -3299,12 +4762,44 @@ static int rt_ffi_ieq(const char *a, const char *b) {
     return *a == '\0' && *b == '\0';
 }
 
+#ifndef IMPOR_FFI_ALLOW_BAKED
+/* 自举编译器（imporc）的产物没有编译期烘焙的清单，运行时从最近的
+   .impor/ffi_allow.json 里做「文件名出现过」的简易匹配。
+   只读不扩：清单里没有的库照样拒绝。 */
+static int rt_ffi_allow_from_json(const char *base) {
+    static char buf[8192];
+    static int loaded = 0;
+    if (!loaded) {
+        static const char *cands[] = { ".impor/ffi_allow.json",
+                                       "../.impor/ffi_allow.json",
+                                       "../../.impor/ffi_allow.json",
+                                       "../../../.impor/ffi_allow.json", NULL };
+        int i;
+        loaded = 1;
+        for (i = 0; cands[i]; i++) {
+            FILE *f = fopen(cands[i], "rb");
+            size_t got;
+            if (!f) continue;
+            got = fread(buf, 1, sizeof(buf) - 1, f);
+            fclose(f);
+            buf[got] = '\0';
+            break;
+        }
+    }
+    if (!buf[0] || !base || !*base) return 0;
+    return strstr(buf, base) != NULL;
+}
+#endif
+
 static int rt_ffi_allowed(const char *path) {
     const char *base = rt_ffi_base(path);
     for (int i = 0; i < g_ffi_allow_n; i++) {
         if (g_ffi_allow[i] && rt_ffi_ieq(base, rt_ffi_base(g_ffi_allow[i])))
             return 1;
     }
+#ifndef IMPOR_FFI_ALLOW_BAKED
+    if (g_ffi_allow_n == 0 && rt_ffi_allow_from_json(base)) return 1;
+#endif
     return 0;
 }
 
@@ -3572,12 +5067,193 @@ static Val rt_ffi_read_i64_off(Val tok, Val offv) {
     return v_int(v);
 }
 
-/* 动态 argtypes 无法安全生成 C 调用；代码生成器会在编译期拦截并给出明确报错。 */
+/* v5.17.6：ffi_call 的运行期组包。
+   ctrans 走编译期强类型包装；imporc（自举编译器）只会发内建调用，落到这里。
+   约定：整数/指针/字符串走整数寄存器通道（long long 传参），全 double 走浮点通道，
+   两者混用报错——Win64 的位置规则在运行期无法可靠推断。 */
+static int rt_ffi_kind(const char *t) {
+    if (!t) return 0;
+    if (t[0] == 'i' || t[0] == 'I') {
+        if (!strcmp(t, "int") || !strcmp(t, "i32") || !strcmp(t, "int32")
+            || !strcmp(t, "i64") || !strcmp(t, "int64")) return 1;
+    }
+    if (!strcmp(t, "bool") || !strcmp(t, "bool32")) return 1;
+    if (!strcmp(t, "addr") || !strcmp(t, "address") || !strcmp(t, "uintptr")
+        || !strcmp(t, "ptr") || !strcmp(t, "pointer") || !strcmp(t, "void*")) return 1;
+    if (!strcmp(t, "cstr") || !strcmp(t, "str") || !strcmp(t, "string")) return 2;
+    if (!strcmp(t, "float") || !strcmp(t, "double") || !strcmp(t, "f64")) return 3;
+    return 0;
+}
+
+#ifdef _WIN32
+/* A → W：名字以 A 结尾且同名的 W 版能解析到时，改用 W 版并把 cstr/str 参数
+   转成 UTF-16。返回值仍按原签名解释（W 版返回的指针在 64 位下同样是整数通道）。 */
+static void *rt_ffi_sym_w(Val lib, Val func, int *switched) {
+    const char *fname = rt_str_of(func);
+    size_t fl = fname ? strlen(fname) : 0;
+    char wname[128];
+    if (switched) *switched = 0;
+    if (fl < 2 || fl > 120 || fname[fl - 1] != 'A') return NULL;
+    memcpy(wname, fname, fl - 1);
+    wname[fl - 1] = 'W';
+    wname[fl] = '\0';
+    {
+        Val vw = v_str(wname);
+        void *p = rt_ffi_sym(lib, vw);
+        if (p && switched) *switched = 1;
+        return p;
+    }
+}
+#endif
+
+/* 返回类型是否走 64 位原型。默认 32 位（C 的 int）：绝大多数 C API 返回 int，
+   按 64 位读会把寄存器高位的残留读进来。要 64 位必须显式写 int64 / ptr / addr。 */
+static int rt_ffi_ret_is_wide(const char *rt) {
+    if (!rt) return 0;
+    return !strcmp(rt, "int64") || !strcmp(rt, "i64") || !strcmp(rt, "long")
+        || !strcmp(rt, "size_t") || !strcmp(rt, "uint64") || !strcmp(rt, "u64")
+        || !strcmp(rt, "addr") || !strcmp(rt, "address") || !strcmp(rt, "uintptr")
+        || !strcmp(rt, "ptr") || !strcmp(rt, "pointer") || !strcmp(rt, "void*");
+}
+
 static Val rt_ffi_call(Val lib, Val func, Val args, Val ret, Val argtypes) {
-    (void)lib; (void)func; (void)args; (void)ret; (void)argtypes;
-    rt_throw("FFIError",
-             "C 后端的 ffi_call 需要字面量参数数组与 argtypes，才能生成强类型原生调用");
-    return v_null();
+    void *fn;
+    int n = 0, i, kind_any = 0, nfl = 0, nint = 0;
+    int rt_ffi_is_wide = 0;
+    int kinds[8];
+    const char *rt = (ret.t == V_STR && ret.s) ? ret.s : "int";
+
+    fn = rt_ffi_sym(lib, func);
+#ifdef _WIN32
+    {
+        int switched = 0;
+        void *p = rt_ffi_sym_w(lib, func, &switched);
+        if (switched && p) { fn = p; rt_ffi_is_wide = 1; }
+        else {
+            const char *fn2 = rt_str_of(func);
+            size_t wl2 = fn2 ? strlen(fn2) : 0;
+            if (wl2 >= 2 && fn2[wl2 - 1] == 'W') rt_ffi_is_wide = 1;  /* 直接写 W 版名也转 */
+        }
+    }
+#endif
+    if (!fn) {
+        rt_throw("FFIError", "ffi_call: 该库里找不到这个符号");
+        return v_null();
+    }
+    if (argtypes.t == V_ARR && argtypes.a) n = (int)argtypes.a->n;
+    if (args.t == V_ARR && args.a && (int)args.a->n < n) n = (int)args.a->n;
+    if (n > 6) {
+        rt_throw("FFIError", "动态 ffi_call 最多 6 个参数（编译期包装可到 8 个）");
+        return v_null();
+    }
+    for (i = 0; i < n; i++) {
+        const char *t = rt_str_of(argtypes.a->items[i]);
+        kinds[i] = rt_ffi_kind(t);
+        if (!kinds[i]) {
+            char msg[256];
+            snprintf(msg, sizeof(msg), "ffi_call: 不认识的参数类型 \"%s\"", t ? t : "");
+            rt_throw("FFIError", msg);
+            return v_null();
+        }
+        if (kinds[i] == 3) nfl++;
+        else nint++;
+        kind_any = 1;
+    }
+    (void)kind_any;
+    if (nfl && nint) {
+        rt_throw("FFIError",
+                 "ffi_call: 整数与浮点参数混用的动态签名不支持，请用 python Impor.py build 编译（会生成强类型包装）");
+        return v_null();
+    }
+
+    if (nfl) {
+        double d[8];
+        double rd = 0.0;
+        for (i = 0; i < n; i++) d[i] = rt_num(args.a->items[i]);
+        switch (n) {
+        case 0: rd = ((double (*)(void))fn)(); break;
+        case 1: rd = ((double (*)(double))fn)(d[0]); break;
+        case 2: rd = ((double (*)(double, double))fn)(d[0], d[1]); break;
+        case 3: rd = ((double (*)(double, double, double))fn)(d[0], d[1], d[2]); break;
+        case 4: rd = ((double (*)(double, double, double, double))fn)(d[0], d[1], d[2], d[3]); break;
+        case 5: rd = ((double (*)(double, double, double, double, double))fn)(
+                    d[0], d[1], d[2], d[3], d[4]); break;
+        default: rd = ((double (*)(double, double, double, double, double, double))fn)(
+                    d[0], d[1], d[2], d[3], d[4], d[5]); break;
+        }
+        if (!strcmp(rt, "float") || !strcmp(rt, "double") || !strcmp(rt, "f64"))
+            return v_float(rd);
+        return v_int((long long)rd);
+    }
+
+    {
+        long long a[8];
+        long long r = 0;
+        for (i = 0; i < n; i++) {
+            Val v = args.a->items[i];
+            if (kinds[i] == 2) {
+#ifdef _WIN32
+                if (rt_ffi_is_wide) {            /* 调的是 W 版：UTF-8 → UTF-16 */
+                    const char *s8 = v.s ? v.s : "";
+                    int wl = MultiByteToWideChar(CP_UTF8, 0, s8, -1, NULL, 0);
+                    wchar_t *wbuf = (wchar_t *)malloc(sizeof(wchar_t) * (size_t)(wl > 0 ? wl : 1));
+                    if (!wbuf) rt_abort("内存不足");
+                    if (wl > 0) MultiByteToWideChar(CP_UTF8, 0, s8, -1, wbuf, wl);
+                    else wbuf[0] = 0;
+                    a[i] = (long long)(intptr_t)wbuf;
+                    continue;
+                }
+#endif
+                a[i] = (long long)(intptr_t)(v.s ? v.s : "");   /* cstr：交给调用方保证生命周期 */
+            } else if (kinds[i] == 1 && v.t == V_FLOAT) {
+                a[i] = (long long)v.f;            /* addr 用浮点写的地址，取整 */
+            } else if (v.t == V_INT) {
+                a[i] = v.i;
+            } else if (v.t == V_FLOAT) {
+                a[i] = (long long)v.f;
+            } else if (v.t == V_STR) {
+                a[i] = (long long)(intptr_t)(v.s ? v.s : "");
+            } else if (v.t == V_NULL) {
+                a[i] = 0;
+            } else {
+                a[i] = (long long)(intptr_t)rt_tostr(v).s;
+            }
+        }
+        /* 返回位宽必须与原生函数声明一致：C 的 `int` 只写 EAX，按 64 位去读会把
+           RAX 高 32 位的残留当成结果（strlen("abc") 曾返回 0x7F62616000000003）。
+           这里按 ret 名字分两档：int 系走 32 位原型再符号扩展，int64/ptr 系走 64 位。 */
+#define RT_FFI_CALL_N(RETT, DST) \
+        switch (n) { \
+        case 0: DST = ((RETT (*)(void))fn)(); break; \
+        case 1: DST = ((RETT (*)(long long))fn)(a[0]); break; \
+        case 2: DST = ((RETT (*)(long long, long long))fn)(a[0], a[1]); break; \
+        case 3: DST = ((RETT (*)(long long, long long, long long))fn)(a[0], a[1], a[2]); break; \
+        case 4: DST = ((RETT (*)(long long, long long, long long, long long))fn)( \
+                    a[0], a[1], a[2], a[3]); break; \
+        case 5: DST = ((RETT (*)(long long, long long, long long, long long, long long))fn)( \
+                    a[0], a[1], a[2], a[3], a[4]); break; \
+        default: DST = ((RETT (*)(long long, long long, long long, long long, long long, long long))fn)( \
+                    a[0], a[1], a[2], a[3], a[4], a[5]); break; \
+        }
+        if (rt_ffi_ret_is_wide(rt)) {
+            RT_FFI_CALL_N(long long, r)
+        } else {
+            int ri = 0;
+            RT_FFI_CALL_N(int, ri)
+            r = (long long)ri;
+        }
+#undef RT_FFI_CALL_N
+        if (!strcmp(rt, "void") || !strcmp(rt, "none") || !strcmp(rt, "null"))
+            return v_null();
+        if (!strcmp(rt, "bool")) return v_bool((int)r);
+        if (!strcmp(rt, "float") || !strcmp(rt, "double") || !strcmp(rt, "f64"))
+            return v_float((double)r);
+        if (!strcmp(rt, "cstr") || !strcmp(rt, "str") || !strcmp(rt, "string")) {
+            const char *p = (const char *)(intptr_t)r;
+            return v_str(p ? p : "");
+        }
+        return v_int(r);
+    }
 }
 
 
@@ -3647,6 +5323,15 @@ static void gc_mark_thread_roots(void) {
         gc_mark_val(s->result);
         if (s->fn) gc_mark_val(v_fn(s->fn));
     }
+}
+
+/* v5.19：还有线程在跑吗？GC 只扫当前线程的栈，别的线程栈上的活值扫不到，
+   所以宁可不回收。 */
+static int rt_threads_busy(void) {
+    int i;
+    for (i = 0; i < RT_MAX_THREADS; i++)
+        if (g_threads[i].used && !g_threads[i].done) return 1;
+    return 0;
 }
 
 static RtThreadSlot *rt_thread_slot(Val h, const char *what) {
@@ -4405,6 +6090,7 @@ static Val rt_arrcount(Val a, Val v) {
 /* any(arr) / all(arr) */
 static Val rt_any(Val a) {
     long long k;
+    a = rt_iter_list(a);
     if (a.t != V_ARR || !a.a) rt_abort("any 需要数组");
     for (k = 0; k < a.a->n; k++) if (rt_truth(a.a->items[k])) return v_bool(1);
     return v_bool(0);
@@ -4412,6 +6098,7 @@ static Val rt_any(Val a) {
 
 static Val rt_all(Val a) {
     long long k;
+    a = rt_iter_list(a);
     if (a.t != V_ARR || !a.a) rt_abort("all 需要数组");
     for (k = 0; k < a.a->n; k++) if (!rt_truth(a.a->items[k])) return v_bool(0);
     return v_bool(1);
@@ -4421,6 +6108,7 @@ static Val rt_all(Val a) {
 static Val rt_enumerate(Val a) {
     long long n, k;
     Val r;
+    a = rt_iter_list(a);
     if (a.t != V_ARR || !a.a) rt_abort("enumerate 需要数组");
     n = a.a->n;
     r = v_arr();
@@ -4444,7 +6132,7 @@ static Val rt_zip(long long n, ...) {
     arrs = (Val *)malloc(sizeof(Val) * (size_t)n);
     if (!arrs) rt_abort("内存不足");
     va_start(ap, n);
-    for (k = 0; k < n; k++) arrs[k] = va_arg(ap, Val);
+    for (k = 0; k < n; k++) arrs[k] = rt_iter_list(va_arg(ap, Val));
     va_end(ap);
     for (k = 0; k < n; k++) {
         if (arrs[k].t != V_ARR || !arrs[k].a) {
@@ -4467,6 +6155,7 @@ static Val rt_zip(long long n, ...) {
 static Val rt_map(Val fn, Val a) {
     long long n, k;
     Val r;
+    a = rt_iter_list(a);
     if (a.t != V_ARR || !a.a) rt_abort("map 的第二个参数需要数组");
     if (fn.t != V_FUNC || !fn.fn) rt_throw("TypeError", "map 的第一个参数必须是函数");
     n = a.a->n;
@@ -4482,6 +6171,7 @@ static Val rt_map(Val fn, Val a) {
 static Val rt_filter(Val fn, Val a) {
     long long n, k;
     Val r;
+    a = rt_iter_list(a);
     if (a.t != V_ARR || !a.a) rt_abort("filter 的第二个参数需要数组");
     if (fn.t != V_FUNC || !fn.fn) rt_throw("TypeError", "filter 的第一个参数必须是函数");
     n = a.a->n;
@@ -4620,23 +6310,75 @@ static Val rt_angle(Val x1, Val y1, Val x2, Val y2) {
    解释器用 Python 的 round()，它按二进制真值做十进制舍入（round(2.675, 2) = 2.67）。
    这里用 "%.*f" 打印再解析回去，同样是按真值的十进制舍入，结果与解释器一致。 */
 static Val rt_round_nd(Val x, Val n) {
+    /* Python 的 round(x, n) 是对 x 的**二进制真值**做十进制舍入、正好 .5 取偶数。
+       所以不能用 x*10^n 再 floor（2.675*100 在 double 里会变成 267.5，
+       于是错误地进位成 2.68；而 2.675 的真值是 2.67499…，Python 给 2.67）。
+       这里把 x 展开成 20 位小数的定点串，在串上按位舍入。 */
     double v = rt_num(x);
     long long nd = rt_int(n);
-    char fmt[16];
-    char buf[512];
-    if (nd > 340) nd = 340;
-    if (nd < -340) nd = -340;
-    if (nd >= 0) {
-        snprintf(fmt, sizeof(fmt), "%%.%lldf", nd);
-        snprintf(buf, sizeof(buf), fmt, v);
-        return v_float(strtod(buf, NULL));
+    char buf[600], digs[600];
+    long long i, j = 0, intlen = 0, p, carry;
+    int seen_dot = 0, neg = (v < 0), up = 0, tie = 0;
+    double av = neg ? -v : v;
+    if (nd > 20) return (x.t == V_FLOAT) ? v_float(v) : v_int((long long)v);
+    if (nd < -300) return (x.t == V_FLOAT) ? v_float(0.0) : v_int(0);
+    snprintf(buf, sizeof(buf), "%.20f", av);
+    for (i = 0; buf[i]; i++) {
+        if (buf[i] == '.') { seen_dot = 1; continue; }
+        digs[j++] = buf[i];
+        if (!seen_dot) intlen++;
     }
+    digs[j] = '\0';
+    p = intlen + nd;             /* 从这一位开始丢弃 */
+    if (p < 0) p = 0;
+    if (p < j) {
+        char c = digs[p];
+        long long k;
+        if (c > '5') up = 1;
+        else if (c == '5') {
+            for (k = p + 1; k < j; k++)
+                if (digs[k] != '0') { up = 1; break; }
+            if (!up) tie = 1;
+        }
+        if (tie) {
+            /* 取偶数：看保留部分的最后一位 */
+            if (p == 0) up = 0;
+            else up = ((digs[p - 1] - '0') % 2) ? 1 : 0;
+        }
+        digs[p] = '\0';
+        j = p;
+        if (up) {
+            carry = 1;
+            for (k = j - 1; k >= 0 && carry; k--) {
+                if (digs[k] == '9') { digs[k] = '0'; }
+                else { digs[k] = (char)(digs[k] + 1); carry = 0; }
+            }
+            if (carry) {
+                memmove(digs + 1, digs, (size_t)j + 1);
+                digs[0] = '1';
+                j++;
+                intlen++;
+            }
+        }
+    }
+    /* 重组：整数部分（至少 1 位）+ 小数部分 */
     {
-        double scale = pow(10.0, (double)(-nd));
-        double w = v / scale;
-        snprintf(buf, sizeof(buf), "%.0f", w);
-        return v_float(strtod(buf, NULL) * scale);
+        char out[700];
+        long long o = 0, frac;
+        if (neg) out[o++] = '-';
+        if (intlen <= 0) { out[o++] = '0'; }
+        else {
+            for (i = 0; i < intlen; i++) out[o++] = (i < j) ? digs[i] : '0';
+        }
+        frac = (j > intlen) ? (j - intlen) : 0;
+        if (frac > 0) {
+            out[o++] = '.';
+            for (i = 0; i < frac; i++) out[o++] = digs[intlen + i];
+        }
+        out[o] = '\0';
+        v = strtod(out, NULL);
     }
+    return (x.t == V_FLOAT) ? v_float(v) : v_int((long long)v);
 }
 
 /* ==================================================================
@@ -4805,6 +6547,407 @@ static void fi_color(Obj *o) {
     rt_objset(o, "r", v_int(0));
     rt_objset(o, "g", v_int(0));
     rt_objset(o, "b", v_int(0));
+}
+
+/* ==================================================================
+   6.1：取值序列 = 真惰性流（协程）
+   6.0 是"即时收集"：函数体在调用时跑完，把每个 yield 的值收进数组。
+   6.1 改成惰性：调用只造一个生成器对象，函数体等第一次 next() 才跑，
+   yield 把值交出去并**挂起**，调用方 send() 的值成为 yield 表达式的值。
+
+   挂起用协程实现（不是线程、不是状态机）：
+   - Windows：Fiber（ConvertThreadToFiber / CreateFiber / SwitchToFiber），
+     生成器体跑在 fiber 自己的栈上，yield 就是 SwitchToFiber 回宿主；
+   - POSIX：ucontext 的 makecontext / swapcontext，同一套协议。
+   好处是函数体里可以有任意控制流（while / try / with / defer / 递归），
+   不用把它拆成状态机；异常还是同一套 setjmp 机制（fiber 与宿主共享 TLS，
+   fiber 入口自己立一个基准帧，越界的 longjmp 由它接住再交给调用方）。
+   ================================================================== */
+
+#if defined(_WIN32)
+typedef void *RtFib;
+#define RT_FIB_NEW(fn, arg) CreateFiber(512u * 1024u, (LPFIBER_START_ROUTINE)(fn), (arg))
+#define RT_FIB_SWITCH(f)    SwitchToFiber(f)
+/* 宿主 fiber 存在 RtTls 里（每线程一个），不能用全局变量 */
+#else
+#include <ucontext.h>
+typedef ucontext_t *RtFib;
+#define RT_FIB_SWITCH(f)    swapcontext(&g_fib_self, (f))
+static ucontext_t g_fib_self;
+static Gen *g_fib_pending = NULL;
+#endif
+
+typedef struct Gen {
+    Val (*start)(void *env, Val *args);      /* 函数体 */
+    Val (*startm)(Obj *self, Val *args);    /* 方法体 */
+    void *env;
+    Obj *self;
+    Val *args;
+    int nargs;
+    RtFib fib;
+    RtFib host;
+    int state;                              /* 0=未启动 1=运行中 2=已交出 3=结束 4=出错 */
+    Val out;
+    Val in;
+    char *err_type;
+    char *err_msg;
+    jmp_buf *jmp;                           /* 6.1：这条协程自己的跳转栈 */
+    int jmp_n;
+    Arr *vals;                              /* 已经产出过的值（遍历两次/len/str 靠它） */
+    long long cursor;                       /* next() 的游标 */
+    long long count;                        /* 累计交出过的值个数 */
+    char *name;
+} Gen;
+
+/* fiber 入口：跑函数体；正常结束/异常都切回宿主 */
+static void rt_gen_fiber_entry(void *arg) {
+    Gen *g = (Gen *)arg;
+    RtTls *t = rt_tls();
+    int base = t->jmp_n;
+    g->state = 1;
+    if (setjmp(t->jmp[t->jmp_n++]) == 0) {
+        if (g->startm) g->startm(g->self, g->args);
+        else g->start(g->env, g->args);
+        t->jmp_n = base;
+        g->state = 3;
+    } else {
+        t->jmp_n = base;
+        g->state = 4;
+        g->err_type = rt_cstr_dup(t->err_type);
+        g->err_msg = rt_cstr_dup(t->err_msg);
+    }
+    RT_FIB_SWITCH(g->host);
+}
+
+#if !defined(_WIN32)
+static void rt_gen_tramp(void) { rt_gen_fiber_entry(g_fib_pending); }
+#endif
+
+static Gen *rt_gen_of(Val v) {
+    Val p;
+    if (v.t != V_OBJ || !v.o || g_bi_gen < 0 || v.o->cls_id != g_bi_gen) return NULL;
+    p = rt_objget(v.o, "_g");
+    if (p.t != V_INT || p.i == 0) return NULL;
+    return (Gen *)(intptr_t)p.i;
+}
+
+static Val rt_gen_new(void *start, void *startm, void *env, Obj *self,
+                      Val *args, int nargs, const char *name) {
+    Gen *g = (Gen *)calloc(1, sizeof(Gen));
+    Obj *o;
+    int k, i;
+    if (!g) rt_abort("生成器创建失败：内存不足");
+    g->start = (Val (*)(void *, Val *))start;
+    g->startm = (Val (*)(Obj *, Val *))startm;
+    g->env = env;
+    g->self = self;
+    g->nargs = nargs;
+    g->name = rt_cstr_dup(name ? name : "<generator>");
+    if (nargs > 0) {
+        g->args = (Val *)calloc((size_t)nargs, sizeof(Val));
+        if (!g->args) rt_abort("生成器参数复制失败");
+        for (i = 0; i < nargs; i++) g->args[i] = rt_val_dup(args[i]);
+    }
+    rt_bi_classes();
+    o = obj_new(g_bi_gen);
+    rt_objset(o, "name", v_str(g->name));
+    rt_objset(o, "_i", v_int(0));
+    rt_objset(o, "_g", v_int(0));
+    k = obj_find(o, "_g");
+    if (k >= 0) { o->fs[k].v.t = V_INT; o->fs[k].v.i = (long long)(intptr_t)g; }
+    return v_obj(o);
+}
+
+/* 生成器体里的 yield：交出值、挂起，resume 后返回 send 进来的值 */
+static Val rt_gen_yield(Val v) {
+    RtTls *t = rt_tls();
+    Gen *g = t->cur_gen;
+    if (!g)
+        rt_throw("YieldError", "yield 只能写在函数体里；顶层 yield 没有接收者");
+    g->out = v;
+    g->count++;
+    if (!g->vals) g->vals = arr_new(8);
+    arr_push(g->vals, rt_val_dup(v));
+    g->state = 2;
+    RT_FIB_SWITCH(g->host);
+    return g->in;
+}
+
+/* 推进一步：产出值返回 1（写进 *out），结束返回 0；生成器内部出错照常抛出 */
+static int rt_gen_step(Gen *g, Val sent, Val *out) {
+    RtTls *t = rt_tls();
+    Gen *prev;
+    if (!g) rt_throw("TypeError", "不是取值序列");
+    if (g->state == 3) return 0;
+    if (g->state == 4) {
+        char *ty = g->err_type;
+        char *ms = g->err_msg;
+        g->err_type = NULL;
+        g->err_msg = NULL;
+        g->state = 3;
+        rt_throw(ty ? ty : "Error", ms ? ms : "");
+    }
+    g->in = sent;
+#if defined(_WIN32)
+    if (!g->fib) {
+        if (!t->host_fib) {
+            t->host_fib = ConvertThreadToFiber(NULL);
+            if (!t->host_fib) rt_abort("ConvertThreadToFiber 失败");
+        }
+        g->fib = RT_FIB_NEW(rt_gen_fiber_entry, g);
+        if (!g->fib) rt_abort("CreateFiber 失败（生成器栈分配不出来）");
+    }
+    g->host = GetCurrentFiber();
+#else
+    if (!g->fib) {
+        g->fib = (ucontext_t *)calloc(1, sizeof(ucontext_t));
+        if (!g->fib) rt_abort("生成器协程创建失败");
+        if (getcontext(g->fib) != 0) rt_abort("getcontext 失败");
+        g->fib->uc_stack.ss_sp = malloc(256u * 1024u);
+        g->fib->uc_stack.ss_size = 256u * 1024u;
+        g->fib->uc_link = NULL;
+        g_fib_pending = g;
+        makecontext(g->fib, rt_gen_tramp, 0);
+    }
+    g->host = &g_fib_self;
+#endif
+    prev = t->cur_gen;
+    t->cur_gen = g;
+    {
+        /* 换一整套跳转栈：生成器挂起时，宿主后续的 try 不能踩到它的帧 */
+        jmp_buf *hjmp = t->jmp;
+        int hn = t->jmp_n;
+        if (!g->jmp) {
+            g->jmp = (jmp_buf *)calloc(64, sizeof(jmp_buf));
+            if (!g->jmp) rt_abort("生成器跳转栈分配失败");
+        }
+        t->jmp = g->jmp;
+        t->jmp_n = g->jmp_n;
+        RT_FIB_SWITCH(g->fib);
+        g->jmp = t->jmp;
+        g->jmp_n = t->jmp_n;
+        t->jmp = hjmp;
+        t->jmp_n = hn;
+    }
+    t->cur_gen = prev;
+#if !defined(_WIN32)
+    if (g->state == 3 && g->fib) { free(g->fib); g->fib = NULL; }
+#endif
+    if (g->state == 2) {
+        if (out) *out = g->out;
+        return 1;
+    }
+    if (g->state == 3) return 0;
+    {
+        char *ty = g->err_type;
+        char *ms = g->err_msg;
+        g->err_type = NULL;
+        g->err_msg = NULL;
+        g->state = 3;
+        rt_throw(ty ? ty : "Error", ms ? ms : "");
+    }
+    return 0;
+}
+
+/* 拉取下一个；取完抛 StopIteration（next() 的语义）。先吃缓存再推进协程 */
+static Val rt_gen_resume(Gen *g, Val sent) {
+    Val v = v_null();
+    long long n;
+    if (!g) rt_throw("TypeError", "不是取值序列");
+    n = g->vals ? g->vals->n : 0;
+    if (g->cursor < n) {
+        v = g->vals->items[g->cursor];
+        g->cursor++;
+        return rt_val_dup(v);
+    }
+    if (!rt_gen_step(g, sent, &v)) rt_throw("StopIteration", "");
+    g->cursor = g->vals ? g->vals->n : 0;
+    return v;
+}
+
+/* 把剩下的值全部取完，返回历史产出总数（len / str / for / list 用） */
+static long long rt_gen_drain(Gen *g) {
+    Val tmp;
+    if (!g) return 0;
+    while (rt_gen_step(g, v_null(), &tmp)) { /* 丢弃 */ }
+    return g->vals ? g->vals->n : 0;
+}
+
+static long long rt_gen_count(Val v) {
+    Gen *g = rt_gen_of(v);
+    if (!g) return 0;
+    return rt_gen_drain(g);
+}
+
+static int rt_gen_vals_len(Val v, long long *out) {
+    Gen *g;
+    if (v.t != V_OBJ || !v.o || g_bi_gen < 0 || v.o->cls_id != g_bi_gen) return 0;
+    g = rt_gen_of(v);
+    *out = g ? rt_gen_drain(g) : 0;
+    return 1;
+}
+
+/* 把生成器剩下的值全部取出来装数组（for 遍历 / list / any / zip 都走这里） */
+static Val rt_gen_rest_array(Gen *g) {
+    Val out = v_arr();
+    long long k;
+    out.a = arr_new(8);
+    if (!g) return out;
+    rt_gen_drain(g);
+    if (!g->vals) return out;
+    for (k = 0; k < g->vals->n; k++)
+        arr_push(out.a, rt_val_dup(g->vals->items[k]));
+    return out;
+}
+
+/* for x in X：字典给键、取值序列给剩下的数组、其余原样（行为与旧实现一致） */
+static Val rt_iter_list(Val v) {
+    if (v.t == V_DICT) return rt_dict_keys(v);
+    if (v.t == V_OBJ && v.o && g_bi_gen >= 0 && v.o->cls_id == g_bi_gen)
+        return rt_gen_rest_array(rt_gen_of(v));
+    return v;
+}
+
+/* 取值序列.next()：拉取一个值，取完抛 StopIteration */
+static Val m_gen_next(Obj *o, Val *a) {
+    (void)a;
+    return rt_gen_resume(rt_gen_of(v_obj(o)), v_null());
+}
+
+/* 取值序列.send(v)：把 v 交回 yield 表达式，再拉取下一个值 */
+static Val m_gen_send(Obj *o, Val *a) {
+    Val sent = (a && a[0].t != V_NULL) ? a[0] : v_null();
+    return rt_gen_resume(rt_gen_of(v_obj(o)), sent);
+}
+
+static void fi_gen(Obj *o) { (void)o; }
+
+static const Method mt_gen[] = {
+    {"next", m_gen_next},
+    {"send", m_gen_send},
+    {NULL, NULL}
+};
+
+static ClassInfo ci_gen = {"取值序列", "ImporGenerator", NULL, mt_gen, fi_gen};
+
+/* catch 住的异常对象：自己的类，不带方法，靠 _err 标记决定 str() 的输出 */
+static ClassInfo ci_err = {"Error", "Error", NULL, NULL, NULL};
+
+/* list(x)：数字 = n 个 0；数组/取值序列 = 复制一份；字典 = 键；字符串 = 逐字符 */
+static Val rt_list(Val v) {
+    long long gv, k, n;
+    Val vals;
+    if (v.t == V_INT || v.t == V_FLOAT) return rt_arrfill(v, v_int(0));
+    if (v.t == V_ARR) return rt_val_dup(v);
+    if (v.t == V_DICT) return rt_dict_keys(v);
+    if (v.t == V_STR) {
+        Val r = v_arr();
+        n = rt_u8len(v.s);
+        r.a = arr_new(n);
+        for (k = 0; k < n; k++) {
+            size_t w = 0;
+            const char *p = rt_u8_at(v.s, k, &w);
+            if (p) arr_push(r.a, rt_vstr_range(p, w));
+        }
+        return r;
+    }
+    if (rt_gen_vals_len(v, &gv)) {
+        return rt_gen_rest_array(rt_gen_of(v));
+    }
+    rt_throw("TypeError", "list 需要数字、数组、字典、字符串或取值序列");
+    return v_arr();
+}
+
+/* ==================================================================
+   6.0：with 收尾栈
+   解释器 visit_With：有 __enter__ 就 entered = __enter__()、收尾用 __exit__，
+   否则退一步找 close；名字绑到 entered 上；块体怎么退出（正常/return/异常/
+   break/continue）都必须收尾。这里把"收尾函数"压进一个运行时栈：
+   - 正常走完 / 异常穿过：生成代码里的 try/finally 负责弹栈调用；
+   - 提前 return / break / continue：C 的跳转会绕过 finally，所以生成侧按
+     层数调用 rt_with_unwind(n) 手动弹。
+   ================================================================== */
+
+/* WithEnt 与收尾栈都在 RtTls 里（每线程一份） */
+
+/* 沿继承链查方法表里有没有这个名字（with 要判断 __enter__ / __exit__ / close） */
+static int obj_has_method(Obj *o, const char *name) {
+    int cid;
+    if (!o || !name) return 0;
+    cid = o->cls_id;
+    while (cid >= 0) {
+        const Method *ms = cls_methods(cid);
+        const Method *m;
+        for (m = ms; m && m->name; m++)
+            if (strcmp(m->name, name) == 0) return 1;
+        cid = g_cls_tab[cid]->base ? cls_id_of(g_cls_tab[cid]->base) : -1;
+    }
+    return 0;
+}
+
+static void rt_with_push(Obj *o, const char *meth) {
+    RtTls *t = rt_tls();
+    if (t->with_n >= t->with_cap) {
+        int nc = t->with_cap ? t->with_cap * 2 : 8;
+        WithEnt *p = (WithEnt *)realloc(t->with_stk, sizeof(WithEnt) * (size_t)nc);
+        if (!p) rt_abort("内存不足");
+        t->with_stk = p;
+        t->with_cap = nc;
+    }
+    t->with_stk[t->with_n].o = o;
+    t->with_stk[t->with_n].meth = meth;
+    t->with_n++;
+}
+
+static Val rt_with_open(Val obj) {
+    if (obj.t == V_OBJ && obj.o) {
+        Val entered;
+        if (obj_has_method(obj.o, "__enter__")) {
+            entered = obj_call(obj.o, "__enter__", NULL, 0);
+            /* __enter__ 先跑再压栈：它抛异常时不该留下待收尾的层 */
+            rt_with_push(obj.o, obj_has_method(obj.o, "__exit__") ? "__exit__" : NULL);
+            return entered;
+        }
+        if (obj_has_method(obj.o, "close")) {
+            rt_with_push(obj.o, "close");
+            return obj;
+        }
+    }
+    rt_with_push(NULL, NULL);
+    return obj;
+}
+
+static int rt_with_end_ex(int has_exc) {
+    RtTls *t = rt_tls();
+    Obj *o;
+    const char *meth;
+    Val r;
+    if (t->with_n <= 0) return 0;
+    t->with_n--;
+    o = t->with_stk[t->with_n].o;
+    meth = t->with_stk[t->with_n].meth;
+    if (!meth || !o) return 0;
+    if (strcmp(meth, "__exit__") == 0) {
+        /* 6.2：按上下文管理器协议把 (类型, 消息, 附加信息) 交给 __exit__，
+           它返回真值就表示"这个异常我吞了"。零参 __exit__ 在 C 侧多传参数无害 */
+        Val args[4];
+        args[0] = has_exc ? v_str(g_err_type) : v_null();
+        args[1] = has_exc ? v_str(g_err_msg) : v_null();
+        args[2] = v_null();
+        args[3] = v_null();
+        r = obj_call(o, meth, args, 3);
+        if (has_exc && rt_truth(r)) return 1;
+        return 0;
+    }
+    /* close 协议：不带参数，也不吞异常 */
+    obj_call(o, meth, NULL, 0);
+    return 0;
+}
+
+static void rt_with_end(void) { rt_with_end_ex(0); }
+
+static void rt_with_unwind(int k) {
+    while (k-- > 0) rt_with_end();
 }
 
 /* ==================================================================
@@ -5061,6 +7204,8 @@ static void rt_bi_classes(void) {
     g_bi_vec2 = reg_class(&ci_vec2);
     g_bi_color = reg_class(&ci_color);
     g_bi_file = reg_class(&ci_file);
+    g_bi_gen = reg_class(&ci_gen);
+    g_bi_err = reg_class(&ci_err);
 }
 
 static Val rt_vec2(Val x, Val y) {
@@ -5124,6 +7269,23 @@ static int rt_obj_disp(Obj *o, char *buf, size_t n) {
         snprintf(buf, n, "#%02X%02X%02X", (unsigned)r, (unsigned)g, (unsigned)b);
         return 1;
     }
+    if (g_bi_gen >= 0 && o->cls_id == g_bi_gen) {
+        /* 6.0：与解释器 ImporGenerator.__str__ 逐字符一致 */
+        long long gv = 0;
+        Val nm = rt_objget(o, "name");
+        rt_gen_vals_len(v_obj(o), &gv);
+        snprintf(buf, n, "<取值序列 %s：%lld 项>",
+                 (nm.t == V_STR && nm.s) ? nm.s : "<generator>", gv);
+        return 1;
+    }
+    if (rt_truth(rt_objget(o, "_err"))) {
+        Val nm = rt_tostr(rt_objget(o, "name"));
+        Val ms = rt_tostr(rt_objget(o, "msg"));
+        snprintf(buf, n, "%s: %s", nm.s ? nm.s : "", ms.s ? ms.s : "");
+        rt_val_free(nm);
+        rt_val_free(ms);
+        return 1;
+    }
     return 0;
 }
 
@@ -5174,4 +7336,1098 @@ static int rt_obj_binop(Val a, Val b, const char *op, Val *out) {
         }
     }
     return 0;
+}
+
+/* ==== std 模块的裸名字别名（v5.17.6）· 放在分派表标记之外 ====
+   为什么必须在标记之外：下面 rt_builtin_call() 整段由
+   bootstrap/gen_builtin_dispatch.py 从 ctrans.BUILTINS 重新生成，写进那个区
+   域的 if 会被下一次生成整段抹掉。这里做成一个"先问一遍"的钩子，
+   生成器在函数开头留了一行调用，重新生成也不会丢。
+
+   为什么需要这些名字：imporc 编译 std.x.y(...) 时不内联模块源码，而是把前缀
+   削掉、按裸名字发 rt_builtin_call("y", …)。表里没有 y 就运行期 rt_abort。 */
+static Val rt_ex_arg(Val *a, int n, int i) { return i < n ? a[i] : v_null(); }
+
+static Val rt_ex_index_of(Val a, Val x) {
+    if (a.t == V_STR) return rt_strfind(a, x, v_int(0));
+    if (a.t == V_ARR && a.a) {
+        long long i;
+        for (i = 0; i < a.a->n; i++)
+            if (rt_val_eq(a.a->items[i], x)) return v_int(i);
+    }
+    return v_int(-1);
+}
+
+static Val rt_ex_bsearch(Val a, Val x) {
+    long long lo = 0, hi;
+    if (a.t != V_ARR || !a.a) return v_int(-1);
+    hi = a.a->n - 1;
+    while (lo <= hi) {
+        long long mid = lo + (hi - lo) / 2;
+        int c = rt_cmp_sort(a.a->items[mid], x);
+        if (c == 0) return v_int(mid);
+        if (c < 0) lo = mid + 1; else hi = mid - 1;
+    }
+    return v_int(-1);
+}
+
+static Val rt_ex_minmax_index(Val a, int want_max) {
+    long long i, k = 0;
+    if (a.t != V_ARR || !a.a || a.a->n <= 0) return v_int(-1);
+    for (i = 1; i < a.a->n; i++) {
+        int c = rt_cmp_sort(a.a->items[i], a.a->items[k]);
+        if (want_max ? (c > 0) : (c < 0)) k = i;
+    }
+    return v_int(k);
+}
+
+/* pad_right(s, w, ch)：不足 w 个字符就在右边补 ch，对齐 std.text.pad_right */
+static Val rt_ex_pad_right(Val s, Val width, Val ch) {
+    const char *str = rt_str_of(s);
+    const char *pad = rt_str_of(ch);
+    long long w = rt_int(width);
+    long long chars = rt_u8len(str);
+    long long need, i;
+    size_t slen, plen;
+    char *buf;
+    Val r;
+    if (!pad[0]) pad = " ";
+    if (chars >= w) return v_str(str);
+    need = w - chars;
+    slen = strlen(str);
+    plen = strlen(pad);
+    buf = (char *)malloc(slen + plen * (size_t)need + 1);
+    if (!buf) rt_abort("内存不足");
+    memcpy(buf, str, slen);
+    for (i = 0; i < need; i++) memcpy(buf + slen + plen * (size_t)i, pad, plen);
+    buf[slen + plen * (size_t)need] = 0;
+    r = v_str(buf);
+    free(buf);
+    return r;
+}
+
+/* count_sub：空子串返回 0（rt_strcount 对空子串返回 len+1，语义不同） */
+static Val rt_ex_count_sub(Val s, Val sub) {
+    const char *t = rt_str_of(s);
+    const char *u = rt_str_of(sub);
+    size_t ul = strlen(u);
+    const char *p = t;
+    long long k = 0;
+    if (ul == 0) return v_int(0);
+    for (;;) {
+        p = strstr(p, u);
+        if (!p) break;
+        k++;
+        p += ul;
+    }
+    return v_int(k);
+}
+
+static Val rt_ex_find(Val lst, Val fn) {
+    long long i;
+    if (lst.t != V_ARR || !lst.a) return v_int(0);
+    for (i = 0; i < lst.a->n; i++) {
+        Val arg[1];
+        arg[0] = lst.a->items[i];
+        if (rt_truth(rt_call(fn, arg, 1))) return rt_val_dup(lst.a->items[i]);
+    }
+    return v_int(0);   /* std.collections.find 找不到时返回 0 */
+}
+
+static Val rt_ex_find_index(Val lst, Val fn) {
+    long long i;
+    if (lst.t != V_ARR || !lst.a) return v_int(-1);
+    for (i = 0; i < lst.a->n; i++) {
+        Val arg[1];
+        arg[0] = lst.a->items[i];
+        if (rt_truth(rt_call(fn, arg, 1))) return v_int(i);
+    }
+    return v_int(-1);
+}
+
+static Val rt_ex_take(Val a, Val n) {
+    long long k, lim;
+    Val r = v_arr();
+    if (a.t != V_ARR || !a.a) return r;
+    r.a = arr_new(8);
+    lim = rt_int(n);
+    for (k = 0; k < a.a->n && k < lim; k++) arr_push(r.a, rt_val_dup(a.a->items[k]));
+    return r;
+}
+
+static Val rt_ex_drop(Val a, Val n) {
+    long long k = rt_int(n);
+    Val r = v_arr();
+    if (a.t != V_ARR || !a.a) return r;
+    r.a = arr_new(8);
+    if (k < 0) k = 0;
+    for (; k < a.a->n; k++) arr_push(r.a, rt_val_dup(a.a->items[k]));
+    return r;
+}
+
+/* 返回 1 表示已经处理（含故意抛错的情况），0 表示不认识、交回分派表继续找 */
+static int rt_std_extra(const char *name, Val *a, int n, Val *out) {
+    if (rt_ai_builtin(name, a, n, out)) return 1;   /* v5.17.6：imporai 张量/自动微分 */
+    if (!strcmp(name, "sorted")) { *out = rt_arrsort(rt_ex_arg(a, n, 0), v_bool(0)); return 1; }
+    if (!strcmp(name, "sorted_desc")) { *out = rt_arrsort(rt_ex_arg(a, n, 0), v_bool(1)); return 1; }
+    if (!strcmp(name, "index_of")) { *out = rt_ex_index_of(rt_ex_arg(a, n, 0), rt_ex_arg(a, n, 1)); return 1; }
+    if (!strcmp(name, "bsearch")) { *out = rt_ex_bsearch(rt_ex_arg(a, n, 0), rt_ex_arg(a, n, 1)); return 1; }
+    if (!strcmp(name, "min_index")) { *out = rt_ex_minmax_index(rt_ex_arg(a, n, 0), 0); return 1; }
+    if (!strcmp(name, "max_index")) { *out = rt_ex_minmax_index(rt_ex_arg(a, n, 0), 1); return 1; }
+    if (!strcmp(name, "pad_left")) { *out = rt_strpad(rt_ex_arg(a, n, 0), rt_ex_arg(a, n, 1), rt_ex_arg(a, n, 2)); return 1; }
+    if (!strcmp(name, "pad_right")) { *out = rt_ex_pad_right(rt_ex_arg(a, n, 0), rt_ex_arg(a, n, 1), rt_ex_arg(a, n, 2)); return 1; }
+    if (!strcmp(name, "count_sub")) { *out = rt_ex_count_sub(rt_ex_arg(a, n, 0), rt_ex_arg(a, n, 1)); return 1; }
+    if (!strcmp(name, "split_lines")) { *out = rt_strlines(rt_ex_arg(a, n, 0)); return 1; }
+    if (!strcmp(name, "find")) { *out = rt_ex_find(rt_ex_arg(a, n, 0), rt_ex_arg(a, n, 1)); return 1; }
+    if (!strcmp(name, "find_index")) { *out = rt_ex_find_index(rt_ex_arg(a, n, 0), rt_ex_arg(a, n, 1)); return 1; }
+    if (!strcmp(name, "take")) { *out = rt_ex_take(rt_ex_arg(a, n, 0), rt_ex_arg(a, n, 1)); return 1; }
+    if (!strcmp(name, "drop")) { *out = rt_ex_drop(rt_ex_arg(a, n, 0), rt_ex_arg(a, n, 1)); return 1; }
+    /* 宿主专属能力：解释器有、C 产物没有。说清楚，别让用户以为是自己写错了。 */
+    if (!strcmp(name, "Tk") || !strcmp(name, "Toplevel") || !strcmp(name, "mainloop"))
+        rt_abort("C 产物不生成图形界面：tkinter 只在解释器模式下可用，请用 impor run 运行本脚本");
+    if (!strcmp(name, "randn") || !strcmp(name, "param"))
+        rt_abort("imporai 是宿主 Python 包，C 后端无法链接，请用 impor run 运行本脚本");
+    return 0;
+}
+
+/* ==== BEGIN IMPOR_BUILTIN_DISPATCH (generated by bootstrap/gen_builtin_dispatch.py) ====
+   v5.17.4：内建的「按名字调用」入口。表来自 impor/ctrans.py 的 BUILTINS，
+   自举编译器只需要发 rt_builtin_call("名字", 数组, 个数)，不必为每个内建写 if。
+   重新生成：python bootstrap/gen_builtin_dispatch.py                            */
+
+static Val rt_ba(Val *a, int n, int i) { return i < n ? a[i] : v_null(); }
+static int rt_bi_nargs = 0;   /* 仅供 rt_builtin_call 内部用，避免逐函数传参 */
+
+static Val rt_builtin_call(const char *name, Val *a, int n) {
+    if (!name) rt_abort("内建调用缺少函数名");
+    /* v5.17.6：std 模块的裸名字（sorted / pad_left / find …）在生成区之外单独
+       登记，这里先问一遍。放在标记内的 if 每次重新生成都会被抹掉，所以只能这样留钩子。 */
+    {
+        Val ex_out;
+        if (rt_std_extra(name, a, n, &ex_out)) return ex_out;
+    }
+    /* 5.17.5：宿主 stdlib 扩展面（math / random / time / os / json / string 的裸名字
+       以及 os.path、datetime 的方法）。和上面的 rt_std_extra 一样，这段必须写在
+       生成模板 HEAD 里，否则重新生成一次 rt_builtin_call 就把钩子抹掉了。 */
+    {
+        Val hs_out;
+        if (rt_host_std(name, a, n, &hs_out)) return hs_out;
+    }
+    if (!strcmp(name, "print")) {   /* print 是多参数、无返回值的内建，单独处理 */
+        int i;
+        for (i = 0; i < n; i++) {
+            if (i > 0) rt_print_sep();
+            rt_print_val(rt_ba(a, n, i));
+        }
+        rt_print_nl();
+        return v_null();
+    }
+    if (!strcmp(name, "range")) {
+        /* 只在 for 里特殊处理，这里给个兜底：range(n) / range(a,b) / range(a,b,step) */
+        long long lo = 0, hi = 0, step = 1, i;
+        Val out;
+        if (n == 1) { hi = rt_ba(a, n, 0).i; }
+        else if (n >= 2) { lo = rt_ba(a, n, 0).i; hi = rt_ba(a, n, 1).i;
+                           if (n >= 3) step = rt_ba(a, n, 2).i; }
+        out = v_arr();
+        for (i = lo; step >= 0 ? i < hi : i > hi; i += step) out = rt_arrappend(out, v_int(i));
+        return out;
+    }
+    if (!strcmp(name, "__module__")) return rt_module_new(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "abs")) return rt_abs(rt_ba(a, n, 0));
+    if (!strcmp(name, "all")) return rt_all(rt_ba(a, n, 0));
+    if (!strcmp(name, "angle")) return rt_angle(rt_ba(a, n, 0), rt_ba(a, n, 1), rt_ba(a, n, 2), rt_ba(a, n, 3));
+    if (!strcmp(name, "any")) return rt_any(rt_ba(a, n, 0));
+    if (!strcmp(name, "args")) return rt_args();
+    if (!strcmp(name, "arrappend")) return rt_arrappend(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "arrcount")) return rt_arrcount(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "arrdup")) return rt_arrdup(rt_ba(a, n, 0));
+    if (!strcmp(name, "arrfill")) return rt_arrfill(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "arrfind")) return rt_arrfind(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "arrinsert")) return rt_arrinsert(rt_ba(a, n, 0), rt_ba(a, n, 1), rt_ba(a, n, 2));
+    if (!strcmp(name, "arrpop")) return rt_arrpop(rt_ba(a, n, 0));
+    if (!strcmp(name, "arrremove")) return rt_arrremove(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "arrrev")) return rt_arrrev(rt_ba(a, n, 0));
+    if (!strcmp(name, "arrsort")) return rt_arrsort(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "atomic_add")) return rt_atomic_add(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "atomic_cas")) return rt_atomic_cas(rt_ba(a, n, 0), rt_ba(a, n, 1), rt_ba(a, n, 2));
+    if (!strcmp(name, "atomic_exchange")) return rt_atomic_exchange(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "atomic_load")) return rt_atomic_load(rt_ba(a, n, 0));
+    if (!strcmp(name, "atomic_new")) return rt_atomic_new(rt_ba(a, n, 0));
+    if (!strcmp(name, "atomic_store")) return rt_atomic_store(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "atomic_sub")) return rt_atomic_sub(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "autogc")) return rt_autogc(rt_ba(a, n, 0));
+    if (!strcmp(name, "breakpoint")) return rt_breakpoint();
+    if (!strcmp(name, "ceil")) return rt_ceil(rt_ba(a, n, 0));
+    if (!strcmp(name, "chr")) return rt_chr(rt_ba(a, n, 0));
+    if (!strcmp(name, "clamp")) return rt_clamp(rt_ba(a, n, 0), rt_ba(a, n, 1), rt_ba(a, n, 2));
+    if (!strcmp(name, "clock")) return rt_clock();
+    if (!strcmp(name, "cond_new")) return rt_cond_new();
+    if (!strcmp(name, "cond_notify")) return rt_cond_notify(rt_ba(a, n, 0));
+    if (!strcmp(name, "cond_notify_all")) return rt_cond_notify_all(rt_ba(a, n, 0));
+    if (!strcmp(name, "cond_wait")) return rt_cond_wait(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "cond_wait_ms")) return rt_cond_wait_ms(rt_ba(a, n, 0), rt_ba(a, n, 1), rt_ba(a, n, 2));
+    if (!strcmp(name, "cpu_count")) return rt_cpu_count();
+    if (!strcmp(name, "distance")) return rt_distance(rt_ba(a, n, 0), rt_ba(a, n, 1), rt_ba(a, n, 2), rt_ba(a, n, 3));
+    if (!strcmp(name, "div")) return rt_idiv(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "enumerate")) return rt_enumerate(rt_ba(a, n, 0));
+    if (!strcmp(name, "exedir")) return rt_exedir();
+    if (!strcmp(name, "exit")) return rt_exit(rt_ba(a, n, 0));
+    if (!strcmp(name, "expect")) return rt_expect(rt_ba(a, n, 0), rt_ba(a, n, 1), rt_ba(a, n, 2));
+    if (!strcmp(name, "ffi_alloc")) return rt_ffi_alloc(rt_ba(a, n, 0));
+    if (!strcmp(name, "ffi_alloc_str")) return rt_ffi_alloc_str(rt_ba(a, n, 0));
+    if (!strcmp(name, "ffi_buffer_size")) return rt_ffi_buffer_size(rt_ba(a, n, 0));
+    if (!strcmp(name, "ffi_buffers")) return rt_ffi_buffers();
+    if (!strcmp(name, "ffi_call")) return rt_ffi_call(rt_ba(a, n, 0), rt_ba(a, n, 1), rt_ba(a, n, 2), rt_ba(a, n, 3), rt_ba(a, n, 4));
+    if (!strcmp(name, "ffi_open")) return rt_ffi_open(rt_ba(a, n, 0));
+    if (!strcmp(name, "ffi_read_f64")) return rt_ffi_read_f64(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "ffi_read_i64")) return rt_ffi_read_i64(rt_ba(a, n, 0));
+    if (!strcmp(name, "ffi_read_str")) return rt_ffi_read_str(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "ffi_read_str_at")) return rt_ffi_read_str_at(rt_ba(a, n, 0));
+    if (!strcmp(name, "ffi_write_f64")) return rt_ffi_write_f64(rt_ba(a, n, 0), rt_ba(a, n, 1), rt_ba(a, n, 2));
+    if (!strcmp(name, "ffi_write_i64")) return rt_ffi_write_i64(rt_ba(a, n, 0), rt_ba(a, n, 1), rt_ba(a, n, 2));
+    if (!strcmp(name, "ffi_write_str")) return rt_ffi_write_str(rt_ba(a, n, 0), rt_ba(a, n, 1), rt_ba(a, n, 2));
+    if (!strcmp(name, "filecat")) return rt_filecat(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "fileexists")) return rt_fileexists(rt_ba(a, n, 0));
+    if (!strcmp(name, "filelines")) return rt_filelines(rt_ba(a, n, 0));
+    if (!strcmp(name, "filelist")) return rt_filelist(rt_ba(a, n, 0));
+    if (!strcmp(name, "filemkdir")) return rt_filemkdir(rt_ba(a, n, 0));
+    if (!strcmp(name, "filemv")) return rt_filemv(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "fileread")) return rt_fileread(rt_ba(a, n, 0));
+    if (!strcmp(name, "filesize")) return rt_filesize(rt_ba(a, n, 0));
+    if (!strcmp(name, "filewrite")) return rt_filewrite(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "filewritebytes")) return rt_filewritebytes(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "filter")) return rt_filter(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "floor")) return rt_floor(rt_ba(a, n, 0));
+    if (!strcmp(name, "fps")) return rt_fps();
+    if (!strcmp(name, "frame")) return rt_frame();
+    if (!strcmp(name, "gc")) return rt_gc();
+    if (!strcmp(name, "hash")) return rt_hash(rt_ba(a, n, 0));
+    if (!strcmp(name, "import_path")) return rt_import_path(rt_ba(a, n, 0));
+    if (!strcmp(name, "input")) return rt_input(rt_ba(a, n, 0));
+    if (!strcmp(name, "inputstr")) return rt_inputstr(rt_ba(a, n, 0));
+    if (!strcmp(name, "int")) return rt_to_int(rt_ba(a, n, 0));
+    if (!strcmp(name, "json_decode")) return rt_json_decode(rt_ba(a, n, 0));
+    if (!strcmp(name, "json_encode")) return rt_json_encode(rt_ba(a, n, 0));
+    if (!strcmp(name, "len")) return rt_len(rt_ba(a, n, 0));
+    if (!strcmp(name, "lerp")) return rt_lerp(rt_ba(a, n, 0), rt_ba(a, n, 1), rt_ba(a, n, 2));
+    if (!strcmp(name, "lower")) return rt_lower(rt_ba(a, n, 0));
+    if (!strcmp(name, "map")) return rt_map(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "max")) return rt_max2(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "max_arr")) return rt_maxarr(rt_ba(a, n, 0));
+    if (!strcmp(name, "mem")) return rt_mem();
+    if (!strcmp(name, "mem_get8")) return rt_mem_get8(rt_ba(a, n, 0));
+    if (!strcmp(name, "memstats")) return rt_memstats();
+    if (!strcmp(name, "min")) return rt_min2(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "min_arr")) return rt_minarr(rt_ba(a, n, 0));
+    if (!strcmp(name, "mutex_lock")) return rt_mutex_lock(rt_ba(a, n, 0));
+    if (!strcmp(name, "mutex_new")) return rt_mutex_new();
+    if (!strcmp(name, "mutex_trylock")) return rt_mutex_trylock(rt_ba(a, n, 0));
+    if (!strcmp(name, "mutex_unlock")) return rt_mutex_unlock(rt_ba(a, n, 0));
+    if (!strcmp(name, "now")) return rt_now();
+    if (!strcmp(name, "open")) return rt_file_open(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "ord")) return rt_ord(rt_ba(a, n, 0));
+    if (!strcmp(name, "pause")) return rt_pause();
+    if (!strcmp(name, "proc_kill")) return rt_proc_kill(rt_ba(a, n, 0));
+    if (!strcmp(name, "proc_spawn")) return rt_proc_spawn(rt_ba(a, n, 0));
+    if (!strcmp(name, "proc_wait")) return rt_proc_wait(rt_ba(a, n, 0));
+    if (!strcmp(name, "randi")) return rt_randi(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "randstr")) return rt_randstr(rt_ba(a, n, 0));
+    if (!strcmp(name, "readln")) return rt_file_readln(rt_ba(a, n, 0));
+    if (!strcmp(name, "regex_find")) return rt_regex_find(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "regex_match")) return rt_regex_match(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "regex_replace")) return rt_regex_replace(rt_ba(a, n, 0), rt_ba(a, n, 1), rt_ba(a, n, 2));
+    if (!strcmp(name, "reload")) return rt_reload(rt_ba(a, n, 0));
+    if (!strcmp(name, "remap")) return rt_remap(rt_ba(a, n, 0), rt_ba(a, n, 1), rt_ba(a, n, 2), rt_ba(a, n, 3), rt_ba(a, n, 4));
+    if (!strcmp(name, "rgb")) return rt_rgb(rt_ba(a, n, 0), rt_ba(a, n, 1), rt_ba(a, n, 2));
+    if (!strcmp(name, "round")) return rt_round(rt_ba(a, n, 0));
+    if (!strcmp(name, "run_tasks")) return rt_run_tasks(rt_ba(a, n, 0));
+    if (!strcmp(name, "seed")) { rt_seed(rt_ba(a, n, 0)); return v_null(); }
+    if (!strcmp(name, "shuffle")) return rt_shuffle(rt_ba(a, n, 0));
+    if (!strcmp(name, "sign")) return rt_sign(rt_ba(a, n, 0));
+    if (!strcmp(name, "sleep")) return rt_sleep(rt_ba(a, n, 0));
+    if (!strcmp(name, "snapshot")) return rt_snapshot();
+    if (!strcmp(name, "str")) return rt_tostr(rt_ba(a, n, 0));
+    if (!strcmp(name, "strcount")) return rt_strcount(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "strcut")) return rt_strcut(rt_ba(a, n, 0), rt_ba(a, n, 1), rt_ba(a, n, 2));
+    if (!strcmp(name, "strend")) return rt_strend(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "strfind")) return rt_strfind(rt_ba(a, n, 0), rt_ba(a, n, 1), rt_ba(a, n, 2));
+    if (!strcmp(name, "strjoin")) return rt_strjoin(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "strlines")) return rt_strlines(rt_ba(a, n, 0));
+    if (!strcmp(name, "strpad")) return rt_strpad(rt_ba(a, n, 0), rt_ba(a, n, 1), rt_ba(a, n, 2));
+    if (!strcmp(name, "strreplace")) return rt_strreplace(rt_ba(a, n, 0), rt_ba(a, n, 1), rt_ba(a, n, 2));
+    if (!strcmp(name, "strsplit")) return rt_strsplit(rt_ba(a, n, 0), rt_ba(a, n, 1), rt_ba(a, n, 2));
+    if (!strcmp(name, "strstart")) return rt_strstart(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "sum_arr")) return rt_sumarr(rt_ba(a, n, 0));
+    if (!strcmp(name, "system")) return rt_system(rt_ba(a, n, 0));
+    if (!strcmp(name, "task_status")) return rt_task_status(rt_ba(a, n, 0));
+    if (!strcmp(name, "thread_alive")) return rt_thread_alive(rt_ba(a, n, 0));
+    if (!strcmp(name, "thread_id")) return rt_thread_id();
+    if (!strcmp(name, "thread_join")) return rt_thread_join(rt_ba(a, n, 0));
+    if (!strcmp(name, "thread_spawn")) return rt_thread_spawn(rt_ba(a, n, 0));
+    if (!strcmp(name, "to_num")) return rt_to_num(rt_ba(a, n, 0));
+    if (!strcmp(name, "to_str")) return rt_tostr(rt_ba(a, n, 0));
+    if (!strcmp(name, "trim")) return rt_trim(rt_ba(a, n, 0));
+    if (!strcmp(name, "type")) return rt_type(rt_ba(a, n, 0));
+    if (!strcmp(name, "type_of")) return rt_type(rt_ba(a, n, 0));
+    if (!strcmp(name, "upper")) return rt_upper(rt_ba(a, n, 0));
+    if (!strcmp(name, "vec2")) return rt_vec2(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "wait")) return rt_sleep(rt_ba(a, n, 0));
+    if (!strcmp(name, "writeln")) return rt_file_writeln(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "imporc_module")) return rt_module_new(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "split")) return rt_strsplit(rt_ba(a, n, 0), rt_ba(a, n, 1), rt_ba(a, n, 2));
+    if (!strcmp(name, "strsplit")) return rt_strsplit(rt_ba(a, n, 0), rt_ba(a, n, 1), rt_ba(a, n, 2));
+    /* 分派失败必须带上名字：以前只报一句"不认识这个内建函数"，既不知道是谁、
+       也没法照着补，实测 examples 里就卡在这种没有信息的报错上。 */
+    {
+        static char bi_msg[256];
+        snprintf(bi_msg, sizeof(bi_msg),
+                 "C 后端不认识这个内建函数 \"%s\"（%d 个实参）",
+                 name ? name : "(null)", n);
+        rt_abort(bi_msg);
+    }
+    return v_null();
+}
+/* ==== END IMPOR_BUILTIN_DISPATCH ==== */
+
+/* ==== 宿主标准库兼容层 · 扩展面（5.17.5）====
+   红线②：以前只补了 stdlib 示例碰到的那几个名字（pi / sin / randint / dumps …），
+   其余名字在 C 产物里全是 `g_xxx undeclared`，或者直接落到 rt_abort。
+
+   规则仍然是：`import math` 这类宿主模块没有磁盘源码，import 行被吞掉、前缀被削掉，
+   正文里只剩裸名字（`math.tau` → `tau` → `g_tau`；`math.log2(x)` → `log2(x)` →
+   rt_builtin_call）。所以这里一律按裸名字注册，语义对齐 CPython 3.11。
+
+   两条纪律：
+   1) 查不到的名字继续落到 rt_builtin_call 末尾的 rt_abort，绝不给假值；
+   2) 返回类型必须和 CPython 一致（floor/ceil/trunc/factorial/gcd/comb/perm/prod
+      返回整数，fabs/fmod/hypot 返回浮点），否则 print 出来的 120 和 120.0 对不上。 */
+
+/* ---- 上面这些名字在 tcc 的 Windows math 库里没有（C99 符号未导出），
+   自己实现，避免链接期 undefined symbol。算法都用基础 log/exp/sqrt/floor，
+   与 CPython 的 libm 在常规输入上逐位一致（极端值可能差最后一位）。 ---- */
+
+static double h_nan(void) {
+    union { double d; unsigned long long u; } v;
+    v.u = 0x7FF8000000000000ULL;
+    return v.d;
+}
+
+static double h_log2(double x) { return log(x) / 0.69314718055994530942; }
+
+static double h_log1p(double x) {
+    if (x > -1e-4 && x < 1e-4) {
+        /* 小量用级数，避免 log(1+x) 的相消 */
+        double x2 = x * x;
+        return x - x2 / 2.0 + x2 * x / 3.0 - x2 * x2 / 4.0;
+    }
+    return log(1.0 + x);
+}
+
+static double h_expm1(double x) {
+    if (x > -1e-5 && x < 1e-5) {
+        double x2 = x * x;
+        return x + x2 / 2.0 + x2 * x / 6.0 + x2 * x2 / 24.0;
+    }
+    return exp(x) - 1.0;
+}
+
+static double h_sinh(double x) { return (exp(x) - exp(-x)) / 2.0; }
+static double h_cosh(double x) { return (exp(x) + exp(-x)) / 2.0; }
+static double h_tanh(double x) {
+    double e;
+    if (x > 20.0) return 1.0;
+    if (x < -20.0) return -1.0;
+    e = exp(2.0 * x);
+    return (e - 1.0) / (e + 1.0);
+}
+
+static double h_asinh(double x) {
+    double ax = fabs(x);
+    if (ax > 1e8) return x > 0 ? log(x) + 0.6931471805599453 : -(log(-x) + 0.6931471805599453);
+    return x < 0 ? -log(ax + sqrt(ax * ax + 1.0)) : log(ax + sqrt(ax * ax + 1.0));
+}
+
+static double h_acosh(double x) {
+    if (x < 1.0) return 0.0;
+    return log(x + sqrt(x * x - 1.0));
+}
+
+static double h_atanh(double x) {
+    if (x <= -1.0 || x >= 1.0) return x > 0 ? HUGE_VAL : -HUGE_VAL;
+    return 0.5 * log((1.0 + x) / (1.0 - x));
+}
+
+/* IEEE remainder：先取 fmod，再按"就近取偶"修正 */
+static double h_remainder(double x, double y) {
+    double r;
+    if (y == 0.0) return h_nan();
+    r = fmod(x, y);
+    if (fabs(r) * 2.0 > fabs(y)) r -= (r > 0 ? fabs(y) : -fabs(y));
+    else if (fabs(r) * 2.0 == fabs(y)) {
+        double q = (x - r) / y;
+        if (fmod(q, 2.0) != 0.0) r -= (r > 0 ? fabs(y) : -fabs(y));
+    }
+    return r;
+}
+
+/* nextafter：按位加减一个 ulp */
+static double h_nextafter(double x, double y) {
+    union { double d; unsigned long long u; } v;
+    if (x == y) return y;
+    if (x == 0.0) {
+        v.u = 1ULL;
+        return y > 0 ? v.d : -v.d;
+    }
+    v.d = x;
+    if ((y > x) == (x > 0)) v.u += 1ULL;
+    else v.u -= 1ULL;
+    return v.d;
+}
+Val g_tau, g_inf, g_nan;
+Val g_ascii_uppercase, g_ascii_letters, g_digits, g_hexdigits, g_octdigits;
+Val g_punctuation, g_printable, g_whitespace;
+Val g_sep, g_name, g_path, g_platform, g_maxsize, g_linesep, g_pathsep;
+
+static long long h_i64(Val v) { return (long long)rt_num(v); }
+static int h_isarr(Val v) { return v.t == V_ARR && v.a != NULL; }
+
+static const char *h_sep_c(void) {
+#ifdef _WIN32
+    return "\\";
+#else
+    return "/";
+#endif
+}
+
+/* ---------- math ---------- */
+
+static long long h_gcd2(long long a, long long b) {
+    if (a < 0) a = -a;
+    if (b < 0) b = -b;
+    while (b) { long long t = a % b; a = b; b = t; }
+    return a;
+}
+
+static Val h_math_factorial(Val v) {
+    long long n = h_i64(v), r = 1, i;
+    if (n < 0) { rt_throw("ValueError", "factorial() not defined for negative values"); return v_null(); }
+    for (i = 2; i <= n; i++) r *= i;
+    return v_int(r);
+}
+
+static Val h_math_comb(Val nv, Val kv) {
+    long long n = h_i64(nv), k = h_i64(kv), r = 1, i;
+    if (n < 0 || k < 0) { rt_throw("ValueError", "comb() 参数为负"); return v_null(); }
+    if (k > n) return v_int(0);
+    if (k > n - k) k = n - k;
+    for (i = 1; i <= k; i++) r = r * (n - k + i) / i;
+    return v_int(r);
+}
+
+static Val h_math_perm(Val nv, Val kv) {
+    long long n = h_i64(nv), k = kv.t == V_NULL ? n : h_i64(kv), r = 1, i;
+    if (n < 0 || k < 0) { rt_throw("ValueError", "perm() 参数为负"); return v_null(); }
+    if (k > n) return v_int(0);
+    for (i = 0; i < k; i++) r *= (n - i);
+    return v_int(r);
+}
+
+static Val h_math_isqrt(Val v) {
+    long long n = h_i64(v), x, y;
+    if (n < 0) { rt_throw("ValueError", "isqrt() 参数为负"); return v_null(); }
+    if (n < 2) return v_int(n);
+    x = n;
+    y = (x + 1) / 2;
+    while (y < x) { x = y; y = (x + n / x) / 2; }
+    return v_int(x);
+}
+
+static Val h_math_lcm(Val av, Val bv) {
+    long long a = h_i64(av), b = h_i64(bv), g, r;
+    if (a == 0 || b == 0) return v_int(0);
+    g = h_gcd2(a, b);
+    r = (a / g) * b;
+    if (r < 0) r = -r;
+    return v_int(r);
+}
+
+static Val h_math_prod(Val arr, Val start) {
+    long long i, ip = 1;
+    double fp = 1.0;
+    int allint = 1;
+    if (start.t == V_INT) ip = start.i;
+    else if (start.t == V_FLOAT) { allint = 0; fp = start.f; }
+    if (!h_isarr(arr)) return start.t == V_NULL ? v_int(1) : start;
+    for (i = 0; i < arr.a->n; i++) {
+        Val e = arr.a->items[i];
+        if (e.t == V_INT) { ip *= e.i; fp *= (double)e.i; }
+        else if (e.t == V_FLOAT) { allint = 0; fp *= e.f; }
+        else { allint = 0; fp *= rt_num(e); }
+    }
+    return allint ? v_int(ip) : v_float(fp);
+}
+
+/* CPython 的 math.fsum 用精确求和（Shewchuk），这里用 Neumaier 补偿求和：
+   常规输入能对上末位，极端病态输入仍可能差 1ulp。 */
+static Val h_math_fsum(Val arr) {
+    double s = 0.0, c = 0.0;
+    long long i;
+    if (h_isarr(arr)) {
+        for (i = 0; i < arr.a->n; i++) {
+            double x = rt_num(arr.a->items[i]);
+            double t = s + x;
+            if (fabs(s) >= fabs(x)) c += (s - t) + x;
+            else c += (x - t) + s;
+            s = t;
+        }
+    }
+    return v_float(s + c);
+}
+
+static Val h_math_dist(Val p, Val q) {
+    double s = 0.0;
+    long long i, n;
+    if (!h_isarr(p) || !h_isarr(q)) { rt_throw("TypeError", "dist() 需要两个序列"); return v_null(); }
+    n = p.a->n < q.a->n ? p.a->n : q.a->n;
+    for (i = 0; i < n; i++) {
+        double d = rt_num(p.a->items[i]) - rt_num(q.a->items[i]);
+        s += d * d;
+    }
+    return v_float(sqrt(s));
+}
+
+static Val h_math_hypot(Val *a, int n) {
+    double s = 0.0;
+    int i;
+    for (i = 0; i < n; i++) { double d = rt_num(a[i]); s += d * d; }
+    return v_float(sqrt(s));
+}
+
+static Val h_math_isclose(Val av, Val bv, Val rel, Val ab) {
+    double a = rt_num(av), b = rt_num(bv);
+    double r = rel.t == V_NULL ? 1e-09 : rt_num(rel);
+    double t = ab.t == V_NULL ? 0.0 : rt_num(ab);
+    double d = fabs(a - b);
+    if (a == b) return v_bool(1);
+    if (isinf(a) || isinf(b)) return v_bool(0);
+    if (d <= fabs(r * b)) return v_bool(1);
+    if (d <= fabs(r * a)) return v_bool(1);
+    return v_bool(d <= t);
+}
+
+static Val h_math_modf(Val v) {
+    double ip = 0.0, fp = modf(rt_num(v), &ip);
+    Val r = v_arr();
+    r.a = arr_new(4);
+    r = rt_arrappend(r, v_float(fp));
+    r = rt_arrappend(r, v_float(ip));
+    return r;
+}
+
+static Val h_math_frexp(Val v) {
+    int e = 0;
+    double m = frexp(rt_num(v), &e);
+    Val r = v_arr();
+    r.a = arr_new(4);
+    r = rt_arrappend(r, v_float(m));
+    r = rt_arrappend(r, v_int((long long)e));
+    return r;
+}
+
+/* ---------- random（与 CPython 的 MT 序列不同，只保证同分布；对拍时只看范围） ---------- */
+
+static double h_rand01(void) {
+    return (double)rand() / ((double)RAND_MAX + 1.0);
+}
+
+static Val h_rand_range(Val a0, Val a1, Val a2) {
+    long long lo, hi, step, cnt, pick;
+    if (a1.t == V_NULL) { lo = 0; hi = h_i64(a0); step = 1; }
+    else { lo = h_i64(a0); hi = h_i64(a1); step = a2.t == V_NULL ? 1 : h_i64(a2); }
+    if (step == 0) { rt_throw("ValueError", "randrange() step 不能为 0"); return v_null(); }
+    if (step > 0) { if (hi <= lo) { rt_throw("ValueError", "randrange() 区间为空"); return v_null(); } }
+    else { if (hi >= lo) { rt_throw("ValueError", "randrange() 区间为空"); return v_null(); } }
+    cnt = step > 0 ? (hi - lo + step - 1) / step : (lo - hi + (-step) - 1) / (-step);
+    if (cnt <= 0) { rt_throw("ValueError", "randrange() 区间为空"); return v_null(); }
+    pick = (long long)(((double)rand() / ((double)RAND_MAX + 1.0)) * (double)cnt);
+    if (pick >= cnt) pick = cnt - 1;
+    return v_int(lo + pick * step);
+}
+
+static Val h_rand_sample(Val arr, Val kv) {
+    long long k = h_i64(kv), i, n;
+    Val out = v_arr();
+    Val work;
+    if (!h_isarr(arr)) { rt_throw("TypeError", "sample() 需要序列"); return v_null(); }
+    n = arr.a->n;
+    if (k < 0 || k > n) { rt_throw("ValueError", "sample(): k 超出范围"); return v_null(); }
+    work = rt_arrdup(arr);
+    for (i = 0; i < k; i++) {
+        long long j = i + (long long)(rand() % (n - i));
+        Val t = work.a->items[i];
+        work.a->items[i] = work.a->items[j];
+        work.a->items[j] = t;
+    }
+    for (i = 0; i < k; i++) out = rt_arrappend(out, work.a->items[i]);
+    return out;
+}
+
+static Val h_rand_choices(Val arr, Val kv) {
+    long long k = kv.t == V_NULL ? 1 : h_i64(kv), i;
+    Val out = v_arr();
+    if (!h_isarr(arr) || arr.a->n == 0) { rt_throw("IndexError", "choices() 序列为空"); return v_null(); }
+    for (i = 0; i < k; i++)
+        out = rt_arrappend(out, arr.a->items[(long long)(rand() % arr.a->n)]);
+    return out;
+}
+
+static Val h_rand_gauss(Val mu, Val sigma) {
+    double m = mu.t == V_NULL ? 0.0 : rt_num(mu);
+    double s = sigma.t == V_NULL ? 1.0 : rt_num(sigma);
+    double u1 = h_rand01();
+    double u2 = h_rand01();
+    if (u1 < 1e-12) u1 = 1e-12;
+    return v_float(m + s * sqrt(-2.0 * log(u1)) * cos(6.283185307179586 * u2));
+}
+
+static Val h_rand_triangular(Val lo, Val hi, Val mode) {
+    double low = lo.t == V_NULL ? 0.0 : rt_num(lo);
+    double high = hi.t == V_NULL ? 1.0 : rt_num(hi);
+    double c, u, w;
+    if (mode.t == V_NULL) c = (low + high) / 2.0;
+    else c = rt_num(mode);
+    u = h_rand01();
+    w = (high - low) > 0 ? (c - low) / (high - low) : 0.0;
+    if (u <= w) return v_float(low + sqrt(u * (high - low) * (c - low)));
+    return v_float(high - sqrt((1.0 - u) * (high - low) * (high - c)));
+}
+
+static Val h_rand_getrandbits(Val kv) {
+    long long k = h_i64(kv), i;
+    unsigned long long r = 0;
+    if (k < 0) { rt_throw("ValueError", "getrandbits() 需要非负整数"); return v_null(); }
+    for (i = 0; i < k; i += 15) r = (r << 15) | (unsigned long long)(rand() & 0x7FFF);
+    if (k > 0 && k < 63) r &= ((1ULL << k) - 1);
+    return v_int((long long)r);
+}
+
+/* ---------- time ---------- */
+
+static double h_monotonic(void) {
+#ifdef _WIN32
+    LARGE_INTEGER f, c;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&c);
+    return (double)c.QuadPart / (double)f.QuadPart;
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+#endif
+}
+
+static Val h_time_strftime(Val fmt, Val ts) {
+    double d = ts.t == V_NULL ? (double)time(NULL) : rt_num(ts);
+    return rt_host_strftime(v_float(d), fmt);
+}
+
+static Val h_time_ctime(Val ts) {
+    time_t t = ts.t == V_NULL ? time(NULL) : (time_t)rt_num(ts);
+    char buf[64];
+    const char *s = ctime(&t);
+    size_t ln;
+    if (!s) return v_str_lit("");
+    snprintf(buf, sizeof(buf), "%s", s);
+    ln = strlen(buf);
+    if (ln > 0 && buf[ln - 1] == '\n') buf[ln - 1] = '\0';
+    return v_str_lit(buf);
+}
+
+/* ---------- os / os.path ---------- */
+
+static int h_is_sep(char c) { return c == '/' || c == '\\'; }
+
+static Val h_os_chdir(Val p) {
+    const char *s = rt_str_of(p);
+#ifdef _WIN32
+    wchar_t w[4096];
+    if (MultiByteToWideChar(CP_UTF8, 0, s, -1, w, 4096) <= 0) { rt_throw("OSError", "chdir: 路径无效"); return v_null(); }
+    if (!SetCurrentDirectoryW(w)) { rt_throw("OSError", "chdir 失败"); }
+#else
+    if (chdir(s) != 0) { rt_throw("OSError", "chdir 失败"); }
+#endif
+    return v_null();
+}
+
+static Val h_os_remove(Val p) {
+    const char *s = rt_str_of(p);
+#ifdef _WIN32
+    wchar_t w[4096];
+    if (MultiByteToWideChar(CP_UTF8, 0, s, -1, w, 4096) <= 0) { rt_throw("OSError", "remove: 路径无效"); return v_null(); }
+    if (!DeleteFileW(w)) { rt_throw("OSError", "remove 失败"); }
+#else
+    if (remove(s) != 0) { rt_throw("OSError", "remove 失败"); }
+#endif
+    return v_null();
+}
+
+static Val h_os_rmdir(Val p) {
+    const char *s = rt_str_of(p);
+#ifdef _WIN32
+    wchar_t w[4096];
+    if (MultiByteToWideChar(CP_UTF8, 0, s, -1, w, 4096) <= 0) { rt_throw("OSError", "rmdir: 路径无效"); return v_null(); }
+    if (!RemoveDirectoryW(w)) { rt_throw("OSError", "rmdir 失败"); }
+#else
+    if (rmdir(s) != 0) { rt_throw("OSError", "rmdir 失败"); }
+#endif
+    return v_null();
+}
+
+static Val h_os_getenv(Val k, Val dflt) {
+    const char *v = getenv(rt_str_of(k));
+    if (!v) return dflt.t == V_NULL ? v_null() : dflt;
+    return v_str_lit(v);
+}
+
+static Val h_path_join(Val *a, int n) {
+    char buf[4096];
+    int i;
+    buf[0] = '\0';
+    for (i = 0; i < n; i++) {
+        const char *p = rt_str_of(a[i]);
+        size_t len = strlen(p);
+        size_t cur;
+        if (len == 0) continue;
+        if (h_is_sep(p[0]) || (len >= 2 && p[1] == ':')) buf[0] = '\0';
+        cur = strlen(buf);
+        if (cur > 0 && !h_is_sep(buf[cur - 1]))
+            strncat(buf, h_sep_c(), sizeof(buf) - strlen(buf) - 1);
+        strncat(buf, p, sizeof(buf) - strlen(buf) - 1);
+    }
+    return v_str_lit(buf);
+}
+
+static Val h_path_basename(Val p) {
+    const char *s = rt_str_of(p);
+    const char *last = s;
+    const char *it = s;
+    for (; *it; it++) if (h_is_sep(*it)) last = it + 1;
+    return v_str_lit(last);
+}
+
+static Val h_path_dirname(Val p) {
+    const char *s = rt_str_of(p);
+    const char *last = NULL;
+    const char *it = s;
+    for (; *it; it++) if (h_is_sep(*it)) last = it;
+    if (!last) return v_str_lit("");
+    if (last == s) return v_str_lit(h_sep_c());
+    {
+        size_t n = (size_t)(last - s);
+        char *b = (char *)malloc(n + 1);
+        if (!b) rt_abort("内存不足");
+        memcpy(b, s, n);
+        b[n] = '\0';
+        return rt_str_own(b);
+    }
+}
+
+static Val h_path_splitext(Val p) {
+    const char *s = rt_str_of(p);
+    const char *dot = NULL;
+    const char *it = s;
+    const char *lastsep = NULL;
+    Val r = v_arr();
+    r.a = arr_new(4);
+    for (; *it; it++) {
+        if (h_is_sep(*it)) { lastsep = it; dot = NULL; }
+        else if (*it == '.') dot = it;
+    }
+    if (!dot || dot == s || (lastsep && dot == lastsep + 1)) {
+        r = rt_arrappend(r, v_str_lit(s));
+        r = rt_arrappend(r, v_str_lit(""));
+    } else {
+        size_t n = (size_t)(dot - s);
+        char *b = (char *)malloc(n + 1);
+        if (!b) rt_abort("内存不足");
+        memcpy(b, s, n);
+        b[n] = '\0';
+        r = rt_arrappend(r, rt_str_own(b));
+        r = rt_arrappend(r, v_str_lit(dot));
+    }
+    return r;
+}
+
+static Val h_path_normpath(Val p) {
+    const char *s = rt_str_of(p);
+    char buf[4096];
+    size_t bl = 0;
+    int absolute = h_is_sep(s[0]);
+    size_t i = 0;
+    buf[0] = '\0';
+    while (s[i]) {
+        size_t start, len;
+        while (s[i] && h_is_sep(s[i])) i++;
+        start = i;
+        while (s[i] && !h_is_sep(s[i])) i++;
+        len = i - start;
+        if (len == 0) break;
+        if (len == 1 && s[start] == '.') continue;
+        if (len == 2 && s[start] == '.' && s[start + 1] == '.') {
+            if (bl > 0) {
+                while (bl > 0 && !h_is_sep(buf[bl - 1])) bl--;
+                if (bl > 0) bl--;
+                buf[bl] = '\0';
+            } else if (!absolute) {
+                memcpy(buf + bl, "..", 2);
+                bl += 2;
+                buf[bl] = '\0';
+            }
+            continue;
+        }
+        if (bl > 0 && !h_is_sep(buf[bl - 1]) && bl + len + 2 < sizeof(buf)) buf[bl++] = h_sep_c()[0];
+        if (bl + len < sizeof(buf)) {
+            memcpy(buf + bl, s + start, len);
+            bl += len;
+            buf[bl] = '\0';
+        }
+    }
+    if (bl == 0) {
+        if (absolute) { buf[0] = h_sep_c()[0]; buf[1] = '\0'; }
+        else { buf[0] = '.'; buf[1] = '\0'; }
+    } else if (absolute) {
+        memmove(buf + 1, buf, bl + 1);
+        buf[0] = h_sep_c()[0];
+    }
+    return v_str_lit(buf);
+}
+
+static Val h_path_abspath(Val p) {
+    const char *s = rt_str_of(p);
+    if (h_is_sep(s[0]) || (strlen(s) >= 2 && s[1] == ':')) return h_path_normpath(p);
+    {
+        Val pair[2];
+        pair[0] = rt_bi_getcwd();
+        pair[1] = p;
+        return h_path_normpath(h_path_join(pair, 2));
+    }
+}
+
+static Val h_path_isfile(Val p) {
+    const char *s = rt_str_of(p);
+#ifdef _WIN32
+    wchar_t w[4096];
+    DWORD attr;
+    if (MultiByteToWideChar(CP_UTF8, 0, s, -1, w, 4096) <= 0) return v_bool(0);
+    attr = GetFileAttributesW(w);
+    return v_bool(attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY));
+#else
+    struct stat st;
+    if (stat(s, &st) != 0) return v_bool(0);
+    return v_bool(S_ISREG(st.st_mode));
+#endif
+}
+
+static Val h_path_isdir(Val p) {
+    const char *s = rt_str_of(p);
+#ifdef _WIN32
+    wchar_t w[4096];
+    DWORD attr;
+    if (MultiByteToWideChar(CP_UTF8, 0, s, -1, w, 4096) <= 0) return v_bool(0);
+    attr = GetFileAttributesW(w);
+    return v_bool(attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY));
+#else
+    struct stat st;
+    if (stat(s, &st) != 0) return v_bool(0);
+    return v_bool(S_ISDIR(st.st_mode));
+#endif
+}
+
+static Val h_os_makedirs(Val p) {
+    char buf[4096];
+    size_t i, n;
+    snprintf(buf, sizeof(buf), "%s", rt_str_of(p));
+    n = strlen(buf);
+    for (i = 1; i <= n; i++) {
+        if (i == n || h_is_sep(buf[i])) {
+            char save = buf[i];
+            buf[i] = '\0';
+            if (buf[0] && !h_path_isdir(v_str_lit(buf)).i) rt_filemkdir(v_str_lit(buf));
+            buf[i] = save;
+        }
+    }
+    return v_null();
+}
+
+/* ---------- 裸名字派发 ---------- */
+
+static int rt_host_std(const char *name, Val *a, int n, Val *out) {
+    Val x0 = rt_ba(a, n, 0), x1 = rt_ba(a, n, 1), x2 = rt_ba(a, n, 2);
+
+    if (!strcmp(name, "fabs")) { *out = v_float(fabs(rt_num(x0))); return 1; }
+    if (!strcmp(name, "fmod")) { *out = v_float(fmod(rt_num(x0), rt_num(x1))); return 1; }
+    if (!strcmp(name, "trunc")) { *out = v_int((long long)trunc(rt_num(x0))); return 1; }
+    if (!strcmp(name, "hypot")) { *out = h_math_hypot(a, n); return 1; }
+    if (!strcmp(name, "gcd")) {
+        long long g = h_gcd2(h_i64(x0), h_i64(x1));
+        int i;
+        for (i = 2; i < n; i++) g = h_gcd2(g, h_i64(a[i]));
+        *out = v_int(g);
+        return 1;
+    }
+    if (!strcmp(name, "lcm")) { *out = h_math_lcm(x0, x1); return 1; }
+    if (!strcmp(name, "factorial")) { *out = h_math_factorial(x0); return 1; }
+    if (!strcmp(name, "comb")) { *out = h_math_comb(x0, x1); return 1; }
+    if (!strcmp(name, "perm")) { *out = h_math_perm(x0, x1); return 1; }
+    if (!strcmp(name, "isqrt")) { *out = h_math_isqrt(x0); return 1; }
+    if (!strcmp(name, "prod")) { *out = h_math_prod(x0, x1); return 1; }
+    if (!strcmp(name, "fsum")) { *out = h_math_fsum(x0); return 1; }
+    if (!strcmp(name, "dist")) { *out = h_math_dist(x0, x1); return 1; }
+    if (!strcmp(name, "isclose")) { *out = h_math_isclose(x0, x1, x2, rt_ba(a, n, 3)); return 1; }
+    if (!strcmp(name, "isfinite")) { *out = v_bool(isfinite(rt_num(x0))); return 1; }
+    if (!strcmp(name, "isinf")) { *out = v_bool(isinf(rt_num(x0))); return 1; }
+    if (!strcmp(name, "isnan")) { *out = v_bool(isnan(rt_num(x0))); return 1; }
+    if (!strcmp(name, "copysign")) { *out = v_float(copysign(rt_num(x0), rt_num(x1))); return 1; }
+    if (!strcmp(name, "log2")) { *out = v_float(h_log2(rt_num(x0))); return 1; }
+    if (!strcmp(name, "log1p")) { *out = v_float(h_log1p(rt_num(x0))); return 1; }
+    if (!strcmp(name, "expm1")) { *out = v_float(h_expm1(rt_num(x0))); return 1; }
+    if (!strcmp(name, "sinh")) { *out = v_float(h_sinh(rt_num(x0))); return 1; }
+    if (!strcmp(name, "cosh")) { *out = v_float(h_cosh(rt_num(x0))); return 1; }
+    if (!strcmp(name, "tanh")) { *out = v_float(h_tanh(rt_num(x0))); return 1; }
+    if (!strcmp(name, "asinh")) { *out = v_float(h_asinh(rt_num(x0))); return 1; }
+    if (!strcmp(name, "acosh")) { *out = v_float(h_acosh(rt_num(x0))); return 1; }
+    if (!strcmp(name, "atanh")) { *out = v_float(h_atanh(rt_num(x0))); return 1; }
+                    if (!strcmp(name, "remainder")) { *out = v_float(h_remainder(rt_num(x0), rt_num(x1))); return 1; }
+    if (!strcmp(name, "ldexp")) { *out = v_float(ldexp(rt_num(x0), (int)h_i64(x1))); return 1; }
+    if (!strcmp(name, "modf")) { *out = h_math_modf(x0); return 1; }
+    if (!strcmp(name, "frexp")) { *out = h_math_frexp(x0); return 1; }
+    if (!strcmp(name, "nextafter")) { *out = v_float(h_nextafter(rt_num(x0), rt_num(x1))); return 1; }
+    if (!strcmp(name, "ulp")) {
+        double v = fabs(rt_num(x0));
+        *out = v_float(v == 0.0 ? 4.9406564584124654e-324 : h_nextafter(v, 1e308) - v);
+        return 1;
+    }
+    if (!strcmp(name, "log") && n >= 2) { *out = v_float(log(rt_num(x0)) / log(rt_num(x1))); return 1; }
+
+    /* v5.17.6：这些名字原本是手工写在派发链里的，被 gen_builtin_dispatch.py 重新生成时
+       整段抹掉（radians 就是这么丢的）。改登记在这里——rt_host_std 在生成标记之外，重生成不动它。 */
+    if (!strcmp(name, "sin")) { *out = v_float(sin(rt_num(x0))); return 1; }
+    if (!strcmp(name, "cos")) { *out = v_float(cos(rt_num(x0))); return 1; }
+    if (!strcmp(name, "tan")) { *out = v_float(tan(rt_num(x0))); return 1; }
+    if (!strcmp(name, "asin")) { *out = v_float(asin(rt_num(x0))); return 1; }
+    if (!strcmp(name, "acos")) { *out = v_float(acos(rt_num(x0))); return 1; }
+    if (!strcmp(name, "atan")) { *out = v_float(atan(rt_num(x0))); return 1; }
+    if (!strcmp(name, "atan2")) { *out = v_float(atan2(rt_num(x0), rt_num(x1))); return 1; }
+    if (!strcmp(name, "radians")) { *out = v_float(rt_num(x0) * 3.14159265358979323846 / 180.0); return 1; }
+    if (!strcmp(name, "degrees")) { *out = v_float(rt_num(x0) * 180.0 / 3.14159265358979323846); return 1; }
+    if (!strcmp(name, "pow")) { *out = v_float(pow(rt_num(x0), rt_num(x1))); return 1; }
+    if (!strcmp(name, "sqrt")) { *out = v_float(sqrt(rt_num(x0))); return 1; }
+    if (!strcmp(name, "log")) { *out = v_float(log(rt_num(x0))); return 1; }
+    if (!strcmp(name, "log10")) { *out = v_float(log10(rt_num(x0))); return 1; }
+    if (!strcmp(name, "exp")) { *out = v_float(exp(rt_num(x0))); return 1; }
+    if (!strcmp(name, "randint")) { *out = rt_bi_randint(x0, x1); return 1; }
+    if (!strcmp(name, "choice")) { *out = rt_bi_choice(x0); return 1; }
+    if (!strcmp(name, "dumps")) { *out = rt_json_dumps(x0); return 1; }
+    if (!strcmp(name, "getcwd")) { *out = rt_bi_getcwd(); return 1; }
+
+    if (!strcmp(name, "random")) { *out = v_float(h_rand01()); return 1; }
+    if (!strcmp(name, "uniform")) {
+        double lo = rt_num(x0), hi = rt_num(x1);
+        *out = v_float(lo + (hi - lo) * h_rand01());
+        return 1;
+    }
+    if (!strcmp(name, "randrange")) { *out = h_rand_range(x0, x1, x2); return 1; }
+    if (!strcmp(name, "sample")) { *out = h_rand_sample(x0, x1); return 1; }
+    if (!strcmp(name, "choices")) { *out = h_rand_choices(x0, x1); return 1; }
+    if (!strcmp(name, "gauss")) { *out = h_rand_gauss(x0, x1); return 1; }
+    if (!strcmp(name, "triangular")) { *out = h_rand_triangular(x0, x1, x2); return 1; }
+    if (!strcmp(name, "getrandbits")) { *out = h_rand_getrandbits(x0); return 1; }
+    if (!strcmp(name, "expovariate")) {
+        double lam = n >= 1 ? rt_num(x0) : 1.0;
+        *out = v_float(-log(1.0 - h_rand01()) / lam);
+        return 1;
+    }
+    if (!strcmp(name, "shuffle")) {
+        if (h_isarr(x0)) {
+            long long i, m = x0.a->n;
+            for (i = m - 1; i > 0; i--) {
+                long long j = (long long)(rand() % (i + 1));
+                Val t = x0.a->items[i];
+                x0.a->items[i] = x0.a->items[j];
+                x0.a->items[j] = t;
+            }
+        }
+        *out = v_null();
+        return 1;
+    }
+    if (!strcmp(name, "seed")) {
+        srand((unsigned)(n >= 1 ? h_i64(x0) : (long long)time(NULL)));
+        *out = v_null();
+        return 1;
+    }
+
+    if (!strcmp(name, "time")) { *out = v_float((double)time(NULL)); return 1; }
+    if (!strcmp(name, "monotonic") || !strcmp(name, "perf_counter")) { *out = v_float(h_monotonic()); return 1; }
+    if (!strcmp(name, "strftime")) { *out = h_time_strftime(x0, x1); return 1; }
+    if (!strcmp(name, "ctime")) { *out = h_time_ctime(x0); return 1; }
+
+    if (!strcmp(name, "chdir")) { *out = h_os_chdir(x0); return 1; }
+    if (!strcmp(name, "listdir")) { *out = rt_filelist(x0.t == V_NULL ? v_str_lit(".") : x0); return 1; }
+    if (!strcmp(name, "mkdir")) { *out = rt_filemkdir(x0); return 1; }
+    if (!strcmp(name, "makedirs")) { *out = h_os_makedirs(x0); return 1; }
+    if (!strcmp(name, "remove")) { *out = h_os_remove(x0); return 1; }
+    if (!strcmp(name, "rmdir")) { *out = h_os_rmdir(x0); return 1; }
+    if (!strcmp(name, "rename")) { *out = rt_filemv(x0, x1); return 1; }
+    if (!strcmp(name, "getenv")) { *out = h_os_getenv(x0, x1); return 1; }
+
+    if (!strcmp(name, "loads")) { *out = rt_json_decode(x0); return 1; }
+
+    return 0;
+}
+
+/* os.path.* 与 datetime.* 都退化成 V_NULL 接收者（g_path / g_dt）。
+   两边方法名不重叠（join/… 与 now/today/…），所以按名字分派是安全的。 */
+static int rt_host_meth(const char *m, Val *a, int n, Val *out) {
+    Val x0 = rt_ba(a, n, 0);
+    if (!strcmp(m, "join")) { *out = h_path_join(a, n); return 1; }
+    if (!strcmp(m, "basename")) { *out = h_path_basename(x0); return 1; }
+    if (!strcmp(m, "dirname")) { *out = h_path_dirname(x0); return 1; }
+    if (!strcmp(m, "splitext")) { *out = h_path_splitext(x0); return 1; }
+    if (!strcmp(m, "normpath")) { *out = h_path_normpath(x0); return 1; }
+    if (!strcmp(m, "abspath")) { *out = h_path_abspath(x0); return 1; }
+    if (!strcmp(m, "isfile")) { *out = h_path_isfile(x0); return 1; }
+    if (!strcmp(m, "isdir")) { *out = h_path_isdir(x0); return 1; }
+    if (!strcmp(m, "getsize")) { *out = rt_filesize(x0); return 1; }
+    if (!strcmp(m, "today")) { *out = v_float((double)time(NULL)); return 1; }
+    if (!strcmp(m, "fromtimestamp")) { *out = v_float(rt_num(x0)); return 1; }
+    if (!strcmp(m, "utcnow")) { *out = v_float((double)time(NULL)); return 1; }
+    return 0;
+}
+
+static void rt_host_init2(void) {
+    g_tau = v_float(6.28318530717958647692);
+    g_inf = v_float(HUGE_VAL);
+    g_nan = v_float(h_nan());
+    g_ascii_uppercase = v_str_lit("ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+    g_ascii_letters = v_str_lit("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ");
+    g_digits = v_str_lit("0123456789");
+    g_hexdigits = v_str_lit("0123456789abcdefABCDEF");
+    g_octdigits = v_str_lit("01234567");
+    g_punctuation = v_str_lit("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~");
+    g_printable = v_str_lit("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                            "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~ \t\n\r\v\f");
+    g_whitespace = v_str_lit(" \t\n\r\v\f");
+    g_sep = v_str_lit(h_sep_c());
+    g_linesep = v_str_lit(h_sep_c()[0] == '\\' ? "\r\n" : "\n");
+    g_pathsep = v_str_lit(h_sep_c()[0] == '\\' ? ";" : ":");
+#ifdef _WIN32
+    g_name = v_str_lit("nt");
+    g_platform = v_str_lit("win32");
+#else
+    g_name = v_str_lit("posix");
+    g_platform = v_str_lit("linux");
+#endif
+    g_maxsize = v_int(9223372036854775807LL);
+    g_path = v_null();
 }

@@ -1,0 +1,7 @@
+# 块后的独立语句不能被粘进 if：修 else 换行时最容易搞坏的就是这里。
+# 来源：tests/test_ink_regressions.py::test_block_then_standalone_statement_is_not_glued
+var c = false
+if c {
+    print("in")
+}
+print("after")

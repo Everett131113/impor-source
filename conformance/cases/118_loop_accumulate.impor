@@ -1,0 +1,6 @@
+# 循环累加：1000 次求和，验证 int64 累加与循环边界。
+# 来源：tests/test_v63_mem_run.py::test_loop_takes_mem_path（去掉内存档断言）
+var s = 0
+for i in range(1000)
+    set s = s + i
+print(s)

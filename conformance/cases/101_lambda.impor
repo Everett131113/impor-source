@@ -1,0 +1,9 @@
+important<<DAY<<english("English"):
+var f = lambda x : x * 2
+var add = lambda(a, b): a + b
+print(f(3), add(2, 5))
+var xs = [1, 2, 3]
+print(map(lambda v : v + 1, xs))
+print(filter(lambda v : v > 1, xs))
+var acc = lambda x :(lambda y : x + y)
+print(acc(10)(5))

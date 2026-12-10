@@ -1,0 +1,7 @@
+# 单行大括号块：def 的定义体写在一行里。
+# 来源：tests/test_v383.py::test_single_line_brace_block_builds
+def one() { return 1 }
+print(one())
+
+def add(a, b) { return a + b }
+print(add(2, 3))

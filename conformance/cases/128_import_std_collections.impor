@@ -1,0 +1,4 @@
+# 标准库模块 std.collections 必须可导入。
+# 来源：tests/test_ink_regressions.py::TestPit07StdCollectionsImport
+import std.collections
+print("ok")

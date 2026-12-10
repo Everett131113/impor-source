@@ -1,0 +1,5 @@
+# FFI 调用系统 DLL：strlen 与 abs，验证 cstr 传参与 int 返回。
+# 来源：tests/test_v39x_ffi.py::test_strlen_c_backend / test_int_return_is_32bit_sign_extended
+var lib = ffi_open("msvcrt.dll")
+print(ffi_call(lib, "strlen", ["abc"], "int", ["cstr"]))
+print(ffi_call(lib, "abs", [-42], "int", ["int"]))

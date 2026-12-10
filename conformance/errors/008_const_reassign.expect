@@ -1,0 +1,3 @@
+rc=nonzero
+must=编译失败
+must=不可修改

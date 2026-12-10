@@ -1,0 +1,3 @@
+rc=nonzero
+must=编译失败
+must=标注为 int

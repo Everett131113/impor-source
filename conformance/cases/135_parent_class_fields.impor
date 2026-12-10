@@ -1,0 +1,22 @@
+class 父 {
+    var x = 7
+    var tag = "base"
+    def hi() -> str {
+        return "p"
+    }
+}
+class 子(父) {
+    var y = 9
+    def hi() -> str {
+        return "c"
+    }
+    def getx() -> int {
+        return self.x
+    }
+}
+var b = new 子()
+print(b.x)
+print(b.y)
+print(b.tag)
+print(b.getx())
+print(b.hi())

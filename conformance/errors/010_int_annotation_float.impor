@@ -1,0 +1,2 @@
+var y: int = 2.9
+print(y)
