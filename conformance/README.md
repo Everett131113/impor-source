@@ -38,7 +38,7 @@ conformance\check.bat -UpdateGolden      rem 重新生成基准（双编译器�
 逐字节比对。`-UpdateGolden` 会用 stage1 重建 stage2、两个编译器各编一遍、输出
 逐字节相同才写盘。基准的来源与新增用例的做法见 `golden/README.md`。
 
-实测：`PATH` 只剩 `C:\Windows\System32` 时 152/152 通过，全程无 `python.exe`。
+实测：`PATH` 只剩 `C:\Windows\System32` 时 154/154 通过，全程无 `python.exe`。
 CI：`.github/workflows/native.yml`（`ci.yml` 仍保留旧的 Python 套件，两者并存）。
 
 ## 用例清单（140 个成功用例，全部位于三后端公共子集）
@@ -107,6 +107,7 @@ CI：`.github/workflows/native.yml`（`ci.yml` 仍保留旧的 Python 套件，�
 | 136 | `catch { }` / `catch (e)` / 带类型 `catch` 混用 |
 | 137 | `new 盒` 省略空括号、`super.name()` |
 | 138 | 字符串插值 `"{expr}"`（含 `{{n}}` 退化、单双引号、多段混合） |
+| 139 | 分号分隔语句（同一行多条、块内分号） |
 
 112–130 是从 `tests/` 那 17 个纯黑盒文件里迁移过来的（判定过程见 `tests/README.md`）。
 131、132 是**目录用例**：`cases\131_module_as_value\` 里放 `main.impor` 与 `modx.impor`，
@@ -136,10 +137,10 @@ mustnot=警告          # 不允许出现的子串，可写多条
 
 错误用例不参与 `-UpdateGolden`（期望是手写的，不需要生成）。
 
-当前 11 个：`001_cross_line_else`、`002_cross_line_elif`、`003_default_param`、
+当前 12 个：`001_cross_line_else`、`002_cross_line_elif`、`003_default_param`、
 `004_variadic_param`、`005_list_comprehension`、`006_dict_comprehension`、`007_syntax_error`、
 `008_const_reassign`、`009_const_reassign_set`、`010_int_annotation_float`、
-`011_str_annotation_num`。
+`011_str_annotation_num`、`012_async_rejected`。
 
 后四个是 5.17.9 补的只读与标注校验，属于"imporc 拒绝、参考实现也拒绝但时机不同"——
 参考实现在运行期抛 `ConstError` / `TypeError`，这里锁的是编译期不给产物。它们在这里的
@@ -165,13 +166,11 @@ mustnot=警告          # 不允许出现的子串，可写多条
 
 | # | 场景 | 参考实现 | imporc 当前 |
 | --- | --- | --- | --- |
-| 1 | 分号分隔 `var a = 1; var b = 2` | 支持 | 编译失败 |
-| 2 | `with 1 as v { }` | 支持 | 编译失败 |
-| 3 | `yield` 生成器 | 输出 `0 1 2` | 编译通过但运行崩 |
-| 4 | `interface` / `implements` / `abstract class` | 支持并做契约检查 | 编译失败 |
-| 5 | `async` / `await` / `defer` | rc=2 + 「尚未实现」+ 计划版本 | 拒绝，但 `async` 是运行崩、文案不同 |
-| 6 | `set q = 5` / `w = 7`（未声明赋值） | 拒绝，报「未声明」 | 接受，当普通赋值 |
-| 7 | 真实应用 `apps/impor_focus/focus.impor` | 可编译并 `--selftest` 通过 | 编译失败（rc=1） |
+| 1 | `with 1 as v { }` | 支持 | 编译失败 |
+| 2 | `yield` 生成器 | 输出 `0 1 2` | 编译失败（`def gen():` 的冒号先被拒） |
+| 3 | `interface` / `implements` / `abstract class` | 支持并做契约检查 | 编译失败 |
+| 4 | `set q = 5` / `w = 7`（未声明赋值） | 拒绝，报「未声明」 | 接受，当普通赋值 |
+| 5 | 真实应用 `apps/impor_focus/focus.impor` | 可编译并 `--selftest` 通过 | 编译失败（rc=1） |
 
 ## 5.17.9 关掉的七条
 
@@ -189,6 +188,36 @@ mustnot=警告          # 不允许出现的子串，可写多条
 | `"-" * 0` / 溢出退出码 | 实测两端已经一致（空串 + `len 0`；溢出 rc=1），差异表里的记录过时了，直接删 | 由既有用例覆盖 |
 
 `134`–`138` 的 golden 都是双编译器互证生成的，不是手写。
+
+## 5.17.10 关掉的两条（外加一个真缺陷）
+
+| 原条目 | 修法 | 锁在 |
+| --- | --- | --- |
+| 分号分隔 `var a = 1; var b = 2` | `gen_stmt` 开头把 `;` 当空语句吃掉——imporc 本来就不靠换行分句，跳过分号语义上等价于换行 | `139_semicolon` |
+| `async` / `await` | 语句头识别这两个保留字，按参考实现口径拒绝：`async 尚未实现（v3.x 计划）… [E2001]`，`rc=2`。之前它们会落进兜底表达式，`async` 被译成 `g_async`，报错指向生成的 C 行号 | `errors/012_async_rejected` |
+
+`defer` 早就在 5.17.6 明确拒绝了，这三者现在统一成一种说法。
+
+### 顺带挖出来的真缺陷：`run` 会执行上一次的旧产物
+
+差异表里 `async` 那行原本写的是「运行崩」，实际比这糟得多：
+
+```text
+$ imporc run d5_async.impor
+_run_tmp/run.c:8444: error: 'g_async' undeclared
+[cc64] bundled x86_64 tcc failed
+aa
+b
+z
+```
+
+`aa / b / z` 不是这个程序该有的输出，是 `_run_tmp\run.exe` 里**上一个程序**的。三个原因叠在一起：
+
+1. `run` 模式的缓存戳就是 `run.c` 本身。编译失败时 `run.c` 已经写成新的了，`run.exe` 还是旧的，下次跑同一份源码戳命中，跳过编译直接执行旧 exe。
+2. `system()` 调 `cc64.bat` 经 `cmd.exe /c` 转发时，兜底 tcc 的失败码会被吞成 0，于是 `if rrc != 0` 判定不成立，继续往下执行。
+3. `run.exe` 压根没生成，`system` 去跑它，cmd 回一句 `'_run_tmp\run.exe' is not recognized` 就当跑完了。
+
+修法三条一起上：戳搬去独立的 `_run_tmp\run.seal`（`run.c` 只管当编译输入）；编译前用 `del /q` 清掉旧 exe；判定改成**看产物在不在**而不是看返回码。`build` 模式同样换成产物判定——以前 tcc 失败码被吞时会对不存在的 `out2_tcc.exe` 做 `filemv`，然后打印「已生成」，是撒谎。
 
 ### 插值为什么要有白名单
 
@@ -251,10 +280,10 @@ imporc 没有"试解析再回滚"的能力，只能在文本层改写成 `("..."
   要做成真正的类型检查得先有符号表，那是下一步的事。
 - **`gconsts` 是全局的，不分作用域**。两个不同函数里各自 `const x` 不冲突（同名也只记一次），
   但一个函数里的 `const x` 会让另一个函数里同名的 `var x` 赋值也被拒。自举源码里没有这种
-  写法，全量 152 个用例也无一触发。
+  写法，全量 154 个用例也无一触发。
 
-表里剩下的全是「缺语法或内部能力」，没有一条是"结果不对还静默"的。第 6 条（未声明赋值）
-要先有符号表，第 7 条（`focus.impor`）得先弄清它到底撞在哪。
+表里剩下的全是「缺语法或内部能力」，没有一条是"结果不对还静默"的。第 4 条（未声明赋值）
+要先有符号表，第 5 条（`focus.impor`）得先弄清它到底撞在哪。
 
 修法的要点记在这里，防止以后回退：`gen_block()` 的单行块遇到 `else`/`elif`/`elseif`
 时，只有在**同一个 token 前面没有换行**的情况下才 `break` 交还给 `if` 的链式解析。

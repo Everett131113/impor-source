@@ -31,6 +31,7 @@ var gpdepth = 0
 var gline_cpos = 0 # mi_line_at 单调缓存：已扫描到的字符位置
 var gline_cline = 1 # mi_line_at 单调缓存：该位置对应的行号
 var gfail = false # 编译失败标志
+var grc = 1 # 5.17.10：编译失败的退出码。参考实现对"保留字未实现"用 2，普通语法错用 2，imporc 原本一律 1
 var gded_pending = false # 多级缩进减少时，待补发的 DED
 var gded_target = 0 # DED 补发到哪一层缩进为止
 var gcur_cls = "" # 当前正在编译的类名（super 调用需要）
@@ -2341,6 +2342,24 @@ def gen_stmt()
     if t == "asm"
         scan()
         return gen_asm()
+    # 5.17.10：分号是语句分隔符，语义等同换行。imporc 本来就不靠换行分句，
+    # 直接吃掉即可——以前它会落进兜底，报"无法识别的语句 [ ; ]"。
+    if t == ";"
+        scan()
+        return true
+    # 5.17.10：async / await 参考实现明确拒绝（E2001 + rc=2）。以前 imporc 把
+    # async 当普通标识符译成 g_async，C 层报 'g_async' undeclared——报错指向
+    # 生成的 C 行号，用户完全看不懂，而且 C 编译失败后还会去跑旧产物。
+    if t == "async"
+        print(gname, ": 第", mi_line_at(gpos), "行: async 尚未实现（v3.x 计划）；不再静默接受或执行 [E2001]")
+        set grc = 2
+        set gfail = true
+        return false
+    if t == "await"
+        print(gname, ": 第", mi_line_at(gpos), "行: await 尚未实现（v3.x 计划）；不再静默接受或执行 [E2001]")
+        set grc = 2
+        set gfail = true
+        return false
     if t == "const" or t == "static" or t == "readonly"
         # 5.17.7：只读常量声明（Python 侧 parser.py 把 const/static/readonly 都归一成
         # scope="const" 的 Assign）。自举编译器以前整段不认识：`const N = 3` 里
@@ -4361,7 +4380,7 @@ while gtype != 5 and not gfail
 
 if gfail
     print(gname, ": 第", mi_line_at(gpos), "行: 编译失败，不生成产物")
-    exit(1)
+    exit(grc)
 else
     # parse-only：前端（预处理 + 扫描 + 转译）已经整段跑完，没有 gfail。
     # 这里直接收工——不读运行库、不拼 C 源码、不调 cc64.bat、不产出任何文件。
@@ -4430,16 +4449,28 @@ else
         filemkdir("_run_tmp")
         var rsrc = "_run_tmp\\run.c"
         var rexe = "_run_tmp\\run.exe"
+        # 5.17.10：戳从 run.c 里搬出来单独放。以前拿 run.c 本身当戳，于是
+        # 「写 run.c → C 编译失败 → 退出」会留下 run.c(新) + run.exe(旧)，
+        # 再跑同一份源码时戳命中，直接执行那个旧 exe——输出的是别的程序的结果。
+        # 现在 run.c 只管当编译输入，run.seal 记"上次成功编译的是哪份 C"。
+        var rst = "_run_tmp\\run.seal"
         var rhit = false
-        if fileexists(rsrc) and fileexists(rexe)
-            if fileread(rsrc) == ccode
+        if fileexists(rst) and fileexists(rexe)
+            if fileread(rst) == ccode
                 set rhit = true
         if not rhit
             filewrite(rsrc, ccode)
+            filewrite(rst, "__IMPORC_STALE__")
+            # 旧产物必须先删掉，否则下面的"产物在不在"判断会被上一轮的 exe 骗过。
+            if fileexists(rexe)
+                system("del /q \"" + rexe + "\"")
             var rrc = system("\"" + ghome + "\\bootstrap\\cc64.bat\" " + rsrc + " -o " + rexe)
-            if rrc != 0
-                print(gname, ": 第", mi_line_at(gpos), "行: C 编译器失败 rc=", rrc)
-                exit(1)
+            # 不能只看 rrc：经 cmd 转发时兜底 tcc 的失败码可能被吞成 0。
+            # 产物在不在才是唯一可信的判据。
+            if not fileexists(rexe)
+                print(gname, ": 第", mi_line_at(gpos), "行: C 编译失败，未生成可执行文件 rc=", rrc)
+                exit(2)
+            filewrite(rst, ccode)
         var rrun = system(rexe + gextra)
         exit(rrun)
 
@@ -4449,10 +4480,14 @@ else
     # v4.6：改走 bootstrap/cc64.bat —— 优先 64 位 gcc（32 位 tcc 产物只有 2GB 地址空间，
     #       编译本种子自身时峰值约 2.0GB，会撞上限报 MemoryError[E1013]），无 gcc 时回退内置 tcc。
     var gtccout = "out2_tcc.exe"
+    if fileexists(gtccout)
+        system("del /q \"" + gtccout + "\"")
     var rc = system("\"" + ghome + "\\bootstrap\\cc64.bat\" out2.c -o \"" + gtccout + "\"")
-    if rc != 0
-        print(gname, ": 第", mi_line_at(gpos), "行: C 编译器失败 rc=", rc)
-        exit(1)
+    # 5.17.10：同样不信 rc，看产物。以前 tcc 的失败码被吞成 0 时会走 else 分支，
+    # 对不存在的产物做 filemv，然后打印"已生成"——撒谎。
+    if not fileexists(gtccout)
+        print(gname, ": 第", mi_line_at(gpos), "行: C 编译失败，未生成产物 rc=", rc)
+        exit(2)
     else
         if goutname != gtccout
             filemv(gtccout, goutname)

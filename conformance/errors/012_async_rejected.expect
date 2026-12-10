@@ -1,0 +1,13 @@
+# 期望：编译必须失败，且明确说 async 未实现，退出码 2
+#
+# 规范依据：参考实现（impor/parser.py）对 async / await 抛 E2001，rc=2，
+# 文案是「async 尚未实现（v3.x 计划）；不再静默接受或执行」，并给出源码片段。
+#
+# 历史缺陷：5.17.9 及以前 imporc 把 async 当普通标识符译成 g_async，
+# C 层报 'g_async' undeclared（指向生成的 C 文件行号），且 rc=1；
+# 更糟的是 C 编译失败后 run 模式还会执行上一次留下的旧产物。
+#
+# 5.17.10 起对齐：编译期就拒，rc=2，文案与参考实现同一句话。
+rc=nonzero
+must=async 尚未实现
+must=E2001
