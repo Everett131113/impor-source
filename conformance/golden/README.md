@@ -19,7 +19,7 @@
 ## 生成与校验
 
 ```powershell
-# 校验：157 个用例，只用 imporc.exe，不碰 Python
+# 校验：158 个用例，只用 imporc.exe，不碰 Python
 pwsh -NoProfile -File conformance\run_native.ps1
 
 # 改基准：双编译器互证，任何阶段都不碰 Python
@@ -67,7 +67,7 @@ stderr 打一行 `[ref-defect]`，**不再改变 golden 的来源**。这张表�
 
 ## 现状
 
-- 用例 144 个（含 2 个目录用例），golden 144 个，**全部已入库**。此前整个 `golden/` 目录从未进过
+- 用例 145 个（含 2 个目录用例），golden 145 个，**全部已入库**。此前整个 `golden/` 目录从未进过
   版本库，干净 clone 上校验必然全挂（5.17.7 修）
 - 另有 11 个错误用例在 `conformance/errors/`：比 rc 与报错文案，不参与 golden 生成
 - 校验模式在 `PATH` 只剩 `C:\Windows\System32` 时实测 110/110，全程无 `python.exe`（120 秒）

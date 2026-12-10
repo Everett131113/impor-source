@@ -38,7 +38,7 @@ conformance\check.bat -UpdateGolden      rem 重新生成基准（双编译器�
 逐字节比对。`-UpdateGolden` 会用 stage1 重建 stage2、两个编译器各编一遍、输出
 逐字节相同才写盘。基准的来源与新增用例的做法见 `golden/README.md`。
 
-实测：`PATH` 只剩 `C:\Windows\System32` 时 157/157 通过，全程无 `python.exe`。
+实测：`PATH` 只剩 `C:\Windows\System32` 时 158/158 通过，全程无 `python.exe`。
 CI：`.github/workflows/native.yml`（`ci.yml` 仍保留旧的 Python 套件，两者并存）。
 
 ## 用例清单（140 个成功用例，全部位于三后端公共子集）
@@ -110,6 +110,7 @@ CI：`.github/workflows/native.yml`（`ci.yml` 仍保留旧的 Python 套件，�
 | 139 | 分号分隔语句（同一行多条、块内分号） |
 | 140 | 块头冒号 `:` + 缩进（class / def / while / for / if-else） |
 | 141 | 插值白名单：`{Segoe UI}` 原样、`{n + 1}` 求值 |
+| 142 | with 协议：close / enter-exit / 吞异常 / 块内 return / 冒号版 |
 
 112–130 是从 `tests/` 那 17 个纯黑盒文件里迁移过来的（判定过程见 `tests/README.md`）。
 131、132 是**目录用例**：`cases\131_module_as_value\` 里放 `main.impor` 与 `modx.impor`，
@@ -168,11 +169,10 @@ mustnot=警告          # 不允许出现的子串，可写多条
 
 | # | 场景 | 参考实现 | imporc 当前 |
 | --- | --- | --- | --- |
-| 1 | `with 1 as v { }` | 支持 | 编译失败 |
-| 2 | `yield` 生成器 | 输出 `0 1 2` | 编译期明确拒绝（rc=2；C 后端没有协程） |
-| 3 | `interface` / `implements` / `abstract class` | 支持并做契约检查 | 编译失败 |
-| 4 | `set q = 5` / `w = 7`（未声明赋值） | 拒绝，报「未声明」 | 接受，当普通赋值 |
-| 5 | 真实应用 `apps/impor_focus/focus.impor` | 可编译并 `--selftest` 通过 | 语法已经过了，卡在 `os.environ` / `tkinter.*` 的宿主库绑定（C 层报 `g_environ` undeclared） |
+| 1 | `yield` 生成器 | 输出 `0 1 2` | 编译期明确拒绝（rc=2；C 后端没有协程） |
+| 2 | `interface` / `implements` / `abstract class` | 支持并做契约检查 | 编译失败 |
+| 3 | `set q = 5` / `w = 7`（未声明赋值） | 拒绝，报「未声明」 | 接受，当普通赋值 |
+| 4 | 真实应用 `apps/impor_focus/focus.impor` | 可编译并 `--selftest` 通过 | 语法已经过了，卡在 `os.environ` / `tkinter.*` 的宿主库绑定（C 层报 `g_environ` undeclared） |
 
 ## 5.17.9 关掉的七条
 
@@ -190,6 +190,41 @@ mustnot=警告          # 不允许出现的子串，可写多条
 | `"-" * 0` / 溢出退出码 | 实测两端已经一致（空串 + `len 0`；溢出 rc=1），差异表里的记录过时了，直接删 | 由既有用例覆盖 |
 
 `134`–`138` 的 golden 都是双编译器互证生成的，不是手写。
+
+## 5.17.11 关掉的 `with`
+
+差异表里只剩它一条"纯语法、语义明确、改动面可控"的，所以这一轮单独做。
+
+`with` 的运行时其实**早就在** `impor/c_runtime.c` 里了——6.0 那一批就带了
+`rt_with_open` / `rt_with_end` / `rt_with_end_ex` / `rt_with_unwind`，因为 imporc 读的
+就是同一份 runtime，所以这一轮**一行 C 都没改**，缺的只是自举前端。
+
+对齐的口径（照 `impor/interpreter.py` 的 `visit_With` 与 `impor/ctrans.py` 的 `_gen_with`）：
+
+| 场景 | 行为 |
+| --- | --- |
+| 有 `__enter__` | `entered = __enter__()`，`as` 绑到 `entered`，收尾调 `__exit__(类型, 消息, null)` |
+| `__exit__` 返回真值 | 异常被吞，不再往外抛 |
+| 没有 `__enter__` | `as` 绑到对象本身，收尾找 `close()`（无参、不吞异常） |
+| 什么都没有 | 照样入栈一层空收尾层，保证层数对齐 |
+| 块内 `return` | 出函数前补 `rt_with_unwind(n)`——C 的 `return` 不受 setjmp 管辖，块体的正常/异常出口都走不到 |
+
+生成骨架和 imporc 自己的 `try` 一致（`setjmp(g_jmp_stack[g_jmp_n])` + `rt_throw_again()`），
+异常出口是 `if (rt_with_end_ex(1) == 0) rt_throw_again();`。
+
+`142_with_protocol` 一个用例盖住五种场景：`close` 协议、`__enter__` 返回新值、
+`__exit__` 吞异常、块内 `return`、以及冒号写法 `with x as v:` 的缩进块。十三行输出与
+参考实现逐行一致。
+
+**已知限制**：`with` 块内 `break` / `continue` 不补收尾（`return` 补了）。因为要算出
+"哪几层是当前循环内打开的"需要记录每层进入时的循环深度，imporc 还没有循环深度跟踪。
+现象是 `close` 少调一次，不会算出错结果；写进这里免得以后当缺陷报。
+
+### 顺带发现：运行期报错的行号
+
+写用例时先用 `print("exit " + t)`，正常出口时 `t` 是 null，两路都报 E1002 类型错误——
+但**参考实现在第 18 行精确指出源码行，imporc 报「第0行」**。这是运行期错误定位的差异，
+不属于 `with`，没在这一轮处理，记在这里。
 
 ## 5.17.10 关掉的两条（外加两个真缺陷）
 
@@ -309,10 +344,10 @@ imporc 没有"试解析再回滚"的能力，只能在文本层改写成 `("..."
   要做成真正的类型检查得先有符号表，那是下一步的事。
 - **`gconsts` 是全局的，不分作用域**。两个不同函数里各自 `const x` 不冲突（同名也只记一次），
   但一个函数里的 `const x` 会让另一个函数里同名的 `var x` 赋值也被拒。自举源码里没有这种
-  写法，全量 157 个用例也无一触发。
+  写法，全量 158 个用例也无一触发。
 
-表里剩下的全是「缺语法或内部能力」，没有一条是"结果不对还静默"的。第 4 条（未声明赋值）
-要先有符号表，第 5 条（`focus.impor`）得先弄清它到底撞在哪。
+表里剩下的全是「缺语法或内部能力」，没有一条是"结果不对还静默"的。第 3 条（未声明赋值）
+要先有符号表，第 4 条（`focus.impor`）得先补 `os` / `tkinter` 那批宿主库绑定。
 
 修法的要点记在这里，防止以后回退：`gen_block()` 的单行块遇到 `else`/`elif`/`elseif`
 时，只有在**同一个 token 前面没有换行**的情况下才 `break` 交还给 `if` 的链式解析。

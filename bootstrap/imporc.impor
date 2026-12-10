@@ -32,6 +32,7 @@ var gline_cpos = 0 # mi_line_at 单调缓存：已扫描到的字符位置
 var gline_cline = 1 # mi_line_at 单调缓存：该位置对应的行号
 var gfail = false # 编译失败标志
 var grc = 1 # 5.17.10：编译失败的退出码。参考实现对"保留字未实现"用 2，普通语法错用 2，imporc 原本一律 1
+var gwith_n = 0 # 5.17.11：当前嵌套的 with 层数（生成 return 时要用它补收尾）
 var gded_pending = false # 多级缩进减少时，待补发的 DED
 var gded_target = 0 # DED 补发到哪一层缩进为止
 var gcur_cls = "" # 当前正在编译的类名（super 调用需要）
@@ -3076,10 +3077,15 @@ def gen_stmt()
         return true
     if t == "return"
         scan()
+        # 5.17.11：函数里 return 直接跳出去，C 的 return 不受 setjmp 管辖，
+        # with 块体的正常/异常出口都走不到。所以出栈前手动把已开的层收掉。
+        var rw = ""
+        if gwith_n > 0
+            set rw = "rt_with_unwind(" + to_str(gwith_n) + "); "
         if gtype == 5 or gtype == 6 or gtype == 7
-            out("return v_null();\n")
+            out(rw + "return v_null();\n")
         else
-            out("return " + parse_expr() + ";\n")
+            out(rw + "return " + parse_expr() + ";\n")
         return true
     if t == "elif" or t == "elseif" or t == "else"
         print(gname, ": 第", mi_line_at(gpos), "行: ", t, " 需要紧跟在 if 块后")
@@ -3277,6 +3283,48 @@ def gen_stmt()
             if gtok == "}" and gtype == 4
                 scan()
         pop_sw()
+        return true
+    if t == "with"
+        # 5.17.11：with 表达式 [as 名字] [:] 块
+        # 运行时那一侧（rt_with_open / rt_with_end / rt_with_end_ex / rt_with_unwind）
+        # 在 c_runtime.c 里是 6.0 就有的，imporc 直接用同一份 runtime——缺的只是前端。
+        # 收尾口径与参考解释器一致：有 __enter__ 走 __enter__/__exit__，否则找 close。
+        scan()
+        var wexpr = parse_expr()
+        var wn = ""
+        if gtok == "as"
+            scan()
+            if gtype == 1
+                set wn = gtok
+                scan()
+        out("{\n")
+        if wn != ""
+            if ginfunc
+                set glocals = glocals + wn + "|"
+                if strfind(gdeclared, "|" + wn + "|") < 0
+                    set gdeclared = gdeclared + wn + "|"
+                out("l_" + wn + " = rt_box_new(rt_with_open(" + wexpr + "));\n")
+            else
+                add_var(wn)
+                out("g_" + wn + " = rt_with_open(" + wexpr + ");\n")
+        else
+            out("rt_with_open(" + wexpr + ");\n")
+        # setjmp 兜住块体里的异常出口；normal 出口顺序收尾。
+        set gwith_n = gwith_n + 1
+        out("if (setjmp(g_jmp_stack[g_jmp_n]) == 0) {\n")
+        out("g_jmp_n++;\n")
+        gen_block2()
+        out("g_jmp_n--;\n")
+        out("rt_with_end();\n")
+        out("} else {\n")
+        out("g_jmp_n--;\n")
+        # __exit__ 返回真值表示「这个异常我吞了」，那就不要再抛。
+        out("if (rt_with_end_ex(1) == 0) {\n")
+        out("rt_throw_again();\n")
+        out("}\n")
+        out("}\n")
+        out("}\n")
+        set gwith_n = gwith_n - 1
         return true
     if t == "try"
         # try 块 catch [类型] 变量 块 … finally 块
