@@ -38,7 +38,7 @@ conformance\check.bat -UpdateGolden      rem 重新生成基准（双编译器�
 逐字节比对。`-UpdateGolden` 会用 stage1 重建 stage2、两个编译器各编一遍、输出
 逐字节相同才写盘。基准的来源与新增用例的做法见 `golden/README.md`。
 
-实测：`PATH` 只剩 `C:\Windows\System32` 时 156/156 通过，全程无 `python.exe`。
+实测：`PATH` 只剩 `C:\Windows\System32` 时 157/157 通过，全程无 `python.exe`。
 CI：`.github/workflows/native.yml`（`ci.yml` 仍保留旧的 Python 套件，两者并存）。
 
 ## 用例清单（140 个成功用例，全部位于三后端公共子集）
@@ -109,6 +109,7 @@ CI：`.github/workflows/native.yml`（`ci.yml` 仍保留旧的 Python 套件，�
 | 138 | 字符串插值 `"{expr}"`（含 `{{n}}` 退化、单双引号、多段混合） |
 | 139 | 分号分隔语句（同一行多条、块内分号） |
 | 140 | 块头冒号 `:` + 缩进（class / def / while / for / if-else） |
+| 141 | 插值白名单：`{Segoe UI}` 原样、`{n + 1}` 求值 |
 
 112–130 是从 `tests/` 那 17 个纯黑盒文件里迁移过来的（判定过程见 `tests/README.md`）。
 131、132 是**目录用例**：`cases\131_module_as_value\` 里放 `main.impor` 与 `modx.impor`，
@@ -171,7 +172,7 @@ mustnot=警告          # 不允许出现的子串，可写多条
 | 2 | `yield` 生成器 | 输出 `0 1 2` | 编译期明确拒绝（rc=2；C 后端没有协程） |
 | 3 | `interface` / `implements` / `abstract class` | 支持并做契约检查 | 编译失败 |
 | 4 | `set q = 5` / `w = 7`（未声明赋值） | 拒绝，报「未声明」 | 接受，当普通赋值 |
-| 5 | 真实应用 `apps/impor_focus/focus.impor` | 可编译并 `--selftest` 通过 | 编译失败（rc=1） |
+| 5 | 真实应用 `apps/impor_focus/focus.impor` | 可编译并 `--selftest` 通过 | 语法已经过了，卡在 `os.environ` / `tkinter.*` 的宿主库绑定（C 层报 `g_environ` undeclared） |
 
 ## 5.17.9 关掉的七条
 
@@ -258,6 +259,11 @@ imporc 没有"试解析再回滚"的能力，只能在文本层改写成 `("..."
 已知的近似误差：`{a == b}` 这类含比较符号的插值段会被 `=` 规则一并排除，输出原样而
 参考实现会求值。要精确只能等 imporc 有真正的试解析，不在这一轮处理。
 
+5.17.10 又补了一条白名单规则，起因是 `apps/impor_focus` 里的 `"{Segoe UI} 9"`——
+字体名被当成插值段，编译直接炸。判据是"空格两边都是词字符"：`Segoe UI` 命中，
+而合法表达式里的空格旁边必然是运算符、括号或逗号（`n + 1`、`add(1, 2)`）。
+锁在 `141_interp_guard`，四行同时验证字体名原样、单标识符插值、带运算符插值、函数调用插值。
+
 ## `-7 % 3` 那一行是错的归因（5.17.9 已修）
 
 差异表里曾经有一条「`print(-7 % 3)`：参考实现 -1（截断取模），imporc 2（向下取整取模）」。
@@ -303,7 +309,7 @@ imporc 没有"试解析再回滚"的能力，只能在文本层改写成 `("..."
   要做成真正的类型检查得先有符号表，那是下一步的事。
 - **`gconsts` 是全局的，不分作用域**。两个不同函数里各自 `const x` 不冲突（同名也只记一次），
   但一个函数里的 `const x` 会让另一个函数里同名的 `var x` 赋值也被拒。自举源码里没有这种
-  写法，全量 156 个用例也无一触发。
+  写法，全量 157 个用例也无一触发。
 
 表里剩下的全是「缺语法或内部能力」，没有一条是"结果不对还静默"的。第 4 条（未声明赋值）
 要先有符号表，第 5 条（`focus.impor`）得先弄清它到底撞在哪。

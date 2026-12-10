@@ -1627,6 +1627,27 @@ def mi_interp(src)
                 set i = i + 1
     return res
 
+def mi_wordchar(c)
+    # 5.17.10：判断是不是"词字符"（ASCII 字母数字下划线）
+    if strfind("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_", c) >= 0
+        return 1
+    return 0
+
+def mi_has_bare_space(ex)
+    # 5.17.10：`{Segoe UI}` 这种"空格两边都是词字符"的不是表达式，是字体名一类的
+    # 普通文本。合法表达式里空格旁边必然是运算符、括号或逗号（`n + 1`、`add(1, 2)`）。
+    var k2 = 1
+    var ln2 = len(ex)
+    while k2 < ln2 - 1
+        if strcut(ex, k2, k2 + 1) == " "
+            var pb = strcut(ex, k2 - 1, k2)
+            var pa = strcut(ex, k2 + 1, k2 + 2)
+            if mi_wordchar(pb) == 1
+                if mi_wordchar(pa) == 1
+                    return 1
+        set k2 = k2 + 1
+    return 0
+
 def mi_interp_bad(ex)
     # 5.17.9：插值段的内容必须看起来像表达式，否则整段当普通文本保留。
     # 参考实现是「解析失败就退化」，imporc 没有试解析能力，用字符规则近似：
@@ -1645,6 +1666,8 @@ def mi_interp_bad(ex)
     if strfind(ex, "\\") >= 0
         return 1
     if strfind(ex, "\"") >= 0
+        return 1
+    if mi_has_bare_space(ex) == 1
         return 1
     if strfind(ex, ",") >= 0
         if strfind(ex, "(") < 0
