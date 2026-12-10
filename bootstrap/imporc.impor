@@ -2246,6 +2246,12 @@ def gen_asm()
 def gen_block()
     # 进入块：消费可选 IND，循环转译语句直到 DED / EOF
     # v3.8.3：同时接受单行/多行大括号块 { ... }，不再把 `{` 当成无法识别的语句。
+    # 5.17.10：块头的冒号在这里统一吃掉。参考实现的三种块写法（`{ }`、缩进、
+    # `:` + 缩进）里，冒号这一种以前完全没实现——`if x:` / `for i in ...:` /
+    # `while c:` / `def f():` 全报「无法识别的语句 [ : ]」。放在块入口而不是
+    # 每个 if/for/while 分支里，一处改动覆盖所有复合语句。
+    if gtok == ":" and gtype == 4
+        scan()
     set gbdepth = gbdepth + 1
     if gtok == "{" and gtype == 4
         scan()
@@ -2604,6 +2610,9 @@ def gen_stmt()
             return false
         scan()
         var sbrace = false
+        if gtok == ":"
+            # 5.17.10：`struct S:` 的冒号
+            scan()
         if gtok == "{"
             set sbrace = true
             scan()
@@ -2683,6 +2692,9 @@ def gen_stmt()
             set basename = gtok
             scan()
             expect_op(")")
+        if gtok == ":"
+            # 5.17.10：`class A:` / `class B(A):` 的冒号
+            scan()
         if gtype != 6
             print(gname, ": 第", mi_line_at(gpos), "行: class 需要缩进块")
             set gfail = true
@@ -3354,6 +3366,15 @@ def gen_stmt()
         # 落进"兜底表达式语句"，把 defer 当标识符吃掉，报错指向下一行的 `{`
         # （"无法识别的语句 [ { ]"），根本没提 defer。明确拒绝比误导强。
         print(gname, ": 第", mi_line_at(gpos), "行: imporc 暂不支持 defer 清理块，本脚本请用 impor run / impor build / --py 跑")
+        set grc = 2
+        set gfail = true
+        return false
+    if t == "yield"
+        # 5.17.10：yield 需要真正的协程/状态机，C 后端没有。以前它落进兜底表达式，
+        # 被译成 g_yield，C 层报 'g_yield' undeclared（指向生成文件的行号）。
+        # 现在与 async / defer 同一口径：编译期明确拒绝，rc=2。
+        print(gname, ": 第", mi_line_at(gpos), "行: imporc 暂不支持 yield 生成器（参考实现的 coroutine 尚未移植），本脚本请用 impor run / impor build / --py 跑")
+        set grc = 2
         set gfail = true
         return false
     if t == "use"

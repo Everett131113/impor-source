@@ -1,0 +1,12 @@
+# 期望：编译必须失败，且明确说 yield 未实现，退出码 2
+#
+# 参考实现支持生成器：`def gen():  yield 0` 后 `for x in gen()` 输出 0 1 2。
+# imporc 的 C 后端没有协程/状态机，这一轮不移植。
+#
+# 历史缺陷：5.17.9 及以前 yield 落进兜底表达式语句，被当标识符译成 g_yield，
+# C 层报 'g_yield' undeclared——报错指向生成的 C 行号，和语法毫无关系。
+#
+# 5.17.10 起与 async / defer 统一：编译期明确拒绝，rc=2。
+rc=nonzero
+must=yield 生成器
+must=暂不支持

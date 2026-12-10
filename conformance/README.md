@@ -38,7 +38,7 @@ conformance\check.bat -UpdateGolden      rem 重新生成基准（双编译器�
 逐字节比对。`-UpdateGolden` 会用 stage1 重建 stage2、两个编译器各编一遍、输出
 逐字节相同才写盘。基准的来源与新增用例的做法见 `golden/README.md`。
 
-实测：`PATH` 只剩 `C:\Windows\System32` 时 154/154 通过，全程无 `python.exe`。
+实测：`PATH` 只剩 `C:\Windows\System32` 时 156/156 通过，全程无 `python.exe`。
 CI：`.github/workflows/native.yml`（`ci.yml` 仍保留旧的 Python 套件，两者并存）。
 
 ## 用例清单（140 个成功用例，全部位于三后端公共子集）
@@ -108,6 +108,7 @@ CI：`.github/workflows/native.yml`（`ci.yml` 仍保留旧的 Python 套件，�
 | 137 | `new 盒` 省略空括号、`super.name()` |
 | 138 | 字符串插值 `"{expr}"`（含 `{{n}}` 退化、单双引号、多段混合） |
 | 139 | 分号分隔语句（同一行多条、块内分号） |
+| 140 | 块头冒号 `:` + 缩进（class / def / while / for / if-else） |
 
 112–130 是从 `tests/` 那 17 个纯黑盒文件里迁移过来的（判定过程见 `tests/README.md`）。
 131、132 是**目录用例**：`cases\131_module_as_value\` 里放 `main.impor` 与 `modx.impor`，
@@ -137,10 +138,10 @@ mustnot=警告          # 不允许出现的子串，可写多条
 
 错误用例不参与 `-UpdateGolden`（期望是手写的，不需要生成）。
 
-当前 12 个：`001_cross_line_else`、`002_cross_line_elif`、`003_default_param`、
+当前 13 个：`001_cross_line_else`、`002_cross_line_elif`、`003_default_param`、
 `004_variadic_param`、`005_list_comprehension`、`006_dict_comprehension`、`007_syntax_error`、
 `008_const_reassign`、`009_const_reassign_set`、`010_int_annotation_float`、
-`011_str_annotation_num`、`012_async_rejected`。
+`011_str_annotation_num`、`012_async_rejected`、`013_yield_rejected`。
 
 后四个是 5.17.9 补的只读与标注校验，属于"imporc 拒绝、参考实现也拒绝但时机不同"——
 参考实现在运行期抛 `ConstError` / `TypeError`，这里锁的是编译期不给产物。它们在这里的
@@ -167,7 +168,7 @@ mustnot=警告          # 不允许出现的子串，可写多条
 | # | 场景 | 参考实现 | imporc 当前 |
 | --- | --- | --- | --- |
 | 1 | `with 1 as v { }` | 支持 | 编译失败 |
-| 2 | `yield` 生成器 | 输出 `0 1 2` | 编译失败（`def gen():` 的冒号先被拒） |
+| 2 | `yield` 生成器 | 输出 `0 1 2` | 编译期明确拒绝（rc=2；C 后端没有协程） |
 | 3 | `interface` / `implements` / `abstract class` | 支持并做契约检查 | 编译失败 |
 | 4 | `set q = 5` / `w = 7`（未声明赋值） | 拒绝，报「未声明」 | 接受，当普通赋值 |
 | 5 | 真实应用 `apps/impor_focus/focus.impor` | 可编译并 `--selftest` 通过 | 编译失败（rc=1） |
@@ -189,14 +190,36 @@ mustnot=警告          # 不允许出现的子串，可写多条
 
 `134`–`138` 的 golden 都是双编译器互证生成的，不是手写。
 
-## 5.17.10 关掉的两条（外加一个真缺陷）
+## 5.17.10 关掉的两条（外加两个真缺陷）
 
 | 原条目 | 修法 | 锁在 |
 | --- | --- | --- |
 | 分号分隔 `var a = 1; var b = 2` | `gen_stmt` 开头把 `;` 当空语句吃掉——imporc 本来就不靠换行分句，跳过分号语义上等价于换行 | `139_semicolon` |
 | `async` / `await` | 语句头识别这两个保留字，按参考实现口径拒绝：`async 尚未实现（v3.x 计划）… [E2001]`，`rc=2`。之前它们会落进兜底表达式，`async` 被译成 `g_async`，报错指向生成的 C 行号 | `errors/012_async_rejected` |
+| **块头冒号（一整类）** | 见下一节 | `140_colon_blocks` |
+| `yield` | 从"落进兜底被译成 `g_yield`"改成明确拒绝，`rc=2`，与 `async` / `defer` 同一口径 | `errors/013_yield_rejected` |
 
-`defer` 早就在 5.17.6 明确拒绝了，这三者现在统一成一种说法。
+### 冒号块：一个从来没进过差异表的整类差距
+
+追 `yield` 的时候才撞上——参考实现的块有三种写法（`{ }`、缩进、`:` + 缩进），
+第三种 imporc 从来没有实现，而且**没有记进差异表**，因为它每次都伪装成别的问题：
+
+| 写法 | imporc 原来的报错 | 看起来像 |
+| --- | --- | --- |
+| `if a == 1:` | 无法识别的语句 `[ : ]` | 标点错误 |
+| `for i in range(3):` | 无法识别的语句 `[ : ]` | 标点错误 |
+| `while i < 3:` | 无法识别的语句 `[ : ]` | 标点错误 |
+| `def f():` | 无法识别的语句 `[ : ]` | 标点错误 |
+| `class A:` | class 需要缩进块 | class 写错了 |
+| `def gen():` + `yield` | 无法识别的语句 `[ : ]` | **被误记成 yield 的问题** |
+
+修法放在块入口而不是每个语句分支：`gen_block()` 和 `gen_block2()` 共用同一条路径，
+在 `gen_block()` 最前面吃一个可选冒号，`if` / `elif` / `else` / `for` / `while` /
+`def` / `try` / `catch` / `finally` 全部自动覆盖。`class` / `struct` 在各自
+"需要缩进块"的检查之前单独吃一次（它们不走 `gen_block` 入口），`enum` 本来就有。
+
+`140_colon_blocks` 一个用例同时锁住 `class A:`（含方法体）、`def f(a: int) -> int:`、
+`while ...:`、`for ...:`、`if / else:` 六种写法，八行输出与参考实现逐行一致。
 
 ### 顺带挖出来的真缺陷：`run` 会执行上一次的旧产物
 
@@ -280,7 +303,7 @@ imporc 没有"试解析再回滚"的能力，只能在文本层改写成 `("..."
   要做成真正的类型检查得先有符号表，那是下一步的事。
 - **`gconsts` 是全局的，不分作用域**。两个不同函数里各自 `const x` 不冲突（同名也只记一次），
   但一个函数里的 `const x` 会让另一个函数里同名的 `var x` 赋值也被拒。自举源码里没有这种
-  写法，全量 154 个用例也无一触发。
+  写法，全量 156 个用例也无一触发。
 
 表里剩下的全是「缺语法或内部能力」，没有一条是"结果不对还静默"的。第 4 条（未声明赋值）
 要先有符号表，第 5 条（`focus.impor`）得先弄清它到底撞在哪。
