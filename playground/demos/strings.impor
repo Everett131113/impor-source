@@ -1,0 +1,9 @@
+var who = "Impor"
+print("hello, " + who)
+var s = "a"
+var i = 0
+while i < 4
+    s = s + "b"
+    i = i + 1
+print(s)
+print("长度", len(s))

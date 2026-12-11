@@ -10,7 +10,8 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 IMPOR_PY = os.path.join(ROOT, "Impor.py")
 IMPORC = os.path.join(ROOT, "impor", "imporc.exe")
-TCC = os.path.join(ROOT, "impor", "tcc", "win32", "tcc.exe")
+# 5.17.4：产物统一 64 位，宿主 demo 也必须用 64 位 tcc 链接，否则 0xC000007B。
+TCC = os.path.join(ROOT, "impor", "tcc", "win32", "x86_64-win32-tcc.exe")
 
 LIB_SRC = """export def add(a: int, b: int) -> int {
     return a + b

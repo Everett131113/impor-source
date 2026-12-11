@@ -330,6 +330,30 @@
       "size": 310272,
       "out_sha": "b43839ccbbe105472110246dfc37b0da6645bda270a395075b54a9fa84a09625",
       "time": "2026-12-05T15:27:26"
+    },
+    "aebf0990945e2df2ab19665615db1811644bb711105cb6184a3598d869bf4d0f|cc=gcc.exe|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_verify_ssg_73l4nwvx\\ssg.exe",
+      "size": 321536,
+      "out_sha": "dcfc639006edf94fbfa1a0ada7590a86be3147a26c1b45e33caace576f90845d",
+      "time": "2026-12-06T18:53:22"
+    },
+    "969b5d18ffd4006cf4c2dbadd423aee6b42e23b8e1a8b11b8247b87dda46e34d|cc=gcc.exe|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_verify_ssg__vl5q5_6\\ssg.exe",
+      "size": 321536,
+      "out_sha": "da746403c60ad00e6f5caa44148f7bf93348274839c1b3ae7e6df908df909529",
+      "time": "2026-12-06T18:58:56"
+    },
+    "186c5a3bcef2fbf9b56406d16cdb1687b27fba5404c4bc7d9e1d01f5f9058d9b|cc=gcc.exe|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_verify_ssg_urqo2nyi\\ssg.exe",
+      "size": 321536,
+      "out_sha": "cf32b3f0c550e9588ae37b006fffa83d2ca3954aac60f32cd3e5f41586432c31",
+      "time": "2026-12-06T19:07:25"
+    },
+    "bb104e25d85b6d796fbe88acd35f41cabdfb8187317acc8f1ee889972b781975|cc=gcc.exe|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_verify_ssg_qhicyuna\\ssg.exe",
+      "size": 321536,
+      "out_sha": "d0e4d966563c54d485a709235d289c1645d3e1d8cece5a1e40a7b03883308445",
+      "time": "2026-12-06T19:14:14"
     }
   }
 }

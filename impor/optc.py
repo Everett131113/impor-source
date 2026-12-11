@@ -521,6 +521,24 @@ def _apply_bin(op, x, y, lineno=0):
         r = x % y
     elif op == "**":
         r = x ** y
+    elif op == "&":
+        r = x & y
+    elif op == "|":
+        r = x | y
+    elif op == "^":
+        r = x ^ y
+    elif op == "<<":
+        if y < 0:
+            raise ImporException("ValueError", "移位计数不能为负", lineno)
+        r = x << (y & 63)
+        # 64 位位型：<< 不报溢出，按补码截断（与解释器/native64 一致）
+        r &= 0xFFFFFFFFFFFFFFFF
+        if r >= 0x8000000000000000:
+            r -= 0x10000000000000000
+    elif op == ">>":
+        if y < 0:
+            raise ImporException("ValueError", "移位计数不能为负", lineno)
+        r = x >> (y & 63)
     elif op == "==":
         return x == y
     elif op == "!=":

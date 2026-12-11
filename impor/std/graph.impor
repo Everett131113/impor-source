@@ -1,0 +1,392 @@
+// std/graph.impor —— 图：BFS / DFS / 拓扑排序 / Dijkstra（Impor 0.1）
+// 表示法：邻接表，节点可以是 int 也可以是 str，边是 [邻居, 权重] 的二元组。
+// 自足实现，不 import 其他模块；Dijkstra 用 O(V^2) 选点，适合几千个节点以内的场景
+// （再大就该上堆，那是 std.heap 的事，两个模块刻意不互相依赖）。
+//
+// 用法：
+//   import std.graph
+//   var g = std.graph.new_graph()
+//   std.graph.add_edge(g, "A", "B", 3)     // 无向
+//   std.graph.add_arc(g, "A", "B", 3)      // 有向
+//   print(std.graph.bfs(g, "A"))           // 访问顺序
+
+def new_graph() {
+    return {}
+}
+
+def _has_key(d, k) {
+    for x in d {
+        if x == k {
+            return true
+        }
+    }
+    return false
+}
+
+def has_node(g, n) {
+    return _has_key(g, n)
+}
+
+def _ensure(g, n) {
+    if not _has_key(g, n) {
+        g[n] = []
+    }
+}
+
+def _link(g, a, b, w) {
+    _ensure(g, a)
+    _ensure(g, b)
+    var lst = g[a]
+    var i = 0
+    while i < len(lst) {
+        if lst[i][0] == b {
+            // 重边保留最小权重，避免 Dijkstra 被"后写的坏边"污染
+            if w < lst[i][1] {
+                lst[i][1] = w
+            }
+            return
+        }
+        i += 1
+    }
+    arrappend(lst, [b, w])
+}
+
+// 无向边
+def add_edge(g, a, b, w) {
+    _link(g, a, b, w)
+    _link(g, b, a, w)
+    return g
+}
+
+// 有向弧
+def add_arc(g, a, b, w) {
+    _link(g, a, b, w)
+    return g
+}
+
+def nodes(g) {
+    var out = []
+    for k in g {
+        arrappend(out, k)
+    }
+    return out
+}
+
+def node_count(g) {
+    return len(g)
+}
+
+def edges_of(g, n) {
+    if not _has_key(g, n) {
+        return []
+    }
+    return g[n]
+}
+
+def degree(g, n) {
+    if not _has_key(g, n) {
+        return 0
+    }
+    return len(g[n])
+}
+
+// ---------------- 遍历 ----------------
+
+def bfs(g, start) {
+    var order = []
+    if not _has_key(g, start) {
+        return order
+    }
+    var seen = {}
+    seen[start] = true
+    var queue = [start]
+    var head = 0
+    while head < len(queue) {
+        var cur = queue[head]
+        head += 1
+        arrappend(order, cur)
+        var lst = g[cur]
+        var i = 0
+        while i < len(lst) {
+            var nb = lst[i][0]
+            if not _has_key(seen, nb) {
+                seen[nb] = true
+                arrappend(queue, nb)
+            }
+            i += 1
+        }
+    }
+    return order
+}
+
+def dfs(g, start) {
+    var order = []
+    if not _has_key(g, start) {
+        return order
+    }
+    var seen = {}
+    var stack = [start]
+    while len(stack) > 0 {
+        var cur = arrpop(stack)
+        if not _has_key(seen, cur) {
+            seen[cur] = true
+            arrappend(order, cur)
+            var lst = g[cur]
+            var i = len(lst) - 1
+            while i >= 0 {
+                var nb = lst[i][0]
+                if not _has_key(seen, nb) {
+                    arrappend(stack, nb)
+                }
+                i -= 1
+            }
+        }
+    }
+    return order
+}
+
+// ---------------- 拓扑排序 ----------------
+
+// 返回拓扑序；有环返回 null（不抛异常，调用方用 null 判环）
+def topo_sort(g) {
+    var indeg = {}
+    var ks = nodes(g)
+    var i = 0
+    while i < len(ks) {
+        indeg[ks[i]] = 0
+        i += 1
+    }
+    i = 0
+    while i < len(ks) {
+        var lst = g[ks[i]]
+        var j = 0
+        while j < len(lst) {
+            var nb = lst[j][0]
+            if _has_key(indeg, nb) {
+                indeg[nb] = indeg[nb] + 1
+            }
+            j += 1
+        }
+        i += 1
+    }
+    var queue = []
+    i = 0
+    while i < len(ks) {
+        if indeg[ks[i]] == 0 {
+            arrappend(queue, ks[i])
+        }
+        i += 1
+    }
+    var order = []
+    var head = 0
+    while head < len(queue) {
+        var cur = queue[head]
+        head += 1
+        arrappend(order, cur)
+        var lst = g[cur]
+        var j = 0
+        while j < len(lst) {
+            var nb = lst[j][0]
+            if _has_key(indeg, nb) {
+                indeg[nb] = indeg[nb] - 1
+                if indeg[nb] == 0 {
+                    arrappend(queue, nb)
+                }
+            }
+            j += 1
+        }
+    }
+    if len(order) != len(ks) {
+        return null
+    }
+    return order
+}
+
+def has_cycle(g) {
+    return topo_sort(g) == null
+}
+
+// ---------------- 最短路 ----------------
+
+// 返回 {节点: 距离}，只含可达节点
+def dijkstra(g, start) {
+    var dist = {}
+    var done = {}
+    if not _has_key(g, start) {
+        return dist
+    }
+    dist[start] = 0
+    while true {
+        var best = null
+        var best_d = 0
+        for k in dist {
+            if not _has_key(done, k) {
+                if best == null {
+                    set best = k
+                    set best_d = dist[k]
+                } else {
+                    if dist[k] < best_d {
+                        set best = k
+                        set best_d = dist[k]
+                    }
+                }
+            }
+        }
+        if best == null {
+            break
+        }
+        done[best] = true
+        var lst = g[best]
+        var i = 0
+        while i < len(lst) {
+            var nb = lst[i][0]
+            var w = lst[i][1]
+            var nd = best_d + w
+            if not _has_key(dist, nb) {
+                dist[nb] = nd
+            } else {
+                if nd < dist[nb] {
+                    dist[nb] = nd
+                }
+            }
+            i += 1
+        }
+    }
+    return dist
+}
+
+// 返回 [路径, 总代价]，不可达返回 null
+def shortest_path(g, start, goal) {
+    var dist = {}
+    var prev = {}
+    var done = {}
+    if not _has_key(g, start) {
+        return null
+    }
+    dist[start] = 0
+    while true {
+        var best = null
+        var best_d = 0
+        for k in dist {
+            if not _has_key(done, k) {
+                if best == null {
+                    set best = k
+                    set best_d = dist[k]
+                } else {
+                    if dist[k] < best_d {
+                        set best = k
+                        set best_d = dist[k]
+                    }
+                }
+            }
+        }
+        if best == null {
+            break
+        }
+        done[best] = true
+        var lst = g[best]
+        var i = 0
+        while i < len(lst) {
+            var nb = lst[i][0]
+            var nd = best_d + lst[i][1]
+            if not _has_key(dist, nb) {
+                dist[nb] = nd
+                prev[nb] = best
+            } else {
+                if nd < dist[nb] {
+                    dist[nb] = nd
+                    prev[nb] = best
+                }
+            }
+            i += 1
+        }
+    }
+    if not _has_key(dist, goal) {
+        return null
+    }
+    var path = []
+    var cur = goal
+    while cur != start {
+        arrappend(path, cur)
+        set cur = prev[cur]
+    }
+    arrappend(path, start)
+    var rev = []
+    var i = len(path) - 1
+    while i >= 0 {
+        arrappend(rev, path[i])
+        i -= 1
+    }
+    return [rev, dist[goal]]
+}
+
+// 无权图最短跳数
+def hop_count(g, start, goal) {
+    if start == goal {
+        return 0
+    }
+    var dist = {}
+    dist[start] = 0
+    var queue = [start]
+    var head = 0
+    while head < len(queue) {
+        var cur = queue[head]
+        head += 1
+        var lst = g[cur]
+        var i = 0
+        while i < len(lst) {
+            var nb = lst[i][0]
+            if not _has_key(dist, nb) {
+                dist[nb] = dist[cur] + 1
+                if nb == goal {
+                    return dist[nb]
+                }
+                arrappend(queue, nb)
+            }
+            i += 1
+        }
+    }
+    return -1
+}
+
+// ---------------- 连通分量 ----------------
+
+def components(g) {
+    var seen = {}
+    var out = []
+    var ks = nodes(g)
+    var i = 0
+    while i < len(ks) {
+        var start = ks[i]
+        if not _has_key(seen, start) {
+            var comp = []
+            var queue = [start]
+            seen[start] = true
+            var head = 0
+            while head < len(queue) {
+                var cur = queue[head]
+                head += 1
+                arrappend(comp, cur)
+                var lst = g[cur]
+                var j = 0
+                while j < len(lst) {
+                    var nb = lst[j][0]
+                    if not _has_key(seen, nb) {
+                        seen[nb] = true
+                        arrappend(queue, nb)
+                    }
+                    j += 1
+                }
+            }
+            arrappend(out, comp)
+        }
+        i += 1
+    }
+    return out
+}
+
+// 从 start 出发能到达的节点数（不含 start 自己）
+def reachable(g, start) {
+    var order = bfs(g, start)
+    return len(order) - 1
+}

@@ -498,6 +498,30 @@
       "size": 313856,
       "out_sha": "f59107d74c1a94ba600a55e186c52a94c47842ec584d8d84c8404cc30e1537eb",
       "time": "2026-12-05T15:27:56"
+    },
+    "2d36dc09d57b638ca8e93c139e8e177992acebab1fbe2ab21d7901e29689abdf|cc=gcc.exe|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_verify_sqlite_clmh9z4_\\report.exe",
+      "size": 332288,
+      "out_sha": "7dc733a0255b24f116121132c687b29c44d2ce8e6a5a9cd63e0987e9c5641200",
+      "time": "2026-12-06T18:54:32"
+    },
+    "f03fd425821e688cde9ac31124d5bdfab5595951cf272cdf5817ff167df5e2b1|cc=gcc.exe|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_verify_sqlite_ylm_jc2m\\report.exe",
+      "size": 332288,
+      "out_sha": "c76e9c2fd5d6c049a3347154cb0df1c6bf64cd0fc807cf4abfca1b843059a352",
+      "time": "2026-12-06T19:00:37"
+    },
+    "cbf1892747257bb11046764c46dc39918b2a6319b7cb1cd74599ef036f307fcd|cc=gcc.exe|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_verify_sqlite_ww10q40m\\report.exe",
+      "size": 332288,
+      "out_sha": "348c87119d94ebf4cff49dc0451ad35686f44ab0efbcf9c3c30ad65bea626e2e",
+      "time": "2026-12-06T19:08:25"
+    },
+    "0407fd84fd01e37a524162a88c0adcb9031de0f867205752730f7f35495ded6d|cc=gcc.exe|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_verify_sqlite_qyxg8j1x\\report.exe",
+      "size": 332288,
+      "out_sha": "efdae57f8ef2fc0220ab7dca849f2be5b3322543632c58123ae4a91550f8b9ae",
+      "time": "2026-12-06T19:14:58"
     }
   }
 }

@@ -170,7 +170,7 @@ def main(argv=None):
     if args.update_baseline:
         io.open(BASELINE, "w", encoding="utf-8", newline="\n").write(json.dumps(
             {"match": counts["match"], **cur, "nondet": sorted(NONDET),
-             "updated": "5.17.2"},
+             "updated": "5.17"},
             ensure_ascii=False, indent=2))
         print("基线已更新：%s" % BASELINE)
     else:

@@ -210,6 +210,12 @@ def _resolve_build_cc(choice, tcc, opt):
     return path, "gcc", opt
 
 
+# 5.17.6：编译选项改了却命中旧产物的坑——缓存键里原来只有 cc 名和 -O 级别，
+# 加 `-fno-optimize-sibling-calls` 后 deep.impor 直接命中了带尾递归折叠的旧 exe。
+# 以后改 _cc_build_cmd 的 flag 就把这个串改一下，旧缓存整体作废。
+_CC_FLAGS_TAG = "nosc1"
+
+
 def _cc_build_cmd(cc_path, kind, cpath, out_abs, opt, lib=False, strip=False, lto=True,
                   static=False):
     """生成 C 编译器命令行；gcc 需要 -std=gnu99（TDM 4.8.1 默认 gnu89）。
@@ -225,6 +231,11 @@ def _cc_build_cmd(cc_path, kind, cpath, out_abs, opt, lib=False, strip=False, lt
         cmd.insert(1, "-O2")
         return cmd
     cmd = [cc_path, "-std=gnu99", "-O%d" % opt]
+    # 5.17.6：别让 gcc 把尾递归改成循环。`return f(n+1)` 这种写法在 -O3 下会被
+    # 折成跳转，栈指针永远不动，栈守卫（→ E1011「递归过深」）就成了摆设：
+    # 无限递归变成死循环，既不报错也不退出。关掉兄弟调用优化，让每次递归真的占栈，
+    # 与解释器的深度上限口径一致。
+    cmd.append("-fno-optimize-sibling-calls")
     if lto and not lib and opt > 0:
         cmd.append("-flto")
     if static and not lib:
@@ -329,9 +340,15 @@ def _print_runtime_stack(e, head_skip=0):
     if not stack:
         print("  <main>", file=sys.stderr)
         return
-    for i, fr in enumerate(reversed(stack)):
-        arrow = " ->" if i == 0 else "   "
+    # 栈底 <main> 帧统一放在最后单独打印：它的 lineno 是 0，套「第N行」会变成「第0行」。
+    shown = 0
+    for fr in reversed(stack):
+        if fr.name == "<main>":
+            continue
+        arrow = " ->" if shown == 0 else "   "
         print(f"{arrow} {fr.name}（第{fr.lineno + head_skip}行）", file=sys.stderr)
+        shown += 1
+    print("  <main>", file=sys.stderr)
 
 
 def _render_exc(e, src_lines=None, head_skip=0, filename=None):
@@ -394,6 +411,14 @@ def _type_gate(src, fname, stage=""):
     这样老脚本的宽松手感保留，而想收紧的人有一条明确的开关。
     """
     strict = _strict_types_on()
+    # 5.17.4：取消「≥20000 行整段跳过语义检查」。
+    # 那条阈值是拿正确性换速度：正好让最需要门禁的大项目（自举编译器 25.6k 行）
+    # 完全没有类型检查，`--strict-types` 反而要额外加参数才有。
+    # 现在语义检查本身从 6.0s 降到 2.6s（一次解析 + 一次遍历，见 semantic.py），
+    # 大文件照常检查；确实要跳过时显式设 IMPOR_TYPE_GATE=0。
+    _tg = os.environ.get("IMPOR_TYPE_GATE", "").strip().lower()
+    if _tg in ("0", "false", "no", "off"):
+        return
     try:
         from .semantic import check
         issues = check(src, fname, strict=strict)
@@ -423,8 +448,8 @@ def _type_gate(src, fname, stage=""):
         if getattr(tip, "fix", None):
             _err(f"         怎么改：{_fmt_fix(tip.fix)}")
     if stage:
-        _err(f"{stage} 已中止：先修正上面的类型错误（运行时不会强制注解，"
-             f"但编译/构建前会检查；语义层提示加 --strict-types 也会拦）。")
+        _err(f"{stage} 已中止：先修正上面的类型错误，再重跑；"
+             f"这些是硬错误（run / build / check 都会拦），不是可忽略的注解提示。")
     return False
 
 
@@ -454,12 +479,16 @@ def _decl_gate(ast, src, fname, stage):
 RUN_USAGE = ("run 需要脚本文件：impor run [FILE] [参数...]\n"
              "  默认已走「透明编译 + 缓存」的原生路径（patch7）；要强制解释器加 --no-native，"
              "要指定编译器/优化级加 --cc gcc|tcc / -O0..-O3。\n"
+             "  第四条路径：--py 先把脚本转译成 Python 再跑（与 impor compile 同一份产物），\n"
+             "  用来和解释器 / C 后端 / imporc 对答案。\n"
              "  后端对齐自检：--int64（别名 --strict-int）强制解释器按 C 后端 int64 语义运行，\n"
              "  加减乘/字面量越界报 E1012 整数溢出；--max-depth N 调整递归上限（默认 3200）。\n"
              "  也可以写进 impor.toml 的 [project] int_mode = \"int64\"，本工程每次 run 都按同一语义；\n"
              "  --big（别名 --bignum）压过该配置，改回任意精度。\n"
              "  稳定模式：--stable（或 --stable=strict / IMPOR_STABLE=1），额度可用\n"
-             "  --max-steps / --max-seconds / --max-memory(MB) / --max-output(KB) / --max-alloc 单项覆盖。")
+             "  --max-steps / --max-seconds / --max-memory(MB) / --max-output(KB) / --max-alloc 单项覆盖。\n"
+             "  开关写在文件名前后都生效；要把同名的参数交给脚本本身，用 `--` 分隔：\n"
+             "  impor run 脚本.impor -- --big")
 
 
 def _native_cache_key(fname, src, opt, backend="fast"):
@@ -634,8 +663,12 @@ def _native_fail_load():
         return {}
 
 
-def _native_fail_hit(key, ttl=86400):
-    """一天内记住失败：否则每次 run 都要为同一份编不出来的源码再付一次编译钱。"""
+def _native_fail_hit(key, ttl=3600):
+    """一小时内记住失败：否则每次 run 都要为同一份编不出来的源码再付一次编译钱。
+
+    TTL 保守取一小时而不是一天：编译失败可能是暂时的（编译器被占用/被杀软拦），
+    不想让一次偶发失败把某个脚本长期钉在解释器路径上。
+    """
     try:
         ts = float(_native_fail_load().get(key) or 0)
     except (TypeError, ValueError):
@@ -811,6 +844,239 @@ def _has_module_import(ast):
     return False
 
 
+# 6.3：内存执行档（`impor run` 的第一档）。不落盘、不起子进程、不依赖 cc，
+# 直接把 native64 生成的机器码装进本进程的可执行内存里跑。
+_MEM_ENV = "IMPOR_RUN_MEM"
+_SELFHOST_ENV = "IMPOR_SELFHOST"
+
+
+def _selfhost_exe():
+    """自举编译器路径。imporc 要求自己所在目录名为 `impor`，否则找不到
+    impor\\c_runtime.c，所以只在包目录里找，不做 PATH 搜索。
+    """
+    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "imporc.exe")
+    return p if os.path.isfile(p) else None
+
+
+def _ann_unsupported_for_selfhost(ast):
+    """自举编译器已认 float 标注（`var a: float = 1` → 1.0，含后续 set）。
+
+    int/str/bool 它仍然只跳过、不做运行期校验，所以那三种标注还得让路，
+    免得出「解释器报错、自举档放行」这种两套口径的分叉。
+    """
+    from .ast_nodes import Assign
+    for n in _ast_walk(ast):
+        if isinstance(n, Assign):
+            ann = (getattr(n, "type_ann", "") or "").strip()
+            if ann.endswith("?"):
+                ann = ann[:-1].strip()
+            if ann in ("int", "str", "bool"):
+                return True
+    return False
+
+
+def _ann_present(ast):
+    """脚本里有没有基础类型标注（int/float/str/bool）。"""
+    from .ast_nodes import Assign
+    for n in _ast_walk(ast):
+        if isinstance(n, Assign):
+            ann = (getattr(n, "type_ann", "") or "").strip()
+            if ann.endswith("?"):
+                ann = ann[:-1].strip()
+            if ann in ("int", "float", "str", "bool"):
+                return True
+    return False
+
+
+def _mem_exec_allowed():
+    """`--no-mem` / IMPOR_RUN_MEM=0 可关掉这一档（排障、对拍解释器时用）。"""
+    v = os.environ.get(_MEM_ENV, "").strip().lower()
+    return v not in ("0", "false", "no", "off")
+
+
+def _ast_walk(node):
+    """深度遍历 AST 全部子节点，不依赖具体容器字段名（Block/body/orelse 都能覆盖）。"""
+    from .ast_nodes import AST
+    stack = [node]
+    while stack:
+        cur = stack.pop()
+        if not isinstance(cur, AST):
+            continue
+        yield cur
+        for v in vars(cur).values():
+            if isinstance(v, AST):
+                stack.append(v)
+            elif isinstance(v, (list, tuple)):
+                for x in v:
+                    if isinstance(x, AST):
+                        stack.append(x)
+
+
+def _mentions_float(node, names=()):
+    """子树里有没有浮点：浮点字面量，或者是被判定为浮点的变量名。"""
+    from .ast_nodes import Num, Var
+    for m in _ast_walk(node):
+        if isinstance(m, Num) and isinstance(m.val, float):
+            return True
+        if names and isinstance(m, Var) and m.name in names:
+            return True
+    return False
+
+
+def _float_names(ast):
+    """收集「值是浮点」的变量名，做一遍不动点（`b = a` 也算）。
+
+    只做这一层是刻意的：门禁宁可在边界上保守一点，也不留一个静默出错的缝——
+    但也不能无限扩散，扩到「任何脚本只要碰到浮点就降级」就失去意义了。
+    """
+    from .ast_nodes import Assign, Var
+    names = set()
+    for _ in range(4):
+        grew = False
+        for n in _ast_walk(ast):
+            if isinstance(n, Assign) and n.name not in names:
+                v = n.expr
+                if _mentions_float(v, names) or \
+                        (isinstance(v, Var) and v.name in names):
+                    names.add(n.name)
+                    grew = True
+        if not grew:
+            break
+    return names
+
+
+# 这几个方法会把参数写进容器：append / push / insert / add / extend / set
+_CONTAINER_METHODS = ("append", "push", "insert", "add", "extend", "set",
+                      "update", "put")
+
+
+def _float_as_dict_key(ast):
+    """浮点当**下标**、且容器的静态类型不明时返回一句人话；否则 None。
+
+    5.17 的内存执行档已经给容器装了箱子（TAG_FLT，见 heap_rt）：列表元素、字典
+    值与**字典键**、append、元素赋值、迭代都能正确读写浮点，字典键的哈希与比较
+    也按载荷位型走。所以这门禁只剩一种情形——`容器[浮点]` 而容器类型推断不出来
+    （函数返回值、嵌套取出等）：那时 codegen 不知道该不该给键装箱，可能把
+    double 地址当键塞进字典，查回来对不上。宁可交给 C 后端。
+    """
+    from .ast_nodes import Assign, DictLit, IndexGet, IndexSet
+    names = _float_names(ast)
+    dict_names = set()
+    for n in _ast_walk(ast):
+        if isinstance(n, Assign) and isinstance(n.expr, DictLit):
+            dict_names.add(n.name)
+    for n in _ast_walk(ast):
+        if isinstance(n, (IndexSet, IndexGet)):
+            idx = n.idx
+            cname = getattr(getattr(n, "container", None), "name", None)
+            if cname in dict_names:
+                continue                      # 静态已知是 dict，键会装箱
+            if _mentions_float(idx, names):
+                return ("容器[浮点] 且容器类型不明：内存执行档不知道要不要给键装箱，"
+                        "交给 C 后端")
+    return None
+
+
+def _mem_guard(ast):
+    """内存执行前的静态门禁：只挡「已实测与解释器不一致 / 会丢诊断」的写法。
+
+    这不是完备性证明，是已知坑位清单。实测（2026-12）：
+    - `"ab" * 3` 在原生后端拿到的是指针值而不是重复后的字符串；
+    - `1 + "a"` 在原生后端不报 TypeError（解释器与 C 后端都报）；
+    - 递归函数深调用会 0xC00000FD 栈溢出，进程直接没，连诊断都没有；
+    - 内存档的运行期错误只有一行「运行错误（第 N 行）：消息」——没有异常类型、
+      没有 [E10xx] 错误码、没有调用栈，含 `def` 的脚本一律不上这一档；
+    - 浮点进容器：列表 / 字典键与值 / 元素赋值 / append / 迭代都已走装箱块（TAG_FLT），
+      与解释器一致；只剩「容器[浮点] 且容器类型推断不出来」这一条仍降级 —— 见
+      `_float_as_dict_key`。
+    """
+    from .ast_nodes import Assign, BinOp, Call, Def, Num, Str, Var
+    bad = _float_as_dict_key(ast)
+    if bad:
+        return bad
+    for n in _ast_walk(ast):
+        if isinstance(n, Assign):
+            # v7.4：类型标注会改变语义（float 把整数抬成浮点），内存档的类型推断
+            # 还不读标注，放进去就会和解释器/C 后端算出不同的值。先挡住。
+            ann = (getattr(n, "type_ann", "") or "").strip()
+            if ann.endswith("?"):
+                ann = ann[:-1].strip()
+            if ann in ("int", "float", "str", "bool"):
+                return ("变量 %s 带类型标注 : %s，内存执行档还不识别标注，"
+                        "交给 C 后端保证与解释器一致" % (n.name, ann))
+        if isinstance(n, BinOp):
+            left_str, right_str = isinstance(n.left, Str), isinstance(n.right, Str)
+            left_num, right_num = isinstance(n.left, Num), isinstance(n.right, Num)
+            if n.op != "*" and ((left_str and right_num) or (right_str and left_num)):
+                return "字符串与数值混算需要运行期类型诊断，内存执行档不接管"
+            # `str * int` 是合法重复，已由 __rt_str_repeat 实现，不在此拦截。
+        elif isinstance(n, Call):
+            callee = n.callee
+            if isinstance(callee, Var) and callee.name == "input":
+                return "input() 依赖真实 stdin，内存执行档暂不支持"
+        elif isinstance(n, Def):
+            # 5.17.5：有函数就有调用栈，而内存执行档的运行时只会打一行
+            # 「运行错误（第 N 行）：<消息>」——没有异常类型、没有 [E10xx] 码、
+            # 没有调用栈。同一份源码在 `impor run` 与 `impor run --no-native`
+            # 下报出两种诊断，比慢几十毫秒更贵。带 def 的脚本交给完整后端
+            # （ctrans，产物同样原生，诊断四段式齐全）。
+            for m in _ast_walk(n):
+                if (isinstance(m, Call) and isinstance(m.callee, Var)
+                        and m.callee.name == n.name):
+                    return ("函数 %s 是递归的，原生后端没有递归深度诊断（深调用直接栈溢出），"
+                            "内存执行档不接管" % n.name)
+            return "脚本含函数定义（def）：内存执行档报运行期错误时没有调用栈，交给完整后端"
+    return None
+
+
+def _mem_run(fname, src, ast, verbose=False):
+    """第一档：内存内直接执行，返回退出码；返回 None 表示本档不可用，交给后续档位。
+
+    注意一个硬约束：产物遇到运行期错误（整数溢出 / 索引越界 / 除零）会 ExitProcess，
+    本进程随之以 1 退出，Python 的 try/finally 接不住。对单次 `impor run` 这正好是
+    想要的行为（诊断已在 stderr、退出码 1），但绝不能把这档放进 REPL / 守护进程。
+    """
+    import sys as _sys
+    reason = _mem_guard(ast)
+    if reason:
+        if verbose:
+            _err("[mem] 跳过内存执行：%s" % reason)
+        return None
+    try:
+        from . import native64
+    except Exception as e:
+        if verbose:
+            _err("[mem] 原生后端不可用（%s），改用落盘产物。" % e)
+        return None
+    if verbose:
+        _err("[mem] 在本进程可执行内存内直接运行（不落盘、不起子进程、不经 cc）。")
+    try:
+        _sys.stdout.flush()   # 先把自己攒的输出刷出去，否则会被下面重定向吞进管道
+    except Exception:
+        pass
+    try:
+        r = native64.run_source_in_memory(src, fname)
+    except Exception as e:
+        if verbose:
+            _err("[mem] 内存执行不可用（%s: %s），改用落盘产物。"
+                 % (type(e).__name__, str(e)[:120]))
+        return None
+    out = r.stdout or b""
+    if out:
+        try:
+            _sys.stdout.buffer.write(out)
+            _sys.stdout.buffer.flush()
+        except Exception:
+            _sys.stdout.write(out.decode("utf-8", "replace"))
+            _sys.stdout.flush()
+    # exit(code) 的返回码要如实带给 shell（与 _native_run 同口径）：内存档以前
+    # 一律折成 EXIT_RUNTIME，`exit(3)` 会显示成 1，和落盘/tcc 两条路对不上。
+    rc = 0 if r.returncode is None else int(r.returncode)
+    if 0 <= rc <= 255:
+        return rc
+    return EXIT_RUNTIME
+
+
 def _native_run(fname, src, ast, script_args, cc_choice, opt, verbose=False):
     """v4.2：把脚本编译成原生 exe 后执行，返回退出码；返回 None 表示得回落解释器。
 
@@ -833,6 +1099,32 @@ def _native_run(fname, src, ast, script_args, cc_choice, opt, verbose=False):
     except Exception:
         note_swallowed("run native const gate")
         return None
+
+    # v7.5：自举档（--selfhost）——用自举编译器 imporc.exe 直接跑，一份 Python
+    # 转译都不做。它是"自举能用"的证明，不是性能手段：每次都要重新起 cc 编译，
+    # 实测 940 ms，和本包启动差不多；诊断也比完整后端弱一档。所以只在显式要求时
+    # 接管，且脚本带类型标注一律让路（imporc 的 C 后端还不读标注，会算出
+    # `var a: float = 1` → 1 而不是 1.0）。
+    if os.environ.get(_SELFHOST_ENV) == "1" and not script_args:
+        _sh = _selfhost_exe()
+        if _sh:
+            if _ann_unsupported_for_selfhost(ast):
+                if verbose:
+                    print("impor: [selfhost] 跳过：脚本含 int/str/bool 标注，自举编译器"
+                          "还不做这几种的运行期校验；改用完整后端保证与解释器一致",
+                          file=sys.stderr)
+            else:
+                if verbose:
+                    print("impor: [selfhost] 交给 %s 执行（不经过本包转译）"
+                          % os.path.basename(_sh), file=sys.stderr)
+                return subprocess.call([_sh, "run", os.path.abspath(fname)])
+
+    # 6.3：第一档——内存内直接执行。脚本带参数时跳过（产物侧还不支持 argv），
+    # 其余情况由 _mem_guard 决定能不能进；任何异常都静默落到后面的落盘档。
+    if _mem_exec_allowed() and not script_args:
+        rc = _mem_run(fname, src, ast, verbose)
+        if rc is not None:
+            return rc
 
     try:
         fail_key = _native_cache_key(fname, src, opt, "full")
@@ -867,6 +1159,63 @@ def _native_run(fname, src, ast, script_args, cc_choice, opt, verbose=False):
     return r.returncode
 
 
+# 5.17.2-fix：`impor run` 自己的开关（不带值）。
+# 以前这些只认「文件名之前」的位置，`impor run t.impor --big` 会把 --big 塞进
+# script_args 交给脚本，开关静默失效、输出的还是 int64 口径——比报错更难发现。
+_RUN_BOOL_FLAGS = frozenset((
+    "--stable", "--stable=strict", "--int64", "--strict-int",
+    "--big", "--bignum", "--native", "--fast-run", "--no-native", "--py",
+    "--no-mem", "--selfhost",
+))
+# 需要跟一个值的开关（值单独成 token 的写法）
+_RUN_VALUE_FLAGS = frozenset(("--cc", "--max-depth"))
+_RUN_MAX_RE = re.compile(r"^--max-(steps|seconds|memory|output|alloc)(=|$)")
+_RUN_OPT_RE = re.compile(r"^-O[0-3]$")
+
+
+def _looks_like_run_option(a):
+    """这个 token 是不是 `impor run` 自己的开关（用于允许开关写在文件名之后）。"""
+    return (a in _RUN_BOOL_FLAGS or a in _RUN_VALUE_FLAGS
+            or bool(_RUN_OPT_RE.match(a)) or bool(_RUN_MAX_RE.match(a)))
+
+
+def _run_transpiled(fname, src, ast, script_args):
+    """`impor run --py`：先转译成 Python，再用当前解释器跑掉。
+
+    产物与 `impor compile` 完全一致（同一个 transpiler.transpile），所以拿到的
+    就是"转译路径"的真实答案——包括它自己的缺陷，这正是对答案要的东西。
+    临时文件放系统 temp、跑完删掉，不往用户目录里掉垃圾。
+    """
+    import subprocess
+    import tempfile
+    from .transpiler import transpile
+    try:
+        py_code = transpile(ast, source_name=fname, src_lines=src.splitlines())
+    except Exception as e:
+        _err(_render_exc(e, src.splitlines(), filename=fname))
+        return EXIT_SYNTAX
+    fd, tmp = tempfile.mkstemp(suffix=".py", prefix="_impor_py_")
+    os.close(fd)
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(py_code)
+        env = os.environ.copy()
+        # 产物靠 sys.path 找 impor.runtime：把本安装目录塞进去，
+        # 这样在任意工作目录下 --py 都能跑（否则会 ModuleNotFoundError）。
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        old = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = here + ((os.pathsep + old) if old else "")
+        rc = subprocess.call([sys.executable, tmp] + list(script_args),
+                             cwd=os.path.dirname(os.path.abspath(fname)) or None,
+                             env=env)
+        return EXIT_OK if rc == 0 else EXIT_RUNTIME
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
 def cmd_run(args):
     # patch7：默认就走原生路径。解释器本体有 39–186 ms 的 Python 启动地板，
     # 把它当默认等于每个脚本都先付一次导入 impor 的钱；能静态编译的脚本直接
@@ -888,6 +1237,7 @@ def cmd_run(args):
     big_notice = False
     no_fast = False
     max_depth = None
+    py_mode = False
     from .stability import Limits as _Limits, DEFAULT_LIMITS as _DEFAULT_LIMITS, \
         STRICT_LIMITS as _STRICT_LIMITS, stable_from_env as _stable_from_env
     if _stable_from_env():
@@ -895,7 +1245,13 @@ def cmd_run(args):
     i = 0
     while i < len(args):
         a = args[i]
-        if fname is None:
+        if fname is not None and a == "--":
+            # 显式分隔：`--` 之后一律算脚本自己的参数（哪怕长得像 impor 的开关）
+            script_args.extend(args[i + 1:])
+            break
+        # 5.17.2-fix：开关写在文件名之后同样生效；只有"不像本命令开关"的 token
+        # 才当脚本参数。要传同名参数给脚本，用 `--` 分隔（见上）。
+        if fname is None or _looks_like_run_option(a):
             if a in ("--stable", "--stable=strict"):
                 stable = True
                 stable_strict = a.endswith("=strict")
@@ -953,9 +1309,30 @@ def cmd_run(args):
             if a in ("--native", "--fast-run"):
                 native = True
                 verbose = True
+                # 5.17.5：`--native` 的意思就是「给我产物」，别再走内存内那一档——
+                # 内存档在本进程里执行、遇 exit() 直接 ExitProcess，退出前没刷出去的
+                # 输出会连带丢掉（tests/test_ink_regressions.py 坑 8 就是这条）。
+                os.environ[_MEM_ENV] = "0"
+                i += 1
+                continue
+            if a == "--no-mem":
+                # 只关「内存内直接执行」这一档，后面两档（落盘产物 / 解释器）不变。
+                os.environ[_MEM_ENV] = "0"
+                i += 1
+                continue
+            if a == "--selfhost":
+                # v7.5：改用自举编译器 imporc.exe 执行（不经过本包转译）。
+                os.environ[_SELFHOST_ENV] = "1"
                 i += 1
                 continue
             if a == "--no-native":
+                native = False
+                i += 1
+                continue
+            if a == "--py":
+                # 5.17.6：第四条执行路径。以前只存在于文档里，`run --py` 会被当成
+                # 脚本参数静默吞掉，跑的还是原生档——四方对答案时这一格是假的。
+                py_mode = True
                 native = False
                 i += 1
                 continue
@@ -971,7 +1348,12 @@ def cmd_run(args):
                 verbose = True
                 i += 1
                 continue
-            fname = a
+            if fname is None:
+                fname = a
+            else:
+                # 走到这里说明它长得像本命令的开关、但缺了需要的值（如末尾单写
+                # 一个 --cc）：按脚本参数处理，别把文件名覆盖掉。
+                script_args.append(a)
         else:
             script_args.append(a)
         i += 1
@@ -1069,10 +1451,26 @@ def cmd_run(args):
     if "--smoke" in script_args:
         native = False
 
+    if py_mode:
+        # 两个会改变语义的开关不能和 --py 一起用，静默挑一个比报错更难查：
+        # --smoke 靠解释器把 input 自动返回；--stable 的计量器只在解释器进程内
+        # 生效，转译产物是另一个进程，计量看不见。
+        if "--smoke" in script_args:
+            _err("--py 与 --smoke 不能同用：--smoke 是解释器里的 input 替身")
+            return EXIT_USAGE
+        if limits is not None:
+            _err("--py 与 --stable 不能同用：稳定模式的步数/内存计量只在解释器进程内生效")
+            return EXIT_USAGE
+        return _run_transpiled(fname, src, ast, script_args)
+
     if native:
         rc = _native_run(fname, src, ast, script_args, cc_choice, cc_opt, verbose=verbose)
         if rc is not None:
-            return EXIT_OK if rc == 0 else EXIT_RUNTIME
+            # exit(code) 的码要原样透出（0–255 是 shell 能表达的范围），
+            # 否则 `exit(3)` 会被折成 1，跟 `impor build` 产物跑出来的结果不一致；
+            # 越界/负数（崩溃码）才归到运行期错误。
+            rc = int(rc)
+            return rc if 0 <= rc <= 255 else EXIT_RUNTIME
         if verbose:
             _err("[native] 脚本含静态编译子集之外的内容（字符串/容器/类/模块/浮点函数等），已改用解释器执行。")
 
@@ -1085,7 +1483,10 @@ def cmd_run(args):
     from .config import apply_config
     apply_config(interp, os.path.dirname(os.path.abspath(fname)))
     try:
-        interp.run(ast)
+        # 5.17.4：放 64 MB 栈的线程里跑，否则 3200 层递归会让 C 栈先溢出、
+        # 进程被杀且没有任何输出（E1011 诊断永远走不到）。
+        from .bigstack import call_with_big_stack
+        call_with_big_stack(lambda: interp.run(ast))
     except ImporException as e:
         if getattr(e, "filename", None) and e.filename != fname:
             # 模块/包内部错误：定位到模块文件，不渲染主程序源码行
@@ -1483,7 +1884,8 @@ def cmd_build(args):
     if c_source:
         use_cache = False  # C 源码包每次都重新生成
     cache_key = _build_cache_key(fname, src, out_abs, cc_path or "", fast=fast_mode)
-    cache_key += "|cc=%s|opt=%d" % (os.path.basename(cc_path or ""), cc_opt)
+    cache_key += "|cc=%s|opt=%d|flags=%s" % (os.path.basename(cc_path or ""), cc_opt,
+                                             _CC_FLAGS_TAG)
     if dll_fast:
         cache_key += "|entry=impor_entry"
     cache = _read_build_cache(fname)
@@ -1853,7 +2255,7 @@ def cmd_build(args):
     if not lib and not c_source:
         # v4.3.2：口径修正。4.x 起交付层默认 int64（越界报 E1012），
         # 这里再说"任意精度整数"会与产物行为直接矛盾（用户算大数立刻报错）。
-        print("  后端：%s" % ("数值快路径（64 位整数，溢出报 E1012 并中止）"
+        print("  后端：%s" % ("数值快路径（变量级 int/double 各自定型，整段无 Val 装箱；溢出报 E1012 并中止）"
                             if stats.get("fast") else "完整 Val 值模型（整数 int64 语义，溢出报 E1012）"))
         if stats.get("mono"):
             print("  单态化：%d 个原生实例（标注/泛型函数整段 long long / double，不经 Val 分派）"
@@ -1908,8 +2310,10 @@ def _build_cache_key(fname, src, out_abs, tcc, fast=False):
         except OSError:
             note_swallowed("tcc stat")
     # 编译器/运行时指纹：改 c_runtime.c 或转译器后必须重建，不能命中旧产物
+    # v5.19：IR→C 那条链的代码生成在 cir.py/ir_lower.py，漏掉它们会让"改了生成器却命中旧 exe"。
     here = os.path.dirname(os.path.abspath(__file__))
-    for rel in ("c_runtime.c", "ctrans.py", "cfast.py"):
+    for rel in ("c_runtime.c", "ctrans.py", "cfast.py", "cir.py", "ir.py",
+                "ir_lower.py", "irop.py", "builtins.py"):
         p = os.path.join(here, rel)
         if os.path.isfile(p):
             try:
@@ -2619,7 +3023,22 @@ def cmd_check(args):
         except Exception as e:
             _err(f"  [FAIL] 类型检查异常: {e}")
             had_error = True
-        # 5) 格式化检查（不修改文件）
+        # 4.1) 语义层硬错误（5.17.5）：构造函数名字写错之类，run/build 入口
+        # 已经拦得住，check 过去只跑 typecheck，于是同一份代码 check 说 PASS、
+        # run 说 FAIL。这里补上同一条门禁，两边口径一致。
+        try:
+            from .semantic import check as _sem_check
+            sem_errors = [d for d in _sem_check(src, fname)
+                          if getattr(d, "severity", "warn") == "error"]
+            for d in sem_errors:
+                _err(f"  [FAIL] 类型 {fname}:{d.line}:{d.col} {d.msg}")
+                if getattr(d, "fix", None):
+                    _err(f"         怎么改：{_fmt_fix(d.fix)}")
+            if sem_errors:
+                had_error = True
+        except Exception as e:
+            _err(f"  [FAIL] 语义检查异常: {e}")
+            had_error = True
         try:
             from .fmt import main_fmt
             rc = main_fmt(["--check", fname])
@@ -2934,6 +3353,14 @@ def analyze_imports(fname, search_paths=None):
         return _find_spec(name) is not None
 
     def scan(name, is_python, cur_pkg):
+        # 5.17.5：解释器把 import imporai 硬编码成 impor.imporai（内置 AI 数值包），
+        # 这里的导入图只按 .impor / 宿主 Python 两条路找，于是正常脚本被误报
+        # 「模块未找到」。先按别名把它指向真身。
+        if name == "imporai":
+            if not check_python("impor.imporai"):
+                errors.append("imporai: 内置 AI 数值包 impor.imporai 不可用")
+            state.setdefault(name, 2)
+            return
         if is_python:
             if not check_python(name):
                 errors.append(f"{name}: Python 模块不存在")
@@ -3652,10 +4079,13 @@ def cmd_version(args):
 
 # v2.5：子命令帮助文本（impor help <子命令> / impor <子命令> --help）
 SUBCOMMAND_HELP = {
-    "run": "impor run [--native] [--cc gcc|tcc] [-O0..-O3] FILE [参数...]\n"
-           "  运行 Impor 脚本（FILE 省略为 repl）。\n"
-           "  --native：能静态编译的脚本先编译成原生产物再执行（产物按源码指纹缓存），\n"
-           "            子集外脚本自动回落解释器；语义、输出、错误信息与解释器一致。",
+    "run": "impor run [--native] [--no-mem] [--cc gcc|tcc] [-O0..-O3] FILE [参数...]\n"
+           "  运行 Impor 脚本（FILE 省略为 repl）。默认三档：内存执行 → 落盘产物 → 解释器。\n"
+           "  第一档把机器码直接装进本进程的可执行内存里跑：不落盘、不起子进程、不经 C 编译器。\n"
+           "  递归函数 / 字符串重复 / input 等已知模式会跳过第一档，绝不静默改结果。\n"
+           "  --native：显示当前脚本走了哪一档。\n"
+           "  --no-mem：关掉第一档（排障、与解释器对拍时用）。\n"
+           "  --cc：指定落盘档使用的 C 编译器；-O0..-O3 传给它。",
     "run-dbg": "impor run-dbg FILE [参数...]\n  交互式调试：n 步过 / s 步入 / o 步出 / c 继续 /\n"
                "  b 行号 [if 表达式] 条件断点 / d 行号 删除 / p 表达式 求值 / bt 栈 / l 局部变量 / q 退出。",
     "repl": "impor repl\n  启动交互式 REPL（历史持久化到 ~/.impor_history）。",

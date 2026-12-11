@@ -249,10 +249,10 @@ def mem_modrm(reg, base, disp) {
     var b = low3(base)
     var use_sib = b == 4
     var mod = 0
-    if disp == 0 && b != 5 {
+    if disp == 0 and b != 5 {
         set mod = 0
     } else {
-        if disp >= -128 && disp <= 127 {
+        if disp >= -128 and disp <= 127 {
             set mod = 1
         } else {
             set mod = 2
@@ -336,10 +336,10 @@ def lea_mem(dst, base, disp) {
 def sib_modrm(reg, base, index, scale, disp) {
     var b = low3(base)
     var mod = 0
-    if disp == 0 && b != 5 {
+    if disp == 0 and b != 5 {
         set mod = 0
     } else {
-        if disp >= -128 && disp <= 127 {
+        if disp >= -128 and disp <= 127 {
             set mod = 1
         } else {
             set mod = 2

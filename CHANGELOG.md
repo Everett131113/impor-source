@@ -8,6 +8,202 @@ Impor (I++) 的版本变更记录。每条只列**用户可感知的变化**；�
 
 ## [未发布]
 
+### 5.17.6：补上语言本体的两处缺口——`in` 与匿名函数
+
+这两处不是"少个语法糖"，是**写不出正常代码**的缺口：判断"在不在里面"只能手写循环，
+把函数当参数传只能先起个名字再传。这轮补齐，并且四个执行路径（解释器 / `--py` 转译 /
+C 后端 / imporc）逐字节同输出。
+
+**① `in` / `not in` 成员运算。** 语法层加在比较运算符同级（`parser.cmp()`），语义按
+Python：列表/元组按值逐个比、字典只认键、字符串只认子串（左边也必须是字符串，否则
+`TypeError`），右边不是这三类抛 `TypeError` 而不是悄悄返回 false。
+
+- 解释器：`interpreter._contains()`，`visit_BinOp` 接 `in`/`not in`。
+- C 后端：`c_runtime.c` 新增 `rt_contains(容器, 元素)`（注意参数顺序与源码相反），
+  `ctrans._gen_binop` 生成 `rt_contains(右, 左)`、`not in` 外面套 `rt_not`。
+- 类型检查：`typecheck` 里 `in`/`not in` 结果恒为 `bool`。
+- `--py` 转译：Python 原生 `in` 语义一致，无需改动。
+- imporc：`parse_cmp()` 同一个位置接 `in` / `not in`。
+
+**② 匿名函数 `lambda`。** `lambda x: expr`、`lambda (a, b): expr` 本来解释器和单层 C 后端
+就能跑，这一轮把它补成"和命名函数同等待遇"：
+
+- **嵌套**：`lambda x: (lambda y: x + y)` 以前在 C 后端报"lambda 收集失败"。原因是收集遍
+  碰到 `Lambda` 就 `return`，没往里走。现在 `_collect_lam_group` 按**作用域**收集：
+  碰到 lambda 收下它，再把它自己当前作用域继续往里收。
+- **捕获外层变量**：以前 lambda 里引用函数局部/参数直接报"未定义变量"，因为它生成的
+  静态函数里那个名字根本不存在。现在和嵌套 `def` 用同一套闭包机制——外层被捕获的局部
+  装箱成 `Val*`（`_boxed_by_fn`），创建点用新的运行库函数
+  `rt_fn_mk(fn, arity, name, ncap, ...指针)` 组 env，函数体里按 `((Val**)_env)[i]` 取盒子。
+  捕获是**同一份存储**（不是副本），三层柯里化的捕获逐层链式传递。
+- **imporc 从来就没有 lambda**：`lambda x: x * 2` 报"无法识别的语句 [ : ]"，
+  `map(lambda v: …)` 报"期望 ) 实际 v"。现在 `mi_lambda()` 走和嵌套 `def` 相同的
+  `rt_fn_new` 闭包路径，表达式位置用 C 语句表达式就地造出函数值；捕获链用
+  `env_ptrs2()`（本层局部取 `l_x`、本层自己抓来的外层变量取 `c_x`），
+  否则 `lambda x: (lambda y: (lambda z: x+y+z))` 会断在中间那层。
+- **被调者可以是任意表达式**：`f(1)(2)`、`tbl["add"](1, 2)`、`(lambda x: x+1)(3)`
+  以前 C 后端报"仅支持直接函数调用"、imporc 报"期望 )"。现在 C 后端落到
+  `rt_call(函数值, 实参数组, 个数)`，imporc 把 `parse_primary` 拆成
+  `parse_primary0` + 一层后缀循环（`parse_primary`）来补这个缺口。
+
+**③ 求值顺序：带调用的表达式一律"先左后右"。** 这条是 conformance `100_eval_order`
+暴露出来的——`print(g(1), g(2))`、`h(3) + h(4)` 这类写法，解释器从左到右，C 后端却把
+实参右到左求值（C 标准不规定实参顺序，gcc 恰好是右到左），于是同一个程序在不同执行
+路径下输出不同，还会因为副作用顺序不同算出不同结果。
+
+- C 后端：`ctrans._gen_binop` 在双目运算（`+ - * / % == != < > <= >= in not in`）
+  两侧任一带调用时，用语句表达式把两侧先落成临时变量再运算，强制先左后右；
+  没有调用的一侧仍生成原来的裸表达式（不额外增加 C 层级）。
+- imporc：`parse_mul / parse_add / parse_cmp` 记录"这一侧有没有生成调用"
+  （`gcalln` 计数，`call_expr`、方法调用、`new`、后缀调用都打点），命中就交给
+  `bo_seq()` 生成 `({ Val _boN = 左; Val _boM = 右; 运算; })`。
+- imporc 的 `print(a, b, c)` 以前是"求一个印一个"，`print(g(1), g(2))` 会输出
+  `1 / 1 2 / 2`；现在先把所有实参求值落到临时变量，全部求完再按顺序输出，与另外
+  两路一致。
+
+**④ imporc 的方法参数整体偏了一位。** 用真实脚本一路跑才暴露的：`class Item` 里
+`set self.name = name` 在 imporc 生成的 C 里是 `rt_objset(self, "name", args[1])`——
+`gparams` 把首参 `self` 也编进了下标表，而 `rt_method` / `rt_new` 传进来的实参数组
+**不含 self**，于是每个参数都往后错一位：两个参数的构造函数，`name` 拿到 price、
+`price` 越界拿到空值；顺带 `obj.name` 全部读错，`"笔" in [名字...]` 变成 `False`，
+`it.price < 10` 抛"类型不可比较"。现在 `self` / `this` 不计入 `gparams`。
+新增 `conformance/cases/102_class_params.impor` 把这个位置钉住（构造参数、方法参数、
+属性回读、`new` 返回值、字符串参数）。
+
+**⑤ 同一个错，四条路四种说法。** `print(1 in 5)` 这种用错的地方：
+
+- 解释器走"双字面量快速路径"，那里没有 `in` 分支，异常被 `except` 包成
+  `OpError: 未知运算符 in`（另外三路是 `TypeError`）。
+- `--py` 转译直接生成 Python 的 `in`，报的是 Python 自己的
+  `argument of type 'int' is not iterable`，连错误码都没有。
+
+改法：解释器的快速路径先接 `in` / `not in` 再进 `try`；转译器把 `in` 改成
+`_rt.contains(元素, 容器)`（`impor/runtime.py` 新增，判据与解释器、`rt_contains` 逐条对齐）；
+编译产物的异常输出补上 `[E100x]` 错误码，与 `impor run` 同一口径。
+`tests/test_lang_in_lambda.py` 新增 `TestInErrorPath`，四路各一条，断言错误文案与 `E1002` 一致。
+
+**⑥ `import std.x` 会把模块里的函数"漏"进调用方作用域（并互相顶掉）。**
+5.17.5 加的"顶层 def 提前绑定"把目标写死成全局环境，而模块体是在自己的 env 里
+执行的，于是每执行一个模块，它的顶层 `def` 全都落到**导入方**的全局作用域里：
+
+```impor
+import std.text
+import std.algo
+print(join(["x", "y"], "-"))   # 报"函数需要 1 个参数，给了 2 个"
+```
+
+原因是加载 `std` 包时会连带加载 `std.thread`，它的 `join(handle)`（1 参）把
+`std.text.join(parts, sep)`（2 参）覆盖了——`std.path.join(a, b)` 同样受害。
+现在预提升只登记到 `self.cur_env`：主程序照旧（可能"先调用后定义"），模块的
+符号只进模块自己的 store。`import` 回到文档语义——**绑定模块对象**，
+要注入裸名请用 `use std.text`（v2.12 起的星导入写法）。
+
+**⑦ 隐式返回：解释器一直是 42，原生和 imporc 是 None。** 这是继续拿真实脚本
+对答案时撞上的第二类"语言本体缺口"（前一类是 `in` / `lambda`）。规范第 5 节早就写着
+"函数末行表达式自动返回，与显式 `return` 完全等价"，但只有解释器和 `--py` 转译的
+**顶层 `def`** 实现了：
+
+```impor
+def double(x)
+    x * 2
+print(double(21))      # 解释器 42；impor run（默认原生）/ imporc 都是 None
+```
+
+- C 后端：`ctrans._emit_body_with_defers` 新增 `implicit_ret`，`def` / 类方法 /
+  闭包三处调用点都打开。末行表达式从语句流里摘出来单独生成 `return 表达式;`——
+  不塞进 `default_ret`，因为 defer 分支里 `default_ret` 是**函数入口**求值，
+  会把末行的副作用（含 `print`）挪到清理块前面。带 defer 时按解释器顺序：
+  先算末行的值 → 跑清理块 → 返回。
+- `--py` 转译：`transpiler.stmt_ClassDef` 里的方法体也补了隐式返回（顶层 `def`
+  早在 `stmt_Def` 就有，方法漏了）。
+- imporc：闭包分支（`def` 套 `def`）补隐式返回，并快照/恢复 `gexprd`/`gexprpos`/
+  `gbdepth`，否则内层的末行定位会指到闭包缓冲区、外层函数再按错位插 `return`。
+- imporc 的兜底"表达式语句"以前只认标识符开头，`"hi"`、`-x`、`(a + b)` 这种
+  裸表达式直接报"无法识别的语句"；现在按"能否开始一个表达式"放行
+  （标识符 / 数字 / 字符串 / `-` / `(` / `[`，`{` 仍归块）。
+- 新增 `conformance/cases/103_implicit_return.impor`（顶层 `def`、方法、闭包、
+  末行是 `if` 时仍返回 `None`、末行前还有 `print` 的顺序）三后端逐字节一致；
+  `tests/test_implicit_return.py` 再加 defer 顺序、imporc 对 defer 的明确拒绝。
+
+**⑧ `impor run --py` 这个开关根本不存在。** 规范第 5 节写着"四个后端（解释器 /
+`--py` 转译 / C 后端 / imporc）"，但 `cmd_run` 只认
+`--stable/--int64/--big/--native/--fast-run/--no-native`。`impor run f.impor --py`
+里的 `--py` 被当成**脚本参数**静默吞掉，跑的还是原生档——对答案时这一格是假的。
+现在 `--py` 是真开关：走 `transpiler.transpile` 产出与 `impor compile` 同一份代码，
+写到系统 temp 再用当前解释器跑掉，退出码按脚本成败映射（`RUN_USAGE` 里也写清了）。
+`tests/test_implicit_return.py::TestRunPyFlag` 用真实命令行钉住它。
+
+**⑨ imporc 对 `defer` 的报错指错了地方。** `defer { … }` 在 imporc 里会被
+"兜底表达式语句"当标识符吃掉，然后报 `无法识别的语句 [ { ]`，完全没提 `defer`。
+现在前置一个分支明确拒绝："imporc 暂不支持 defer 清理块，本脚本请用
+`impor run` / `impor build` / `--py` 跑"。（实现 defer 需要 goto 出口 + 登记位，
+不在本轮范围，但**不能**让它以错位的报错出现。）
+
+**⑩ `--py` 两处跑不起来的示例（把开关扶正之后才暴露）。** 拿
+`examples/*.impor` 全量对三路时发现：
+
+- `examples/ai_train.impor`（`import imporai`）：解释器能跑，`--py` 报
+  `ModuleNotFound: 模块 imporai 未找到`。解释器把内置包暴露成顶层名
+  （`import imporai` 实际是 `impor.imporai`，`cli.py` 里那条硬编码），
+  `runtime.load_module()` 只认宿主顶层名。现在同样回退试 `impor.<名字>`。
+- `examples/demo_33_binary_convert.impor`：`--py` 生成出**非法 Python**——
+  `global n` 但 `n` 是形参，Python 直接 `SyntaxError: name 'n' is parameter and global`。
+  解释器对"形参 + `global set n`"的取法是当局部改，转译器现在把形参（含 `self`）
+  从 `global` / `nonlocal` 声明表里剔掉，与解释器对齐。
+
+**验收。** 新增 `conformance/cases/100_in_operator.impor` 与 `101_lambda.impor`，
+三后端（解释器 / ctrans / imporc）逐字节一致；`100_eval_order` 三路同输出
+（`1 / 2 / 1 2 / 3 / 4 / 70`）；`102_class_params` 四路（含 `--py`）同输出；
+`103_implicit_return` 三后端同输出。
+`docs/语言规范.md` 第 3 节补了 `in` 的
+语义与示例，第 5 节补了「匿名函数 `lambda`」整段（含捕获语义与"可调用任意表达式"）、
+隐式返回的四路补齐说明，第 3 节末补了求值顺序口径。`impor/imporc.exe` 已用
+`bootstrap/build_with_python.py --install` 重建。
+
+### 5.17.5：把"跑不起来"的六处一处一处修掉
+
+这一轮不是加功能，是拿真实脚本一路跑下来，把**四个执行路径给不同答案**、
+或者**明明能跑却报一个不相干的错**的地方逐个对齐。
+
+**① Windows 上原生后端一编译就 `sys/mman.h not found`。** 精简/交叉工具链常常只定义
+`__WIN32__` / `_WIN64` / `__NT__`，而运行库只认 `_WIN32`。头文件分支因此挑了 POSIX 那一支，
+`rt_asm_run` 也一路错到 mmap——两边一起炸。现在在 `c_runtime.c` 顶部做平台归一
+（`!defined(_WIN32) && (…windows 宏…) → #define _WIN32 1`），并把 `sys/mman.h` 从独立块收进
+POSIX 分支内部，Windows 侧不再引入它。
+
+**② 构造函数名字写错，字段凭空消失。** `def __init(a)`（少两个下划线）、`def init(a)`、
+`def __Init__(a)` 语法上都合法，于是 `new` 不会调用它，实例字段全是空的，报错却落在后面
+某行「实例没有属性」上。现在 `semantic.py` 的 `_scan_ctors` 直接给出 **E2103**：说清是哪一行、
+应为 `__init__`、为什么（`new` 只认这个名字）、怎么改；解释器 `visit_NewInstance` 里另有一道
+运行期守卫，万一绕过静态检查也是同一句人话。
+
+**③ `impor check` 说 PASS、`impor run` 说 FAIL。** `check` 过去只跑 typecheck，语义层硬错误
+（如上一条 E2103）不在门禁里。现在 `cmd_check` 在类型检查之后接上 `semantic.check`，
+`severity=error` 记 FAIL 并打印「为什么 / 修复」，退出码 1。
+
+**④ 属性缺失全被降级成 E1099。** 运行库靠字符串猜异常类型，匹配的是「无属性」，
+而抛出点写的是「**没有**属性」，于是 AttributeError 一条都没命中，用户只看到
+"RuntimeError: 未预期的情况"。`rt_abort_type` 现在两种写法都认，回到 E1006，
+并把「为什么：这个对象上没有该属性 / 修复：检查拼写、实例属性要在 `__init__` 里先赋值」一起带出来。
+
+**⑤ 先调用、后定义：解释器报错，原生照跑。** C / 原生后端生成代码时函数都落在文件作用域，
+天然"提升"；解释器按语句顺序执行，同一份源码抛 `E1008 变量 fib 未定义`。现在 `Interpreter.run`
+入口先做一次 `_prehoist_defs`：顶层 `def` 提前登记进全局环境（被 `var`/赋值/`for` 同名占用过的不动，
+保留"变量遮蔽函数"的顺序语义），`run` 与 `run --no-native` 输出一致。
+
+**⑥ `impor check` 把 `import imporai` 误报成"模块未找到"。** 解释器里 `imporai` 是硬编码别名
+（真身 `impor.imporai`），导入图扫描只认 `.impor` 与宿主 Python 两条路。现在扫描前先按别名指向真身，
+`examples/ai_train.impor` 这类脚本 `check` 不再误报。
+
+**⑦ 自举编译器 `imporc` 的闭包。** 两个真 bug：嵌套 `def` 会把外层函数的局部声明表清空且不还原，
+被捕获的 `var` 只有 `l_x = rt_box_new(...)` 没有 `Val *l_x` 声明，tcc 直接 `undeclared`；
+以及闭包存进全局变量后 `k()` 走的是内建名字派发，运行时只回一句「C 后端不认识这个内建函数」。
+现在闭包体与外层各自补声明（`mi_decls_of`），`bi_expr` 先认全局变量再走 `rt_call`。
+`impor/imporc.exe` 已用 `bootstrap/build_with_python.py --install` 重建，
+`tests/test_v42_closure.py` 四路径（解释器 / Python 转译 / C 后端 / imporc）全部一致通过。
+
+错误码 **E2103** 已补进 `docs/errors.md`（表 + 锚点 + `impor explain E2103`）。
+
 ### 5.17.2：`self` 写成什么样都得同一个答案——顺便把中文名从"能跑"修到"能编"
 
 起因是查 `imporc`（自举编译器）为什么无法共享类型门禁，结果先撞上三处更严重的不一致：

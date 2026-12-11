@@ -1259,6 +1259,21 @@ static double rt_num(Val v) {
     if (v.t == V_STR && v.s) return atof(v.s);
     return 0;
 }
+/* 精确整数相等：V_INT / V_BOOL 直接比 64 位整数，绝不经过 double。
+   以前这里一律 rt_num()（转 double），有两个后果：
+     1. > 2^53 的两个不同整数会被舍入成同一个 double，判成相等（静默算错）；
+     2. tcc 0.9.27 在 `(double)long long` 上会算错：同一个值跟自己比都不等。
+        k10 的门描述符 35903452693987327 撞的就是这一条。
+   Impor 的 int 是精确 int64，比较也必须精确。 */
+static int rt_num_eq_exact(Val a, Val b) {
+    if (a.t == V_INT && b.t == V_INT) return a.i == b.i;
+    if ((a.t == V_INT || a.t == V_BOOL) && (b.t == V_INT || b.t == V_BOOL)) {
+        long long x = (a.t == V_BOOL) ? (a.i ? 1 : 0) : a.i;
+        long long y = (b.t == V_BOOL) ? (b.i ? 1 : 0) : b.i;
+        return x == y;
+    }
+    return rt_num(a) == rt_num(b);
+}
 static long long rt_int(Val v) {
     if (v.t == V_INT) return v.i;
     if (v.t == V_FLOAT) return (long long)v.f;
@@ -1738,7 +1753,7 @@ static Val rt_arr_set(Val a, Val b, Val c) {
    存储：Arr->items 成对排列，n 为元素个数（2 倍键值对数）。
    键比较：数字（含 bool）按数值，字符串按内容，其余按类型 + 指针。 */
 static int rt_key_eq(Val a, Val b) {
-    if (rt_isnum(a) && rt_isnum(b)) return rt_num(a) == rt_num(b);
+    if (rt_isnum(a) && rt_isnum(b)) return rt_num_eq_exact(a, b);
     if (a.t == V_STR && b.t == V_STR)
         return strcmp(a.s ? a.s : "", b.s ? b.s : "") == 0;
     if (a.t == V_NULL && b.t == V_NULL) return 1;
@@ -3490,6 +3505,39 @@ static Val rt_not(Val a) { return v_bool(!rt_truth(a)); }
 static Val rt_and(Val a, Val b) { return rt_truth(a) ? b : a; }
 static Val rt_or(Val a, Val b) { return rt_truth(a) ? a : b; }
 
+/* 5.17.x（内核档）：位运算。只接受整数（bool 按 0/1 算），浮点/字符串/容器
+   一律 TypeError —— 与解释器、native64 同一口径，不做隐式转换。
+   移位计数取低 6 位（x86 语义）；<< 不查溢出，它是位型操作，
+   1 << 63 必须给出 0x8000000000000000 这个位型（页表 NX 位靠它）。 */
+static long long rt_bit_operand(Val a, const char *op) {
+    (void)op;
+    if (a.t != V_INT && a.t != V_BOOL && a.t != V_NULL)
+        rt_abort("TypeError: 位运算的操作数必须是整数（Impor 不做隐式转换）");
+    if (a.t == V_NULL) return 0;
+    return a.i;
+}
+static Val rt_bit_and(Val a, Val b) {
+    return v_int(rt_bit_operand(a, "&") & rt_bit_operand(b, "&"));
+}
+static Val rt_bit_or(Val a, Val b) {
+    return v_int(rt_bit_operand(a, "|") | rt_bit_operand(b, "|"));
+}
+static Val rt_bit_xor(Val a, Val b) {
+    return v_int(rt_bit_operand(a, "^") ^ rt_bit_operand(b, "^"));
+}
+static Val rt_bit_not(Val a) { return v_int(~rt_bit_operand(a, "~")); }
+static Val rt_bit_shl(Val a, Val b) {
+    long long n = rt_bit_operand(b, "<<");
+    if (n < 0) rt_throw("ValueError", "移位计数不能为负");
+    return v_int((long long)((unsigned long long)rt_bit_operand(a, "<<")
+                             << (n & 63)));
+}
+static Val rt_bit_shr(Val a, Val b) {
+    long long n = rt_bit_operand(b, ">>");
+    if (n < 0) rt_throw("ValueError", "移位计数不能为负");
+    return v_int(rt_bit_operand(a, ">>") >> (n & 63));
+}
+
 static int rt_cmp_i(Val a, Val b) {
     /* -2 表示不可比较；-1/0/1 为比较结果 */
     if (a.t == V_STR && b.t == V_STR) {
@@ -3497,6 +3545,11 @@ static int rt_cmp_i(Val a, Val b) {
         return c < 0 ? -1 : (c > 0 ? 1 : 0);
     }
     if (rt_isnum(a) && rt_isnum(b)) {
+        if ((a.t == V_INT || a.t == V_BOOL) && (b.t == V_INT || b.t == V_BOOL)) {
+            long long x = (a.t == V_BOOL) ? (a.i ? 1 : 0) : a.i;
+            long long y = (b.t == V_BOOL) ? (b.i ? 1 : 0) : b.i;
+            return x < y ? -1 : (x > y ? 1 : 0);
+        }
         double x = rt_num(a), y = rt_num(b);
         return x < y ? -1 : (x > y ? 1 : 0);
     }
@@ -3507,7 +3560,7 @@ static int rt_cmp_i(Val a, Val b) {
     return -2;
 }
 static int rt_val_eq(Val a, Val b) {
-    if (rt_isnum(a) && rt_isnum(b)) return rt_num(a) == rt_num(b);
+    if (rt_isnum(a) && rt_isnum(b)) return rt_num_eq_exact(a, b);
     if (a.t != b.t) return 0;
     if (a.t == V_NULL) return 1;
     if (a.t == V_STR) return strcmp(a.s ? a.s : "", b.s ? b.s : "") == 0;
@@ -3561,7 +3614,7 @@ static Val rt_cmp(Val a, Val b, const char *op) {
         if (a.t == V_NULL && b.t == V_NULL) return v_bool(1);
         if (a.t == V_STR && b.t == V_STR) return v_bool(strcmp(a.s, b.s) == 0);
         if (a.t == V_BOOL && b.t == V_BOOL) return v_bool(a.i == b.i);
-        if (rt_isnum(a) && rt_isnum(b)) return v_bool(rt_num(a) == rt_num(b));
+        if (rt_isnum(a) && rt_isnum(b)) return v_bool(rt_num_eq_exact(a, b));
         return v_bool(rt_val_eq(a, b));
     }
     if (strcmp(op, "!=") == 0) {

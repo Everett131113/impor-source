@@ -71,6 +71,25 @@ OUT2C = os.path.join(BASE, 'out2.c')
 OUT2EXE = os.path.join(BASE, 'out2.exe')
 T = os.environ.get('TEMP', '.')
 GCC = os.environ.get('IMPOR_GCC') or shutil.which('gcc')
+# v5.17.3：tcc 包自带 x86_64 后端，没有 MinGW 的机器也能跑通 64 位自举链
+TCC64 = os.path.join(BASE, 'impor', 'tcc', 'win32', 'x86_64-win32-tcc.exe')
+
+
+def cc_compile(src, out):
+    """优先 gcc；没有就退到随包的 64 位 tcc（同样是 64 位产物，不再撞 2GB）。
+
+    v5.19：参数必须与 bootstrap/cc64.bat 完全一致，否则 B（这里编的）与 C/D（种子自己
+    调的 cc64.bat 编的）会因栈保留大小不同、PE 时间戳不同而哈希分叉，"逐字节一致"就
+    只对 C 文本成立。TDM gcc 4.8.1 的 ld 不支持 --no-insert-timestamp，所以可复现性
+    由随包 x86_64 tcc 保证（tcc 写 0 时间戳）；gcc 分支只保证语义一致。
+    """
+    if GCC:
+        return subprocess.run([GCC, '-std=c99', '-O0', '-o', out, src],
+                              capture_output=True, text=True, cwd=BASE, timeout=1800)
+    if os.path.exists(TCC64):
+        return subprocess.run([TCC64, src, '-o', out, '-Wl,-stack,67108864'],
+                              capture_output=True, text=True, cwd=BASE, timeout=1800)
+    return None
 
 
 def run(cmd):
@@ -99,23 +118,29 @@ def main():
         results.append(ok)
         print(('✓' if ok else '✗') + ' ' + name + ('  ' + detail if detail else ''))
 
-    if not GCC:
-        print('✗ 找不到 64 位 gcc：自举链无法绕过 32 位 2GB 地址空间（可用 IMPOR_GCC 指定）')
+    if not GCC and not os.path.exists(TCC64):
+        print('✗ 既找不到 64 位 gcc，也没有随包的 x86_64-win32-tcc.exe')
         return 1
-    os.environ['PATH'] = os.path.dirname(GCC) + os.pathsep + os.environ.get('PATH', '')
-    print('使用 gcc：%s' % GCC)
+    if GCC:
+        os.environ['PATH'] = os.path.dirname(GCC) + os.pathsep + os.environ.get('PATH', '')
+        print('使用 gcc：%s' % GCC)
+    else:
+        print('使用随包 64 位 tcc：%s' % TCC64)
 
-    # ---- Step 1：A 产出种子 C 源码，用 gcc 编成 64 位 B ----
+    # ---- Step 1：A 产出种子 C 源码，编成 64 位 B ----
     prep_seed()
     r = run([IMPORC])
     ok = r.returncode == 0 and os.path.exists(OUT2C)
     if ok:
-        r2 = run([GCC, '-std=c99', '-O0', '-o', SELF, OUT2C])
-        ok = r2.returncode == 0 and os.path.exists(SELF)
+        r2 = cc_compile(OUT2C, SELF)
+        ok = r2 is not None and r2.returncode == 0 and os.path.exists(SELF)
         if ok:
             ok = patch_stack_exe(SELF)
+            if ok:
+                # 留一份在 %TEMP%，后面做 B/C/D 二进制比对（现场清理会删掉仓库根的那份）
+                shutil.copyfile(SELF, os.path.join(T, 'imporc_self_copy.exe'))
         else:
-            print('  gcc:', (r2.stderr or '')[-800:])
+            print('  cc:', ((r2.stderr or '') if r2 is not None else '(无可用编译器)')[-800:])
     step('A 产出 out2.c → gcc 编 64 位 B（imporc_self.exe）', ok,
          '(%d 字节 C)' % os.path.getsize(OUT2C) if os.path.exists(OUT2C) else '')
     if ok:
@@ -175,10 +200,43 @@ def main():
         b = io.open(os.path.join(T, 'sb_d.c'), encoding='utf-8', errors='replace').read()
         step('D 编译种子产物与 C 逐字节一致（跨代稳定）', a == b)
         ev['steps']['D_out2_c'] = {'sha256': sha256(OUT2C), 'bytes': os.path.getsize(OUT2C)}
+        shutil.copyfile(os.path.join(T, 'sb_d.exe'), os.path.join(T, 'sb_d_keep.exe'))
     else:
         step('D 编译种子 → 产物', False)
         print('  stderr:', (r.stderr or '')[-800:])
         return 1
+
+    # ---- Step 5：三代编译器**二进制**逐字节一致（v5.19 新增） ----
+    # 只比 C 文本还不够：两份 C 相同，PE 里的链接时间戳不同，B/C/D 的 exe 哈希仍会分叉。
+    exes = {}
+    for key, p in (('B_exe', os.path.join(T, 'imporc_self_copy.exe')),
+                   ('C_exe', os.path.join(T, 'sb_c.exe')),
+                   ('D_exe', os.path.join(T, 'sb_d_keep.exe'))):
+        if os.path.exists(p):
+            exes[key] = sha256(p)
+    if len(exes) == 3:
+        same_exe = len(set(exes.values())) == 1
+        step('B / C / D 三代编译器二进制逐字节一致', same_exe,
+             '(%d 字节)' % os.path.getsize(os.path.join(T, 'sb_c.exe')))
+        if not same_exe:
+            for k, v in exes.items():
+                print('  %-6s %s  %d 字节' % (k, v[:32] + '…',
+                                             os.path.getsize(os.path.join(T, {
+                                                 'B_exe': 'imporc_self_copy.exe',
+                                                 'C_exe': 'sb_c.exe',
+                                                 'D_exe': 'sb_d_keep.exe'}[k]))))
+            ev['exe_identical'] = False
+        else:
+            ev['exe_identical'] = True
+        for k, v in exes.items():
+            ev['steps'][k] = {'sha256': v,
+                              'bytes': os.path.getsize(os.path.join(T, {
+                                  'B_exe': 'imporc_self_copy.exe',
+                                  'C_exe': 'sb_c.exe',
+                                  'D_exe': 'sb_d_keep.exe'}[k]))}
+    else:
+        step('B / C / D 三代编译器二进制逐字节一致', False, '(缺产物)')
+        ev['exe_identical'] = False
 
     # ---- 清理现场 ----
     for f in ('out2.c', 'out2.exe', 'imporc_self.exe', 'arg_script.impor',

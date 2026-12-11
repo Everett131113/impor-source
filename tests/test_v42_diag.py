@@ -14,9 +14,11 @@ PY = sys.executable
 IMPOR = os.path.join(ROOT, "Impor.py")
 
 
-def run_impor(*args, cwd=None):
+def run_impor(*args, cwd=None, env_extra=None):
     env = dict(os.environ)
     env["PYTHONIOENCODING"] = "utf-8"
+    if env_extra:
+        env.update(env_extra)
     return subprocess.run(
         [PY, "-X", "utf8", IMPOR, *args],
         cwd=cwd or ROOT, env=env, capture_output=True, text=True,
@@ -26,12 +28,24 @@ def run_impor(*args, cwd=None):
 
 class TestErrorCodes(unittest.TestCase):
     def test_table(self):
-        from impor.diagnostics import ERROR_CODES, error_code
+        from impor.diagnostics import ERROR_CODES, ERROR_CODE_ALIASES, error_code
         codes = list(ERROR_CODES.values())
-        self.assertEqual(len(codes), len(set(codes)), "错误码不能重复")
+        # 一个码只对应一个异常名；唯一例外是白名单里显式登记的别名对
+        # （E1011 = RecursionError / RecursionDeep，四端同码，见 diagnostics.ERROR_CODE_ALIASES）。
+        by_code = {}
+        for name, code in ERROR_CODES.items():
+            by_code.setdefault(code, []).append(name)
+        for code, names in by_code.items():
+            if len(names) == 1:
+                continue
+            self.assertIn(code, ERROR_CODE_ALIASES, f"{code} 重复但不在别名白名单里：{names}")
+            self.assertEqual(sorted(names), sorted(ERROR_CODE_ALIASES[code]),
+                             f"{code} 的实际别名集与白名单不一致")
         for c in codes:
             self.assertTrue(c.startswith("E1"), c)
         self.assertEqual(error_code("ZeroDivisionError"), "E1001")
+        # 别名对必须同码：解释器抛 RecursionDeep、C 侧报 RecursionError，两边都是 E1011
+        self.assertEqual(error_code("RecursionDeep"), "E1011")
         self.assertEqual(error_code("NoSuchThing"), "E1099")
 
     def test_render_keeps_old_text_and_adds_code(self):
@@ -76,8 +90,18 @@ class TestDiagnosticConsistency(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stderr)
         self.assertIn("ZeroDivisionError: division by zero [E1001]", r.stderr)
         self.assertIn("调用栈（自顶向下）:", r.stderr)
-        self.assertIn("-> b（第", r.stderr)
-        self.assertIn("a（第", r.stderr)
+        # 默认开内联：b 是单表达式小函数，展开到 a 里，报错帧是 a（第4行，调用点），
+        # 栈底补 <main>。这是 docs/inline-rules.md 定的取舍，不是丢帧。
+        self.assertIn("-> a（第", r.stderr)
+        self.assertIn("<main>", r.stderr)
+
+    def test_interpreter_stack_keeps_callee_without_inline(self):
+        r = run_impor("run", self.src, env_extra={"IMPOR_NO_INLINE": "1"})
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("ZeroDivisionError: division by zero [E1001]", r.stderr)
+        self.assertIn("-> b（第", r.stderr)   # 调用栈最内层是被调用函数
+        self.assertIn("a（第", r.stderr)      # 再往外是调用者
+        self.assertIn("<main>", r.stderr)     # 栈底
 
     def test_c_backend_code_and_stack(self):
         exe = os.path.join(self.tmp, "e.exe")
@@ -93,11 +117,24 @@ class TestDiagnosticConsistency(unittest.TestCase):
                 last = e
                 time.sleep(1.5)
         self.assertNotIsInstance(last, Exception)
-        self.assertEqual(last.returncode, 1, last.stdout)
-        self.assertIn("ZeroDivisionError: division by zero [E1001]", last.stdout)
-        self.assertIn("调用栈（自顶向下）:", last.stdout)
-        self.assertIn("-> b（第", last.stdout)
-        self.assertIn("a（第", last.stdout)
+        self.assertEqual(last.returncode, 1, last.stdout + last.stderr)
+        # C 产物与解释器一致：诊断走 stderr，两个流都看
+        text = (last.stdout or "") + (last.stderr or "")
+        self.assertIn("ZeroDivisionError: division by zero [E1001]", text)
+        self.assertIn("调用栈（自顶向下）:", text)
+        self.assertIn("-> a（第", text)
+        self.assertIn("<main>", text)
+
+    def test_c_backend_stack_keeps_callee_without_inline(self):
+        exe = os.path.join(self.tmp, "e2.exe")
+        b = run_impor("build", self.src, "-o", exe, env_extra={"IMPOR_NO_INLINE": "1"})
+        self.assertEqual(b.returncode, 0, b.stdout + b.stderr)
+        last = subprocess.run([exe], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=20)
+        self.assertEqual(last.returncode, 1, last.stdout + last.stderr)
+        text = (last.stdout or "") + (last.stderr or "")
+        self.assertIn("-> b（第", text)
+        self.assertIn("<main>", text)
 
     def test_interpreter_catch_keeps_exit_zero(self):
         src = os.path.join(self.tmp, "c.impor")

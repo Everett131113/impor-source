@@ -135,7 +135,7 @@ def k_irq() {
                     }
                 }
                 outb(0x3F8, a0)
-                poke64(frame + 112, 1)      // 返回值写回帧 → iretq 时进 rax
+                poke64(frame + 112, 1) // 返回值写回帧 → iretq 时进 rax
             }
             calls = calls + 1
             return frame
@@ -215,7 +215,7 @@ raw {
     }
     poke32(TSS + 4, KSTACK3)
     poke16(TSS + 102, 104)
-    poke64(CUR_SLOT, 1)                 // 让中断桩的 FXSAVE 落在一块合法区上
+    poke64(CUR_SLOT, 1) // 让中断桩的 FXSAVE 落在一块合法区上
 }
 
 raw {

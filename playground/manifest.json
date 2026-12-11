@@ -1,0 +1,42 @@
+[
+  {
+    "demo": "sum.impor",
+    "title": "1²+2²+…+10²",
+    "desc": "for 循环 + 累加，最小的完整程序"
+  },
+  {
+    "demo": "fib.impor",
+    "title": "递归求 fib(20)",
+    "desc": "函数调用、if 分支、返回值"
+  },
+  {
+    "demo": "gcd.impor",
+    "title": "欧几里得求最大公约数",
+    "desc": "while 循环 + 取模"
+  },
+  {
+    "demo": "primes.impor",
+    "title": "2000 以内的素数个数",
+    "desc": "嵌套 while + 试除"
+  },
+  {
+    "demo": "power.impor",
+    "title": "2⁴⁰",
+    "desc": "循环累乘；改成 70 次会触发 64 位溢出 trap"
+  },
+  {
+    "demo": "grid.impor",
+    "title": "九九表（三角输出）",
+    "desc": "嵌套 for，输出 45 个数字"
+  },
+  {
+    "demo": "strings.impor",
+    "title": "字符串拼接",
+    "desc": "字面量 + 循环里逐步拼长，用 len 收尾"
+  },
+  {
+    "demo": "floats.impor",
+    "title": "浮点运算",
+    "desc": "1.5 × 2.25、3.0 / 4.0，与解释器逐位相同"
+  }
+]

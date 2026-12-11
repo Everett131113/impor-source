@@ -1,0 +1,177 @@
+# pe_min.impor —— 用 Impor 自己写 PE32+ 可执行文件，完全不经 C 编译器。
+#
+# 目标产物是一个 976 字节的最小 exe，入口执行 ExitProcess(7)，
+# 跑起来应看到退出码 7。它验证的是"零 C 编译器"这条路上最硬的一环：
+# Impor 能不能在没有汇编器、没有链接器的情况下，把一个合法的 PE 写到磁盘上。
+#
+# 注意：Impor 没有位运算符（`&`、`|`、`<<` 都会被当成别的记号），
+# 所以这里所有字节拆分都走 % 和 /。
+#
+# 布局（RVA 0x1000 对应文件偏移 0x200）：
+#   0x1000 代码 16 字节
+#   0x1010 导入描述符 40 字节
+#   0x1040 IAT   16 字节
+#   0x1050 ILT   16 字节
+#   0x1060 "kernel32.dll"
+#   0x1070 Hint/Name "ExitProcess"
+
+
+def b8(buf, v) -> list
+    return buf + [v % 256]
+
+
+def b16(buf, v) -> list
+    var r = buf
+    set r = r + [v % 256]
+    set r = r + [int(v / 256) % 256]
+    return r
+
+
+def b32(buf, v) -> list
+    var r = b16(buf, v)
+    set r = b16(r, int(v / 65536))
+    return r
+
+
+def b64(buf, v) -> list
+    var r = b32(buf, v)
+    set r = b32(r, int(v / 4294967296))
+    return r
+
+
+def pad_to(buf, n) -> list
+    var r = buf
+    while len(r) < n
+        set r = r + [0]
+    return r
+
+
+def bytes_of(s) -> list
+    var r = []
+    var i = 0
+    while i < len(s)
+        set r = r + [ord(strcut(s, i, i + 1))]
+        set i = i + 1
+    return r
+
+
+var imgbase = 0x140000000
+var rva_code = 0x1000
+var rva_imp = 0x1010
+var rva_iat = 0x1040
+var rva_ilt = 0x1050
+var rva_dll = 0x1060
+var rva_fn = 0x1070
+
+# ---------- 节内容（RVA 0x1000 起，共 0x80 字节，补齐到 0x200） ----------
+var sec = []
+
+# 代码：sub rsp,40 / mov ecx,7 / call [rip+0x31] / int3
+set sec = sec + [0x48, 0x83, 0xEC, 0x28]
+set sec = sec + [0xB9, 0x07, 0x00, 0x00, 0x00]
+set sec = sec + [0xFF, 0x15, 0x31, 0x00, 0x00, 0x00]
+set sec = sec + [0xCC]
+set sec = pad_to(sec, 0x10)
+
+# 导入描述符：OriginalFirstThunk / TimeDateStamp / ForwarderChain / Name / FirstThunk
+set sec = b32(sec, rva_ilt)
+set sec = b32(sec, 0)
+set sec = b32(sec, 0)
+set sec = b32(sec, rva_dll)
+set sec = b32(sec, rva_iat)
+set sec = pad_to(sec, 0x40)
+
+# IAT：一个函数指针，末尾 0 终止（节内偏移 0x40 必须与 rva_iat 对齐）
+set sec = b64(sec, rva_fn)
+set sec = b64(sec, 0)
+set sec = pad_to(sec, 0x50)
+
+# ILT：与 IAT 同形
+set sec = b64(sec, rva_fn)
+set sec = b64(sec, 0)
+set sec = pad_to(sec, 0x60)
+
+# DLL 名与 Hint/Name
+set sec = sec + bytes_of("kernel32.dll")
+set sec = sec + [0]
+set sec = pad_to(sec, 0x70)
+set sec = sec + [0, 0]
+set sec = sec + bytes_of("ExitProcess")
+set sec = sec + [0]
+set sec = pad_to(sec, 0x200)
+
+# ---------- 头 ----------
+var h = []
+
+# DOS 头：MZ，e_lfanew = 0x40
+set h = h + [0x4D, 0x5A]
+set h = pad_to(h, 0x3C)
+set h = b32(h, 0x40)
+
+# PE 签名
+set h = h + [0x50, 0x45, 0x00, 0x00]
+
+# COFF 头：x86-64 / 1 节 / 可选头 240 字节 / EXECUTABLE_IMAGE|LARGE_ADDRESS_AWARE
+set h = b16(h, 0x8664)
+set h = b16(h, 1)
+set h = b32(h, 0)
+set h = b32(h, 0)
+set h = b32(h, 0)
+set h = b16(h, 240)
+set h = b16(h, 0x0022)
+
+# 可选头（PE32+）
+set h = b16(h, 0x20B)
+set h = h + [0, 0]
+set h = b32(h, 0x200)
+set h = b32(h, 0)
+set h = b32(h, 0)
+set h = b32(h, rva_code)
+set h = b32(h, rva_code)
+set h = b64(h, imgbase)
+set h = b32(h, 0x1000)
+set h = b32(h, 0x200)
+set h = b16(h, 6)
+set h = b16(h, 0)
+set h = b16(h, 0)
+set h = b16(h, 0)
+set h = b16(h, 6)
+set h = b16(h, 0)
+set h = b32(h, 0)
+set h = b32(h, 0x2000)
+set h = b32(h, 0x200)
+set h = b32(h, 0)
+set h = b16(h, 3)
+set h = b16(h, 0)
+set h = b64(h, 0x100000)
+set h = b64(h, 0x1000)
+set h = b64(h, 0x100000)
+set h = b64(h, 0x1000)
+set h = b32(h, 0)
+set h = b32(h, 16)
+# 数据目录：导出空，导入指向 0x1010/0x28，其余 14 项留 0
+set h = b32(h, 0)
+set h = b32(h, 0)
+set h = b32(h, rva_imp)
+set h = b32(h, 0x28)
+while len(h) < 0x148
+    set h = h + [0]
+
+# 节表：.text / 虚拟大小 0x100 / VA 0x1000 / 原始 0x200 / 偏移 0x200 / CODE|EXEC|READ
+set h = h + bytes_of(".text")
+set h = h + [0, 0, 0]
+set h = b32(h, 0x100)
+set h = b32(h, rva_code)
+set h = b32(h, 0x200)
+set h = b32(h, 0x200)
+set h = b32(h, 0)
+set h = b32(h, 0)
+set h = b16(h, 0)
+set h = b16(h, 0)
+set h = b32(h, 0x60000020)
+
+set h = pad_to(h, 0x200)
+set h = h + sec
+
+filewritebytes("out_min.exe", h)
+print("写出 out_min.exe，字节数：", len(h))

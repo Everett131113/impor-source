@@ -133,7 +133,7 @@ def k_irq() {
     hacc = hacc + hf
 
     // 存档位 = 0x500020 + (cur-1)*8：SP_T1=0x500020，SP_T2=0x500028
-    var shelf = 0x500020 + (cur - 1) * 8
+    var shelf = 0x500020 +(cur - 1) * 8
     raw {
         poke64(shelf, frame)
     }
@@ -143,7 +143,7 @@ def k_irq() {
     }
     var nxt = 0
     raw {
-        nxt = peek64(0x500020 + (cur - 1) * 8)
+        nxt = peek64(0x500020 +(cur - 1) * 8)
     }
     if ticks == 40 {
         report()
@@ -293,11 +293,11 @@ raw {
         poke64(f + i * 8, 0)
         i = i + 1
     }
-    poke64(f + 128, 0x101100)         // rip = 任务蹦床
-    poke64(f + 136, 0x08)             // cs
-    poke64(f + 144, 0x202)            // rflags（IF=1）
-    poke64(f + 152, 0x520000)         // rsp = 流 2 的栈
-    poke64(f + 160, 0x10)             // ss
+    poke64(f + 128, 0x101100) // rip = 任务蹦床
+    poke64(f + 136, 0x08) // cs
+    poke64(f + 144, 0x202) // rflags（IF=1）
+    poke64(f + 152, 0x520000) // rsp = 流 2 的栈
+    poke64(f + 160, 0x10) // ss
     poke64(SP_T2, f)
     poke64(CUR_SLOT, 1)
     // 两条流的 FXSAVE 区先写成合法 FPU 状态：FCW=0x037F、FSW=0、MXCSR=0x1F80。

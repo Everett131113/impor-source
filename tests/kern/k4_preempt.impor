@@ -108,7 +108,7 @@ def k_irq() {
     }
     if vec == 32 {
         raw {
-            outb(0x20, 0x20)                     // EOI：告诉 PIC 这一拍处理完了
+            outb(0x20, 0x20) // EOI：告诉 PIC 这一拍处理完了
         }
         ticks = ticks + 1
         if cur == 1 {
@@ -260,11 +260,11 @@ raw {
         poke64(f + i * 8, 0)
         i = i + 1
     }
-    poke64(f + 128, 0x101100)          // rip = 任务蹦床
-    poke64(f + 136, 0x08)              // cs
-    poke64(f + 144, 0x202)             // rflags（IF=1）
-    poke64(f + 152, 0x520000)         // 第二条流自己的栈顶
-    poke64(f + 160, 0x10)             // ss
+    poke64(f + 128, 0x101100) // rip = 任务蹦床
+    poke64(f + 136, 0x08) // cs
+    poke64(f + 144, 0x202) // rflags（IF=1）
+    poke64(f + 152, 0x520000) // 第二条流自己的栈顶
+    poke64(f + 160, 0x10) // ss
     poke64(SP_T2, f)
 }
 

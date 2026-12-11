@@ -1,4 +1,4 @@
-# 版本：v5.17.4（与仓库根 VERSION 同步；release-check 读本行作为自举编译器版本）
+# 版本：v5.17（与仓库根 VERSION 同步；release-check 读本行作为自举编译器版本）
 # imporc.impor —— Impor (I++) 自举种子编译器（v2.14 阶段二）
 # 用 Impor 语言写的编译器：词法扫描 + 递归下降表达式解析 + C 转译。
 # 由 imporc（C 编译器）编译本文件，得到第一个"Impor 编译器编译出的 Impor 编译器"，
@@ -1588,44 +1588,50 @@ def mi_cnmap(s)
 def mi_interp(src)
     # 5.17.5：字符串插值。把 "...{expr}..." 改写成 ("..." + to_str(expr) + ...)。
     # 在源码文本层做：不碰词法器/表达式解析器，双引号与单引号字符串都支持。
+    # 5.17.11：改成"分段切片"实现。老写法逐字符 res = res + c，每次拼接复制整串，
+    # 编译 187KB 的 imporc.impor 自身时是十几亿次拷贝 -> MemoryError[E1013]，
+    # 于是自举重建只能退回 CPython。现在只在遇到含 { 的字面量时才落一段切片，
+    # 总拷贝量降到 O(源码长度 × 片段数)，自举重建不再吃内存。
     if strfind(src, "{") < 0
         return src
     var res = ""
     var i = 0
     var n = len(src)
+    var lasti = 0
     while i < n
         var c = strcut(src, i, i + 1)
         # 注释整段跳过（里面可能有引号）
         if c == "/" and i + 1 < n and strcut(src, i + 1, i + 2) == "/"
             while i < n and strcut(src, i, i + 1) != "\n"
-                set res = res + strcut(src, i, i + 1)
                 set i = i + 1
         else
             if c == "\"" or c == "'"
                 var q = c
                 var j = i + 1
-                var lit = ""
                 var fin = 0
                 while j < n and fin == 0
                     var d = strcut(src, j, j + 1)
                     if d == "\\"
-                        set lit = lit + strcut(src, j, j + 2)
                         set j = j + 2
                     else
                         if d == q
                             set fin = 1
                             set j = j + 1
                         else
-                            set lit = lit + d
                             set j = j + 1
+                var lit = strcut(src, i + 1, j)
+                if fin == 1
+                    set lit = strcut(src, i + 1, j - 1)
                 if strfind(lit, "{") < 0
-                    set res = res + q + lit + q
+                    set i = j
                 else
+                    set res = res + strcut(src, lasti, i)
                     set res = res + "(" + mi_interp_parts(lit) + ")"
-                set i = j
+                    set lasti = j
+                    set i = j
             else
-                set res = res + c
                 set i = i + 1
+    set res = res + strcut(src, lasti, n)
     return res
 
 def mi_wordchar(c)
@@ -1649,12 +1655,43 @@ def mi_has_bare_space(ex)
         set k2 = k2 + 1
     return 0
 
+def mi_bare_colon(ex)
+    # 5.17.11：顶层冒号（不在 [] () 之内）说明这段是「键: 值」这类普通文本，
+    # 不是插值表达式。否则 "字典用 {键: 值}" 会被当成插值去解析 -> 语法错误。
+    var d = 0
+    var k = 0
+    var n2 = len(ex)
+    while k < n2
+        var c2 = strcut(ex, k, k + 1)
+        if c2 == "[" or c2 == "("
+            set d = d + 1
+        if c2 == "]" or c2 == ")"
+            if d > 0
+                set d = d - 1
+        if c2 == ":" and d == 0
+            return 1
+        set k = k + 1
+    return 0
+
+def mi_expr_start(c)
+    # 5.17.11：插值段必须以"表达式的开头"起笔，否则当成普通文本。
+    # 这样 "~{~}~" 这类把花括号当数据的字符串不会被误伤（内容为空不是表达式）。
+    if mi_wordchar(c) == 1
+        return 1
+    if c == "(" or c == "[" or c == "-" or c == "!" or c == "\"" or c == "'"
+        return 1
+    return 0
+
 def mi_interp_bad(ex)
     # 5.17.9：插值段的内容必须看起来像表达式，否则整段当普通文本保留。
     # 参考实现是「解析失败就退化」，imporc 没有试解析能力，用字符规则近似：
     # 含分号/赋值/花括号/反斜杠/双引号 → 不是表达式；含逗号却没有左括号
     # → 是 C 初始化列表（`{0, 0}`），也不是表达式。
     if len(ex) == 0
+        return 1
+    if len(ex) == 0
+        return 1
+    if mi_expr_start(strcut(ex, 0, 1)) == 0
         return 1
     if strfind(ex, ";") >= 0
         return 1
@@ -1669,6 +1706,8 @@ def mi_interp_bad(ex)
     if strfind(ex, "\"") >= 0
         return 1
     if mi_has_bare_space(ex) == 1
+        return 1
+    if mi_bare_colon(ex) == 1
         return 1
     if strfind(ex, ",") >= 0
         if strfind(ex, "(") < 0
@@ -2339,6 +2378,20 @@ def gen_block2()
         gen_block()
     return true
 
+def mi_is_declared(name)
+    # 5.17.12：这个名字声明过没有。三张表的口径不一样，不能混着查：
+    #   gvars     顶层全局变量   "a|b|"    首元素前面没有竖线（add_var 逐个追加）
+    #   glocals   本函数参数+局部 "a|b|"    同上
+    #   gdeclared 本函数声明表   "|a|b|"   首尾都有竖线
+    # 所以前两张要手动补一个前导竖线，否则第一个元素永远查不到。
+    if strfind("|" + gvars, "|" + name + "|") >= 0
+        return 1
+    if strfind("|" + glocals, "|" + name + "|") >= 0
+        return 1
+    if strfind(gdeclared, "|" + name + "|") >= 0
+        return 1
+    return 0
+
 def ann_is_float(name: str) -> bool
     # v7.5：查变量标注表。只认 float —— 它是唯一会改变值的标注（整数 1 → 1.0）。
     # int/str/bool 的填写校验交给 typecheck 静态检查，自举编译器不重复长一套
@@ -2509,6 +2562,14 @@ def gen_stmt()
                 # 这里对齐后者——静默改掉常量比拒绝更糟。
                 if strfind(gconsts, "|" + name + "|") >= 0
                     print(gname, ": 第", mi_line_at(gpos), "行: 常量 ", name, " 不可修改（const 声明后只能读）")
+                    set gfail = true
+                    return false
+                # 5.17.12：`set q = 5` 而 q 从来没声明过。参考实现直接拒绝
+                # （rc=2，提示「变量 q 未声明；首次赋值请写 var q = ...」），
+                # imporc 以前把它当隐式声明，静默生成一个新变量。
+                if mi_is_declared(name) == 0
+                    print(gname, ": 第", mi_line_at(gpos), "行: 变量", name, "未声明；首次赋值请写 var", name, "= ...")
+                    set grc = 2
                     set gfail = true
                     return false
                 scan()
@@ -3488,6 +3549,12 @@ def gen_stmt()
                     print(gname, ": 第", mi_line_at(gpos), "行: 常量 ", ar, " 不可修改（const 声明后只能读）")
                     set gfail = true
                     return false
+                # 5.17.12：裸赋值 `q = 5`（不带 set）走的是这条路径，同样要查声明。
+                if mi_is_declared(ar) == 0
+                    print(gname, ": 第", mi_line_at(gpos), "行: 变量", ar, "未声明；首次赋值请写 var", ar, "= ...")
+                    set grc = 2
+                    set gfail = true
+                    return false
             scan()
             var ev = parse_expr()
             var opfn = "rt_add"
@@ -4316,7 +4383,7 @@ var gextra = ""
 if len(gt2) > 0
     set gmode = gt2
     if gmode == "version" or gmode == "--version"
-        print("imporc (Impor 自举编译器) v5.17.4 · 子集模式")
+        print("imporc (Impor 自举编译器) v5.17 · 子集模式")
         exit(0)
     if gmode == "" or gmode == "help" or gmode == "--help"
         print("用法：imporc [run|build|check] <脚本> [-o 输出]  或  imporc version")

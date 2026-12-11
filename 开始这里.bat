@@ -1,11 +1,18 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
-if exist "%~dp0ImporPortable.exe" goto use_portable
-echo [error] Impor.py 已移除，本工程不再包含任何 .py 文件，请用 ImporPortable.exe 或 selfhost\n64c\n64c.exe
+
+rem Entry point: run the sample with the native CLI written in Impor.
+rem No CPython is involved. This file must stay pure ASCII, otherwise
+rem cmd.exe (code page 936) will try to execute the comment bytes.
+
+if exist "%~dp0impor_native.exe" goto run
+echo [error] impor_native.exe not found.
 goto after_run
-:use_portable
-"%~dp0ImporPortable.exe" run "examples\quickstart\hello.impor"
+
+:run
+"%~dp0impor_native.exe" run "examples\quickstart\hello.impor"
+
 :after_run
-type "examples\quickstart\_welcome.txt"
+if exist "examples\quickstart\_welcome.txt" type "examples\quickstart\_welcome.txt"
 pause

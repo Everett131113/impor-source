@@ -53,11 +53,43 @@ class TestUnimplementedKeywordsRejected(unittest.TestCase):
         self.assert_syntax_reject(
             'def g() {\n    return 7\n}\nprint(await g())\n', "await")
 
-    def test_interface_placeholder(self):
-        self.assert_syntax_reject('interface Foo {\n}\n', "interface")
+    def test_interface_contract_enforced(self):
+        """interface 已实现（v6.0）：`implements` 少实现一个方法必须拦下，不能静默放行。"""
+        rc, out = _run_source(
+            "interface Named\n"
+            "    def name() -> str\n"
+            "class Dog implements Named\n"
+            "    var n = 1\n"
+            "print(1)\n"
+        )
+        self.assertEqual(rc, 2, f"缺方法应 exit 2，实际 {rc}\n{out}")
+        self.assertIn("implements Named，但没有实现：name", out)
+        self.assertIn("先修正上面的类型错误", out)
 
-    def test_abstract_placeholder(self):
-        self.assert_syntax_reject('abstract class A {\n}\n', "abstract")
+    def test_interface_contract_satisfied(self):
+        rc, out = _run_source(
+            "interface Named\n"
+            "    def name() -> str\n"
+            "class Dog implements Named\n"
+            "    def name() -> str\n"
+            '        return "dog"\n'
+            "var d = new Dog()\n"
+            "print(d.name())\n"
+        )
+        self.assertEqual(rc, 0, out)
+        self.assertIn("dog", out)
+
+    def test_abstract_class_not_instantiable(self):
+        """abstract class 已实现（v6.0）：直接 new 抽象类必须挡下。"""
+        rc, out = _run_source(
+            "abstract class Shape\n"
+            "    def area() -> float\n"
+            "var q = new Shape()\n"
+            "print(1)\n"
+        )
+        self.assertEqual(rc, 2, f"new 抽象类应 exit 2，实际 {rc}\n{out}")
+        self.assertIn("抽象类，不能 new", out)
+        self.assertIn("new 它的具体子类", out)
 
 
 class TestConstIsActuallyReadonly(unittest.TestCase):

@@ -84,6 +84,78 @@
       "size": 190976,
       "out_sha": "232fd348773b30e43b340f91eb4368da6759c9d6453c1cd225d295cff61a2ddd",
       "time": "2026-12-06T09:43:05"
+    },
+    "75ae4ede0b27692d0f1720ddc5473ed8fafe2273193480581919922f08144a87|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds8\\c_abi_ci_lib.exe",
+      "size": 197120,
+      "out_sha": "763d5e0efa843fb47ddb573e2085c2f819d2cbba01953d0903d41d712b162ac1",
+      "time": "2026-12-06T10:03:20"
+    },
+    "8521c54624de9bf864a9690e528dd463b2b997e802cf7ed83610f89c1857eeab|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds8\\c_abi_lib.exe",
+      "size": 196608,
+      "out_sha": "f319a364c9d0d43a8bcc2f98a337b3654e1f350a0a275a7df3cefc89d267932e",
+      "time": "2026-12-06T10:03:22"
+    },
+    "b0b3ef0bf54635469691bbf288142a928312ec7cf7eb610bff4ff64d9622ed48|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds8\\c_abi_ci_lib.exe",
+      "size": 200704,
+      "out_sha": "4cd83f5ca922f62c4f50176cf51b54a2424079a62f3bf2b45b80089ee91ffaae",
+      "time": "2026-12-06T10:42:44"
+    },
+    "3b7de4618c841486bfc32cc16baeebf1c7e1bcd8a0e217fc89dc8cd4cd58c7c4|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds8\\c_abi_lib.exe",
+      "size": 200192,
+      "out_sha": "70ae17790955b9f6632d907839ab1871fb7b11111effee5bdd232fdcf10246fe",
+      "time": "2026-12-06T10:42:45"
+    },
+    "4cab6976d4c96347162b1d99050d907b45c4bc44264388bfd2c19ac5f6aebdbb|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds8\\c_abi_ci_lib.exe",
+      "size": 206336,
+      "out_sha": "74b5e92018245ea96c0654784d6c675bc33b0677bc47dbd04a524ec7ebb575ae",
+      "time": "2026-12-06T11:00:48"
+    },
+    "1598766ddaa83a9a4cab68dcfe5e5d6cc50971ae9e5b7ddd55596a9117ecb190|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds8\\c_abi_lib.exe",
+      "size": 205824,
+      "out_sha": "43195aaed6b898edbc73e3f1353f6216d8ccaab567e4ef910fb94479c19b94b7",
+      "time": "2026-12-06T11:00:49"
+    },
+    "1b558ae92dfd95a538a323f68aad8e32faac4ba658c2a525bd24d8a65ca54741|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds8\\c_abi_ci_lib.exe",
+      "size": 206848,
+      "out_sha": "867515f6af8dff3da691e0c7153d43915dc9929d98187eebd1b5d6445a99713a",
+      "time": "2026-12-06T12:05:06"
+    },
+    "f00190a07b8d5d591126adb21155df561b06e78a5ffe7a0cd777ae1a610e1a39|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds8\\c_abi_lib.exe",
+      "size": 206336,
+      "out_sha": "5b61d35ea880b0ffed6f927cfdf1b1e32beb88e60390cdf16802942e6a6dbd28",
+      "time": "2026-12-06T12:05:07"
+    },
+    "91b0b8691f834c4d34c4d805e58c3266ae0f4810286918410fcc389c53127e8b|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds8\\c_abi_ci_lib.exe",
+      "size": 209408,
+      "out_sha": "fc77c089b679de5beab6d22ed2dd49cf8168e212e23990ca48371bf3c1c5ac8b",
+      "time": "2026-12-06T12:20:40"
+    },
+    "9b533f9425da588cccb5f6a6862adf22cdef4dab6637fd8d20977ebcd792ce59|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds8\\c_abi_lib.exe",
+      "size": 208384,
+      "out_sha": "058904054a11240ba74e1c6ce910df96db236a9033b14c8fa79ed84c0b2d06af",
+      "time": "2026-12-06T12:20:41"
+    },
+    "673d9b3f9292a299e61d3a619dc1438a8075c434c318c6d2c4210cbb6bfdb52e|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds8\\c_abi_ci_lib.exe",
+      "size": 209920,
+      "out_sha": "b5c75646243cb39a1cb69e472012732568aac26cfabd0c902fb426a972091d49",
+      "time": "2026-12-06T12:28:47"
+    },
+    "4729ff7a0d0ba4bdf985522fea2947b82bbf2bbee879a08ddc8c7d44662a4fd4|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds8\\c_abi_lib.exe",
+      "size": 208896,
+      "out_sha": "6e10b9294037f08f5aff8fef47c60f6bf21047b6f116ad6bc0ac199031cba1d2",
+      "time": "2026-12-06T12:28:48"
     }
   }
 }

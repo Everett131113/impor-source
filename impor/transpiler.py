@@ -23,7 +23,7 @@ from .ast_nodes import (
     NewInstance, SuperCall, Break, Continue, ExitScript, ClsOut,
     ListLit, DictLit, IndexGet, IndexSet, Slice, ImportNode, FromImportNode,
     ExportNode, AssertNode, Block, Defer, TryCatch,
-    ClassDef, ExceptionDef, Raise, MatchNode, BindingPattern,
+    ClassDef, ExceptionDef, Raise, MatchNode, BindingPattern, Lambda,
 )
 
 _INSTALL_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -243,7 +243,7 @@ class PyGen:
             Call: self.expr_Call, NewInstance: self.expr_NewInstance,
             SuperCall: self.expr_SuperCall, ListLit: self.expr_ListLit,
             DictLit: self.expr_DictLit, IndexGet: self.expr_IndexGet,
-            Slice: self.expr_Slice,
+            Slice: self.expr_Slice, Lambda: self.expr_Lambda,
         }
         f = m.get(type(node))
         if f is None:
@@ -301,6 +301,12 @@ class PyGen:
         return self.gen_expr(rhs) + "(" + self.gen_expr(n.left) + ")"
 
     def expr_BinOp(self, n):
+        # 5.17.6：`in` / `not in` 走运行时桥接，不用 Python 原生 `in`——
+        # 用错时 Python 会抛自己的 TypeError 文案，另外三路报的是
+        # `in 的右边必须是列表 / 字典 / 字符串 [E1002]`，同一个程序四种说法。
+        if n.op in ("in", "not in"):
+            call = f"_rt.contains({self.gen_expr(n.left)}, {self.gen_expr(n.right)})"
+            return call if n.op == "in" else f"(not {call})"
         return f"({self.gen_expr(n.left)} {n.op} {self.gen_expr(n.right)})"
 
     def expr_UnaryOp(self, n):
@@ -337,6 +343,14 @@ class PyGen:
 
     def expr_ListLit(self, n):
         return "[" + ", ".join(self.gen_expr(i) for i in n.items) + "]"
+
+    def expr_Lambda(self, n):
+        # 5.17.6：`lambda x: expr` / `lambda (a, b): expr` → Python 的
+        # `lambda x: ...` / `lambda a, b: ...`（Impor 的多参数要带括号，
+        # Python 不用，所以这里只拼参数名、不加括号）。
+        params = ", ".join(n.params)
+        return f"(lambda {params}: {self.gen_expr(n.expr)})" if params \
+            else f"(lambda: {self.gen_expr(n.expr)})"
 
     def expr_DictLit(self, n):
         return "{" + ", ".join(f"{self.gen_expr(k)}: {self.gen_expr(v)}" for k, v in n.kv) + "}"
@@ -417,6 +431,12 @@ class PyGen:
     def stmt_Def(self, n):
         globals_needed, nonlocals_needed = _scope_decls(
             n.body, self.top_names, self._enclosing_locals)
+        # 5.17.6：形参不能出现在 global/nonlocal 里——Python 会直接 SyntaxError
+        # （`name 'n' is parameter and global`）。解释器对"形参 + global set n"
+        # 的取法是当局部改，所以这里把形参从声明表里剔掉即可对齐。
+        params = set(n.params)
+        globals_needed = [g for g in globals_needed if g not in params]
+        nonlocals_needed = [g for g in nonlocals_needed if g not in params]
         lines = [f"def {n.name}({', '.join(n.params)}):"]
         preamble = []
         if globals_needed:
@@ -553,12 +573,21 @@ class PyGen:
                 params = ["self"] + s.params
                 fn_lines = [f"def {s.name}({', '.join(params)}):"]
                 globals_needed, nonlocals_needed = _scope_decls(s.body, self.top_names, set())
+                # 5.17.6：形参（含 self）不能进 global/nonlocal 声明，Python 会 SyntaxError
+                _mp = set(params)
+                globals_needed = [g for g in globals_needed if g not in _mp]
+                nonlocals_needed = [g for g in nonlocals_needed if g not in _mp]
                 fb = []
                 if globals_needed:
                     fb.append("global " + ", ".join(globals_needed))
                 if nonlocals_needed:
                     fb.append("nonlocal " + ", ".join(nonlocals_needed))
                 fb.extend(self.gen_block(s.body, extra_locals={"self"} | _local_names(s.body)))
+                # 5.17.6：方法也吃隐式返回（`def get()` 末行写 `"hi"` 就是 return）。
+                # 这里原本只有顶层 def 做了这条，方法尾表达式被当普通语句丢掉，
+                # 于是同一份脚本在解释器/C 后端是 hi、在 --py 转译里是 None。
+                if s.body and isinstance(s.body[-1], (Call, ExprStmt)) and fb:
+                    fb[-1] = "return " + fb[-1]
                 if self._has_defer(s.body):
                     fb = self._wrap_defer_scope(fb, "_impor_defer_m")
                 fn_lines.extend(self.indent(fb))

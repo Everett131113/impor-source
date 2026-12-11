@@ -40,6 +40,7 @@ _NONE = _None()
 ARITH = {"+", "-", "*", "/", "//", "%", "**"}
 CMP = {"==", "!=", "<", ">", "<=", ">="}
 LOGIC = {"and", "or"}
+BIT = {"&", "|", "^", "<<", ">>"}
 INT64_MIN = -(2 ** 63)
 INT64_MAX = 2 ** 63 - 1
 
@@ -111,6 +112,28 @@ def _fold(op, a, b):
             if r < INT64_MIN or r > INT64_MAX:
                 return _NONE      # 让运行时的 E1012 照常报，不静默折叠成大数
         return r
+    if op in BIT:
+        # 位运算折叠：口径必须与解释器/native64/C 后端逐位一致。
+        # bool 按 0/1 参与（解释器里 `true & 3` 就是 1），浮点直接不折。
+        if isinstance(a, bool):
+            a = int(a)
+        if isinstance(b, bool):
+            b = int(b)
+        if type(a) is not int or type(b) is not int:
+            return _NONE
+        M = 0xFFFFFFFFFFFFFFFF
+        if op in ("&", "|", "^"):
+            x, y = a & M, b & M
+            v = (x & y) if op == "&" else ((x | y) if op == "|" else (x ^ y))
+        else:
+            if b < 0:
+                return _NONE          # 负计数留给运行时报错，别在编译期改写语义
+            k = b & 63
+            if op == "<<":
+                v = (a << k) & M      # 64 位截断，不按算术溢出拒绝
+            else:
+                v = (a >> k) & M      # 算术右移后再按位型折回
+        return v - 0x10000000000000000 if v >= 0x8000000000000000 else v
     if op in CMP:
         try:
             return {">": a > b, "<": a < b, ">=": a >= b, "<=": a <= b,
@@ -198,6 +221,8 @@ def _fold_body(body, st):
                     v = not xl.value
                 elif uop == "+" and isinstance(xl.value, (int, float)):
                     v = xl.value
+                elif uop == "~" and isinstance(xl.value, (int, bool)):
+                    v = ~int(xl.value)          # 64 位补码取反：~x == -x-1
                 else:
                     v = _NONE
                 if v is not _NONE and not (isinstance(v, int) and
@@ -323,6 +348,20 @@ def _is_int(v, val):
             and not isinstance(v.value, bool) and v.value == val)
 
 
+def _is_str_lit(v):
+    """IR 字面量是不是字符串。
+
+    6.3：`x * 0` 化简成 0 只对数值成立。字符串重复 `"ab" * 0` 的结果是空串，
+    化简成整数 0 会让 print 输出 "0"。折叠前必须先排除字符串字面量。
+    """
+    return isinstance(v, _ir.Lit) and isinstance(v.value, str)
+
+
+def _is_int_lit(v):
+    return (isinstance(v, _ir.Lit) and isinstance(v.value, int)
+            and not isinstance(v.value, bool))
+
+
 def _algebra_identity(ins):
     dst, op, l, r = ins.args
     if op in ("+", "-") and _is_int(r, 0):
@@ -333,9 +372,11 @@ def _algebra_identity(ins):
         return _ir.Instr("MOVE", (dst, l), ins.lineno)
     if op == "*" and _is_int(l, 1):
         return _ir.Instr("MOVE", (dst, r), ins.lineno)
-    if op == "*" and _is_int(r, 0):
+    # `* 0` 只在另一侧确定是整数字面量时才折成 0：IR 这一层没有类型信息，
+    # 变量可能是字符串（var s = "ab"; s * 0 应为空串），折了就错。
+    if op == "*" and _is_int(r, 0) and _is_int_lit(l):
         return _ir.Instr("CONST", (dst, _ir.Lit(0)), ins.lineno)
-    if op == "*" and _is_int(l, 0):
+    if op == "*" and _is_int(l, 0) and _is_int_lit(r):
         return _ir.Instr("CONST", (dst, _ir.Lit(0)), ins.lineno)
     return None
 

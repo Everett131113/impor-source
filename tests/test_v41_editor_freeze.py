@@ -31,29 +31,41 @@ def write(path, text):
 
 class TestRefreshSingleFlight(unittest.TestCase):
     def test_concurrent_refresh_does_not_queue(self):
-        idx = ProjectIndex(ROOT, roots=[ROOT])
-        calls = []
-        slow = {"n": 0}
-        real = idx._refresh
+        # 5.17.4：这个用例要锁的是「并发 refresh 不再排队」，不是「全仓索引有多快」。
+        # 原来它拿 ROOT（531 个 .impor / 2.1 MB）当工作区，于是耗时里
+        # 混进了 os.walk（0.9 s）+ 读盘（0.9 s）+ 逐文件扫描，
+        # 无论单飞做得多好都过不了 0.8 s——断言测的其实是仓库体积。
+        # 改成固定的小工作区，耗时只反映「一次重建 + 三次立即返回」。
+        td = tempfile.mkdtemp()
+        try:
+            for i in range(40):
+                write(os.path.join(td, "m%02d.impor" % i),
+                      "func f%d(x)\n    return x\nprint(f%d(1))\n" % (i, i))
+            idx = ProjectIndex(td, roots=[td])
+            calls = []
+            slow = {"n": 0}
+            real = idx._refresh
 
-        def slow_refresh(force=False):
-            slow["n"] += 1
-            time.sleep(0.30)
-            return real(force)
+            def slow_refresh(force=False):
+                slow["n"] += 1
+                time.sleep(0.30)
+                return real(force)
 
-        idx._refresh = slow_refresh
-        threads = [threading.Thread(target=lambda: calls.append(idx.refresh()))
-                   for _ in range(4)]
-        t0 = time.time()
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-        elapsed = time.time() - t0
-        # 只有一次真正重建，其余三次立即返回 False；总耗时 ≈ 0.3s 而非 1.2s
-        self.assertEqual(slow["n"], 1)
-        self.assertEqual(calls.count(False), 3)
-        self.assertLess(elapsed, 0.8, "并发 refresh 仍在排队：%.2fs" % elapsed)
+            idx._refresh = slow_refresh
+            threads = [threading.Thread(target=lambda: calls.append(idx.refresh()))
+                       for _ in range(4)]
+            t0 = time.time()
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            elapsed = time.time() - t0
+            # 只有一次真正重建，其余三次立即返回 False；总耗时 ≈ 0.3s 而非 1.2s
+            self.assertEqual(slow["n"], 1)
+            self.assertEqual(calls.count(False), 3)
+            self.assertLess(elapsed, 0.8, "并发 refresh 仍在排队：%.2fs" % elapsed)
+        finally:
+            shutil.rmtree(td, ignore_errors=True)
 
 
 class TestProbeNeverBlocks(unittest.TestCase):

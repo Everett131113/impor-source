@@ -196,7 +196,7 @@ def p4build() {
                 a = a + 0x1000
                 j = j + 1
             }
-            poke64(0x62000 + mi * 8, pt + 7)   // P|RW|U：叶子自己把关
+            poke64(0x62000 + mi * 8, pt + 7) // P|RW|U：叶子自己把关
             mi = mi + 1
         }
         tlb_flush()
@@ -217,10 +217,10 @@ def k_irq() {
         var a2 = 0
         var from_cs = 0
         raw {
-            num = peek64(frame + 112)      // rax = 调用号
-            a0 = peek64(frame + 80)        // rdi
-            a1 = peek64(frame + 88)        // rsi
-            a2 = peek64(frame + 96)        // rdx
+            num = peek64(frame + 112) // rax = 调用号
+            a0 = peek64(frame + 80) // rdi
+            a1 = peek64(frame + 88) // rsi
+            a2 = peek64(frame + 96) // rdx
             from_cs = peek64(frame + 136)
         }
         if krem(from_cs, 4) != 3 {
@@ -246,7 +246,7 @@ def k_irq() {
             bytes_out = bytes_out + n
             syscalls = syscalls + 1
             raw {
-                poke64(frame + 112, a2)     // 返回值 = 字节数
+                poke64(frame + 112, a2) // 返回值 = 字节数
             }
             return frame
         }
@@ -486,13 +486,13 @@ if seg_ok != 1 {
 
 def kself() {
     raw {
-        umap_range(seg_t0, seg_t1, 1, 0)       // .text   P，可执行
-        umap_range(seg_r0, seg_r1, 1, 1)       // .rodata P，NX
-        umap_range(seg_d0, seg_d1, 3, 1)       // .data   P|W，NX
-        umap_range(0x3F0000, 0x400000, 3, 1)   // 内核栈
-        umap_range(0x60000, 0x6A000, 3, 1)     // 页表区 + IDT/GDT/TSS 槽
-        umap_range(0x540000, 0x541000, 3, 1)   // FXSAVE
-        umap_range(0x5A0000, 0x5B0000, 3, 1)   // ring3 栈槽
+        umap_range(seg_t0, seg_t1, 1, 0) // .text   P，可执行
+        umap_range(seg_r0, seg_r1, 1, 1) // .rodata P，NX
+        umap_range(seg_d0, seg_d1, 3, 1) // .data   P|W，NX
+        umap_range(0x3F0000, 0x400000, 3, 1) // 内核栈
+        umap_range(0x60000, 0x6A000, 3, 1) // 页表区 + IDT/GDT/TSS 槽
+        umap_range(0x540000, 0x541000, 3, 1) // FXSAVE
+        umap_range(0x5A0000, 0x5B0000, 3, 1) // ring3 栈槽
         tlb_flush()
     }
     kputs("real: kernel self w^x ok, .text 0x")

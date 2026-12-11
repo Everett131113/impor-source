@@ -58,30 +58,83 @@ class SemanticChecker(TypeChecker):
 
     # ---- 入口 -------------------------------------------------------
     def run(self, source, path=""):
-        self.diags = []
-        # 先跑一遍父类的 check：它会填好 self._sigs / self._classes / self._generics，
-        # 供下面的 _type_of 使用（它自己的诊断由 check() 负责收集，这里丢弃）。
+        """从源码进入：解析一次，再交给 run_tree。"""
         try:
-            TypeChecker.check(self, source, path)
+            tree, body = _parse(source)
         except Exception:
+            self.diags = []
             return self.diags
+        return self.run_tree(tree, body, path)
+
+    def run_tree(self, tree, body="", path=""):
+        """5.17.4：已解析的 AST 直接跑。
+
+        过去这里为了拿 self._sigs / self._classes 又把整份源码
+        `TypeChecker.check(self, source)` 跑了一遍（含一次完整解析），
+        外面 `check()` 还各跑一次，一共三遍。现在只走一次。
+        """
+        self.diags = []
+        src_lines = body.split("\n") if body else None
         try:
-            from .parser import Parser
-            from .lexer import tokenize
-            from .interpreter import strip_header
-            body = strip_header(source)
-            tree = Parser(tokenize(body)).program()
+            TypeChecker.check_tree(self, tree, path, src_lines)
         except Exception:
             return self.diags
         self._ret_ann = {}
-        for fn in _functions(tree):
+        nodes = list(_iter_nodes(tree))
+        fns = [n for n in nodes if isinstance(n, Def)]
+        for fn in fns:
             ret = normalize_type(getattr(fn, "ret_type", "") or "")
             if ret and ret not in ("?", "any", "void"):
                 self._ret_ann[fn.name] = ret
-        self._scan_arithmetic(tree)
-        self._scan_ranges(tree)
-        self._scan_returns(tree)
+        self._scan_arithmetic(fns)
+        self._scan_ranges(nodes)
+        self._scan_returns(fns)
+        self._scan_ctors(nodes)
         return self.diags
+
+    # ---- 4) 构造函数名字写错（5.17.5）--------------------------------
+    # 背景：`def __init(a)`（少两个下划线）/ `init` / `__Init__` 这类写法，
+    # 语法上完全合法，只是永远不会被 new 调用；程序随后在某个不相干的行上
+    # 报「实例无属性 X」，把十分钟浪费在查字段上。这里在入口就按名字拦下。
+    _CTOR_NAMES = ("__init__",)
+
+    @staticmethod
+    def _ctor_near_miss(name):
+        """name 是否像 __init__ 写错了（下划线数量 / 大小写 / 前后缀）。
+
+        只认「差一两个下划线或大小写」这几种真拼错；`initialize` / `construct`
+        / `ctor` 是另一种词，很多类本来就把它们当普通方法用，不能算错。
+        """
+        if name == "__init__":
+            return False
+        core = name.strip("_").lower()
+        return core in ("init", "init__", "init_")
+
+    def _scan_ctors(self, nodes):
+        for node in nodes:
+            if not isinstance(node, ClassDef):
+                continue
+            methods = [b for b in (node.body or ()) if isinstance(b, Def)]
+            names = set(m.name for m in methods)
+            if "__init__" in names:
+                continue
+            for m in methods:
+                if not self._ctor_near_miss(m.name):
+                    continue
+                self.diags.append(SemDiag(
+                    getattr(m, "lineno", 0) or 0,
+                    getattr(m, "col", 0) or 0,
+                    "E2103",
+                    "类 %s 的构造函数写成了 %s，应为 __init__；"
+                    "这个名字的方法不会被 new 调用，实例字段也不会初始化"
+                    % (node.cls_name, m.name),
+                    severity="error",
+                    why="Impor 只把 __init__ 当作构造函数，其它名字都是普通方法；"
+                        "new 之后字段是空的，所以会在后面某行报「实例无属性」。",
+                    fix="把第 %d 行的 def %s 改成 def __init__"
+                        % (getattr(m, "lineno", 0) or 0, m.name),
+                ))
+                break
 
     # ---- 0) 只信「确定」的类型 ---------------------------------------
     def _strict_type(self, node, env):
@@ -119,8 +172,8 @@ class SemanticChecker(TypeChecker):
         return "?"
 
     # ---- 1) 算术两侧类型 --------------------------------------------
-    def _scan_arithmetic(self, tree):
-        for fn in _functions(tree):
+    def _scan_arithmetic(self, fns):
+        for fn in fns:
             env = {}
             ptypes = [normalize_type(x) for x in (getattr(fn, "param_types", []) or [])]
             for i, p in enumerate(fn.params or []):
@@ -196,8 +249,8 @@ class SemanticChecker(TypeChecker):
             fix="把一侧转成所需类型（to_str / int / float），或去掉会造成混型的标注"))
 
     # ---- 2) int64 字面量范围 ----------------------------------------
-    def _scan_ranges(self, tree):
-        for node in _iter_nodes(tree):
+    def _scan_ranges(self, nodes):
+        for node in nodes:
             if isinstance(node, Num) and isinstance(node.val, int) \
                     and not isinstance(node.val, bool):
                 if id(node) in self._skip_num:
@@ -223,8 +276,8 @@ class SemanticChecker(TypeChecker):
                         why="int64 的下界是 -9223372036854775808；再小无法表示。"))
 
     # ---- 3) 标注了返回类型却没有 return ------------------------------
-    def _scan_returns(self, tree):
-        for fn in _functions(tree):
+    def _scan_returns(self, fns):
+        for fn in fns:
             ret = normalize_type(getattr(fn, "ret_type", ""))
             if ret in VOIDISH:
                 continue
@@ -260,18 +313,31 @@ def _has_any(node, kinds):
     return False
 
 
+def _parse(source):
+    """源码 -> (AST, 去掉头部声明后的正文)。整个检查只解析这一遍。"""
+    from .parser import Parser
+    from .lexer import tokenize
+    from .interpreter import strip_header
+    body = strip_header(source)
+    return Parser(tokenize(body)).program(), body
+
+
 def check(source, path="", strict=False):
-    """返回诊断列表：typecheck 的既有诊断（error）+ 本模块的（warn/strict→error）。"""
-    legacy = []
+    """返回诊断列表：typecheck 的既有诊断（error）+ 本模块的（warn/strict→error）。
+
+    5.17.4：改为「一次解析 + 一次遍历」。旧实现把源码解析三遍
+    （父类一次、语义层又各一次），25.6k 行时 6.0s 里有 4s 以上是重复解析。
+    """
     try:
-        legacy = TypeChecker().check(source, path)
+        tree, body = _parse(source)
     except Exception:
-        legacy = []
+        return []
+    sc = SemanticChecker(strict)
     try:
-        extra = SemanticChecker(strict).run(source, path)
+        sc.run_tree(tree, body, path)
     except Exception:
-        extra = []
-    return list(legacy) + list(extra)
+        pass
+    return list(getattr(sc, "issues", []) or []) + list(getattr(sc, "diags", []) or [])
 
 
 def function_annotations(source_or_tree, is_source=False):

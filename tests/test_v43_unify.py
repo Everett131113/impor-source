@@ -10,9 +10,12 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PY = sys.executable or "python"
 
 
-def run_cli(args, timeout=180):
+def run_cli(args, timeout=180, env_extra=None):
+    env = dict(os.environ)
+    if env_extra:
+        env.update(env_extra)
     r = subprocess.run([PY, "-X", "utf8", os.path.join(ROOT, "Impor.py")] + args,
-                       cwd=ROOT, capture_output=True, text=True,
+                       cwd=ROOT, env=env, capture_output=True, text=True,
                        encoding="utf-8", errors="replace", timeout=timeout)
     return r.returncode, (r.stdout or "") + (r.stderr or "")
 
@@ -71,7 +74,25 @@ class TestBuildAndError(unittest.TestCase):
         r = subprocess.run([exe], cwd=ROOT, capture_output=True, text=True,
                            encoding="utf-8", timeout=30)
         text = (r.stdout or "") + (r.stderr or "")
-        for part in ("[E1001]", "为什么", "修复", "return 10 / x", "^", "调用栈"):
+        # 默认开内联（docs/inline-rules.md §4）：f 是单表达式小函数，展开到调用点，
+        # 片段给的是写得有问题的那次调用 print(f(0))，栈底补 <main>。
+        for part in ("[E1001]", "为什么", "修复", "print(f(0))", "^", "调用栈", "<main>"):
+            self.assertIn(part, text)
+
+    def test_c_error_snippet_points_into_function_without_inline(self):
+        """关掉内联时，片段必须落回函数体 `return 10 / x`，栈里能看到 f 这一帧。"""
+        src = os.path.join(self.tmp, "err2.impor")
+        exe = os.path.join(self.tmp, "err2.exe")
+        with open(src, "w", encoding="utf-8", newline="\n") as f:
+            f.write("def f(x)\n    return 10 / x\nprint(f(0))\n")
+        rc, out = run_cli(["build", "tests/_v43_tmp/err2.impor", "-o", exe],
+                          env_extra={"IMPOR_NO_INLINE": "1"})
+        self.assertEqual(rc, 0, out)
+        r = subprocess.run([exe], cwd=ROOT, capture_output=True, text=True,
+                           encoding="utf-8", timeout=30)
+        text = (r.stdout or "") + (r.stderr or "")
+        for part in ("[E1001]", "为什么", "修复", "return 10 / x", "^",
+                     "调用栈", "-> f（第", "<main>"):
             self.assertIn(part, text)
 
 

@@ -123,9 +123,37 @@ class TestFfiCBackend(unittest.TestCase):
                  ROOT, env={"IMPOR_FFI_ALLOW": "msvcrt.dll;lib.dll"})
         self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
         text = p.stdout + p.stderr
-        self.assertIn("FFIArchError", text)
-        self.assertIn("位宽不匹配", text)
-        self.assertIn("32 位", text)
+        # 5.17.4 起产物统一 64 位，位宽不符时给的是 FFIError + E1099（早期是 FFIArchError），
+        # 断言「明确说了位数要对齐」，不锁死异常类名。
+        self.assertIn("位数", text)
+
+    def test_int_return_is_32bit_sign_extended(self):
+        """5.17.6：C 的 int 只写 EAX，不能按 64 位去读（高位是寄存器残留）。"""
+        p, exe = self._build_exe(
+            "abs32",
+            'var lib = ffi_open("msvcrt.dll")\n'
+            'print(ffi_call(lib, "abs", [-42], "int", ["int"]))\n')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        r = self._run_exe(exe)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.strip(), "42")
+
+    def test_int64_ret_keeps_high_bits(self):
+        """同一个函数按 int64 读要看得到高位，按 int 读要截成低 32 位。"""
+        sysroot = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"),
+                               "System32", "msvcrt.dll")
+        if not os.path.isfile(sysroot):
+            self.skipTest("找不到 System32\\msvcrt.dll")
+        p, exe = self._build_exe(
+            "atoi64",
+            'var lib = ffi_open("%s")\n'
+            'print(ffi_call(lib, "_atoi64", ["5000000000"], "int64", ["cstr"]))\n'
+            'print(ffi_call(lib, "_atoi64", ["5000000000"], "int", ["cstr"]))\n'
+            % sysroot.replace("\\", "\\\\"))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        r = self._run_exe(exe)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.split(), ["5000000000", "705032704"])
 
     def test_c_source_package(self):
         out = os.path.join(self.tmp, "csrc")
@@ -151,7 +179,7 @@ class TestFfiCBackend(unittest.TestCase):
         p = _run([sys.executable, IMPOR_PY, "build", "--lib", self.lib,
                   "-o", self.dll, "--no-cache"], ROOT)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        self.assertIn("产物位宽：32 位(i386)", p.stdout)
+        self.assertIn("产物位宽：64 位", p.stdout)
 
     def test_stdcall_and_i32_c_source(self):
         src = os.path.join(self.tmp, "stdcall.impor")

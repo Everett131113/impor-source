@@ -1,0 +1,330 @@
+// std/decimal.impor —— 定点金额 / 精确十进制（Impor 0.1）
+// 为什么需要它：Impor 的 int 是 int64，浮点是 IEEE-754。
+// 0.1 + 0.2 在浮点里不等于 0.3，金额算错一分就是事故。
+// 这里把「元」放大 100 倍存成 int（分），四则运算全部在整数域完成，
+// 结果永远是精确的、可复现的、跨后端一致的。
+//
+// 约定：
+//   · 金额一律用 int（单位：分）传递，本模块的函数不返回浮点
+//   · 除法一律「四舍五入、远离零」（1.5 分 → 2 分；-1.5 分 → -2 分）
+//   · 解析严格：空串、多个小数点、非数字字符都抛 DecimalError
+//
+// 用法：
+//   import std.decimal
+//   var price = std.decimal.parse("19.90")     // 1990（分）
+//   print(std.decimal.fmt(price))              // 19.90
+//   print(std.decimal.fmt_cny(price))          // ¥19.90
+
+exception DecimalError
+
+def _is_digit(ch) {
+    var o = ord(ch)
+    return o >= 48 and o <= 57
+}
+
+def _all_digits(s) {
+    if len(s) == 0 {
+        return false
+    }
+    var i = 0
+    while i < len(s) {
+        if not _is_digit(strcut(s, i, i + 1)) {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+// "12.34" → 1234；"12" → 1200；"¥1,234.5" 里的货币符号会被拒（严格）
+def parse(s) {
+    if s == null {
+        raise DecimalError("金额为空")
+    }
+    var t = trim(s)
+    if len(t) == 0 {
+        raise DecimalError("金额为空")
+    }
+    var is_neg = false
+    if t[0] == "-" {
+        set is_neg = true
+        set t = strcut(t, 1, len(t))
+    } else {
+        if t[0] == "+" {
+            set t = strcut(t, 1, len(t))
+        }
+    }
+    set t = strreplace(t, ",", "")
+    set t = strreplace(t, " ", "")
+    if len(t) == 0 {
+        raise DecimalError("金额没有数字部分")
+    }
+    var dot = strfind(t, ".")
+    var intpart = t
+    var frac = ""
+    if dot >= 0 {
+        set intpart = strcut(t, 0, dot)
+        set frac = strcut(t, dot + 1, len(t))
+        if strfind(frac, ".") >= 0 {
+            raise DecimalError("金额里出现了多个小数点：" + s)
+        }
+    }
+    if len(intpart) == 0 {
+        set intpart = "0"
+    }
+    if not _all_digits(intpart) {
+        raise DecimalError("整数部分不是数字：" + s)
+    }
+    if len(frac) > 0
+        if not _all_digits(frac)
+            raise DecimalError("小数部分不是数字：" + s)
+    var cents = 0
+    var carry = 0
+    if len(frac) > 2 {
+        var third = to_num(strcut(frac, 2, 3))
+        if third >= 5 {
+            set carry = 1
+        }
+        set frac = strcut(frac, 0, 2)
+    }
+    if len(frac) == 0 {
+        set frac = "00"
+    } else {
+        if len(frac) == 1 {
+            set frac = frac + "0"
+        }
+    }
+    set cents = to_num(intpart) * 100 + to_num(frac) + carry
+    if is_neg {
+        return 0 - cents
+    }
+    return cents
+}
+
+// 1234 → "12.34"（永远是两位小数，不带千分位）
+def fmt(c) {
+    var is_neg = c < 0
+    var v = c
+    if is_neg {
+        set v = 0 - v
+    }
+    var yuan = div(v, 100)
+    var cent = v - yuan * 100
+    var s = to_str(yuan) + "." + _pad2(cent)
+    if is_neg {
+        return "-" + s
+    }
+    return s
+}
+
+def _pad2(n) {
+    if n < 10 {
+        return "0" + to_str(n)
+    }
+    return to_str(n)
+}
+
+// 1234 → "1,234.56"
+def fmt_thousands(c) {
+    var is_neg = c < 0
+    var v = c
+    if is_neg {
+        set v = 0 - v
+    }
+    var yuan = to_str(div(v, 100))
+    var cent = v - div(v, 100) * 100
+    var out = ""
+    var i = 0
+    var n = len(yuan)
+    while i < n {
+        var left = n - i
+        out = out + strcut(yuan, i, i + 1)
+        if left > 1
+            if (left - 1) % 3 == 0
+                out = out + ","
+        i += 1
+    }
+    var s = out + "." + _pad2(cent)
+    if is_neg {
+        return "-" + s
+    }
+    return s
+}
+
+def fmt_cny(c) {
+    var s = fmt_thousands(c)
+    if c < 0 {
+        return "-¥" + strcut(s, 1, len(s))
+    }
+    return "¥" + s
+}
+
+def add(a, b) {
+    return a + b
+}
+
+def sub(a, b) {
+    return a - b
+}
+
+def neg(c) {
+    return 0 - c
+}
+
+def abs(c) {
+    if c < 0 {
+        return 0 - c
+    }
+    return c
+}
+
+// 金额 × 整数倍（税率、份数都走这里，结果精确）
+def mul_int(c, k) {
+    return c * k
+}
+
+// 金额 × 金额（结果按分四舍五入）：单位换算、折扣价
+def mul(a, b) {
+    var neg_flag = (a < 0 and b > 0) or (a > 0 and b < 0)
+    var x = abs(a)
+    var y = abs(b)
+    var v = div(x * y + 50, 100)
+    if neg_flag {
+        return 0 - v
+    }
+    return v
+}
+
+// 金额 ÷ 整数，四舍五入到分
+def div_int(c, k) {
+    if k == 0 {
+        raise DecimalError("金额除以零")
+    }
+    var neg_flag = c < 0
+    var v = abs(c)
+    var q = 0
+    if k < 0 {
+        set neg_flag = not neg_flag
+        set k = 0 - k
+    }
+    set q = div(v + div(k, 2), k)
+    if neg_flag {
+        return 0 - q
+    }
+    return q
+}
+
+// 按百分比（整数，可为负）计提：percent(10000, 13) → 1300（13%）
+def percent(c, pct) {
+    var neg_flag = c < 0
+    var v = abs(c)
+    var raw = v * pct
+    var q = div(raw + 50, 100)
+    if neg_flag {
+        return 0 - q
+    }
+    return q
+}
+
+// 把一笔钱拆成 n 份，保证「每份之和 == 原值」，余数从前往后补 1 分。
+// 对账最怕的就是 split 完少一分钱，所以这里保证闭合。
+def split(c, n) {
+    if n <= 0 {
+        raise DecimalError("拆分的份数必须大于 0")
+    }
+    var out = []
+    var sign = 1
+    var v = c
+    if c < 0 {
+        set sign = -1
+        set v = 0 - c
+    }
+    var base = div(v, n)
+    var rest = v - base * n
+    var i = 0
+    while i < n {
+        var part = base
+        if i < rest {
+            set part = base + 1
+        }
+        arrappend(out, part * sign)
+        i += 1
+    }
+    return out
+}
+
+// 按权重比例拆（例如按 3:2:1 分摊），最大余数法，保证闭合
+def split_weight(c, weights) {
+    var total = 0
+    var i = 0
+    while i < len(weights) {
+        set total = total + weights[i]
+        i += 1
+    }
+    if total <= 0 {
+        raise DecimalError("权重之和必须大于 0")
+    }
+    var sign = 1
+    var v = c
+    if c < 0 {
+        set sign = -1
+        set v = 0 - c
+    }
+    var out = []
+    var given = 0
+    var fracs = []
+    i = 0
+    while i < len(weights) {
+        var part = div(v * weights[i], total)
+        arrappend(out, part)
+        arrappend(fracs, (v * weights[i]) - part * total)
+        set given = given + part
+        i += 1
+    }
+    // 最大余数法：余下的几分钱给「小数部分最大」的那几份，而不是永远补在第一份上
+    var rest = v - given
+    while rest > 0 {
+        var best = 0
+        var k = 1
+        while k < len(fracs) {
+            if fracs[k] > fracs[best] {
+                set best = k
+            }
+            k += 1
+        }
+        out[best] = out[best] + 1
+        fracs[best] = -1
+        set rest = rest - 1
+    }
+    var signed = []
+    i = 0
+    while i < len(out) {
+        arrappend(signed, out[i] * sign)
+        i += 1
+    }
+    return signed
+}
+
+def cmp(a, b) {
+    if a < b {
+        return -1
+    }
+    if a > b {
+        return 1
+    }
+    return 0
+}
+
+def eq(a, b) {
+    return a == b
+}
+
+def sum_list(items) {
+    var total = 0
+    var i = 0
+    while i < len(items) {
+        set total = total + items[i]
+        i += 1
+    }
+    return total
+}

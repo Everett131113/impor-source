@@ -14,7 +14,7 @@ import os
 import shutil
 import zipfile
 
-VER = "5.17.2"
+VER = "5.17"
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.environ.get("IMPOR_ROOT", REPO_ROOT)
 
@@ -32,6 +32,15 @@ def _version():
     except OSError:
         return VER
 OUT = os.environ.get("IMPOR_OUT", r"C:\Users\41482\Desktop\总Impor文件\关于Impor")
+
+
+def _semver3(v):
+    """5.17 → 5.17.0。VS Code 扩展清单的 Version 必须是 x.y.z，
+    这里只补零，不引入第二个版本号：仍然是 VERSION 派生出来的。"""
+    parts = str(v).split(".")
+    while len(parts) < 3:
+        parts.append("0")
+    return ".".join(parts[:3])
 
 SKIP_DIRS = {"__pycache__", ".git", ".pytest_cache", ".vs", ".idea", "node_modules",
              "dist-cross", "dist", "build", ".impor-cache", ".impor_recovery", "_live"}
@@ -154,7 +163,7 @@ def main():
         # 固定条目时间戳：既避免每次打出来的 SHA 都变（update.json 里记着它，
         # 而 update.json 又进 zip —— 会形成自引用、永不收敛），也让发布件可复现。
         for name, text in (("[Content_Types].xml", CONTENT_TYPES),
-                           ("extension.vsixmanifest", MANIFEST.format(ver=VER))):
+                           ("extension.vsixmanifest", MANIFEST.format(ver=_semver3(VER)))):
             zi = zipfile.ZipInfo(name, date_time=(2024, 1, 1, 0, 0, 0))
             zi.compress_type = zipfile.ZIP_DEFLATED
             zf.writestr(zi, text)

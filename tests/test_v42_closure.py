@@ -124,7 +124,10 @@ class TestClosureCrossBackend(unittest.TestCase):
     def test_imporc_backend(self):
         rc, out = run_imporc(CLOSURE_SRC)
         self.assertEqual(rc, 0, out)
-        lines = [l for l in out.splitlines() if not l.startswith("imporc.impor:")]
+        # imporc 会把「<源文件> : 已生成 <exe>」这类进度行混进 stdout，
+        # 只保留程序真正的输出（旧过滤器只认得 "imporc.impor:" 前缀）。
+        lines = [l for l in out.splitlines()
+                 if not l.startswith("imporc.impor:") and "已生成" not in l]
         self.assertEqual(lines, EXPECTED)
 
 

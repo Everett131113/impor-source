@@ -165,11 +165,22 @@ class TestCBackendV378(unittest.TestCase):
             self.assertEqual(r2.returncode, 0, (r2.stdout or "") + (r2.stderr or ""))
             self.assertEqual((r2.stdout or "").split(), ["6", "11"])
 
-    def test_c_backend_rejects_defer_explicitly(self):
+    def test_c_backend_runs_defer_block(self):
+        # 5.17.4：C 后端在 5.18 已实现 defer（_emit_body_with_defers，作用域退出时 LIFO
+        # 执行），原来「C 后端明确拒绝 defer」的断言不再成立。改成行为断言：
+        # 产物必须先打印 body，再在函数退出时打印 clean。
         src = ('def f()\n'
                '    defer { print("clean") }\n'
-               '    return 0\n'
+               '    print("body")\n'
                'f()\n')
-        with self.assertRaises(UnsupportedFeature) as cm:
-            c_transpile(parse_source(src, filename="defer.impor"))
-        self.assertIn("defer", str(cm.exception))
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "defer.impor")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(src)
+            r = run_cli(["build", path, "--no-cache"], d)
+            self.assertEqual(r.returncode, 0, (r.stdout or "") + (r.stderr or ""))
+            exe = os.path.join(d, "defer.exe")
+            self.assertTrue(os.path.isfile(exe))
+            r2 = subprocess.run([exe], cwd=d, capture_output=True, text=True,
+                                encoding="utf-8", errors="replace", timeout=60)
+            self.assertEqual((r2.stdout or "").split(), ["body", "clean"])

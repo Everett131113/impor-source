@@ -38,7 +38,7 @@ conformance\check.bat -UpdateGolden      rem 重新生成基准（双编译器�
 逐字节比对。`-UpdateGolden` 会用 stage1 重建 stage2、两个编译器各编一遍、输出
 逐字节相同才写盘。基准的来源与新增用例的做法见 `golden/README.md`。
 
-实测：`PATH` 只剩 `C:\Windows\System32` 时 158/158 通过，全程无 `python.exe`。
+实测：`PATH` 只剩 `C:\Windows\System32` 时 159/159 通过，全程无 `python.exe`。
 CI：`.github/workflows/native.yml`（`ci.yml` 仍保留旧的 Python 套件，两者并存）。
 
 ## 用例清单（140 个成功用例，全部位于三后端公共子集）
@@ -140,10 +140,10 @@ mustnot=警告          # 不允许出现的子串，可写多条
 
 错误用例不参与 `-UpdateGolden`（期望是手写的，不需要生成）。
 
-当前 13 个：`001_cross_line_else`、`002_cross_line_elif`、`003_default_param`、
+当前 14 个：`001_cross_line_else`、`002_cross_line_elif`、`003_default_param`、
 `004_variadic_param`、`005_list_comprehension`、`006_dict_comprehension`、`007_syntax_error`、
 `008_const_reassign`、`009_const_reassign_set`、`010_int_annotation_float`、
-`011_str_annotation_num`、`012_async_rejected`、`013_yield_rejected`。
+`011_str_annotation_num`、`012_async_rejected`、`013_yield_rejected`、`014_undeclared_set`。
 
 后四个是 5.17.9 补的只读与标注校验，属于"imporc 拒绝、参考实现也拒绝但时机不同"——
 参考实现在运行期抛 `ConstError` / `TypeError`，这里锁的是编译期不给产物。它们在这里的
@@ -171,8 +171,40 @@ mustnot=警告          # 不允许出现的子串，可写多条
 | --- | --- | --- | --- |
 | 1 | `yield` 生成器 | 输出 `0 1 2` | 编译期明确拒绝（rc=2；C 后端没有协程） |
 | 2 | `interface` / `implements` / `abstract class` | 支持并做契约检查 | 编译失败 |
-| 3 | `set q = 5` / `w = 7`（未声明赋值） | 拒绝，报「未声明」 | 接受，当普通赋值 |
-| 4 | 真实应用 `apps/impor_focus/focus.impor` | 可编译并 `--selftest` 通过 | 语法已经过了，卡在 `os.environ` / `tkinter.*` 的宿主库绑定（C 层报 `g_environ` undeclared） |
+| 3 | 真实应用 `apps/impor_focus/focus.impor` | 可编译并 `--selftest` 通过 | 语法已经过了，卡在 `os.environ` / `tkinter.*` 的宿主库绑定（C 层报 `g_environ` undeclared） |
+
+原第 3 条「未声明赋值」已在 5.17.12 关掉，见下一节。
+
+## 5.17.12 关掉的第八条：未声明赋值
+
+`set q = 5`（`q` 从没 `var` 过）以前在 imporc 上被当隐式声明，静默生成一个新变量
+并输出 `5`；参考实现在运行期查符号表，直接 `rc=2`。两实现行为相反，而且是"错得没声音"
+——这是差异表里最该先掐的一条。
+
+| 场景 | 参考实现 | 5.17.11 imporc | 5.17.12 imporc |
+| --- | --- | --- | --- |
+| 顶层 `set q = 5` | rc=2 未声明 | rc=0 输出 `5` | rc=2 未声明 ✓ |
+| 函数内 `set q = 5` | rc=2 未声明 | rc=2，但走 C 层 `'g_q' undeclared` | rc=2 未声明 ✓ |
+| 顶层 `w = 7`（不带 `set`） | rc=2 未声明 | rc=0 输出 `7` | rc=2 未声明 ✓ |
+| 函数内改已声明的顶层全局 | rc=0 输出 `2` | rc=0 输出 `2` | rc=0 输出 `2` ✓（不能误伤） |
+| `var q = 1` 后 `set q = 5` | rc=0 输出 `5` | 同 | 同 ✓ |
+| 函数内 `var x` 后 `set x = 2` | rc=0 输出 `2` | 同 | 同 ✓ |
+
+做法是新增 `mi_is_declared(name)`，同时在 `set` 分支和裸赋值分支（`q = 5` 走的是兜底
+表达式语句里的 `ak == "var"` 路径，不是 `set` 分支）各插一次检查。三张表的格式不一样，
+不能混查：
+
+- `gvars`（顶层全局）、`glocals`（本函数参数+局部）形如 `"a|b|"`，第一个元素前面没有竖线；
+- `gdeclared`（本函数声明表）形如 `"|a|b|"`。
+
+所以前两张要手动补一个前导竖线，否则首个变量永远查不到——这种"只漏第一个"的 bug 最难发现。
+
+**单遍编译的时序风险**：imporc 是单遍的，函数体解析时 `gvars` 只含"此刻已经出现过"的顶层
+`var`。若源码写成"函数里 `set xxx`，而 `var xxx` 出现在函数定义之后"，会误报。实测
+`imporc check bootstrap/imporc.impor` 通过（自举源码的顶层 `var` 都在前），暂不加宽；
+真踩到时再退化成"只对顶层 `not ginfunc` 做检查"。
+
+锁在 `errors/014_undeclared_set`（`rc=nonzero` + 文案含「未声明」「首次赋值请写 var」）。
 
 ## 5.17.9 关掉的七条
 
@@ -344,10 +376,10 @@ imporc 没有"试解析再回滚"的能力，只能在文本层改写成 `("..."
   要做成真正的类型检查得先有符号表，那是下一步的事。
 - **`gconsts` 是全局的，不分作用域**。两个不同函数里各自 `const x` 不冲突（同名也只记一次），
   但一个函数里的 `const x` 会让另一个函数里同名的 `var x` 赋值也被拒。自举源码里没有这种
-  写法，全量 158 个用例也无一触发。
+  写法，全量 159 个用例也无一触发。
 
-表里剩下的全是「缺语法或内部能力」，没有一条是"结果不对还静默"的。第 3 条（未声明赋值）
-要先有符号表，第 4 条（`focus.impor`）得先补 `os` / `tkinter` 那批宿主库绑定。
+表里剩下的两条全是「缺语法或内部能力」，没有一条是"结果不对还静默"的：`yield` 要 C 后端
+有协程，`focus.impor` 得先补 `os` / `tkinter` 那批宿主库绑定。
 
 修法的要点记在这里，防止以后回退：`gen_block()` 的单行块遇到 `else`/`elif`/`elseif`
 时，只有在**同一个 token 前面没有换行**的情况下才 `break` 交还给 `if` 的链式解析。

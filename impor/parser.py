@@ -329,6 +329,10 @@ class Parser:
             ln, cl = self._peek_ln_col()
             self.consume()
             return UnaryOp("+", self.neg(), ln, cl)
+        if self._is_op("~"):
+            ln, cl = self._peek_ln_col()
+            self.consume()
+            return UnaryOp("~", self.neg(), ln, cl)
         return self.primary()
 
     def _rhs(self, lower):
@@ -340,11 +344,11 @@ class Parser:
         return lower()
 
     def cmp(self):
-        n = self.add()
+        n = self.bit_or()
         while True:
             if self._is_op((">", "<", ">=", "<=", "==", "!=")):
                 op = self.consume()
-                n = BinOp(n, op.value, self._rhs(self.add), op.line, op.col)
+                n = BinOp(n, op.value, self._rhs(self.bit_or), op.line, op.col)
                 continue
             # 4.9.1 `x have int`：软关键字（不是保留字，避免撞已有标识符）。
             # 只在比较层这个位置生效，其他地方 `have` 仍是普通名字。
@@ -372,6 +376,39 @@ class Parser:
                 n = BinOp(n, "not in", self._rhs(self.add), ln, cl)
                 continue
             return n
+
+    # ---- 5.17.x（S6 内核档）：位运算 ----
+    # 优先级与 C 一致：| < ^ < & < 移位 < 加减。分层写法与 add/mul 相同，
+    # 不引入新关键字，也不改任何既有写法；纯加法扩展。
+    def bit_or(self):
+        n = self.bit_xor()
+        while self._is_op("|"):
+            op = self.consume()
+            n = BinOp(n, "|", self._rhs(self.bit_xor), op.line, op.col)
+        self._reject_legacy_bool_op("||", "or")
+        return n
+
+    def bit_xor(self):
+        n = self.bit_and()
+        while self._is_op("^"):
+            op = self.consume()
+            n = BinOp(n, "^", self._rhs(self.bit_and), op.line, op.col)
+        return n
+
+    def bit_and(self):
+        n = self.shift()
+        while self._is_op("&"):
+            op = self.consume()
+            n = BinOp(n, "&", self._rhs(self.shift), op.line, op.col)
+        self._reject_legacy_bool_op("&&", "and")
+        return n
+
+    def shift(self):
+        n = self.add()
+        while self._is_op(("<<", ">>")):
+            op = self.consume()
+            n = BinOp(n, op.value, self._rhs(self.add), op.line, op.col)
+        return n
 
     def add(self):
         n = self.mul()

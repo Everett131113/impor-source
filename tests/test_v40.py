@@ -67,12 +67,17 @@ MEM_C_SRC = (
 
 class MemoryManagerTest(unittest.TestCase):
     def test_alloc_and_stats(self):
+        # live 是进程级全堆采样（gc.get_objects 里统计 Impor 级类型），
+        # 在整套测试里跑时前面用例可能还留着存活对象，绝对值不是 0。
+        # 这条用例真正要验的是「list/instance 这类容器不进入存活采样」，
+        # 所以比对基线而不是硬编码 0。
+        base = MemoryManager(threshold=1000).stats()["live"]
         m = MemoryManager(threshold=1000)
         m.alloc("list", 32)
         m.alloc("instance", 64)
         st = m.stats()
         self.assertEqual(st["alloc"], 2)
-        self.assertEqual(st["live"], 0)
+        self.assertEqual(st["live"], base)
         self.assertEqual(st["threshold"], 1000)
         self.assertTrue(st["auto"])
         self.assertGreater(getattr(m, "bytes_estimate", 0), 0)

@@ -21,7 +21,7 @@ from .editor_widgets import round_rect, FlatButton, TabStrip, ActivityBar, Minim
 # 高亮 / 补全要认「视觉关键字」（硬关键字 + 有语义的软关键字，如 have）。
 # 显式 import，别依赖 editor.py 末尾往本模块 __dict__ 里注命名空间的桥接：
 # 那样单用 editor_pane 时 KEYWORDS 是 NameError。
-from .lexer import HIGHLIGHT_KEYWORDS
+from .lexer import HIGHLIGHT_KEYWORDS, SECOND_TIER_KEYWORDS
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -32,7 +32,7 @@ _RE_IDENT = re.compile(r"[A-Za-z0-9_\u4e00-\u9fff]+")
 _RE_OPER = re.compile(r"[+\-*/%<>=!?:&|^~]+")
 
 # 语法高亮涉及的全部 tag（去标时统一遍历，见 highlight）
-_HL_TAGS = ("kw", "kw2", "builtin", "string", "num", "comment", "doc", "func", "cls", "decl", "op",
+_HL_TAGS = ("kw", "kw2", "kw3", "builtin", "string", "num", "comment", "doc", "func", "cls", "decl", "op",
             "sem", "sem_var", "sem_param", "sem_field", "sem_module", "br0", "br1", "br2", "br3")
 
 
@@ -122,7 +122,9 @@ def _lex_line(line, ln, state, sem_pos, sem_map, semantic_on, spans, nbr):
             m = _RE_IDENT.match(line, i)
             word = m.group(0)
             j = i + len(word)
-            if word in HIGHLIGHT_KEYWORDS or word == "struct":
+            if word in SECOND_TIER_KEYWORDS:
+                _mark("kw3", pfx + str(i), pfx + str(j))
+            elif word in HIGHLIGHT_KEYWORDS or word == "struct":
                 _mark("kw2" if word in FLOW_WORDS else "kw", pfx + str(i), pfx + str(j))
             elif word in BUILTIN_NAMES:
                 _mark("builtin", pfx + str(i), pfx + str(j))
@@ -302,6 +304,8 @@ class EditorPane(tk.Frame):
         t = self.text
         t.tag_config("kw", foreground=THEME["orange"])
         t.tag_config("kw2", foreground=THEME["cyan"])
+        # 5.17.5：二级关键字（软关键字层）专属紫色，和一级关键字区分开
+        t.tag_config("kw3", foreground=THEME.get("purple", "#c792ea"))
         t.tag_config("builtin", foreground=THEME["cyan"])
         t.tag_config("string", foreground=THEME["green"])
         t.tag_config("num", foreground=THEME["orange"])

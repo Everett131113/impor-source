@@ -30,6 +30,9 @@ _BIN = {
     "+": "rt_add", "-": "rt_sub", "*": "rt_mul", "/": "rt_div",
     "%": "rt_mod", "**": "rt_pow_impor",
     "and": "rt_and", "or": "rt_or",
+    # 位运算走与 ctrans 同一排 rt_bit_*（口径只在 c_runtime.c 里定义一次）
+    "&": "rt_bit_and", "|": "rt_bit_or", "^": "rt_bit_xor",
+    "<<": "rt_bit_shl", ">>": "rt_bit_shr",
 }
 # 比较运算 → rt_cmp(a, b, "op")
 _CMP = {"<", "<=", ">", ">=", "==", "!="}
@@ -194,15 +197,38 @@ class _FnGen:
     # ---------- 指令 ----------
     def gen(self):
         self.emit("rt_set_line(0);")
+        self._loop_lbls = self._scan_loops()   # v5.19：循环头，插自动回收检查点
         for ins in self.fn.body:
             self.instr(ins)
         return self.lines
+
+    def _scan_loops(self):
+        """回边目标即循环头。v5.19 起函数体里的循环也要插检查点：
+        保守扫栈已经能覆盖函数帧，函数内回收不再误放局部变量。"""
+        pos = {}
+        for i, ins in enumerate(self.fn.body):
+            if ins.op == "LABEL":
+                pos[ins.args[0]] = i
+        out = set()
+        for i, ins in enumerate(self.fn.body):
+            if ins.op == "JUMP":
+                tgt = ins.args[0]
+            elif ins.op == "JUMP_IF_FALSE":
+                tgt = ins.args[1]
+            else:
+                continue
+            j = pos.get(tgt)
+            if j is not None and j <= i:
+                out.add(tgt)
+        return out
 
     def instr(self, ins):
         op, a = ins.op, ins.args
         ln = ins.lineno
         if op == "LABEL":
             self.lines.append("L_%s: ;" % a[0])
+            if a[0] in getattr(self, "_loop_lbls", ()):
+                self.emit("rt_gc_maybe();")
             return
         if ln:
             self.emit("rt_set_line(%d);" % ln)
@@ -218,7 +244,14 @@ class _FnGen:
             dst, bop, lhs, rhs = a
             o1 = self.operand(lhs, ln)
             o2 = self.operand(rhs, ln)
-            if bop in _CMP:
+            if bop in ("in", "not in"):
+                # 成员运算：运行库是 rt_contains(容器, 元素)，参数顺序与 `in` 相反
+                # （与 ctrans 的 _gen_binop 同一口径）
+                call = "rt_contains(%s, %s)" % (o2, o1)
+                if bop == "not in":
+                    call = "rt_not(%s)" % call
+                self.emit("%s = %s;" % (self.names[dst], call))
+            elif bop in _CMP:
                 self.emit("%s = rt_cmp(%s, %s, %s);" % (self.names[dst], o1, o2, _cstr(bop)))
             elif bop in _BIN:
                 self.emit("%s = %s(%s, %s);" % (self.names[dst], _BIN[bop], o1, o2))
@@ -227,7 +260,8 @@ class _FnGen:
         elif op == "UNOP":
             dst, uop, val = a
             v = self.operand(val, ln)
-            fn = {"-": "rt_neg", "+": "rt_pos_impor", "not": "rt_not"}.get(uop)
+            fn = {"-": "rt_neg", "+": "rt_pos_impor", "not": "rt_not",
+                  "~": "rt_bit_not"}.get(uop)
             if not fn:
                 raise CIRUnsupported("一元运算符 %s" % uop, ln)
             self.emit("%s = %s(%s);" % (self.names[dst], fn, v))
@@ -430,6 +464,9 @@ class _FnGen:
             return "%s = rt_range3(%s);" % (self.names[dst], cargs)
         if isinstance(callee, str) and callee in BUILTINS:
             cfn = BUILTINS[callee]
+            if cfn == "rt_autogc" and not args:
+                # 查询模式：运行时签名要一个 Val，null 表示"只查不改"（与 ctrans 一致）
+                cargs = "v_null()"
             if cfn in VOID_C_BUILTINS:
                 # C 侧是 `static void`（如 rt_seed / rt_cls）：不能赋给 Val 目的量。
                 # 语句位置照常产生副作用，目的量按解释器语义置 null。
@@ -660,6 +697,7 @@ def to_c(module, source_name=None, emit_main=True):
     if emit_main:
         out.append("")
         out.append("int main(int argc, char **argv) {")
+        out.append("    rt_gc_stack_init();")   # v5.19：保守扫栈的上界
         out.append("    rt_args_init(argc, argv);")
         for meta in cls_meta:
             out.append("    reg_class(&%s);" % meta["cname"])

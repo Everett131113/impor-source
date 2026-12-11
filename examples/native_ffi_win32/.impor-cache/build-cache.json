@@ -42,6 +42,42 @@
       "size": 200704,
       "out_sha": "97f98d3c46c5b54d250bd671f42456c2ffc1aa70c31fa5c58105a784b272da6a",
       "time": "2026-12-06T09:43:07"
+    },
+    "4411caa9723f94c9d2504419f4bc4a8820880b81ce87939342506d8b97245170|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds8\\native_ffi_win32_native_win32_demo.exe",
+      "size": 206848,
+      "out_sha": "c532b4ddbdf738574fc631993eff5037782c9024dfd8d6140192bf6f06b02a67",
+      "time": "2026-12-06T10:05:09"
+    },
+    "baeb550b02a6dac65d6a891b10afb0ec5b11b2eb07167e676234651e52293e5f|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds8\\native_ffi_win32_native_win32_demo.exe",
+      "size": 210432,
+      "out_sha": "e2f9429296e1c9caace329b5a25c7895d8a28000d7c7cd15ac446ff357e48062",
+      "time": "2026-12-06T10:43:50"
+    },
+    "2049131c34137976d02a4a0c64d5daeeaab47e0eb1ead8ebdedecbae8db8e8c7|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds8\\native_ffi_win32_native_win32_demo.exe",
+      "size": 216064,
+      "out_sha": "e97ebd21d2f7ed7b56c9eb706a7f63d5b7dd669c0bff79b35381ca70640b1d2a",
+      "time": "2026-12-06T11:01:45"
+    },
+    "3b2e2221b347a6f0c446e5bbeea719677e0a39efcbf7a0856f6eb6cafe2c036f|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds8\\native_ffi_win32_native_win32_demo.exe",
+      "size": 216576,
+      "out_sha": "3f8a10dac60bd45a36e9004ead26315ff6f1527d27bf5eaed05fac532aebc694",
+      "time": "2026-12-06T12:06:13"
+    },
+    "065bbc31cf9763caf2cce320db79eda86880d6b4e6a7507de2d736e408a87d30|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds8\\native_ffi_win32_native_win32_demo.exe",
+      "size": 218624,
+      "out_sha": "a586f9b89a53f2c1be1463e1a6a427fc150f4aa1d2afbf891eaf2ae0b5931111",
+      "time": "2026-12-06T12:21:45"
+    },
+    "0481d39da2642399cc518c496e93e4c036a8af870380a305988717e4c19501db|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Doubao\\chats\\2026-12-05\\new-chat-16\\benchmark\\c18\\builds8\\native_ffi_win32_native_win32_demo.exe",
+      "size": 219136,
+      "out_sha": "1c37461cffa2c602c8a5835dbf53ed50df78e45a6ac6f08d2fa5f91ff4979900",
+      "time": "2026-12-06T12:29:49"
     }
   }
 }

@@ -2,11 +2,63 @@
 
 > [中文](README.md) | [English](README.en.md)
 
-> CI 运行结论与截图见下方「CI 证据」一节。仓库当前为 private，shields / GitHub 徽章对外不可用，因此不在首屏放会 404 的徽章。
+<!-- firstscreen:start -->
+**Impor**（读作 "I++"）是一门可交付的小型编程语言：一个 `.impor` 脚本能编译成**单个 exe**，能编成 **WebAssembly** 在浏览器里跑，还能用**自己写的编译器**把自己编译一遍。
+
+## 30 秒
+
+- **单文件交付**：`impor build x.impor -o x.exe` → 一个 exe，不带 Python、不带运行库。
+- **三路径一致**：解释器 / C 后端 / 自举编译器 `imporc` 对同一脚本的 stdout 逐字节相同（`conformance/cases` 见 [能力矩阵](docs/能力矩阵.md)）。
+- **能自举**：A→B→C→D 四代编译器产物逐字节一致（`python bootstrap/selfhost_check.py`）。
+- **诊断带修法**：报错给位置 + 为什么 + 修法 + 文档锚点，错误码可直查 [`docs/errors.md`](docs/errors.md)。
+
+### 跑起来
+
+```powershell
+# 只要 Python 3.9+，不装编译器、不装第三方包
+python Impor.py run playground/demos/fib.impor
+
+# 编成单文件 exe
+python Impor.py build playground/demos/fib.impor -o fib.exe
+.\fib.exe
+
+# 编成浏览器里能跑的 wasm，顺手生成一个双击即开的演示页
+python Impor.py wasm playground/demos/sum.impor --html demo.html
+```
+
+### 一段完整代码
+
+```impor
+def fib(n)
+    if n < 2
+        return n
+    return fib(n - 1) + fib(n - 2)
+
+var i = 1
+while i <= 10
+    print(fib(i))
+    set i = i + 1
+```
+
+这就是全部语法开销：没有类型标注、没有括号、没有分号；`while` / `for i in range(n)` / `def` / `class` 都按缩进成块。
+
+### 接下来看什么
+
+| 想看什么 | 去哪 |
+| --- | --- |
+| 在线跑几个 demo | [`playground/index.html`](playground/index.html) |
+| 完整语法 | [`docs/spec-5.17.md`](docs/spec-5.17.md) |
+| 哪个后端支持什么 | [`docs/能力矩阵.md`](docs/能力矩阵.md) |
+| 每版改了什么 | [`CHANGELOG.md`](CHANGELOG.md) |
+| 解压即用的图形界面 | 双击 `开始这里.bat` |
+<!-- firstscreen:end -->
+
+<details>
+<summary><b>研发日志：版本演进与逐条实测（点开）</b></summary>
 
 **Impor**（读作 "I++"）是一个自制的、完整的编程语言：拥有词法分析、语法分析、AST、树遍历解释器、编译到 Python 的转译器、C 后端、WASM 后端、**自有字节码虚拟机（NVM）**、**教科书优化编译器（OPTC，寄存器式）**、**纯自足原生 x64 AOT（Native64，自写机器码+PE32+）**、交互式 REPL、命令行工具和带语法高亮的图形化编辑器。
 
-版本：**5.17.2**。定位：**可交付的小型教学语言**——能解压即用、能编译成 exe 交付、能自举，但它不是系统语言，也不是生产脚本语言。
+版本：**5.17**。定位：**可交付的小型教学语言**——能解压即用、能编译成 exe 交付、能自举，但它不是系统语言，也不是生产脚本语言。
 
 **明确不竞争的维度**（写在这里，免得被拿来和 Rust / Go / Java 比时产生误会）：
 
@@ -37,6 +89,8 @@
 ⑨ **自举编译器认花括号块 + 四处可用性缺陷（patch8b）**：`imporc` 此前对 `if (x) { … }` / `def f(n) { … }` 一律在闭合 `}` 上报「无法识别的语句」，而 4.0 的标准写法就是花括号。修法是在词法之前把花括号写法归一化成缩进写法（缩进 = 原行缩进 + 已开花括号层数×4，**保留文件自己的缩进风格**；纯缩进文件原样返回、一行不改），并把 40 处硬编码的诊断文件名改成真实脚本名。同时修掉：README 写、CLI 不认的 `impor serve run <脚本>`（参数循环把位置参数吃掉）、`impor syntax` 表与 README 两套数字（79+43=122 → **55 关键字 + 101 内建 + 1 运算符 = 157**，对齐 `tools/api_baseline.json`，`管道` 加别名，`exit` 关键字/内建双身份）、官网页停在 3.2.3（新增 `site/Impor官网-4.0.0.html`）。顺手修掉两个发布链上的静默 bug：`build_with_python.py` / `selfhost_check.py` 的 8 MB 栈补丁对 PE32+ 用了 `opt+0x30`（那是 `SectionAlignment`，写坏 EXE 头部，表现为「不是有效的应用程序」/ `Access is denied.`），已改回 `opt+0x48`。实测：9 个花括号/缩进用例全过（含 `} else {` 与块内注释）、纯缩进 `fib(25)` 回归不变、自举闭环 A→B→C→D 三代产物逐字节一致、三路一致性 **100/100**。
 已有条目都写在上面；“哪个后端支持什么”改成实测生成：[`docs/能力矩阵.md`](docs/能力矩阵.md)（`python tools/support_matrix.py`，`--check` 守住“已知缺口之外不得新增不一致”）。已知缺口仍挂在那里：C 后端编译期拒绝 `import`；`imporc` 是过程式子集，管道 `|>` 与部分较新内建不在它的映射表里（遇到明确报错，不静默改语义）；花括号归一化只认「行尾 `{` + 行首 `}`」，同一行里写多个语句仍不支持。一致性覆盖面本身已从「16 例过 7 例」推进到 **`conformance/cases` 100/100**（解释器 / C 后端 / imporc 三路径 stdout 逐字节相同）。
 
+</details>
+
 ## 3 分钟上手（陌生人路径）
 
 1. 解压 ZIP，双击 `开始这里.bat`，看到「你好，Impor」即可。
@@ -54,7 +108,7 @@ python Impor.py run examples/quickstart/hello.impor
 <!-- claims:start -->
 **承诺兑现率：自动验证 23/23（100%），另有 2 项人工验收待测。** 每条承诺都能执行复现，明细见 [`docs/claims.md`](docs/claims.md)，源清单见 [`docs/claims.yaml`](docs/claims.yaml)。CI 会跑 `python tools/verify_claims.py --check`，任一条失败或数字漂移即红。
 
-**当前构建（由本脚本从发布包内文件计算）：版本 5.17.2 · 保留字 55 · 内建 141 · 标准库模块 49 · 错误码 30 · 全仓 `.impor` 282/282 通过（另有 25 个基线/生成文件按规则跳过）。**
+**当前构建（由本脚本从发布包内文件计算）：版本 5.17 · 保留字 55 · 内建 141 · 标准库模块 49 · 错误码 30 · 全仓 `.impor` 327/327 通过（另有 25 个基线/生成文件按规则跳过）。**
 <!-- claims:end -->
 
 ### 三个真项目（陌生人可独立跑通）

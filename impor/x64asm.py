@@ -193,6 +193,10 @@ class Asm:
     def neg(self, dst):
         self._one_rm(3, dst)
 
+    def not_r(self, dst):
+        """not dst（64 位，F7 /2）。按位取反，不碰标志位。"""
+        self._one_rm(2, dst)
+
     def imul_rr(self, dst, src):
         """imul dst, src（两操作数，64 位有符号）。"""
         self._emit_rex(True, dst, 0, src)

@@ -54,7 +54,7 @@ import json
 #   CALLMETHOD  dst, 对象, 方法名, 参数...
 #   SUPERCALL   dst, 起始类名, 方法名, self, 参数...
 
-IR_VERSION = "5.17.2"
+IR_VERSION = "5.17"
 
 
 class _IRThrow(Exception):
@@ -441,6 +441,16 @@ def _norm_binop(op):
     return {"&&": "and", "||": "or", "!": "not"}.get(op, op)
 
 
+_M64 = 0xFFFFFFFFFFFFFFFF
+_I64_SIGN = 0x8000000000000000
+_I64_MOD = 0x10000000000000000
+
+
+def _to_i64(v):
+    """把无符号 64 位结果折回有符号 int64（与 native64 的寄存器回读一致）。"""
+    return v - _I64_MOD if v >= _I64_SIGN else v
+
+
 class Evaluator:
     """IR 参考求值器。只实现 IR 覆盖到的语义，故意不复用解释器的 visit 路径。"""
 
@@ -717,6 +727,12 @@ class Evaluator:
                     cur_frame.locals[a[0]] = not v
                 elif opname == "+":
                     cur_frame.locals[a[0]] = +v
+                elif opname == "~":
+                    if isinstance(v, bool):
+                        v = int(v)
+                    if type(v) is not int:
+                        raise IRError("~ 的操作数必须是整数", code="IR3012")
+                    cur_frame.locals[a[0]] = -v - 1
                 else:
                     raise IRError("未知一元运算符 %s" % opname, code="IR3007")
             elif op == "CALL":
@@ -914,7 +930,60 @@ class Evaluator:
             raise IRError("下标越界或键不存在：%r" % (idx,), code="IR3010")
 
     @staticmethod
+    def _contains(item, container):
+        """`item in container`。判据照抄解释器 Interpreter._contains 与 C 运行库
+        rt_contains()，四路后端必须给同一答案：列表按值比、字典只看键、字符串看子串。"""
+        if isinstance(container, (list, tuple)):
+            for x in container:
+                try:
+                    if x == item:
+                        return True
+                except Exception:
+                    pass
+            return False
+        if isinstance(container, str):
+            if not isinstance(item, str):
+                raise IRError("in 用在字符串上时，左边也得是字符串", code="IR3013")
+            return item in container
+        if isinstance(container, dict):
+            try:
+                return item in container
+            except TypeError:
+                raise IRError("不可哈希的值不能当字典键", code="IR3013")
+        raise IRError("in 的右边必须是列表 / 字典 / 字符串", code="IR3013")
+
+    @staticmethod
     def _binop(op, lhs, rhs):
+        # 5.17.x：`in` / `not in`。AST 里就是普通 BinOp（parser.py 的 compare 层），
+        # 此前只有求值器不认，`impor ir --run` 直接 IR3007 拒收。
+        if op == "in":
+            return Evaluator._contains(lhs, rhs)
+        if op == "not in":
+            return not Evaluator._contains(lhs, rhs)
+        if op in ("&", "|", "^", "<<", ">>"):
+            # 位运算口径与解释器/native64/C 后端逐位一致：bool 当 0/1（解释器里
+            # `true & 3` 就是 1），浮点/字符串/容器一律 TypeError，不做隐式转换。
+            if isinstance(lhs, bool):
+                lhs = int(lhs)
+            if isinstance(rhs, bool):
+                rhs = int(rhs)
+            if type(lhs) is not int or type(rhs) is not int:
+                raise IRError("位运算的操作数必须是整数", code="IR3012")
+            if op in ("&", "|", "^"):
+                a, b = lhs & _M64, rhs & _M64
+                if op == "&":
+                    v = a & b
+                elif op == "|":
+                    v = a | b
+                else:
+                    v = a ^ b
+                return _to_i64(v)
+            if rhs < 0:
+                raise IRError("移位计数不能为负", code="IR3012")
+            k = rhs & 63
+            if op == "<<":
+                return _to_i64((lhs << k) & _M64)
+            return lhs >> k
         if op == "+":
             return lhs + rhs
         if op == "-":

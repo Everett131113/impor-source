@@ -1,9 +1,9 @@
 // examples/condvar.impor — v4.3.1：条件变量 + 阻塞通道
 // 四端运行（解释器 / Python 转译 / gcc64 / tcc32）输出一致：
 //   py Impor.py run examples/condvar.impor
-//   py Impor.py compile examples/condvar.impor -o condvar.py && py condvar.py
-//   py Impor.py build examples/condvar.impor -o condvar.exe && condvar.exe
-//   py Impor.py build examples/condvar.impor -o condvar32.exe --cc tcc && condvar32.exe
+//   py Impor.py compile examples/condvar.impor -o condvar.py and py condvar.py
+//   py Impor.py build examples/condvar.impor -o condvar.exe and condvar.exe
+//   py Impor.py build examples/condvar.impor -o condvar32.exe --cc tcc and condvar32.exe
 import std.sync as sy
 import std.channel as ch
 
@@ -65,6 +65,6 @@ var d = {
 print("dict:", d["a"] + d["b"][2])
 var nv = nil
 print("nil:", nv == nil, to_str(nv))
-if !false || false {
-    print("logic:", 1 == 1 && true)
+if !false or false {
+    print("logic:", 1 == 1 and true)
 }

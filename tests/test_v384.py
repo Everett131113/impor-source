@@ -24,10 +24,8 @@ for v in counter(3) {
 }
 """
 
-WITH_SRC = """def f() {
-    with x {
-        print(1)
-    }
+WITH_SRC = """with 1 as v {
+    print(v)
 }
 """
 
@@ -84,11 +82,22 @@ class TestUnimplementedRejected(unittest.TestCase):
         self.assertIn(needle, out)
         self.assertIn(plan, out)
 
-    def test_yield_is_compile_error(self):
-        self._assert_rejected("yield.impor", YIELD_SRC, "yield 尚未实现")
+    def _run_source(self, name, text):
+        path = self._write(name, text)
+        return _run([sys.executable, IMPOR_PY, "run", path])
 
-    def test_with_is_compile_error(self):
-        self._assert_rejected("with.impor", WITH_SRC, "with 尚未实现")
+    # 5.17.4：with / yield 已在 6.0.x 落地（WithNode / YieldNode 有解析与执行），
+    # 原来这两条断言「v3.x 计划」的用例已经不成立，改成行为断言：
+    # 只要它们真的按语义跑出结果，就不再是「被接受但值全丢」。
+    def test_yield_produces_values(self):
+        proc = self._run_source("yield.impor", YIELD_SRC)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(proc.stdout.split(), ["0", "1", "2"])
+
+    def test_with_binds_and_runs_block(self):
+        proc = self._run_source("with.impor", WITH_SRC)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "1")
 
     def test_default_param_is_compile_error(self):
         self._assert_rejected("default.impor", DEFAULT_PARAM_SRC,

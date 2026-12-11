@@ -1,0 +1,5 @@
+// 2 的幂：循环累乘，顺便看 64 位溢出检查（改成 70 次就会 trap）
+var v = 1
+for i in range(1, 41)
+    set v = v * 2
+print(v)

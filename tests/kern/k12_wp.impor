@@ -80,9 +80,9 @@ var IDTR = 0x66000
 var SLOT_FRAME = 0x67000
 var SLOT_VEC = 0x67008
 
-var CODE = 0x400000       // R+X
-var RODATA = 0x401000     // R，不可执行
-var DATA = 0x402000       // RW，不可执行
+var CODE = 0x400000 // R+X
+var RODATA = 0x401000 // R，不可执行
+var DATA = 0x402000 // RW，不可执行
 var PT_BASE = 0x6A000
 var PT_COUNT = 32
 var irq_probe = 0
@@ -225,9 +225,9 @@ raw {
 
 raw {
     p4build()
-    umap(CODE, 5, 0)              // R+X
-    umap(RODATA, 5, 1)            // R，不可执行
-    umap(DATA, 7, 1)              // RW，不可执行
+    umap(CODE, 5, 0) // R+X
+    umap(RODATA, 5, 1) // R，不可执行
+    umap(DATA, 7, 1) // RW，不可执行
     tlb_flush()
 }
 
@@ -271,8 +271,8 @@ if stage != 1 {
 
 // ---- 2b. 开 WP 之后内核还得能干活：改页表 + 写 RW 页 ----
 raw {
-    umap(DATA + 0x1000, 7, 1)     // 写 PT 区（内核页，RW）
-    poke8(DATA, 0x42)             // 写 RW 用户页（U=1 但 W=1，WP 不管它）
+    umap(DATA + 0x1000, 7, 1) // 写 PT 区（内核页，RW）
+    poke8(DATA, 0x42) // 写 RW 用户页（U=1 但 W=1，WP 不管它）
 }
 kputs("wp[2] with wp=1 kernel still writes page tables + rw pages: ok\n")
 

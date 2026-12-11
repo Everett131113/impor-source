@@ -36,7 +36,7 @@ CASES = {
     "string_fstr": 'var name = "x"\nprint("hi,{name}!", len(name), name + "-" + name)\n',
     "list_slice_set": 'var a = [3, 1, 2]\nprint(a[0], len(a), a[1:3])\na[1] = 9\nprint(a)\n',
     "dict_index": 'var d = {"k": 1}\nd["n"] = 2\nprint(d["k"] + d["n"], d["n"])\n',
-    "logic": 'print(1 && 2, 0 || 3, !0)\n',
+    "logic": 'print(1 and 2, 0 or 3, not 0)\n',
     "ternary": 'var x = 3\nprint(x > 2 ? "yes" : "no")\n',
     "higher_order": ('def apply(f, x)\n    return f(x)\ndef twice(n)\n    return n * 2\n'
                      'print(apply(twice, 21))\n'),
@@ -102,7 +102,7 @@ class TestDifferential(unittest.TestCase):
                 self.assertGreater(ev.executed, 0)
 
     def test_short_circuit_does_not_divide_by_zero(self):
-        src = 'var x = 0\nprint(x != 0 && 1 / x > 1)\n'
+        src = 'var x = 0\nprint(x != 0 and 1 / x > 1)\n'
         self.assertEqual(run_interp(src), ["False"])
         self.assertEqual(run_ir(src)[0], ["False"])
 

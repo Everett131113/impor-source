@@ -108,10 +108,10 @@ print(add(x, 2), y)
 ''', ["7 s"])
 
     def test_var_without_initializer(self):
-        out = ok_run(self, 'var q\nprint(type(q))\n', ["NoneType"])
+        out = ok_run(self, 'var q\nprint(type(q))\n', ["none"])
 
     def test_const_without_initializer(self):
-        ok_run(self, 'const P: int\nprint(type(P))\n', ["NoneType"])
+        ok_run(self, 'const P: int\nprint(type(P))\n', ["none"])
 
 
 class TestMultilineDelimiters(unittest.TestCase):

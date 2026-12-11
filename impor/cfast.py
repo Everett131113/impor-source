@@ -135,6 +135,14 @@ def _has_call(node):
     return False
 
 
+# 5.17.2-fix：double 能精确表示的最大整数是 2^53。数值快路径一旦因为脚本里有
+# 浮点字面量而整脚本提升到 double，超过这个界的整数字面量就会被静默舍入
+# （9223372036854775807 → 9223372036854775808.0），再 (long long) 回转就是
+# 越界转换的未定义行为，x86 上正好落到 LLONG_MIN。这类字面量一律拒收，
+# 让 `impor run` 回落到解释器（树遍历是任意精度/精确 int64，语义正确）。
+DBL_EXACT_MAX = 1 << 53
+
+
 def _has_float(node):
     """脚本里是否出现浮点字面量（出现即整脚本走 double 数值域）。"""
     if node is None:
@@ -178,7 +186,15 @@ class _FastCompiler:
         self.current_params = set()
         self.loop_depth = 0
         self.in_func = False
-        self.double = False   # v4.2：脚本里出现浮点字面量时，整脚本走 double 数值域
+        # v6.3（去装箱第一刀）：数值域不再整脚本一刀切。
+        # self.double 只表示“脚本里出现过浮点”，用来决定是否带 dtoa 运行时；
+        # 每个变量 / 参数 / 返回各自取 int 或 float —— 由标注决定，未标注则按赋值推断。
+        # 两种域可以在同一份产物里共存，这是“整数循环 + 浮点计算 + 函数”不再回落 Val 的前提。
+        self.double = False
+        self.var_types = {}     # 全局变量 -> "int" / "float"
+        self.fn_types = {}      # 函数名 -> {"params": [..], "locals": {..}, "ret": ..}
+        self.cur_types = {}     # 当前函数体内的 name -> 类型（含参数）
+        self.cur_ret = "int"    # 当前函数的返回类型
 
     # ---------- 校验与收集 ----------
     def _assign_map(self):
@@ -208,7 +224,7 @@ class _FastCompiler:
         return pairs
 
     def _expr_ty(self, e):
-        """静态数值类型：'int' / 'float'。只在 double 数值域下有意义。"""
+        """静态数值类型：'int' / 'float'。v6.3 起对每个表达式独立判定，不再依赖全局 double 开关。"""
         if isinstance(e, A.Num):
             return "float" if isinstance(e.val, float) else "int"
         if isinstance(e, A.Bool):
@@ -216,7 +232,7 @@ class _FastCompiler:
         if isinstance(e, A.Str):
             return "int"
         if isinstance(e, A.Var):
-            return self.var_types.get(e.name, "int")
+            return self._ty_of(e.name)
         if isinstance(e, A.BinOp):
             if e.op in _CMP_BIN or e.op in _LOGIC_BIN:
                 return "int"
@@ -232,9 +248,18 @@ class _FastCompiler:
         if isinstance(e, A.Call):
             if isinstance(e.callee, A.Var) and e.callee.name == "print":
                 return "int"
-            if any(self._expr_ty(a) == "float" for a in e.args):
-                return "float"
-            return "int"
+            # v6.3：调用结果的类型看被调函数的返回类型（标注或推断），
+            # 不再用“有浮点实参就是浮点”这种启发式。
+            return self._call_ty(e)
+        return "int"
+
+    def _call_ty(self, e):
+        name = e.callee.name if isinstance(e.callee, A.Var) else ""
+        info = self.fn_types.get(name)
+        if info is not None:
+            return info["ret"]
+        if name in ("abs", "min", "max"):
+            return "float" if any(self._expr_ty(a) == "float" for a in e.args) else "int"
         return "int"
 
     def _infer_types(self):
@@ -243,12 +268,35 @@ class _FastCompiler:
         规则很朴素：变量只要有一次被赋成浮点表达式就整变量按 double 处理。
         迭代到不动点，保证 `var a = 1` 之后 `set a = a + 0.5` 这类脚本也正确。
         """
-        self.var_types = {}
-        if not self.double:
-            return
-        for name in self.globals:
-            self.var_types[name] = "int"
+        self.var_types = {name: "int" for name in self.globals}
+        self.cur_types = {}
         pairs = self._assign_map()
+        # v7.4：顶层变量也要认显式标注（`var a: float = 1` 必须是 1.0）。
+        # 函数体内的标注由 _infer_types_for_def 收集，这里只扫顶层，别重复。
+        annots = {}
+
+        def _scan(node):
+            if node is None:
+                return
+            if isinstance(node, (list, tuple)):
+                for x in node:
+                    _scan(x)
+                return
+            if not isinstance(node, AST_BASE):
+                return
+            if isinstance(node, A.Assign):
+                t = self._annot_ty(getattr(node, "type_ann", ""))
+                if t and node.name not in annots:
+                    annots[node.name] = t
+                return
+            if isinstance(node, A.Def):
+                return
+            for v in vars(node).values():
+                if isinstance(v, AST_BASE) or isinstance(v, (list, tuple)):
+                    _scan(v)
+
+        _scan(_stmts(self.ast))
+        self._infer_scope(pairs, self.var_types, "变量", annots)
         for _ in range(64):
             changed = False
             for name, expr in pairs:
@@ -272,6 +320,139 @@ class _FastCompiler:
                     "变量 %s 在不同位置既是整数又是浮点（动态类型），"
                     "数值快路径无法同时表示；请用 --no-fast" % name)
 
+    def _infer_scope(self, pairs, out, label, annots=None):
+        """对一组 (name, expr) 赋值做不动点推断，结果就地写进 out。
+
+        annots 是显式标注（参数 / `var x: float`），标注优先；
+        标注与实际赋值类型冲突时拒绝——绝不输出一个悄悄不同的结果。
+        """
+        annots = annots or {}
+        for name, ty in annots.items():
+            if name in out:
+                out[name] = ty
+        for _ in range(64):
+            changed = False
+            for name, expr in pairs:
+                if expr is None or name not in out:
+                    continue
+                if self._expr_ty(expr) == "float" and out[name] != "float":
+                    out[name] = "float"
+                    changed = True
+            if not changed:
+                break
+        seen = {}
+        for name, expr in pairs:
+            if expr is None or name not in out:
+                continue
+            seen.setdefault(name, set()).add(self._expr_ty(expr))
+        for name, ty in annots.items():
+            if name in out:
+                seen.setdefault(name, set()).add(ty)
+        for name, kinds in seen.items():
+            if "int" in kinds and "float" in kinds:
+                raise FastUnsupported(
+                    "%s %s 在不同位置既是整数又是浮点（动态类型），"
+                    "数值快路径无法同时表示；请用 --no-fast" % (label, name))
+
+    # ---------- 数值域：标注 / 推断 / C 类型 ----------
+    def _annot_ty(self, text):
+        """把类型标注归一成 'int' / 'float'；空串表示未标注。其余类型直接拒绝。"""
+        t = "".join(str(text or "").split())
+        if not t:
+            return ""
+        low = t.lower()
+        if low in ("int", "int64", "long", "整数"):
+            return "int"
+        if low in ("float", "double", "float64", "浮点", "小数"):
+            return "float"
+        raise FastUnsupported(
+            "类型标注 %s 不在原生数值快路径内（只支持 int / float）；"
+            "请用 --no-fast 走完整后端" % text)
+
+    def _ty_of(self, name):
+        if name in self.cur_types:
+            return self.cur_types[name]
+        return self.var_types.get(name, "int")
+
+    def _ctype(self, ty):
+        return "double" if ty == "float" else "long long"
+
+    def _need_same_domain(self, want, expr, label, lineno=0, col=0):
+        """要求目标与表达式同属一个数值域，否则整条快路径退出（不静默强转）。"""
+        got = self._expr_ty(expr)
+        if want == got:
+            return
+        raise FastUnsupported(
+            "%s 的数值域不一致：目标是 %s，表达式是 %s。"
+            "数值快路径不做隐式整数/浮点转换（会与解释器结果不同）；请用 --no-fast"
+            % (label, want, got), lineno, col)
+
+    def _infer_fn_types(self, fn):
+        """推断一个函数的参数 / 局部 / 返回类型，结果写进 self.fn_types。
+
+        参数类型来自标注（未标注按 int）；局部类型来自 `var x: float` 标注
+        或赋值推断；返回类型来自 `-> float`，缺省则按 return 表达式推断。
+        """
+        params = []
+        annots = {}
+        for idx, p in enumerate(fn.params):
+            raw = fn.param_types[idx] if idx < len(fn.param_types) else ""
+            ty = self._annot_ty(raw) or "int"
+            params.append(ty)
+            annots[p] = ty
+        self.cur_types = dict(annots)
+        pairs = []
+        rets = []
+
+        def walk(node):
+            if node is None:
+                return
+            if isinstance(node, (list, tuple)):
+                for x in node:
+                    walk(x)
+                return
+            if not isinstance(node, AST_BASE):
+                return
+            if isinstance(node, A.Assign):
+                ann = self._annot_ty(getattr(node, "type_ann", ""))
+                if ann and node.name not in annots:
+                    annots[node.name] = ann
+                    self.cur_types.setdefault(node.name, ann)
+            if isinstance(node, (A.Assign, A.CompoundAssign)):
+                pairs.append((node.name, node.expr))
+            if isinstance(node, A.Return) and node.expr is not None:
+                rets.append(self._expr_ty(node.expr))
+            for v in vars(node).values():
+                if isinstance(v, AST_BASE) or isinstance(v, (list, tuple)):
+                    walk(v)
+
+        walk(fn.body)
+        self._infer_scope(pairs, self.cur_types, "变量", annots)
+        ret = self._annot_ty(fn.ret_type)
+        if not ret:
+            kinds = set(rets)
+            if kinds == {"float"}:
+                ret = "float"
+            elif "int" in kinds and "float" in kinds:
+                raise FastUnsupported(
+                    "函数 %s 的不同分支返回类型不一致（既是整数又是浮点），"
+                    "数值快路径无法统一返回类型；请用 --no-fast" % fn.name,
+                    fn.lineno, fn.col)
+            else:
+                ret = "int"
+        self.fn_types[fn.name] = {
+            "params": params,
+            "locals": {n: t for n, t in self.cur_types.items() if n not in fn.params},
+            "ret": ret,
+        }
+        self.cur_types = {}
+
+    def _sig(self, fn):
+        info = self.fn_types[fn.name]
+        ps = ", ".join("%s v_%s" % (self._ctype(t), n)
+                       for n, t in zip(fn.params, info["params"]))
+        return "static %s f_%s(%s)" % (self._ctype(info["ret"]), fn.name, ps)
+
     def prepare(self):
         root = _stmts(self.ast)
         self.double = _has_float(root)
@@ -284,12 +465,10 @@ class _FastCompiler:
                 raise FastUnsupported("class 不在原生数值快路径内", s.lineno, s.col)
             else:
                 _collect_assigns(s, self.globals)
-        if self.double and self.funcs:
-            fn = list(self.funcs.values())[0]
-            raise FastUnsupported(
-                "浮点脚本在数值快路径内暂不支持自定义函数；"
-                "请用 impor build 脚本.impor --no-fast（完整后端同样走优化编译器）",
-                fn.lineno, fn.col)
+        # v6.3（去装箱第一刀）：浮点脚本现在可以有自定义函数——每个函数各自一个数值域，
+        # 不再要求整脚本统一成 double。先给每个函数定型，再推全局变量。
+        for fn in self.funcs.values():
+            self._infer_fn_types(fn)
         self._infer_types()
         # 函数体里被赋值的名字是局部变量；函数内嵌套 Def 直接拒绝。
         for fn in self.funcs.values():
@@ -309,6 +488,10 @@ class _FastCompiler:
             _collect_assigns(fn.body, self.current_locals)
             self.current_params = set(fn.params)
             self.loop_depth = 0
+            info = self.fn_types[fn.name]
+            self.cur_types = {n: t for n, t in zip(fn.params, info["params"])}
+            self.cur_types.update(info["locals"])
+            self.cur_ret = info["ret"]
             try:
                 self._validate_stmt(fn.body)
             finally:
@@ -316,6 +499,8 @@ class _FastCompiler:
                 self.current_locals = set()
                 self.current_params = set()
                 self.loop_depth = 0
+                self.cur_types = {}
+                self.cur_ret = "int"
 
     def _check_nested_defs(self, node):
         if node is None:
@@ -458,6 +643,15 @@ class _FastCompiler:
                                           e.lineno, e.col)
             elif not isinstance(e.val, int):
                 raise FastUnsupported("不支持的数值字面量", e.lineno, e.col)
+            elif self.double and (e.val > DBL_EXACT_MAX or e.val < -DBL_EXACT_MAX):
+                # 5.17.2-fix：double 数值域下这个整数字面量不能精确表示。
+                # 以前这里静默 (double) 强转 → 大整数被舍入、边界值打印成
+                # LLONG_MIN。宁可不用快路径，也不能给出错答案。
+                raise FastUnsupported(
+                    "浮点脚本里的整数字面量 %d 超出 double 精确表示范围（±2^53）："
+                    "数值快路径会把整脚本提升到 double 域，这个常量会被静默舍入。"
+                    "已回落到解释器执行；如需保留快路径，把浮点字面量换成 div/整数运算"
+                    % e.val, e.lineno, e.col)
         elif isinstance(e, A.Bool):
             if not bool_ctx:
                 raise FastUnsupported("布尔字面量只能用于条件，不能作为整数存储或打印",
@@ -530,6 +724,19 @@ class _FastCompiler:
                 raise FastUnsupported("函数参数个数不匹配：%s" % name, e.lineno, e.col)
             for a in e.args:
                 self._validate_expr(a)
+            # v6.3：实参类型必须与形参的数值域一致。不做隐式 int→float 提升，
+            # 因为解释器里那个值仍是整数，打印出来是 3 而不是 3.0。
+            info = self.fn_types.get(name)
+            if info is not None:
+                for idx, a in enumerate(e.args):
+                    want = info["params"][idx] if idx < len(info["params"]) else "int"
+                    got = self._expr_ty(a)
+                    if want != got:
+                        raise FastUnsupported(
+                            "函数 %s 的第 %d 个参数是 %s，实参是 %s："
+                            "数值快路径不做隐式数值转换（会与解释器的结果不同）；"
+                            "请用 --no-fast" % (name, idx + 1, want, got),
+                            e.lineno, e.col)
         else:
             raise FastUnsupported("表达式不在原生数值快路径内：%s" % type(e).__name__,
                                   getattr(e, "lineno", 0), getattr(e, "col", 0))
@@ -545,13 +752,15 @@ class _FastCompiler:
         raise FastUnsupported("变量不在当前作用域：%s" % name)
 
     def _num_c(self, v):
-        """数值字面量：整数域直接写字面量，double 域统一提升为 double。"""
+        """数值字面量：整数直接写字面量，浮点写能被 C 解析的最短形式。"""
         if isinstance(v, float):
             rep = repr(v)
             if rep in ("inf", "-inf", "nan"):
                 raise FastUnsupported("不支持 inf / nan 字面量")
             return "(%s)" % rep
-        return "((double)%d)" % v if self.double else str(v)
+        # v6.3：整数字面量不再按全局 double 域强转——它是不是浮点，
+        # 由它出现的上下文（赋值目标 / 形参）决定，不在这里一刀切。
+        return str(v)
 
     def _print_c(self, items):
         """print 的 C 生成：解释器用空格连接各参数，这里用同一个格式串一次输出。"""
@@ -561,7 +770,7 @@ class _FastCompiler:
             if isinstance(it, A.Str):
                 fmt.append("%s")
                 args.append(_c_string(it.val))
-            elif self.double and self._expr_ty(it) == "float":
+            elif self._expr_ty(it) == "float":
                 fmt.append("%s")
                 args.append("impor_dstr(%s)" % self._expr(it))
             else:
@@ -580,7 +789,7 @@ class _FastCompiler:
             return self._var(e.name)
         if isinstance(e, A.BinOp):
             l, r = self._expr(e.left), self._expr(e.right)
-            is_float = self.double and "float" in (self._expr_ty(e.left), self._expr_ty(e.right))
+            is_float = "float" in (self._expr_ty(e.left), self._expr_ty(e.right))
             if e.op == "%":
                 return ("impor_dmod(%s, %s)" if is_float else "imod(%s, %s)") % (l, r)
             helper = {"+": "iadd", "-": "isub", "*": "imul"}.get(e.op)
@@ -593,7 +802,7 @@ class _FastCompiler:
             if e.op == "not":
                 return "(!%s)" % c
             if e.op == "-":
-                is_float = self.double and self._expr_ty(e.child) == "float"
+                is_float = self._expr_ty(e.child) == "float"
                 return "(-%s)" % c if is_float else "ineg(%s)" % c
             return "(%s%s)" % (e.op, c)
         if isinstance(e, A.TernaryExpr):
@@ -632,11 +841,16 @@ class _FastCompiler:
             return "".join(self._stmt(x, indent) for x in s.stmts)
         if isinstance(s, A.Assign):
             name = ("g_" if (not self.in_func or s.scope == "global") else "v_") + s.name
+            # v6.3：赋值两侧的数值域必须一致，否则退回完整后端。
+            # 不在这里做强转：`var f = 3`（int）与 `var f = 3.0`（float）在解释器里
+            # 打印出来就不一样，偷偷转成其中一个就是换个方式给错答案。
+            self._need_same_domain(self._ty_of(s.name), s.expr, s.name, s.lineno, s.col)
             return pad + "%s = %s;\n" % (name, self._expr(s.expr))
         if isinstance(s, A.CompoundAssign):
             name = ("g_" if (not self.in_func or s.scope == "global") else "v_") + s.name
-            is_float = self.double and (self.var_types.get(s.name) == "float"
-                                       or self._expr_ty(s.expr) == "float")
+            # v6.3：复合赋值的域跟变量本身走，不再看“脚本里有没有浮点”。
+            self._need_same_domain(self._ty_of(s.name), s.expr, s.name, s.lineno, s.col)
+            is_float = self._ty_of(s.name) == "float"
             if is_float:
                 op = "fmod" if s.op == "%" else s.op
                 if s.op == "%":
@@ -696,8 +910,10 @@ class _FastCompiler:
             out += pad + "}\n"
             return out
         if isinstance(s, A.Return):
-            return pad + "return (%s)(%s);\n" % ("double" if self.double else "long long",
-                                              self._expr(s.expr))
+            # v6.3：返回类型跟函数走（标注优先，缺省按 return 表达式推断）。
+            want = self.cur_ret
+            self._need_same_domain(want, s.expr, "return", s.lineno, s.col)
+            return pad + "return (%s)(%s);\n" % (self._ctype(want), self._expr(s.expr))
         if isinstance(s, A.Break):
             return pad + "break;\n"
         if isinstance(s, A.Continue):
@@ -706,22 +922,29 @@ class _FastCompiler:
                               getattr(s, "lineno", 0), getattr(s, "col", 0))
 
     def _function(self, fn):
+        info = self.fn_types[fn.name]
+        self.cur_types = {n: t for n, t in zip(fn.params, info["params"])}
+        self.cur_types.update(info["locals"])
+        self.cur_ret = info["ret"]
         self.in_func = True
         self.current_locals = set(fn.params)
         _collect_assigns(fn.body, self.current_locals)
         self.current_params = set(fn.params)
         self._extra_globals = self.globals - self.current_locals
         decls = []
-        for name in sorted(self.current_locals - set(fn.params)):
-            decls.append("    long long v_%s = 0;" % name)
+        for name in sorted(info["locals"]):
+            ty = info["locals"][name]
+            decls.append("    %s v_%s = %s;"
+                         % (self._ctype(ty), name, "0.0" if ty == "float" else "0"))
         body = self._stmt(fn.body, 4)
         self.in_func = False
         self.current_locals = set()
-        return ("static long long f_%s(%s) {\n%s\n%s    return 0;\n}\n" %
-                (fn.name,
-                 ", ".join("long long v_" + p for p in fn.params),
+        self.cur_types = {}
+        return ("%s {\n    impor_stack_guard();\n%s\n%s    return %s;\n}\n" %
+                (self._sig(fn),
                  "\n".join(decls),
-                 body))
+                 body,
+                 "0.0" if info["ret"] == "float" else "0"))
 
     def compile(self, entry="main"):
         self.prepare()
@@ -828,13 +1051,34 @@ class _FastCompiler:
                  "    out[pos] = '\\0';",
                  "    return out;",
                  "}", ""]
+        # 5.17.4：栈守卫。无限递归的脚本以前编成原生产物后直接打穿 C 栈，
+        # 进程被系统杀掉、stdout/stderr 全空；解释器有 E1011 的「递归过深」，
+        # 同一条路换个执行方式就什么都没有。这里在每次 Impor 函数进入时量一下
+        # 已用栈（不数层数——层数要在每个 return/异常出口都记得减，漏一处就误报），
+        # 帧退栈后指针自然回位，早返回和异常穿透都不会留假账。
+        parts.extend([
+            "static char *impor_stack_anchor = 0;",
+            "static void impor_stack_guard(void) {",
+            "    char probe;",
+            "    long long used;",
+            "    if (!impor_stack_anchor) { impor_stack_anchor = &probe; return; }",
+            "    used = (long long)(impor_stack_anchor - &probe);",
+            "    if (used < 0) used = -used;",
+            "    /* 生成器跑在自己的协程栈上：地址差大得离谱说明换了栈，重新取基准再量 */",
+            "    if (used > (8LL * 1024LL * 1024LL)) { impor_stack_anchor = &probe; return; }",
+            "    if (used > (512LL * 1024LL)) {",
+            "        fprintf(stderr, \"impor: 运行错误: RecursionError: 递归过深：超出解释器栈上限（默认约 3200 层，可用 --max-depth 调整）。请改用循环/迭代实现，或减少递归深度 [E1011]\\n\");",
+            "        fflush(stderr);",
+            "        exit(1);",
+            "    }",
+            "}", ""])
         for fn in self.funcs.values():
-            parts.append("static long long f_%s(%s);" %
-                         (fn.name, ", ".join("long long" for _ in fn.params)))
+            parts.append(self._sig(fn) + ";")
         parts.append("")
         for name in sorted(self.globals):
-            ty = "double" if self.var_types.get(name) == "float" else "long long"
-            parts.append("static %s g_%s = 0;" % (ty, name))
+            ty = self.var_types.get(name, "int")
+            parts.append("static %s g_%s = %s;"
+                         % (self._ctype(ty), name, "0.0" if ty == "float" else "0"))
         parts.append("")
         for fn in self.funcs.values():
             parts.append(self._function(fn))

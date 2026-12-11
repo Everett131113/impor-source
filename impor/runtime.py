@@ -164,9 +164,18 @@ def _impor_excepthook(etype, evalue, tb):
         name, msg = evalue.name, evalue.msg
     else:
         name, msg = _b.type(evalue).__name__, str(evalue)
+    # 5.17.6：错误码要和 `impor run` 同一个口径（TypeError → E1002 等）。
+    # 以前编译产物只印 `第N行 TypeError: ...`，没有 [E1002]，同一条错换个执行
+    # 路径就少一段可查文档的编号。
+    try:
+        from .diagnostics import error_code as _error_code
+        _code = _error_code(name)
+    except Exception:
+        _code = ""
+    _tail = f" [{_code}]" if _code else ""
     debug_flag = os.environ.get("IMPOR_DEBUG")
     if impor_lineno is not None:
-        lines_out = [f"{_tb_src_name}: 第{impor_lineno}行 {name}: {msg}"]
+        lines_out = [f"{_tb_src_name}: 第{impor_lineno}行 {name}: {msg}{_tail}"]
         if 1 <= impor_lineno <= len(_tb_src_lines):
             src_line = _tb_src_lines[impor_lineno - 1]
             lines_out.append("  " + src_line)
@@ -182,7 +191,7 @@ def _impor_excepthook(etype, evalue, tb):
     if debug_flag:
         _orig_excepthook(etype, evalue, tb)
         return
-    _b.print(f"{_tb_src_name}: {name}: {msg}（设 IMPOR_DEBUG=1 可查看完整调试栈）", file=sys.stderr)
+    _b.print(f"{_tb_src_name}: {name}: {msg}{_tail}（设 IMPOR_DEBUG=1 可查看完整调试栈）", file=sys.stderr)
 
 
 # ---------------- 游戏对象 ----------------
@@ -721,6 +730,24 @@ def dict_has(obj, key):
         raise ImporException("ValueError", str(e), 0)
 
 
+def contains(item, container):
+    """编译产物用：`item in container` 的成员判定（5.17.6）。
+
+    直接交给 Python 的 `in` 也能跑对正常情况，但用错时文案会变成 Python 自己的
+    `argument of type 'int' is not iterable`，和解释器 / C 后端 / imporc 的
+    `TypeError: in 的右边必须是列表 / 字典 / 字符串 [E1002]` 对不上。
+    """
+    if isinstance(container, (list, tuple)):
+        return item in container
+    if isinstance(container, str):
+        if not isinstance(item, str):
+            raise ImporException("TypeError", "in 用在字符串上时，左边也得是字符串", 0)
+        return item in container
+    if isinstance(container, dict):
+        return item in container
+    raise ImporException("TypeError", "in 的右边必须是列表 / 字典 / 字符串", 0)
+
+
 def filemkdir(path):
     """编译产物用：创建目录，已存在则忽略。"""
     try:
@@ -791,6 +818,15 @@ def load_module(name):
     try:
         return importlib.import_module(name)
     except ImportError:
+        # 5.17.6：内置包对外是顶层名（`import imporai` 实际解析到 impor.imporai，
+        # 与解释器 cli 里那条硬编码同源）。转译产物走的是本函数，以前这里只认
+        # 宿主顶层名，于是 examples/ai_train.impor 在解释器里跑得好好的，
+        # `impor run --py` 直接 ModuleNotFound: 模块 imporai 未找到。
+        if "." not in name:
+            try:
+                return importlib.import_module("impor." + name)
+            except ImportError:
+                pass
         return interp._load_module(name, 0, 0)
 
 
@@ -1004,13 +1040,39 @@ def ffi_call(lib, func, args=None, ret="int", argtypes=None):
     if len(ts) != len(vals):
         raise ImporException("FFIError", "argtypes 数量与参数个数不一致", 0)
     cmap = {"int": ctypes.c_int, "bool": ctypes.c_int, "float": ctypes.c_double,
+            "i32": ctypes.c_int, "int32": ctypes.c_int,
+            "u32": ctypes.c_uint, "uint32": ctypes.c_uint,
+            "i64": ctypes.c_longlong, "int64": ctypes.c_longlong,
+            "u64": ctypes.c_ulonglong, "uint64": ctypes.c_ulonglong,
+            "addr": ctypes.c_void_p, "address": ctypes.c_void_p,
+            "uintptr": ctypes.c_void_p, "ptr": ctypes.c_void_p,
+            "pointer": ctypes.c_void_p, "void*": ctypes.c_void_p,
             "cstr": ctypes.c_char_p, "str": ctypes.c_char_p}
+    for t in ts:
+        if t not in cmap:
+            raise ImporException("FFIError",
+                                 "未知的 FFI 参数类型：%s（可用：int/i32/i64/u32/u64/"
+                                 "float/bool/cstr/ptr/addr）" % t, 0)
     fn.argtypes = [cmap[t] for t in ts]
     r = str(ret or "int").lower()
-    fn.restype = {"int": ctypes.c_longlong, "float": ctypes.c_double,
-                  "bool": ctypes.c_int, "cstr": ctypes.c_char_p,
-                  "str": ctypes.c_char_p, "void": None}.get(r, ctypes.c_longlong)
+    # 5.17.6：返回位宽必须与原生函数声明一致。C 的 int 只写 EAX，按 64 位读会把
+    # RAX 高位的残留当成结果（strlen("abc") 曾返回 0x7F62616000000003）。
+    fn.restype = {"int": ctypes.c_int, "bool": ctypes.c_int,
+                  "i32": ctypes.c_int, "int32": ctypes.c_int,
+                  "u32": ctypes.c_uint, "uint32": ctypes.c_uint,
+                  "i64": ctypes.c_longlong, "int64": ctypes.c_longlong,
+                  "u64": ctypes.c_ulonglong, "uint64": ctypes.c_ulonglong,
+                  "size_t": ctypes.c_size_t,
+                  "float": ctypes.c_double, "double": ctypes.c_double,
+                  "f64": ctypes.c_double,
+                  "cstr": ctypes.c_char_p, "str": ctypes.c_char_p,
+                  "ptr": ctypes.c_void_p, "pointer": ctypes.c_void_p,
+                  "void*": ctypes.c_void_p, "addr": ctypes.c_void_p,
+                  "address": ctypes.c_void_p, "uintptr": ctypes.c_void_p,
+                  "void": None}.get(r, ctypes.c_int)
     out = fn(*vals)
+    if r in ("ptr", "pointer", "void*", "addr", "address", "uintptr"):
+        return int(out or 0)
     if r in ("cstr", "str"):
         return out.decode("utf-8", "replace") if isinstance(out, bytes) else (out or "")
     if r == "bool":

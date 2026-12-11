@@ -1,0 +1,153 @@
+// std/retry.impor —— 重试 / 退避 / 熔断（Impor 0.1）
+// 网络和磁盘会抖，业务代码不该每次都手写 while + try。这里给三样东西：
+//   1. 重试策略（固定间隔 / 指数退避 / 指数 + 满抖动）
+//   2. run(fn, policy)：按策略调用 fn，返回结构化结果，不把异常糊成一团
+//   3. 熔断器（closed / open / half-open），连续失败到阈值就快速失败
+//
+// 设计取舍：run 不抛异常，而是返回 { "ok": ..., "error": ... }。
+// 理由是这个语言里 try/catch 的代价可见、返回值的代价不可见——
+// 让调用方自己决定要不要 raise，库不替它做决定。
+//
+// 用法：
+//   import std.retry
+//   def flaky() { return do_something() }
+//   var r = std.retry.run(flaky, std.retry.expo(3, 100, 2000))
+//   if r["ok"] { print(r["value"]) } else { print("放弃", r["attempts"]) }
+
+// ---------------- 策略 ----------------
+
+def fixed(times, delay_ms) {
+    return { "kind": "fixed", "times": times, "base": delay_ms, "cap": delay_ms, "jitter": false }
+}
+
+def expo(times, base_ms, cap_ms) {
+    return { "kind": "expo", "times": times, "base": base_ms, "cap": cap_ms, "jitter": false }
+}
+
+def expo_jitter(times, base_ms, cap_ms) {
+    return { "kind": "expo", "times": times, "base": base_ms, "cap": cap_ms, "jitter": true }
+}
+
+// attempt 从 1 开始：第 1 次失败后等 delay_for(policy, 1)
+def delay_for(policy, attempt) {
+    var d = policy["base"]
+    if policy["kind"] == "expo" {
+        var i = 1
+        while i < attempt {
+            set d = d * 2
+            if d >= policy["cap"] {
+                set d = policy["cap"]
+                break
+            }
+            i += 1
+        }
+    }
+    if d > policy["cap"] {
+        set d = policy["cap"]
+    }
+    if policy["jitter"] {
+        return randi(0, d)
+    }
+    return d
+}
+
+def _sleep_ms(ms) {
+    if ms > 0 {
+        sleep(ms / 1000.0)
+    }
+}
+
+// 调用 fn()；成功返回 { ok: true, value, attempts }；
+// 全部失败返回 { ok: false, error, attempts }（error 是最后一次的异常对象）
+def run(fn, policy) {
+    var attempts = 0
+    var last = null
+    var times = policy["times"]
+    if times < 1 {
+        set times = 1
+    }
+    while attempts < times {
+        attempts += 1
+        try {
+            var v = fn()
+            return { "ok": true, "value": v, "error": null, "attempts": attempts }
+        } catch e {
+            set last = e
+            if attempts < times {
+                _sleep_ms(delay_for(policy, attempts))
+            }
+        }
+    }
+    return { "ok": false, "value": null, "error": last, "attempts": attempts }
+}
+
+exception RetryError
+
+// 只要值，不要结构；失败就把最后一次异常包成 RetryError 抛出
+// （Impor 不允许 raise 一个变量，只能 raise 类型(消息)，所以这里包一层）
+def run_or_raise(fn, policy) {
+    var r = run(fn, policy)
+    if r["ok"] {
+        return r["value"]
+    }
+    raise RetryError("重试 " + to_str(r["attempts"]) + " 次后仍失败：" + to_str(r["error"].msg))
+}
+
+// ---------------- 熔断器 ----------------
+
+// 连续失败 threshold 次 → open；open 超过 reset_ms 毫秒 → half-open（放一个试探请求）
+def new_breaker(threshold, reset_ms) {
+    return {
+        "state": "closed",
+        "fails": 0,
+        "threshold": threshold,
+        "reset_ms": reset_ms,
+        "opened_at": 0
+    }
+}
+
+def breaker_state(b) {
+    return b["state"]
+}
+
+// now_ms 由调用方传，库不碰时钟（否则测试没法复现）
+def breaker_allow(b, now_ms) {
+    if b["state"] == "closed" {
+        return true
+    }
+    if b["state"] == "half-open" {
+        return true
+    }
+    var waited = now_ms - b["opened_at"]
+    if waited >= b["reset_ms"] {
+        b["state"] = "half-open"
+        return true
+    }
+    return false
+}
+
+def breaker_success(b) {
+    b["fails"] = 0
+    b["state"] = "closed"
+    return b
+}
+
+def breaker_failure(b, now_ms) {
+    b["fails"] = b["fails"] + 1
+    if b["state"] == "half-open" {
+        b["state"] = "open"
+        b["opened_at"] = now_ms
+        return b
+    }
+    if b["fails"] >= b["threshold"] {
+        b["state"] = "open"
+        b["opened_at"] = now_ms
+    }
+    return b
+}
+
+// 手动探活成功后调用
+def breaker_half_open(b) {
+    b["state"] = "half-open"
+    return b
+}

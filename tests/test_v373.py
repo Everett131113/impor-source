@@ -61,12 +61,15 @@ print(f(12))
         got = self._build_and_run("print(min(3, 7) + max(2, 9) + abs(0 - 5))\n")
         self.assertEqual(got, "17")
 
-    def test_fast_rejects_float(self):
-        p = self._write_tmp("var x = 1.5\nprint(x)\n")
-        b = _run([os.path.join(ROOT, "Impor.py"), "build", p,
-                  "-o", os.path.join(tempfile.mkdtemp(), "x.exe"), "--fast", "--no-cache"])
-        self.assertEqual(b.returncode, 3, b.stderr + b.stdout)
-        self.assertIn("不支持", b.stderr)
+    def test_fast_handles_float(self):
+        # 5.17.2-fix 之后数值快路径已经支持 double（按 2^53 精度口径），
+        # 原来「fast 必须拒绝浮点」的断言不再成立，改成和解释器逐字比对。
+        src = "var x = 1.5\nprint(x)\nprint(x + 2.5)\n"
+        got = self._build_and_run(src)
+        py = _run([os.path.join(ROOT, "Impor.py"), "run",
+                   self._write_tmp(src)])
+        self.assertEqual(py.returncode, 0, py.stdout + py.stderr)
+        self.assertEqual(got, py.stdout.strip())
 
     def test_fast_rejects_string_concat(self):
         p = self._write_tmp('var s = "a" + "b"\nprint(s)\n')

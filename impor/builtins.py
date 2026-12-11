@@ -954,8 +954,8 @@ def make_builtins(interp):
         if fn is None:
             raise ImporException("FFIError", "原生库没有函数 %s" % func, 0)
         vals = list(args or [])
-        if len(vals) > 8:
-            raise ImporException("FFIError", "FFI 最多支持 8 个参数", 0)
+        if len(vals) > 16:
+            raise ImporException("FFIError", "FFI 最多支持 16 个参数", 0)
         specs = list(argtypes or [])
         pyargs = []
         for i, v in enumerate(vals):
@@ -992,12 +992,22 @@ def make_builtins(interp):
         rspec = str(ret).lower()
         try:
             fn.argtypes = [type(a) for a in pyargs]
+            # 5.17.6：int 按 C 的 32 位 int 读，高位残留不再混进结果。
             fn.restype = {
-                "int": ctypes.c_longlong, "float": ctypes.c_double,
-                "str": ctypes.c_wchar_p, "bool": ctypes.c_int,
-                "ptr": ctypes.c_void_p, "cstr": ctypes.c_char_p,
+                "int": ctypes.c_int, "i32": ctypes.c_int, "int32": ctypes.c_int,
+                "u32": ctypes.c_uint, "uint32": ctypes.c_uint,
+                "i64": ctypes.c_longlong, "int64": ctypes.c_longlong,
+                "u64": ctypes.c_ulonglong, "uint64": ctypes.c_ulonglong,
+                "size_t": ctypes.c_size_t,
+                "float": ctypes.c_double, "double": ctypes.c_double,
+                "f64": ctypes.c_double,
+                "str": ctypes.c_char_p, "cstr": ctypes.c_char_p,
+                "bool": ctypes.c_int,
+                "ptr": ctypes.c_void_p, "pointer": ctypes.c_void_p,
+                "void*": ctypes.c_void_p, "addr": ctypes.c_void_p,
+                "address": ctypes.c_void_p, "uintptr": ctypes.c_void_p,
                 "void": None,
-            }.get(rspec, ctypes.c_longlong)
+            }.get(rspec, ctypes.c_int)
             out = fn(*pyargs)
         except Exception as e:
             raise ImporException("FFIError", "原生调用失败：%s" % e, 0)
@@ -1005,9 +1015,9 @@ def make_builtins(interp):
             return bool(out)
         if rspec == "void":
             return None
-        if rspec == "ptr":
+        if rspec in ("ptr", "pointer", "void*", "addr", "address", "uintptr"):
             return int(out or 0)
-        if rspec == "cstr":
+        if rspec in ("cstr", "str"):
             return out.decode("utf-8", "replace") if out else ""
         return out
 

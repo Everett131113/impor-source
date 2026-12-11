@@ -1,0 +1,15 @@
+// 素数计数：while + 试除 + 取模
+var n = 2
+var count = 0
+while n < 2000
+    var d = 2
+    var ok = 1
+    while d * d <= n
+        if n % d == 0
+            set ok = 0
+            set d = n
+        set d = d + 1
+    if ok == 1
+        set count = count + 1
+    set n = n + 1
+print(count)

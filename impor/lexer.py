@@ -96,12 +96,26 @@ CANONICAL_KEYWORDS = frozenset((KEYWORDS - DEPRECATED_KEYWORDS)
 # v3.7.2：软关键字——保留语法语义，但不在词法层封锁，可作普通标识符。
 # 4.9.1：`have` 加入（`x have int`）—— 它只在比较位置生效，所以仍是软关键字。
 SOFT_KEYWORDS = frozenset({"static", "readonly", "async", "await", "this", "defer",
-                           "have"})
+                           "have",
+                           # 5.17.5：二级关键字（编辑器的紫色层）。它们只在语句 /
+                           # 匹配位置生效，别的位置仍是普通标识符，所以不能进 KEYWORDS。
+                           "guard", "unsafe", "embed", "when", "type",
+                           "test", "bench", "spawn", "extern", "where"})
 # 其中只有 static / readonly / this 有可用语义（const 别名 / self 别名）；
 # 4.9.1：have 已有完整语义（类型判定，三后端支持），同属 IMPLEMENTED。
-# async / await / defer 尚未实现，必须在语法阶段拒绝，不能静默当标识符。
-IMPLEMENTED_SOFT_KEYWORDS = frozenset({"static", "readonly", "this", "have"})
-UNIMPLEMENTED_SOFT_KEYWORDS = frozenset({"async", "await", "defer"})
+# 5.17.5：guard / unsafe / embed 已落地——三者都在解析期降级成既有节点
+# （guard→if-else、unsafe→Block、embed→str 常量），因此四路后端天然一致。
+# 其余（when / type / test / bench / spawn / extern / where / async / await / defer）
+# 尚未实现，必须在语法阶段拒绝，不能静默当标识符。
+IMPLEMENTED_SOFT_KEYWORDS = frozenset({"static", "readonly", "this", "have",
+                                       "guard", "unsafe", "embed",
+                                       "when", "test", "bench"})
+UNIMPLEMENTED_SOFT_KEYWORDS = frozenset({"async", "await", "defer",
+                                         "type", "spawn", "extern", "where"})
+# 二级关键字全集（高亮用）：紫色只标"层级"，不标"是否已实现"，
+# 未实现的同样上色，但真写出来会在语法阶段拿到「尚未实现」而不是静默通过。
+SECOND_TIER_KEYWORDS = frozenset({"guard", "unsafe", "embed", "when", "type",
+                                  "test", "bench", "spawn", "extern", "where"})
 # 高亮与补全用的「视觉关键字」：硬关键字 + 有语义的软关键字。
 # 和 KEYWORDS 分开是故意的 —— `have` 不能进 KEYWORDS（否则 `var have = 1` 会坏），
 # 但编辑器必须把它染成关键字色，否则用户看不出这是语法。
@@ -124,8 +138,10 @@ from .builtin_manifest import ALL_BUILTINS
 BUILTIN_NAMES = frozenset(ALL_BUILTINS)
 
 TWO_CHAR_OPS = ("==", "!=", ">=", "<=", "+=", "-=", "*=", "/=", "%=", "|>",
-                "..", "->", "++", "--", "&&", "||", "<>", ":=")  # v3.4 宽容语法别名
-SINGLE_OPS = "+-*/%<>()=:,[]{}!?.;"
+                "..", "->", "++", "--", "&&", "||", "<>", ":=",
+                "<<", ">>")  # 5.17.x（S6 内核档）：移位。位运算不属于语法糖，
+                            # 而是页表/门描述符/DMA 与 MMIO 的唯一表达方式。
+SINGLE_OPS = "+-*/%<>()=:,[]{}!?.;&|^~"
 
 _ESCAPE_MAP = {'n': '\n', 't': '\t', 'r': '\r', '\\': '\\', '"': '"', "'": "'",
                '{': '{', '}': '}'}  # v2.9：\{ \} 转义为字面花括号

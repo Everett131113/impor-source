@@ -169,7 +169,7 @@ def k_irq() {
                     }
                 }
                 outb(0x3F8, a0)
-                poke64(frame + 112, 1)      // 返回值 → iretq 时进 rax
+                poke64(frame + 112, 1) // 返回值 → iretq 时进 rax
             }
             calls = calls + 1
             return frame

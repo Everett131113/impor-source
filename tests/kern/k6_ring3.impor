@@ -79,7 +79,7 @@ var TSS = 0x69000
 
 var USER_CODE = 0x200000
 var USER_STACK = 0x210000
-var KSTACK3 = 0x5A0000          // ring3 进来时硬件从 TSS.rsp0 取的栈
+var KSTACK3 = 0x5A0000 // ring3 进来时硬件从 TSS.rsp0 取的栈
 
 var seen_cs = 0
 var seen_err = 0
@@ -203,14 +203,14 @@ raw {
 raw {
     // GDT：空 + 内核代码/数据（和引导期那 3 项同形，选择子不变）+ 用户代码/数据 + TSS
     poke64(GDT + 0x00, 0)
-    poke64(GDT + 0x08, 0x00AF9A000000FFFF)      // ring0 code, L=1
-    poke64(GDT + 0x10, 0x00CF92000000FFFF)      // ring0 data
-    poke64(GDT + 0x18, 0x00AFFA000000FFFF)      // ring3 code, DPL=3
-    poke64(GDT + 0x20, 0x00CFF2000000FFFF)      // ring3 data, DPL=3
+    poke64(GDT + 0x08, 0x00AF9A000000FFFF) // ring0 code, L=1
+    poke64(GDT + 0x10, 0x00CF92000000FFFF) // ring0 data
+    poke64(GDT + 0x18, 0x00AFFA000000FFFF) // ring3 code, DPL=3
+    poke64(GDT + 0x20, 0x00CFF2000000FFFF) // ring3 data, DPL=3
     // TSS 描述符（16 字节，type=0x89=64 位可用 TSS，base=0x69000，limit=103）
     poke64(GDT + 0x28, 0x0000890690000067)
     poke64(GDT + 0x30, 0)
-    poke16(GDTR, 55)                            // 7 个槽 × 8 - 1
+    poke16(GDTR, 55) // 7 个槽 × 8 - 1
     poke64(GDTR + 2, GDT)
 }
 
@@ -221,8 +221,8 @@ raw {
         poke64(TSS + i * 8, 0)
         i = i + 1
     }
-    poke32(TSS + 4, KSTACK3)                    // rsp0：CPL0 栈
-    poke16(TSS + 102, 104)                      // iomap 越界 = 用户态没有任何 IO 权限
+    poke32(TSS + 4, KSTACK3) // rsp0：CPL0 栈
+    poke16(TSS + 102, 104) // iomap 越界 = 用户态没有任何 IO 权限
 }
 
 raw {

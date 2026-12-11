@@ -6,7 +6,7 @@
 
 **Impor** (pronounced "I++") is a complete, self-made programming language: lexer, parser, AST, tree-walking interpreter, an Impor→Python transpiler, a C backend, a WASM backend, **its own bytecode VM (NVM)**, **a textbook optimizing compiler (OPTC, register-based)**, **a fully self-contained native x64 AOT backend (Native64: hand-emitted machine code + PE32+)**, an interactive REPL, a CLI toolchain, and a GUI editor with syntax highlighting.
 
-Version: **5.17.2**. Positioning: **a deliverable small teaching language** — unzip and run, compile to a standalone `.exe`, and self-host. It is not a systems language, and it is not a production scripting language.
+Version: **5.17**. Positioning: **a deliverable small teaching language** — unzip and run, compile to a standalone `.exe`, and self-host. It is not a systems language, and it is not a production scripting language.
 
 **Dimensions it deliberately does not compete on** (stated here so nobody mistakes it for a Rust / Go / Java contender):
 
@@ -59,7 +59,7 @@ python Impor.py run examples/quickstart/hello.impor
 <!-- claims:start -->
 **Claim fulfilment: 23/23 auto-verified (100%), plus 2 manual acceptance items pending.** Every claim is reproducible by a command; details in [`docs/claims.md`](docs/claims.md), source list in [`docs/claims.yaml`](docs/claims.yaml). CI runs `python tools/verify_claims.py --check`; any failure or number drift turns it red.
 
-**Current build (computed by the script from files inside the release package): version 5.17.2 · keywords 55 · builtins 141 · standard-library modules 49 · error codes 30 · all `.impor` in the repo 282/282 passing (25 baseline/generated files skipped by rule).**
+**Current build (computed by the script from files inside the release package): version 5.17 · keywords 55 · builtins 141 · standard-library modules 49 · error codes 30 · all `.impor` in the repo 282/282 passing (25 baseline/generated files skipped by rule).**
 <!-- claims:end -->
 
 ### Three real projects (a stranger can run each one)

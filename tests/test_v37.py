@@ -127,7 +127,7 @@ class TestEnglishKeywords(unittest.TestCase):
             'print(type(none))\n')
         self.assertIn("None None None", out)
         self.assertIn("null-eq", out)
-        self.assertEqual(out[-1], "NoneType")
+        self.assertEqual(out[-1], "none")
 
     def test_null_c_backend(self):
         rc, exe, rout = build_exe(
@@ -164,11 +164,18 @@ class TestEnglishKeywords(unittest.TestCase):
         for kw in KEYWORDS:
             with self.assertRaises(ImporSyntaxError):
                 Parser(tokenize("var %s = 1\n" % kw)).program()
-        # v3.7.1 解封的 11 个 + v3.7.2 降级的 6 个软关键字。
-        for kw in ("record", "template", "final", "of", "do",
+        # v3.7.1 解封的 10 个 + v3.7.2 降级的 6 个软关键字。
+        # `do` 不在此列：它在 v4.0.0 被物理删除，写出来就是 E2002（见下一条断言）。
+        for kw in ("record", "template", "final", "of",
                    "each", "lambda", "macro",
                    "static", "readonly", "async", "await", "this", "defer"):
             Parser(tokenize("var %s = 1\nprint(%s)\n" % (kw, kw))).program()
+
+        # 已删除的词必须报「历史写法」，不能静默当成标识符
+        for gone in ("do", "func"):
+            with self.assertRaises(ImporSyntaxError) as ctx:
+                Parser(tokenize("var %s = 1\n" % gone)).program()
+            self.assertIn("已删除的历史写法", str(ctx.exception))
 
     def test_aliases_c_backend(self):
         rc, exe, rout = build_exe(

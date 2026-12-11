@@ -40,6 +40,12 @@ PROBES = {
     "implements": "implements Foo\n",
     "sealed": "sealed class A {\n}\n",
     "final": "final class A {\n}\n",
+    # 5.17.4：以下四个是软关键字，此前在 UNIMPLEMENTED_SOFT_KEYWORDS 里但没探针，
+    # 审计表因此把「没被测过」误报成「静默接受」。解析器确实会拒绝，补上即可。
+    "extern": "extern var x = 1\n",
+    "spawn": "spawn f()\n",
+    "type": "type X = int\n",
+    "where": "where x {\n}\n",
 }
 
 

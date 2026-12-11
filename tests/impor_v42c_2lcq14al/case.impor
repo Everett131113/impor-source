@@ -1,0 +1,16 @@
+var d = {"name": "小明", "age": 16}
+print(d["name"], d["age"])
+d["age"] = 17
+print(d)
+print(len(d))
+var a = [0,1,2,3,4,5]
+print(a[1:5])
+print(a[-2:])
+print(a[::2])
+var s = "abcdef"
+print(s[1:4])
+print(s[::2])
+print(d.keys())
+print(d.get("none", "缺"))
+for k in d
+    print(k)

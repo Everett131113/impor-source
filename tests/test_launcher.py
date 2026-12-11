@@ -64,6 +64,8 @@ class TestLauncher(unittest.TestCase):
                 "lint", "doc", "lsp", "pkg", "test", "demo", "env", "bench", "bench-spec", "mem",
                 "dap", "explain", "doctor", "teach", "conformance", "migrate-cn",
                 "release-check", "sys-check", "syntax", "stability", "serve",
+                # 5.17.x 期间新增的子命令（白名单来自 impor.cli，这里跟着补）
+                "vm", "ir", "check-int", "check-types", "native", "wasm", "opt",
             }),
         )
 

@@ -21,13 +21,13 @@
 | E1002 | TypeError | 类型不匹配 | `1 + "a"` |
 | E1003 | IndexError | 下标越界 | `a[5]`（`a` 只有 2 项） |
 | E1004 | KeyError | 字典键不存在 | `d["b"]` |
-| E1005 | ValueError | 值不合法 | `num("abc")` |
+| E1005 | ValueError | 值不合法 | `chr(0-1)`（码点越界） |
 | E1006 | AttributeError | 属性/方法不存在 | `1.nope` |
 | E1007 | AssertionError | 断言失败 | `expect(1, 2)` |
 | E1008 | NameError | 名字未定义 | `print(nope)` |
 | E1009 | ConstError | 修改了 const | `const A = 1; A = 2` |
 | E1010 | ImportError | 模块/名字导入失败 | `import no_such_mod` |
-| E1011 | RecursionError | 递归过深 | 无终止条件的递归 |
+| E1011 | RecursionError | 递归过深 | 无终止条件的递归（解释器超 3200 层时报的异常名是 `RecursionDeep`，同一错误码，见 `diagnostics.ERROR_CODE_ALIASES`） |
 | E1012 | OverflowError | 整数溢出 | 超过 64 位有符号范围 |
 | E1013 | MemoryError | 内存不足 | 一次申请超大列表 |
 | E1014 | ContractError | 接口契约不满足 | `implements` 后缺方法 |
@@ -47,6 +47,7 @@
 | E2007 | 默认参数 / 变参写法不支持 | `func f(x = 1)` | 在函数体内给默认值，或调用处显式传参 |
 | E2008 | 类/继承语法不对 | `class B : A { }` | 继承只认括号：`class B(A) { }`。冒号在 class 后只是块引导符，`A` 会被当成类体里的表达式，父类静默丢失 |
 | E2099 | 其他语法错误 | 未分类的解析失败 | 看「修复」一行的具体建议 |
+| E2103 | 构造函数名字写错（类里没有 `__init__`） | `def __init(a)`、`def init(a)`、`def __Init__(a)` | 写成 `def __init__(self, ...)`；`new` 只认 `__init__`，其它名字会被当成普通方法，实例字段因此全是空的 |
 
 ## 资源闸门 E102x（仅稳定模式）
 
@@ -111,3 +112,4 @@ impor explain E2001      # 查语法错误码
 <a id="E2007"></a>
 <a id="E2008"></a>
 <a id="E2099"></a>
+<a id="E2103"></a>

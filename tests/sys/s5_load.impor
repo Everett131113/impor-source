@@ -94,14 +94,14 @@ raw {
             // 不可读写，子程序一碰自己的全局变量立刻 SIGSEGV。
             var bits = pflags
             var prot = 0
-            if bits % 2 == 1 {              // PF_X → PROT_EXEC
+            if bits % 2 == 1 { // PF_X → PROT_EXEC
                 prot = prot + 4
             }
-            bits = bits - bits % 2          // 抹掉最低位，后面按 2/4 对齐看
-            if bits % 4 == 2 {              // PF_W → PROT_WRITE
+            bits = bits - bits % 2 // 抹掉最低位，后面按 2/4 对齐看
+            if bits % 4 == 2 { // PF_W → PROT_WRITE
                 prot = prot + 2
             }
-            if bits >= 4 {                  // PF_R → PROT_READ
+            if bits >= 4 { // PF_R → PROT_READ
                 prot = prot + 1
             }
 
@@ -148,13 +148,13 @@ raw {
 
     var sp = top - 256
     sp = sp - 8
-    poke64(sp, 0)              // envp 终止（空环境，不传递）
+    poke64(sp, 0) // envp 终止（空环境，不传递）
     sp = sp - 8
-    poke64(sp, 0)              // argv 终止
+    poke64(sp, 0) // argv 终止
     sp = sp - 8
-    poke64(sp, saddr)          // argv[0]
+    poke64(sp, saddr) // argv[0]
     sp = sp - 8
-    poke64(sp, 1)              // argc = 1
+    poke64(sp, 1) // argc = 1
 
     // 5) 交接：换栈、跳到别的映像的入口。这一行之后，本程序不再执行任何指令。
     os_jump(entry, sp)

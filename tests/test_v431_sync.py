@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
-"""v4.3.1 回归：条件变量 / 阻塞通道 / 跨行字面量 / ! 与 || / nil 转译。
+"""v4.3.1 回归：条件变量 / 阻塞通道 / 跨行字面量 / not·and·or / nil 转译。
 
 覆盖四端（解释器 + Python 转译 + C 后端 64 位 + 内置 tcc 32 位）：
 - std.sync 的 wait / notify 真的能唤醒（不是 sleep 轮询）；
 - std.channel 在有界满时挂起、收空时挂起，close 后 recv 立刻返回哨兵；
 - recv_timeout 超时返回 [false, empty()]；
-- 多行 dict / list 字面量、`!`、`||`、`&&`、`nil` 都能解析并在三端一致；
+- 多行 dict / list 字面量、`not`/`and`/`or`、`nil` 都能解析并在三端一致；
 - 运行期错误写 stderr（v4.3.1 之前 C 运行时打在 stdout）。
 """
 import io
@@ -72,8 +72,8 @@ SRC = (
     'print("dict:", d["a"] + d["b"][2])\n'
     'var nv = nil\n'
     'print("nil:", nv == nil, to_str(nv))\n'
-    'if !false || false {\n'
-    '    print("logic:", 1 == 1 && true)\n'
+    'if not false or false {\n'
+    '    print("logic:", 1 == 1 and true)\n'
     '}\n'
 )
 EXPECTED = ["wake: 1", "sum: 10", "timeout: False",
@@ -149,7 +149,7 @@ class TestV431Syntax(unittest.TestCase):
             '    ],\n'
             '    "y": 3,\n'
             '}\n'
-            'print(d["x"][1], d["y"], !false && true || false)\n'
+            'print(d["x"][1], d["y"], not false and true or false)\n'
             'def f(a: int,\n'
             '      b: int) -> int {\n'
             '    return a + b\n'

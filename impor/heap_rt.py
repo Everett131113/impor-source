@@ -19,6 +19,7 @@ RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI = (
     REG["rbp"], REG["rsi"], REG["rdi"])
 R8, R9, R10, R11 = REG["r8"], REG["r9"], REG["r10"], REG["r11"]
 R12, R13, R14, R15 = REG["r12"], REG["r13"], REG["r14"], REG["r15"]
+XMM0, XMM1 = 0, 1
 
 # 局部槽（相对 rbp）
 L1, L2, L3, L4, L5 = -32, -40, -48, -56, -64
@@ -69,6 +70,14 @@ TAG_RAW = 0
 TAG_LIST = 1
 TAG_STR = 2
 TAG_DICT = 3
+# 浮点装箱块：数据区 8 字节是 double 的位型。原生档里浮点的"字值"是指向
+# .rdata 常量的地址，只有在标量路径上成立；一旦进容器就必须装箱，否则取回来
+# 会被当成位型（见 IMPOR-BUGS #6）。
+TAG_FLT = 4
+# 内存布局要点：__rt_gc_alloc 返回的是**数据区**指针（block+16），而
+# __rt_find_block 返回的是**块头**指针（block）。取载荷时 +0 与 +16 不能混用。
+FLT_DATA = 0
+FLT_HDR = 16
 
 LIST_LEN = 0
 LIST_CAP = 8
@@ -105,12 +114,14 @@ M_OOM = "__heap_oom"
 M_STEP = "__heap_step"
 M_KEY = "__heap_key"
 M_MARKFULL = "__heap_markfull"
+M_CONTAINS = "__heap_contains"
 HEAP_RDATA = {
     M_INDEX: "列表索引越界\n".encode("utf-8") + b"\0",
     M_OOM: "内存不足（堆段已达上限）\n".encode("utf-8") + b"\0",
     M_STEP: "range 的步长不能为零\n".encode("utf-8") + b"\0",
     M_KEY: "字典键不存在\n".encode("utf-8") + b"\0",
     M_MARKFULL: "标记栈溢出（请增大 MARK_STACK_BYTES）\n".encode("utf-8") + b"\0",
+    M_CONTAINS: "in 的右边必须是列表 / 字典 / 字符串\n".encode("utf-8") + b"\0",
 }
 
 
@@ -170,6 +181,7 @@ class HeapRt:
         self._gc_alloc()
         self._find_block()
         self._eq_dyn()
+        self._flt_rt()
         self._mark_push()
         self._gc()
         self._list_new()
@@ -189,6 +201,7 @@ class HeapRt:
         self._dict_store()
         self._dict_grow()
         self._dict_len()
+        self._contains_rt()
 
     # ============================================================
     # 堆初始化：RCX = 启动栈底
@@ -554,12 +567,104 @@ class HeapRt:
         a.load(R11, RAX, 8)                    # block.tag
         a.alu_ri("and", R11, TAG_MASK)
         a.alu_ri("cmp", R11, TAG_STR)
-        a.jcc("jne", "__ed_int")               # 非字符串块 -> 整数
+        a.jcc("je", "__ed_str")
+        a.alu_ri("cmp", R11, TAG_LIST)
+        a.jcc("je", "__ed_list")
+        a.alu_ri("cmp", R11, TAG_FLT)
+        a.jcc("je", "__ed_flt")
+        a.jmp("__ed_int")                      # 其它块（dict 等）-> 整数比
+        # a 是装箱浮点：b 也是浮点块就按 double 比，b 是整数就转 double 比，
+        # 其它（字符串 / 容器）一律不等。口径对齐解释器：`1.0 == 1` 为真。
+        a.label("__ed_flt")
+        a.load(RCX, RBP, L1)
+        a.movsd_load(XMM0, RCX, FLT_DATA)
+        a.load(RCX, RBP, L2)
+        a.call("__rt_find_block")
+        a.test_rr(RAX, RAX)
+        a.jcc("je", "__ed_flt_intb")
+        a.load(R11, RAX, 8)
+        a.alu_ri("and", R11, TAG_MASK)
+        a.alu_ri("cmp", R11, TAG_FLT)
+        a.jcc("jne", "__ed_no")
+        a.movsd_load(XMM1, RAX, FLT_HDR)
+        a.jmp("__ed_flt_cmp")
+        a.label("__ed_flt_intb")
+        a.load(R10, RBP, L2)
+        a.cvtsi2sd(XMM1, R10)
+        a.label("__ed_flt_cmp")
+        a.xor_rr(RAX, RAX)                     # 先清 RAX：xor 会改标志位
+        a.comisd(XMM0, XMM1)
+        a.setcc("je", RAX)
+        a.jmp("__ed_ret")
+        a.label("__ed_str")
         a.load(RCX, RBP, L1)                   # 字符串：str_eq(a,b)
         a.load(RDX, RBP, L2)
         a.call("__rt_str_eq")
         a.jmp("__ed_ret")
+        # 5.17.7：列表按内容比较。此前只看指针，导致 `[1,2] == [1,2]` 在内存档
+        # 为 False（解释器与 C 后端都是 True），`[3] in [[3]]` 也随之算错。
+        # 递归沿用本函数，所以嵌套列表、列表里的字符串都能正确比较。
+        a.label("__ed_list")
+        a.load(RCX, RBP, L2)
+        a.call("__rt_find_block")              # b 也得是列表
+        a.test_rr(RAX, RAX)
+        a.jcc("je", "__ed_int")
+        a.load(R11, RAX, 8)
+        a.alu_ri("and", R11, TAG_MASK)
+        a.alu_ri("cmp", R11, TAG_LIST)
+        a.jcc("jne", "__ed_int")
+        a.load(RCX, RBP, L1)
+        a.load(R9, RCX, LIST_LEN)
+        a.load(RDX, RBP, L2)
+        a.load(R10, RDX, LIST_LEN)
+        a.alu_rr("cmp", R9, R10)
+        a.jcc("jne", "__ed_no")                # 长度不等
+        a.store(R9, RBP, L4)                   # n
+        a.xor_rr(R8, R8)
+        a.store(R8, RBP, L3)                   # i = 0
+        a.label("__ed_l_loop")
+        a.load(R8, RBP, L3)
+        a.load(R9, RBP, L4)
+        a.alu_rr("cmp", R8, R9)
+        a.jcc("jge", "__ed_yes")
+        a.shift_imm("shl", R8, 3)              # i * 8 = 字节偏移
+        a.load(RCX, RBP, L1)
+        a.load(RSI, RCX, LIST_ELEMS)
+        a.load_idx(RCX, RSI, R8, 1, 0)         # ea
+        a.load(RDI, RBP, L2)
+        a.load(R11, RDI, LIST_ELEMS)
+        a.load_idx(RDX, R11, R8, 1, 0)         # eb
+        a.call("__rt_eq_dyn")                  # 递归比较元素
+        a.test_rr(RAX, RAX)
+        a.jcc("je", "__ed_no")
+        a.load(R8, RBP, L3)
+        a.alu_ri("add", R8, 1)
+        a.store(R8, RBP, L3)
+        a.jmp("__ed_l_loop")
+        a.label("__ed_yes")
+        a.mov_imm32(RAX, 1)
+        a.jmp("__ed_ret")
+        a.label("__ed_no")
+        a.xor_rr(RAX, RAX)
+        a.jmp("__ed_ret")
         a.label("__ed_int")
+        # 反方向：a 是整数 / 指针，b 可能是装箱浮点（`1 == xs[0]` 这种）
+        a.load(RCX, RBP, L2)
+        a.call("__rt_find_block")
+        a.test_rr(RAX, RAX)
+        a.jcc("je", "__ed_int_plain")
+        a.load(R11, RAX, 8)
+        a.alu_ri("and", R11, TAG_MASK)
+        a.alu_ri("cmp", R11, TAG_FLT)
+        a.jcc("jne", "__ed_int_plain")
+        a.load(R10, RBP, L1)
+        a.cvtsi2sd(XMM0, R10)
+        a.movsd_load(XMM1, RAX, FLT_HDR)
+        a.xor_rr(RAX, RAX)                     # 先清 RAX：xor 会改标志位
+        a.comisd(XMM0, XMM1)
+        a.setcc("je", RAX)
+        a.jmp("__ed_ret")
+        a.label("__ed_int_plain")
         a.load(R10, RBP, L1)
         a.load(R11, RBP, L2)
         a.xor_rr(RAX, RAX)
@@ -567,6 +672,26 @@ class HeapRt:
         a.setcc("je", RAX)
         a.label("__ed_ret")
         self._epilogue()
+
+    # ============================================================
+    # 浮点装箱：容器的元素槽只有 8 字节，装不下"类型 + double"。
+    # 装箱块的 tag 是 TAG_FLT，数据区 8 字节就是 double 位型；
+    # 这样 __rt_eq_dyn 能在运行期把它和整数区分开（这是不装箱做不到的）。
+    # ============================================================
+    def _flt_rt(self):
+        a = self.a
+        a.label("__rt_flt_box")                 # RCX = 位型 -> RAX = 块
+        self._prologue()
+        a.store(RCX, RBP, L1)
+        a.mov_imm32(RCX, 8)
+        a.mov_imm32(RDX, TAG_FLT)
+        a.call("__rt_gc_alloc")
+        a.load(R11, RBP, L1)
+        a.store(R11, RAX, FLT_DATA)
+        self._epilogue()
+        a.label("__rt_flt_unbox")               # RCX = 块 -> RAX = 位型
+        a.load(RAX, RCX, FLT_DATA)
+        a.ret()
 
     # ============================================================
     # 标记入栈：RCX=块
@@ -1688,9 +1813,30 @@ class HeapRt:
         a.load(R11, RAX, 8)
         a.alu_ri("and", R11, TAG_MASK)
         a.alu_ri("cmp", R11, TAG_STR)
-        a.jcc("jne", "__h_use_ptr")
+        a.jcc("jne", "__h_chk_flt")
         a.lea_mem(RSI, RAX, HDR)                # GC 堆字符串：数据 = 块+16
         a.jmp("__h_fnv")
+        # 装箱浮点键：同一个 double 的任意两个箱子位型相同，所以按**载荷**混合，
+        # 不能按块指针——按指针的话 `d[1.5]` 每次装箱都落在不同桶里，永远查不到。
+        a.label("__h_chk_flt")
+        a.alu_ri("cmp", R11, TAG_FLT)
+        a.jcc("jne", "__h_use_ptr")
+        a.load(R8, RAX, FLT_HDR)
+        # 5.17.7：键桶要和**数值**对齐，不是和位型对齐。`1.0` 与 `1` 是同一个键
+        # （`__rt_eq_dyn` 这么判），但位型不同——只按载荷哈希的话 `d[1.0]` 与
+        # `d[1]` 落在不同桶，明明相等的两个键互相查不到（默认档曾报「字典键不存在」，
+        # 而解释器返回命中值）。所以先看这枚 double 是不是「装得进 int64 的整数值」：
+        # 是就改用整数值哈希（与整数键同桶），不是（1.5、NaN、超大数）才用位型。
+        # 非整数值即使撞进同一桶也没关系，最终仍由 __rt_eq_dyn 判等。
+        a.movq_xmm_rr(XMM0, R8)
+        a.cvttsd2si(R8, XMM0)                   # 截断取整
+        a.cvtsi2sd(XMM1, R8)
+        a.comisd(XMM0, XMM1)
+        a.jcc("jne", "__h_flt_payload")
+        a.jmp("__h_mix")                        # 整数值：与整数键同一条哈希路
+        a.label("__h_flt_payload")
+        a.load(R8, RAX, FLT_HDR)                # 非整数值：回到位型（RAX 是块头，不是载荷）
+        a.jmp("__h_mix")
         a.label("__h_chk_static")
         # find_block=0：整数/指针 与 静态字符串字面量都无 GC 块，
         # 用 rdata 字符串区 [__rstr_begin, __rstr_end) 区分，使静态串与
@@ -1789,6 +1935,8 @@ class HeapRt:
         a.jcc("je", "__fs_chk_lk")
         a.load(R11, RAX, 8)
         a.alu_ri("and", R11, TAG_MASK)
+        a.alu_ri("cmp", R11, TAG_FLT)
+        a.jcc("je", "__fs_flt_eq")              # 槽键是装箱浮点
         a.alu_ri("cmp", R11, TAG_STR)
         a.jcc("je", "__fs_do_eq")
         a.label("__fs_chk_lk")
@@ -1798,6 +1946,8 @@ class HeapRt:
         a.jcc("je", "__fs_advance")
         a.load(R11, RAX, 8)
         a.alu_ri("and", R11, TAG_MASK)
+        a.alu_ri("cmp", R11, TAG_FLT)
+        a.jcc("je", "__fs_flt_eq")              # 查找键也是装箱浮点
         a.alu_ri("cmp", R11, TAG_STR)
         a.jcc("jne", "__fs_advance")
         a.label("__fs_do_eq")
@@ -1811,6 +1961,15 @@ class HeapRt:
         a.mov_imm32(R9, 1)
         a.load(RAX, RBP, L9)
         self._epilogue()
+        # 浮点键：交给 __rt_eq_dyn（它认得 TAG_FLT，也认得「浮点 vs 整数」）
+        a.label("__fs_flt_eq")
+        a.load(RCX, RBP, L9)
+        a.load(RCX, RCX, SLOT_KEY)
+        a.load(RDX, RBP, L2)
+        a.call("__rt_eq_dyn")
+        a.test_rr(RAX, RAX)
+        a.jcc("je", "__fs_advance")
+        a.jmp("__fs_match")
         a.label("__fs_tomb")
         a.load(R11, RBP, L7)
         a.test_rr(R11, R11)
@@ -1863,6 +2022,136 @@ class HeapRt:
         a.label("__dg_bad")
         a.lea_rip(RCX, M_KEY)
         a.call("__rt_abort")
+
+    # ============================================================
+    # 5.17.7：`item in container` —— 三种容器的成员测试
+    #   字符串：NUL 终止字节串上的朴素子串搜索
+    #   列表：按下标遍历，每个元素交给 __rt_eq_dyn（str 比内容、数值比位模式）
+    #   字典：直接复用 __rt_dict_contains
+    # 统一入口 __rt_contains(item, container) 按块头 tag 分派；tag 不认识时
+    # abort，文案与解释器 `_contains` 的 TypeError 一致。
+    # ============================================================
+    def _contains_rt(self):
+        self._str_contains()
+        self._list_contains()
+        self._contains()
+
+    def _str_contains(self):
+        """RCX=haystack, RDX=needle -> RAX=1 命中 / 0 未命中。空 needle 恒命中。"""
+        a = self.a
+        a.label("__rt_str_contains")
+        self._prologue()
+        a.store(RCX, RBP, L1)                   # hay
+        a.store(RDX, RBP, L2)                   # needle
+        a.load_byte(R8, RDX, 0)
+        a.test_rr(R8, R8)
+        a.jcc("je", "__scst_yes")               # 空串是任何串的子串
+        a.mov_rr(RSI, RCX)                      # p = hay
+        a.label("__scst_outer")
+        a.load_byte(R8, RSI, 0)
+        a.test_rr(R8, R8)
+        a.jcc("je", "__scst_no")                # hay 走完仍未命中
+        a.mov_rr(RDI, RSI)                      # q = p
+        a.load(R9, RBP, L2)                     # r = needle
+        a.label("__scst_inner")
+        a.load_byte(R8, R9, 0)
+        a.test_rr(R8, R8)
+        a.jcc("je", "__scst_yes")               # needle 走完 -> 命中
+        a.load_byte(R10, RDI, 0)                # hay 到 NUL 时这里是 0，必然不等
+        a.alu_rr("cmp", R8, R10)
+        a.jcc("jne", "__scst_next")
+        a.alu_ri("add", RDI, 1)
+        a.alu_ri("add", R9, 1)
+        a.jmp("__scst_inner")
+        a.label("__scst_next")
+        a.alu_ri("add", RSI, 1)
+        a.jmp("__scst_outer")
+        a.label("__scst_yes")
+        a.mov_imm32(RAX, 1)
+        a.jmp("__scst_ret")
+        a.label("__scst_no")
+        a.xor_rr(RAX, RAX)
+        a.label("__scst_ret")
+        self._epilogue()
+
+    def _list_contains(self):
+        """RCX=list, RDX=item -> RAX=1/0。元素间用 __rt_eq_dyn，与 `==` 同口径。"""
+        a = self.a
+        a.label("__rt_list_contains")
+        self._prologue()
+        a.store(RCX, RBP, L1)                   # list
+        a.store(RDX, RBP, L2)                   # item
+        a.xor_rr(R8, R8)
+        a.store(R8, RBP, L3)                    # i = 0
+        a.load(R9, RCX, LIST_LEN)
+        a.store(R9, RBP, L4)                    # n
+        a.label("__lct_loop")
+        a.load(R8, RBP, L3)
+        a.load(R9, RBP, L4)
+        a.alu_rr("cmp", R8, R9)
+        a.jcc("jge", "__lct_no")
+        a.load(RCX, RBP, L1)
+        a.load(RSI, RCX, LIST_ELEMS)
+        a.load(R8, RBP, L3)
+        a.shift_imm("shl", R8, 3)
+        a.load_idx(RAX, RSI, R8, 1, 0)
+        a.mov_rr(RCX, RAX)
+        a.load(RDX, RBP, L2)
+        a.call("__rt_eq_dyn")
+        a.test_rr(RAX, RAX)
+        a.jcc("jne", "__lct_yes")
+        a.load(R8, RBP, L3)
+        a.alu_ri("add", R8, 1)
+        a.store(R8, RBP, L3)
+        a.jmp("__lct_loop")
+        a.label("__lct_yes")
+        a.mov_imm32(RAX, 1)
+        a.jmp("__lct_ret")
+        a.label("__lct_no")
+        a.xor_rr(RAX, RAX)
+        a.label("__lct_ret")
+        self._epilogue()
+
+    def _contains(self):
+        """RCX=item, RDX=container -> RAX=1/0。按块头 tag 分派。"""
+        a = self.a
+        a.label("__rt_contains")
+        self._prologue()
+        a.store(RCX, RBP, L1)                   # item
+        a.store(RDX, RBP, L2)                   # container
+        a.mov_rr(RCX, RDX)
+        a.call("__rt_find_block")
+        a.test_rr(RAX, RAX)
+        a.jcc("je", "__rtc_err")                # 不在堆上 -> 不是容器
+        a.load(R11, RAX, 8)
+        a.alu_ri("and", R11, TAG_MASK)
+        a.alu_ri("cmp", R11, TAG_STR)
+        a.jcc("je", "__rtc_str")
+        a.alu_ri("cmp", R11, TAG_LIST)
+        a.jcc("je", "__rtc_list")
+        a.alu_ri("cmp", R11, TAG_DICT)
+        a.jcc("je", "__rtc_dict")
+        a.jmp("__rtc_err")
+        a.label("__rtc_str")
+        a.load(RCX, RBP, L2)
+        a.load(RDX, RBP, L1)
+        a.call("__rt_str_contains")
+        a.jmp("__rtc_ret")
+        a.label("__rtc_list")
+        a.load(RCX, RBP, L2)
+        a.load(RDX, RBP, L1)
+        a.call("__rt_list_contains")
+        a.jmp("__rtc_ret")
+        a.label("__rtc_dict")
+        a.load(RCX, RBP, L2)
+        a.load(RDX, RBP, L1)
+        a.call("__rt_dict_contains")
+        a.jmp("__rtc_ret")
+        a.label("__rtc_err")
+        a.lea_rip(RCX, M_CONTAINS)
+        a.call("__rt_abort")
+        a.label("__rtc_ret")
+        self._epilogue()
 
     def _dict_contains(self):
         # RCX=dict, RDX=key -> RAX=0/1

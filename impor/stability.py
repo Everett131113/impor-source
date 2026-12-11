@@ -494,11 +494,16 @@ SELFTEST_CASES = [
     ("memory_limit", "数组累积吃内存", (
         "var keep = list()\nvar i = 0\nwhile i < 60\n"
         "    arrappend(keep, arrfill(400000, i))\n    set i = i + 1\nprint(len(keep))\n"),
-     "E1022", {"memory_mb": None}),   # None → 自检时按「基线 RSS + 96 MB」算
+     # 固定预算，不跟父进程 RSS 挂钩：以前按「父进程基线 + 96 MB」算，而计量的是
+     # 子进程，父进程跑过大套件后基线虚高，上限被抬到脚本峰值之上，这条用例会假绿。
+     "E1022", {"memory_mb": 160}),
     ("recursion", "无限递归", "def f()\n    return f()\nf()\n", "E1011",
      {"steps": 10 ** 9}),
     ("zero_division", "除零", "var x = 1 / 0\nprint(x)\n", "E1001", {}),
-    ("no_false_positive", "大整数不该被误判", "var x = 9223372036854775807 + 1\nprint(x)\n", "E1000", {}),
+    # 口径修正（5.17.2）：整数是 int64 单档（docs/整数语义.md），`max + 1` 必须报 E1012
+    # 而不是「跑过了」；本条要验的是「大数不被误判成资源耗尽」，所以断言 E1012、且无内部错误。
+    ("no_false_positive", "大整数报 E1012，不误判成资源耗尽",
+     "var x = 9223372036854775807 + 1\nprint(x)\n", "E1012", {}),
 ]
 
 
@@ -510,7 +515,6 @@ def selftest(limits=None, timeout=25, workdir=None, verbose=False):
     base_limits = limits or Limits()
     tmp = workdir or tempfile.mkdtemp(prefix="impor-stability-")
     os.makedirs(tmp, exist_ok=True)
-    baseline_mb = int(rss_bytes() / MB)
     results = []
     for name, title, src, expect, overrides in SELFTEST_CASES:
         path = os.path.join(tmp, name + ".impor")
@@ -518,9 +522,7 @@ def selftest(limits=None, timeout=25, workdir=None, verbose=False):
             f.write(src)
         lim = Limits(base=base_limits.as_dict())
         for k, v in overrides.items():
-            if k == "memory_mb" and v is None:
-                setattr(lim, k, max(64, baseline_mb + 96))
-            elif v is not None:
+            if v is not None:
                 setattr(lim, k, v)
         r = run_isolated(["run", "--stable", path], limits=lim, timeout=timeout)
         text = (r["stderr"] or "") + (r["stdout"] or "")

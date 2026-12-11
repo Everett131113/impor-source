@@ -1,6 +1,8 @@
 important<<DAY<<english("English"):
 // v2.9 差异化特性演示：中文关键字 + 字符串插值 + 管道 + 隐式返回
-// 运行：python Impor.py run examples/cn_demo.impor
+// 运行：python Impor.py run examples/cn_demo.impor --legacy-cn
+// 注意：中文关键字自 5.3 起默认关闭，必须加 --legacy-cn（或设 IMPOR_LEGACY_CN=1）
+// 才映射成 if/def/var/return 这些现役关键字；不加就是一片 E2002 语法错误。
 
 函数 翻倍(x)
     x * 2 // 隐式返回：末行表达式自动返回

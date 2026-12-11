@@ -314,9 +314,9 @@ if probe != 1 {
 
 // ---- 给自己收权 ----
 raw {
-    umap_range(t0, t1, 1, 0)       // .text   : P，可执行，不可写
-    umap_range(r0, r1, 1, 1)       // .rodata : P，不可写，不可执行
-    umap_range(d0, d1, 3, 1)       // .data   : P|W，不可执行
+    umap_range(t0, t1, 1, 0) // .text   : P，可执行，不可写
+    umap_range(r0, r1, 1, 1) // .rodata : P，不可写，不可执行
+    umap_range(d0, d1, 3, 1) // .data   : P|W，不可执行
     // 内核自己的数据区也一并收：栈、页表区、FXSAVE、ring3 栈槽都不该能执行
     umap_range(0x3F0000, 0x400000, 3, 1)
     umap_range(0x60000, 0x6A000, 3, 1)

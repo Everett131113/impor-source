@@ -19,11 +19,11 @@ from .pe64 import link_exe, TEXT_RVA
 from .dtoa_rt import DtoaRt, RDATA_STRINGS
 from .atod_rt import AtodRt
 from .builtin_rt import (BuiltinRt, BUILTIN_RDATA, M_DIV_ZERO,
-                         M_OVF_ADD, M_OVF_SUB, M_OVF_MUL)
+                         M_OVF_ADD, M_OVF_SUB, M_OVF_MUL, M_DEEP, M_TYPE_MIX)
 from .heap_rt import (HeapRt, HEAP_RDATA, G_SYM, G_SIZE, G_LINE,
                       ITER_LIST, ITER_IDX, LIST_LEN, LIST_ELEMS,
                       G_LOS, G_LOS_COUNT, G_LOS_SLOTS, G_TOTAL,
-                      MEM_COMMIT_RESERVE, PAGE_READWRITE, MEM_RELEASE,
+                      G_STACKBASE, MEM_COMMIT_RESERVE, PAGE_READWRITE, MEM_RELEASE,
                       TAG_STR, L1, L2, L3, L4, L5, L6)
 from .interpreter import ImporException, parse_source, strip_header
 from .ir import IRError, Lit, Instr, IRFunction
@@ -188,6 +188,12 @@ T_INT, T_FLOAT, T_BOOL, T_STR, T_NONE, T_UNKNOWN, T_LIST, T_DICT = (
 _CMP_OPS = frozenset({"==", "!=", "<", ">", "<=", ">="})
 
 
+# 6.3：原生档栈余量上限。Windows 默认主线程栈 1 MB，留出约 384 KB 给
+# 运行时（写盘/分配/浮点格式化）和诊断路径，超限就报「递归过深」而不是
+# 让 0xC00000FD 把进程静默杀掉。
+STACK_LIMIT_BYTES = 640 * 1024
+
+
 def _lit_type(v):
     if isinstance(v, bool):
         return T_BOOL
@@ -217,6 +223,10 @@ def _merge(a, b):
 def _bin_type(op, tx, ty):
     if op in _CMP_OPS:
         return T_BOOL
+    # 5.17.7：成员测试结果恒为布尔。不标这里，结果槽按整数存，
+    # print 出来就是 1/0 而不是 True/False（解释器与 C 后端都是后者）。
+    if op in ("in", "not in"):
+        return T_BOOL
     if op == "+" and tx == T_STR and ty == T_STR:
         return T_STR
     if op == "/":
@@ -228,6 +238,10 @@ def _bin_type(op, tx, ty):
             return T_UNKNOWN
         return T_FLOAT
     if op in ("+", "-", "*"):
+        if op == "*" and (tx == T_STR or ty == T_STR):
+            # 6.3：str * int 是字符串重复，结果是字符串。以前落到 T_UNKNOWN，
+            # 结果槽按整数存，print 出来就是指针值（实测 16106188806）。
+            return T_STR
         if tx == T_STR or ty == T_STR:
             return T_UNKNOWN
         if tx == T_INT and ty == T_INT:
@@ -582,12 +596,21 @@ def infer_types(module, ffi_ret=None):
             keystr, (T_UNKNOWN, T_UNKNOWN))
 
     def _get_dval(fnname, name, keystr):
-        if keystr is None:
-            return T_UNKNOWN
         tok = _did_get(fnname, name)
         if tok is None:
             return T_UNKNOWN
-        return dict_val.get(tok, {}).get(keystr, T_UNKNOWN)
+        m = dict_val.get(tok, {})
+        if keystr is not None:
+            v = m.get(keystr, T_UNKNOWN)
+            if v != T_UNKNOWN:
+                return v
+        # 键不是静态字符串（浮点键、变量键）：退化成「所有已记录值的一致类型」。
+        # 不这么做的话，`var d={1.5:"a"}; print(d[1.5])` 的值类型恒为 unknown，
+        # 打印会按整数兜底，直接印出字符串指针（实测 5368733698）。
+        uni = T_UNKNOWN
+        for v in m.values():
+            uni = _merge(uni, v)
+        return uni
 
     for _ in range(40):
         changed = False
@@ -722,8 +745,12 @@ def infer_types(module, ffi_ret=None):
                     for dj in range(len(dflat) // 2):
                         dk = _static_str(dflat[2 * dj])
                         dv = dflat[2 * dj + 1]
+                        dvt = operand_type(dv, env)
+                        # 通配槽：键不是静态字符串（浮点键、变量键）时，
+                        # 取出值只能靠"这张表所有值的一致类型"来判断
+                        if _merge_dval(dtok, "@any", dvt):
+                            changed = True
                         if dk is not None:
-                            dvt = operand_type(dv, env)
                             if _merge_dval(dtok, dk, dvt):
                                 changed = True
                             # 值是 list 变量：记录其元素描述，供取出时传播
@@ -735,14 +762,18 @@ def infer_types(module, ffi_ret=None):
                 elif op == "SETINDEX":
                     container, sidx, sval = a[0], a[1], a[2]
                     sk = _static_str(sidx)
+                    # 键不是静态字符串（浮点键、变量键）也要记值类型，落到"@any"
+                    # 通配槽；否则 `var c={}; c[1.5]="z"; print(c[1.5])` 的值类型
+                    # 永远是 unknown，打印按整数兜底，印出字符串指针。
+                    slot = sk if sk is not None else "@any"
                     stok = _did_get(fn.name, container)
-                    if sk is not None and stok is not None:
+                    if stok is not None:
                         svt = operand_type(sval, env)
-                        if _merge_dval(stok, sk, svt):
+                        if _merge_dval(stok, slot, svt):
                             changed = True
                         if svt == T_LIST and isinstance(sval, str) \
                                 and has_desc(fn.name, sval):
-                            if _set_dlist(stok, sk,
+                            if _set_dlist(stok, slot,
                                           *get_desc(fn.name, sval)):
                                 changed = True
                 elif op == "INDEX":
@@ -1000,6 +1031,16 @@ class NativeEmitter:
             rdata.update(BUILTIN_RDATA)
             rdata.update(HEAP_RDATA)
             rdata.update(SYS_RDATA)
+        else:
+            # 裸机/内核档不做堆，也不做系统调用，所以 HEAP_RDATA/SYS_RDATA 整块摘掉是对的。
+            # 但诊断串不是：codegen 在「str 与数值混算」「除零」「溢出」「递归过深」这四处
+            # 仍然无条件 lea_rip 到 M_TYPE_MIX / M_DIV_ZERO / M_OVF_* / M_DEEP。
+            # 以前整块摘掉 BUILTIN_RDATA，结果是这些程序在链接期报「未解析符号
+            # __bim_type_mix」——不是能力边界，是漏项。这里只补回会被引用的 6 条，
+            # 约 300 字节，S3 的 8 KB 体积门槛不受影响。
+            rdata.update({k: v for k, v in BUILTIN_RDATA.items()
+                          if k in (M_TYPE_MIX, M_DIV_ZERO,
+                                   M_OVF_ADD, M_OVF_SUB, M_OVF_MUL, M_DEEP)})
         mod_size = _align16(max(16, 8 * len(self.global_slot)))
         if self.freestanding:
             # 只留程序真正会写到的槽。332 KB 的调试缓冲是"诊断能力"，
@@ -1335,6 +1376,19 @@ class NativeEmitter:
                 return self.global_type.get(x, T_UNKNOWN)
             return self.envs[fname].get(x, T_UNKNOWN)
         return _lit_type(x.value)
+
+    def _list_elem_type(self, name, fname):
+        """容器变量的静态元素类型（来自推断期的 list_desc）。
+
+        写路径要靠它决定"要不要装箱"：只要这个 list 被推断成"元素是浮点"，
+        那么写进去的整数也必须一起装箱成 TAG_FLT，否则读回按浮点拆箱时会把
+        整数当成块指针（先 append(1.5) 再 append(2) 就是这么崩的）。
+        """
+        d = (_INFER_DBG or {}).get("list_desc") or {}
+        for key in ((fname, name), ("__G__", name)):
+            if key in d:
+                return d[key][0]
+        return T_UNKNOWN
 
     # ---------- 寄存器分配（复用 optc 内核） ----------
     def _alloc_all(self):
@@ -1802,17 +1856,20 @@ class NativeEmitter:
             # 检查指令还在产物里，落点必须一起发；不发就是链接期缺符号
             self._emit_divzero_trap()
             self._emit_ovf_trap()
+            self._emit_abort_msg()
             return
         self._rt_write()
         self._rt_strlen()
         self._rt_int_to_str()
         self._rt_concat()
+        self._rt_str_repeat()
         DtoaRt(self.asm).emit()
         AtodRt(self.asm).emit()
         BuiltinRt(self.asm, self.target).emit()
         HeapRt(self.asm, self.target, len(self.global_slot)).emit()
         self._emit_divzero_trap()
         self._emit_ovf_trap()
+        self._emit_abort_msg()
 
     def _emit_bare_abort(self):
         # 裸机档的 abort：没有 stderr 可写，直接以 1 结束。
@@ -1838,6 +1895,93 @@ class NativeEmitter:
         a.mov_rr(REG["rbp"], REG["rsp"])
         a.alu_ri("and", REG["rsp"], -16)
         a.call("__rt_abort")
+
+    def _emit_abort_msg(self):
+        """通用报错入口：RCX=消息指针，栈对齐后进 __rt_abort（必然不返回）。
+
+        调用点自己 lea 消息进 RCX 再 call 这里，省得每类错误复制一份对齐样板。
+        """
+        a = self.asm
+        a.label("__rt_abort_msg")
+        if self.freestanding:
+            a.call("__rt_abort")
+            return
+        a.push(REG["rbp"])
+        a.mov_rr(REG["rbp"], REG["rsp"])
+        a.alu_ri("and", REG["rsp"], -16)
+        a.call("__rt_abort")
+
+    def _rt_str_repeat(self):
+        """RCX=str, RDX=n → RAX=重复 n 次的新串（GC 堆分配）。
+
+        与 __rt_concat 同一套做法：先 gc_alloc 再 rep_movsb 逐份拷。
+        n<=0 返回空串，与解释器的 `"ab" * 0 == ""` 对齐。
+        """
+        a = self.asm
+        tag = self._next_mem_label()
+        l_top, l_done, l_empty = ("__rep_top_%d" % tag,
+                                  "__rep_done_%d" % tag,
+                                  "__rep_empty_%d" % tag)
+        a.label("__rt_str_repeat")
+        a.push(self.rbp)
+        a.mov_rr(self.rbp, REG["rsp"])
+        a.push(REG["rsi"])
+        a.push(REG["rdi"])
+        a.sub_rsp(96)
+        a.store(REG["rcx"], self.rbp, L1)          # src
+        a.store(REG["rdx"], self.rbp, L2)          # n
+        a.load(REG["rax"], self.rbp, L2)
+        a.test_rr(REG["rax"], REG["rax"])
+        a.jcc("jle", l_empty)
+        # len = strlen(src)；total = len * n
+        a.load(REG["rcx"], self.rbp, L1)
+        a.call("__rt_strlen")
+        a.store(REG["rax"], self.rbp, L3)          # len
+        a.load(REG["rcx"], self.rbp, L3)
+        a.load(REG["rdx"], self.rbp, L2)
+        a.imul_rr(REG["rcx"], REG["rdx"])
+        a.store(REG["rcx"], self.rbp, L5)          # total
+        a.mov_imm32(REG["rdx"], TAG_STR)
+        a.call("__rt_gc_alloc")                    # RAX = 新用户区
+        a.store(REG["rax"], self.rbp, L6)          # dst
+        # 逐份拷贝：r11=游标，r8=剩余次数
+        a.load(REG["r11"], self.rbp, L6)
+        a.load(REG["r8"], self.rbp, L2)
+        a.label(l_top)
+        a.test_rr(REG["r8"], REG["r8"])
+        a.jcc("jle", l_done)
+        a.load(REG["rsi"], self.rbp, L1)
+        a.mov_rr(REG["rdi"], REG["r11"])
+        a.load(REG["rcx"], self.rbp, L3)
+        a.rep_movsb()
+        a.mov_rr(REG["r11"], REG["rdi"])           # rep_movsb 后 rdi 已是下一位置
+        a.alu_ri("sub", REG["r8"], 1)
+        a.jmp(l_top)
+        a.label(l_done)
+        # 结尾写 NUL：dst[total] = 0
+        a.load(REG["rdi"], self.rbp, L6)
+        a.load(REG["r9"], self.rbp, L5)
+        a.xor_rr(REG["r8"], REG["r8"])
+        a.store_byte_idx(REG["r8"], REG["rdi"], REG["r9"], 1, 0)
+        a.load(REG["rax"], self.rbp, L6)
+        a.jmp("__rep_ret_%d" % tag)
+        a.label(l_empty)
+        # 空串：分配 1 字节只放 NUL。gc_alloc 的返回值必须先落栈——
+        # store_byte_idx 的内部编码会用到 rax，直接用会把返回指针覆盖成 0。
+        a.mov_imm32(REG["rcx"], 1)
+        a.mov_imm32(REG["rdx"], TAG_STR)
+        a.call("__rt_gc_alloc")
+        a.store(REG["rax"], self.rbp, L6)
+        a.mov_rr(REG["rdi"], REG["rax"])
+        a.xor_rr(REG["r8"], REG["r8"])
+        a.store_byte_idx(REG["r8"], REG["rdi"], REG["r8"], 1, 0)
+        a.load(REG["rax"], self.rbp, L6)
+        a.label("__rep_ret_%d" % tag)
+        a.add_rsp(96)
+        a.pop(REG["rdi"])
+        a.pop(REG["rsi"])
+        a.raw(b"\xC9")
+        a.ret()
 
     def _emit_divzero_trap(self):
         if self.freestanding:
@@ -2012,6 +2156,23 @@ class NativeEmitter:
         for r in PUSH_REGS:
             a.push(r)
         a.sub_rsp(work)
+        # 6.3：栈余量检查。原生档没有 Python 的递归上限，栈耗尽会以 0xC00000FD
+        # 静默杀掉进程（连一行诊断都留不下）。这里比较「栈底 - rsp」与限额，
+        # 超限就报「递归过深」。裸机档没有 heap_init 记录的栈底，跳过。
+        if not self.freestanding:
+            _ok = "__stk_ok_%d" % self._next_mem_label()
+            a.lea_rip(REG["r10"], G_SYM)
+            a.load(REG["r11"], REG["r10"], G_STACKBASE)
+            a.test_rr(REG["r11"], REG["r11"])
+            a.jcc("je", _ok)                     # 栈底还没记录（未跑 heap_init）就不检查
+            a.mov_rr(REG["rax"], REG["r11"])
+            a.alu_rr("sub", REG["rax"], REG["rsp"])
+            a.mov_imm32(REG["r11"], STACK_LIMIT_BYTES)
+            a.alu_rr("cmp", REG["rax"], REG["r11"])
+            a.jcc("jb", _ok)
+            a.lea_rip(REG["rcx"], M_DEEP)
+            a.call("__rt_abort_msg")
+            a.label(_ok)
 
         # 参数进入保留寄存器（前 4 个）；浮点参数走 XMM0-3。
         # 未在分配结果中出现的参数（函数体未使用）无需落槽，直接忽略。
@@ -2109,6 +2270,8 @@ class NativeEmitter:
                     a.mov_rr(T_R10, T_RAX)
                 elif aa[1] == "-":
                     a.neg(T_R10)
+                elif aa[1] == "~":
+                    a.not_r(T_R10)
                 self._store_to(aa[0], T_R10, fname)
         elif op == "JUMP":
             a.jmp("__lb_%s_%s" % (fname, aa[0]))
@@ -2149,14 +2312,33 @@ class NativeEmitter:
         a = self.asm
         dst, items = ins.args[0], ins.args[1:]
         n = len(items)
+        # 元素类型决定要不要装箱：容器槽只有 8 字节，浮点必须先 box 成 TAG_FLT 块，
+        # 否则槽里存的是 .rdata 常量地址，取回来会被当成位型（bug #6）。
+        et = T_UNKNOWN
+        for item in items:
+            et = _merge(et, self._operand_type(item, fname))
+        boxed = et == T_FLOAT
         a.mov_imm32(T_RCX, n)
         a.call("__rt_list_new")
         self._store_to(dst, T_RAX, fname)
+        # 装箱要在循环里调 __rt_flt_box，会把上面 dst 可能占用的易失寄存器冲掉，
+        # 于是把 list 指针压到机器栈（16 字节保对齐）当"跨调用暂存"。
+        a.sub_rsp(16)
+        self._load_operand(dst, T_RCX, fname)
+        a.store(T_RCX, REG["rsp"], 0)
         for i, item in enumerate(items):
-            self._load_operand(dst, T_RCX, fname)
+            if boxed:
+                # 装箱会调 gc_alloc，先把位型算进 XMM0 再交给 box
+                self._load_numeric_to_xmm(item, XMM0, fname)
+                a.movq_rr_xmm(T_RCX, XMM0)
+                a.call("__rt_flt_box")
+                a.mov_rr(T_R8, T_RAX)
+            else:
+                self._load_operand(item, T_R8, fname)
             a.mov_imm32(T_RDX, i)
-            self._load_operand(item, T_R8, fname)
+            a.load(T_RCX, REG["rsp"], 0)
             a.call("__rt_list_set")
+        a.add_rsp(16)
 
     def _emit_dict(self, ins, fname):
         a = self.asm
@@ -2166,13 +2348,37 @@ class NativeEmitter:
         a.mov_imm32(T_RCX, npair)
         a.call("__rt_dict_new")
         self._store_to(dst, T_RAX, fname)
+        # 值可能是浮点：装箱要调 gc_alloc，dict 指针同样得压栈暂存
+        a.sub_rsp(16)
+        self._load_operand(dst, T_RCX, fname)
+        a.store(T_RCX, REG["rsp"], 0)
         for j in range(npair):
             key = flat[2 * j]
             val = flat[2 * j + 1]
-            self._load_operand(dst, T_RCX, fname)
-            self._load_operand(key, T_RDX, fname)
-            self._load_operand(val, T_R8, fname)
+            # 键和值都可能是浮点，都要装箱；装箱会调 gc_alloc，顺序是
+            # 「先算好的先进箱子，最后才取 dict 和另一个操作数」。
+            if self._operand_type(key, fname) == T_FLOAT:
+                self._load_numeric_to_xmm(key, XMM0, fname)
+                a.movq_rr_xmm(T_RCX, XMM0)
+                a.call("__rt_flt_box")
+                a.store(T_RAX, REG["rsp"], 8)       # 暂存装箱键
+                key_boxed = True
+            else:
+                key_boxed = False
+            if self._operand_type(val, fname) == T_FLOAT:
+                self._load_numeric_to_xmm(val, XMM0, fname)
+                a.movq_rr_xmm(T_RCX, XMM0)
+                a.call("__rt_flt_box")
+                a.mov_rr(T_R8, T_RAX)
+            else:
+                self._load_operand(val, T_R8, fname)
+            if key_boxed:
+                a.load(T_RDX, REG["rsp"], 8)
+            else:
+                self._load_operand(key, T_RDX, fname)
+            a.load(T_RCX, REG["rsp"], 0)
             a.call("__rt_dict_store")
+        a.add_rsp(16)
 
     def _emit_index(self, ins, fname):
         a = self.asm
@@ -2187,15 +2393,70 @@ class NativeEmitter:
         self._load_operand(base, T_RCX, fname)
         self._load_operand(idx, T_RDX, fname)
         if btype == T_DICT:
+            if self._operand_type(idx, fname) == T_FLOAT:
+                # 浮点键要先装箱：键比较和哈希都认 TAG_FLT
+                self._load_numeric_to_xmm(idx, XMM0, fname)
+                a.movq_rr_xmm(T_RCX, XMM0)
+                a.call("__rt_flt_box")
+                a.mov_rr(T_RDX, T_RAX)
+                self._load_operand(base, T_RCX, fname)
             a.call("__rt_dict_get")
-        else:
-            a.call("__rt_list_get")
+            if self._operand_type(dst, fname) == T_FLOAT:
+                a.movsd_load(XMM0, T_RAX, 0)
+                self._store_float(dst, XMM0, fname)
+                return
+            self._store_to(dst, T_RAX, fname)
+            return
+        a.call("__rt_list_get")
+        if self._operand_type(dst, fname) == T_FLOAT:
+            # 元素是装箱浮点：槽里是数据区指针，载荷就在 +0（块头在 -16）
+            a.movsd_load(XMM0, T_RAX, 0)
+            self._store_float(dst, XMM0, fname)
+            return
         self._store_to(dst, T_RAX, fname)
 
     def _emit_setindex(self, ins, fname):
         a = self.asm
         container, idx, val = ins.args
         ctype = self._operand_type(container, fname)
+        if ctype == T_DICT and (self._operand_type(val, fname) == T_FLOAT
+                                or self._operand_type(idx, fname) == T_FLOAT):
+            # 字典：键和值都可能是浮点，都要装箱；两次 gc_alloc 之间用栈暂存键
+            a.sub_rsp(16)
+            if self._operand_type(idx, fname) == T_FLOAT:
+                self._load_numeric_to_xmm(idx, XMM0, fname)
+                a.movq_rr_xmm(T_RCX, XMM0)
+                a.call("__rt_flt_box")
+                a.store(T_RAX, REG["rsp"], 8)
+                key_boxed = True
+            else:
+                key_boxed = False
+            if self._operand_type(val, fname) == T_FLOAT:
+                self._load_numeric_to_xmm(val, XMM0, fname)
+                a.movq_rr_xmm(T_RCX, XMM0)
+                a.call("__rt_flt_box")
+                a.mov_rr(T_R8, T_RAX)
+            else:
+                self._load_operand(val, T_R8, fname)
+            if key_boxed:
+                a.load(T_RDX, REG["rsp"], 8)
+            else:
+                self._load_operand(idx, T_RDX, fname)
+            self._load_operand(container, T_RCX, fname)
+            a.call("__rt_dict_store")
+            a.add_rsp(16)
+            return
+        if ctype != T_DICT and (self._list_elem_type(container, fname) == T_FLOAT
+                                or self._operand_type(val, fname) == T_FLOAT):
+            # 写浮点进浮点元素表：装箱（整数也一起转 double 再装箱，保持元素同构）
+            self._load_numeric_to_xmm(val, XMM0, fname)
+            a.movq_rr_xmm(T_RCX, XMM0)
+            a.call("__rt_flt_box")
+            a.mov_rr(T_R8, T_RAX)
+            self._load_operand(container, T_RCX, fname)
+            self._load_operand(idx, T_RDX, fname)
+            a.call("__rt_list_store")
+            return
         self._load_operand(container, T_RCX, fname)
         self._load_operand(idx, T_RDX, fname)
         self._load_operand(val, T_R8, fname)
@@ -2210,6 +2471,18 @@ class NativeEmitter:
             ins.args[0], ins.args[1], ins.args[2], ins.args[3:])
         method = method_lit.value
         if method == "append":
+            if (self._list_elem_type(obj, fname) == T_FLOAT
+                    or self._operand_type(margs[0], fname) == T_FLOAT):
+                # 浮点元素表：装箱（整数也转 double 后装箱，保持元素同构）
+                # 浮点进列表：先装箱，再取容器（装箱会调 gc_alloc，寄存器不可信）
+                self._load_numeric_to_xmm(margs[0], XMM0, fname)
+                a.movq_rr_xmm(T_RCX, XMM0)
+                a.call("__rt_flt_box")
+                a.mov_rr(T_RDX, T_RAX)
+                self._load_operand(obj, T_RCX, fname)
+                a.call("__rt_list_append")
+                self._store_to(dst, T_RAX, fname)
+                return
             self._load_operand(obj, T_RCX, fname)
             self._load_operand(margs[0], T_RDX, fname)
             a.call("__rt_list_append")
@@ -2241,7 +2514,12 @@ class NativeEmitter:
         a.mov_rr(T_RCX, T_R9)
         a.shift_imm("shl", T_RCX, 3)
         a.load_idx(T_RAX, T_R8, T_RCX, 1, 0)     # elems[idx]
-        self._store_to(dst, T_RAX, fname)
+        if self._operand_type(dst, fname) == T_FLOAT:
+            # 浮点元素表：槽里是装箱块的数据区指针，拆箱进浮点槽
+            a.movsd_load(XMM0, T_RAX, 0)
+            self._store_float(dst, XMM0, fname)
+        else:
+            self._store_to(dst, T_RAX, fname)
         a.alu_ri("add", T_R9, 1)
         a.store(T_R9, T_R10, ITER_IDX)           # idx += 1
 
@@ -2252,6 +2530,59 @@ class NativeEmitter:
         tl = self._operand_type(aa[2], fn.name)
         tr = self._operand_type(aa[3], fn.name)
         any_float = tl == T_FLOAT or tr == T_FLOAT
+        # 5.17.7：成员测试 `x in c` / `x not in c`。容器类型由运行时按块头 tag
+        # 分派（字符串子串 / 列表遍历 / 字典键），不依赖静态类型推断——右边的
+        # 静态类型经常是 unknown（函数返回值、嵌套取出），靠推断会漏掉大半场景。
+        # 右边不是容器时 __rt_contains 会 abort，文案与解释器 _contains 一致。
+        if op in ("in", "not in"):
+            # 静态类型能判定就直接调对应原语。字符串这一条必须走静态判定：
+            # 字面量串住在 .rdata（不在 GC 堆上），__rt_find_block 找不到块，
+            # 走 tag 分派会被当成"右边不是容器"而 abort。
+            # 浮点 needle 必须先装箱：字面量浮点在原生档里是 .rdata 里的
+            # double 地址，不装箱的话 __rt_eq_dyn 会把它当整数（bug #6 同源）。
+            boxed_item = self._operand_type(aa[2], fn.name) == T_FLOAT
+            if boxed_item:
+                self._load_numeric_to_xmm(aa[2], XMM0, fn.name)
+                a.movq_rr_xmm(T_RCX, XMM0)
+                a.call("__rt_flt_box")
+                a.mov_rr(T_RDX, T_RAX)
+                self._load_operand(aa[3], T_RCX, fn.name)   # container
+            else:
+                self._load_operand(aa[3], T_RCX, fn.name)   # container
+                self._load_operand(aa[2], T_RDX, fn.name)   # item
+            if tr == T_STR:
+                a.call("__rt_str_contains")
+            elif tr == T_LIST:
+                a.call("__rt_list_contains")
+            elif tr == T_DICT:
+                a.call("__rt_dict_contains")
+            else:
+                # 静态类型未知（函数返回值、容器里取出的元素）：交给运行时按
+                # 块头 tag 分派。此时右边一定在堆上，tag 判定可靠。
+                a.call("__rt_contains")
+            if op == "not in":
+                # 取反：先清零再 test，否则 xor 会把刚建立的 ZF 冲掉
+                a.xor_rr(T_R10, T_R10)
+                a.test_rr(T_RAX, T_RAX)
+                a.setcc("je", T_R10)
+                a.mov_rr(T_RAX, T_R10)
+            self._store_to(dst, T_RAX, fn.name)
+            return
+        # 5.17.7：列表相等按内容比。静态类型已经是 list 时不会落进后面的
+        # unknown 分支（那条只在两侧都 unknown 时接管），这里显式接管，
+        # 否则 `[1,2] == [1,2]` 会退化成指针比较（内存档给 False，
+        # 解释器与 C 后端给 True）。
+        if op in ("==", "!=") and (tl == T_LIST or tr == T_LIST):
+            self._load_operand(aa[2], T_RCX, fn.name)
+            self._load_operand(aa[3], T_RDX, fn.name)
+            a.call("__rt_eq_dyn")
+            if op == "!=":
+                a.xor_rr(T_R10, T_R10)
+                a.test_rr(T_RAX, T_RAX)
+                a.setcc("je", T_R10)
+                a.mov_rr(T_RAX, T_R10)
+            self._store_to(dst, T_RAX, fn.name)
+            return
         # 运行时字符串拼接（str+str）：结果由 __rt_concat 在 GC 堆上分配。
         # 异构 dict 取出的值静态类型为 unknown，但运行时实际是 str：已知一侧
         # 确定为 str 时，另一侧 str/unknown 都按字符串拼接（str 不会与 int 相加）。
@@ -2260,6 +2591,26 @@ class NativeEmitter:
             self._load_operand(aa[2], T_RCX, fn.name)
             self._load_operand(aa[3], T_RDX, fn.name)
             a.call("__rt_concat")
+            self._store_to(dst, T_RAX, fn.name)
+            return
+        # 字符串重复（str * n）：走 __rt_str_repeat。不能落到下面的整数乘法，
+        # 那会把指针当整数乘，实测 `"ab" * 3` 输出 16106188806。
+        if op == "*" and (tl == T_STR or tr == T_STR):
+            if tl == T_STR:
+                self._load_operand(aa[2], T_RCX, fn.name)
+                self._load_operand(aa[3], T_RDX, fn.name)
+            else:
+                self._load_operand(aa[3], T_RCX, fn.name)
+                self._load_operand(aa[2], T_RDX, fn.name)
+            a.call("__rt_str_repeat")
+            self._store_to(dst, T_RAX, fn.name)
+            return
+        # 类型错误：一侧确定 str、另一侧确定是数值。解释器与 C 后端都抛
+        # TypeError，这里不拦就会静默算成「1 + 指针」。
+        if ((tl == T_STR and tr in (T_INT, T_FLOAT))
+                or (tr == T_STR and tl in (T_INT, T_FLOAT))):
+            a.lea_rip(T_RCX, M_TYPE_MIX)
+            a.call("__rt_abort_msg")
             self._store_to(dst, T_RAX, fn.name)
             return
         # 浮点算术。"/" 恒为浮点除法（int 操作数经 cvtsi2sd 转换），
@@ -2384,11 +2735,32 @@ class NativeEmitter:
                 a.mov_rr(T_R10, T_RDX)
             else:
                 a.mov_rr(T_R10, T_RAX)
+        elif op in ("&", "|", "^"):
+            # 位运算：不改标志位语义，也不查溢出——它是位型操作。
+            a.alu_rr({"&": "and", "|": "or", "^": "xor"}[op], T_R10, T_R11)
+        elif op in ("<<", ">>"):
+            # 计数进 CL，x86 的移位自动取低 6 位（与解释器 `b & 63` 一致）。
+            # >> 必须用 sar：页表项第 63 位是 NX，右移要符号扩展。
+            a.mov_rr(T_RCX, T_R11)
+            a.shift_cl("shl" if op == "<<" else "sar", T_R10)
         elif op in _CMP_CC:
             a.xor_rr(T_RAX, T_RAX)
             a.alu_rr("cmp", T_R10, T_R11)
             a.setcc(_CMP_CC[op], T_RAX)
             a.mov_rr(T_R10, T_RAX)
+        else:
+            # 5.17.7：兜底必须报错，不能落下去。
+            # 原样走到下面会把 T_R10（此刻装的是左操作数）当结果存进 dst，
+            # 于是 `print(2 in a)` 静默打成 `2`、`"x" in d` 打成对象指针：
+            # 四路后端里只有这一档给出这个数，而且没有任何诊断（conformance
+            # 的 100_in_operator 报的就是这个）。
+            # 抛出去由 cli._mem_run 捕获并返回 None，自动改走完整后端，
+            # 语义与解释器逐字节一致（代价是一次转译 + 编译）。
+            raise ImporException(
+                "BackendError",
+                "原生内存档暂不支持算符 %s（%s，第 %s 行）；已改用完整后端"
+                % (op, fn.name, ins.lineno),
+                getattr(ins, "lineno", 0) or 0)
         self._store_to(dst, T_R10, fn.name)
 
     def _emit_call(self, ins, fn):
@@ -3671,7 +4043,11 @@ def run_source_in_memory(source, filename=None):
     emitter = NativeEmitter(module)
     pe = emitter.build()
     main_rva = TEXT_RVA + emitter.asm.labels["__fn___main__"]
-    base, _ = memloader.load_pe(pe)
+    base, _size = memloader.load_pe(pe)
     init_rva = TEXT_RVA + emitter.asm.labels["__rt_heap_init"]
-    rc, out = memloader.capture_run(base, main_rva, init_rva=init_rva)
+    try:
+        rc, out = memloader.capture_run(base, main_rva, init_rva=init_rva)
+    finally:
+        # 6.3：可执行页不回收会按次累积泄漏，必须显式释放
+        memloader.free_pe(base)
     return MemResult(rc, out)

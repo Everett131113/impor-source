@@ -1,0 +1,4 @@
+// 乘法表：嵌套 for，输出 1..9 的三角表
+for i in range(1, 10)
+    for j in range(1, i + 1)
+        print(i * j)

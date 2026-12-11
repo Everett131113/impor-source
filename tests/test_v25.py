@@ -108,7 +108,10 @@ class TestCliHelp(unittest.TestCase):
             sys.stdout, sys.stderr = old_out, old_err
         self.assertEqual(rc, 0)
         self.assertNotEqual(rc2, 0)
-        self.assertIn("impor run FILE", buf.getvalue())
+        # 用法行随子命令参数演进而变（现在是 `impor run [--native] ... FILE`），
+        # 断言只锁定"命令名 + FILE 占位"，别再绑定具体开关顺序。
+        self.assertIn("impor run ", buf.getvalue())
+        self.assertIn("FILE", buf.getvalue())
 
 
 if __name__ == "__main__":

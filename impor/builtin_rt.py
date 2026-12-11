@@ -33,6 +33,9 @@ M_STR_INDEX = "__bim_str_index"
 M_OVF_ADD = "__bim_ovf_add"
 M_OVF_SUB = "__bim_ovf_sub"
 M_OVF_MUL = "__bim_ovf_mul"
+# 6.3：原生档此前缺这两类诊断，表现为「算错」和「静默栈溢出」。
+M_DEEP = "__bim_deep"
+M_TYPE_MIX = "__bim_type_mix"
 BUILTIN_RDATA = {
     M_ORD_EMPTY: "ord 的参数不能是空串\n".encode("utf-8") + b"\0",
     M_CHR_RANGE: "chr 的码点超出范围（0..1114111）\n".encode("utf-8") + b"\0",
@@ -40,9 +43,13 @@ BUILTIN_RDATA = {
     M_LINE_PRE: "运行错误（第 ".encode("utf-8") + b"\0",
     M_LINE_POST: " 行）：".encode("utf-8") + b"\0",
     M_STR_INDEX: "字符串下标越界\n".encode("utf-8") + b"\0",
-    M_OVF_ADD: "整数溢出：超出 64 位有符号整数范围（加法）\n".encode("utf-8") + b"\0",
-    M_OVF_SUB: "整数溢出：超出 64 位有符号整数范围（减法）\n".encode("utf-8") + b"\0",
-    M_OVF_MUL: "整数溢出：超出 64 位有符号整数范围（乘法）\n".encode("utf-8") + b"\0",
+    M_OVF_ADD: "整数溢出：超出 64 位有符号整数范围（加法）[E1012]\n".encode("utf-8") + b"\0",
+    M_OVF_SUB: "整数溢出：超出 64 位有符号整数范围（减法）[E1012]\n".encode("utf-8") + b"\0",
+    M_OVF_MUL: "整数溢出：超出 64 位有符号整数范围（乘法）[E1012]\n".encode("utf-8") + b"\0",
+    # 6.3：原生档缺了这两类诊断，导致「算错」和「静默栈溢出」，必须补上。
+    M_DEEP: "递归过深：原生档栈余量不足（上限约 640 KB，约数千层）；"
+            "需要更深请改用解释器或调大 --max-depth [E1011]\n".encode("utf-8") + b"\0",
+    M_TYPE_MIX: "TypeError: 不支持 str 与数值混算（Impor 不做隐式转换）[E1013]\n".encode("utf-8") + b"\0",
 }
 
 

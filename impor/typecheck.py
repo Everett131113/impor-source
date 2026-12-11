@@ -144,6 +144,25 @@ class TypeChecker:
         except Exception:
             return self.issues
         self._src_lines = body.split("\n")
+        return self.check_tree(tree, path, self._src_lines)
+
+    def check_tree(self, tree, path="", src_lines=None):
+        """5.17.4：对**已解析好的** AST 做检查，不再重复词法/语法分析。
+
+        背景：`semantic.check()` 过去把同一份源码解析三遍（父类一次、
+        语义层再各一次），25.6k 行的文件光解析就吃掉 10 秒里的绝大部分。
+        入口只要手里已经有 tree（编译链路本来就要解析），就该走这条路径。
+        """
+        self.issues = []
+        self._sigs = {}
+        self._ret_stack = []
+        self._enums = {}
+        self._enum_var_types = {}
+        self._classes = {}
+        self._class_stack = []
+        self._generics = {}
+        if src_lines is not None:
+            self._src_lines = src_lines
         self._collect(tree)
         self._check_contracts(tree)
         env = {}
@@ -409,6 +428,8 @@ class TypeChecker:
         if isinstance(node, UnaryOp):
             return self._type_of(node.child, env)
         if isinstance(node, BinOp):
+            if node.op in ("in", "not in"):
+                return "bool"      # 5.17.6：成员运算的结果一定是布尔
             lt = self._type_of(node.left, env)
             rt = self._type_of(node.right, env)
             if node.op in ("+",) and (lt == "str" or rt == "str"):

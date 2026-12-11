@@ -45,6 +45,19 @@ _RAW_BUILTINS = frozenset({
 _STATIC_ONLY_BUILTINS = frozenset({"sizeof", "offsetof"})
 
 
+def _bitop(a, b, op):
+    """& | ^ 的 64 位口径：Python 整数是无限精度补码，先截到 64 位再算，
+    保证与 native64 的 and/or/xor 逐位一致（负数也一致）。"""
+    M = 0xFFFFFFFFFFFFFFFF
+    if op == "&":
+        v = (a & M) & (b & M)
+    elif op == "|":
+        v = (a & M) | (b & M)
+    else:
+        v = (a & M) ^ (b & M)
+    return v - 0x10000000000000000 if v >= 0x8000000000000000 else v
+
+
 # ---------------- 控制流异常 ----------------
 class BreakExc(Exception):
     pass
@@ -137,36 +150,164 @@ class Task:
 
 
 class ImporGenerator:
-    """6.0：yield 的产物——一个可遍历的取值序列。
+    """6.1：yield 的产物——真惰性流（pull 模型），支持 send。
 
-    语义说明（写在代码里，也写在报错里）：Impor 的解释器是树遍历式的，
-    真要做出惰性流，得把"执行到一半"的整条调用栈冻起来再解冻。
-    这里选择即时收集：调用函数时把函数体跑完，按顺序收下每个 yield 的值。
-    所以：能 for 遍历、能 list() 展开；不是惰性流，也不能 send。
+    解释器是树遍历式的，要让"执行到一半"的函数停下来，只有一条现实路径：
+    把函数体放到另一个线程上跑，yield 时握手交棒给调用方，调用方 next()/
+    send() 再握手交回来。任一时刻只有一边在跑，所以这不是并发，是协程。
+
+    与 6.0 的差别（这是**语义变更**，不是实现细节）：
+    - 函数体不再在调用时跑完，第一次 next() 才开始执行；
+    - `yield e` 的表达式值 = 调用方 send 进来的值（没 send 就是 None）；
+    - `len()` / `str()` 会把剩下的值全部取完再报数（旧脚本的行为不变）。
+
+    线程体跑在解释器执行副本上（`_clone_for_thread`），全局环境按引用共享，
+    所以生成器里改全局变量外面看得见。
     """
 
     MAX_ITEMS = 100000
 
-    def __init__(self, values, name="<generator>"):
-        self.values = list(values)
+    def __init__(self, name="<generator>", interp=None, fn=None, args=None, node=None):
         self.name = name
-        self._i = 0
+        self._cond = threading.Condition()
+        self._state = "new"        # new / run / yielded / done / error
+        self._out = None
+        self._in = None
+        self._exc = None
+        self._cache = []           # 已经产出的值（遍历两次、len、str 都靠它）
+        self._i = 0                # next() 的游标
+        self._started = False
+        self._closed = False
+        self._thread = None
+        self._interp = interp
+        self._fn = fn
+        self._args = list(args or [])
+        self._node = node
 
-    def __iter__(self):
-        return iter(self.values)
+    # ---------------- 协程本体（跑在生成器线程上） ----------------
+    def _run(self):
+        try:
+            from .rt_concurrency import _clone_for_thread
+            inst = _clone_for_thread(self._interp)
+            if inst is not None:
+                inst._gen_self = self
+                inst._yield_sink = self      # 兼容旧的 `_yield_sink is None` 判断
+            target = inst or self._interp
+            target._call_closure(self._fn, self._args, self._node)
+        except StopIteration:
+            pass
+        except ReturnExc:
+            pass
+        except BaseException as e:           # 异常存起来，交给 next() 处抛
+            with self._cond:
+                self._exc = e
+                self._state = "error"
+                self._cond.notify_all()
+            return
+        with self._cond:
+            self._state = "done"
+            self._cond.notify_all()
+
+    def _yield(self, value, lineno=0):
+        """在生成器线程里被 visit_Yield 调用：交棒给调用方，等它的 send 值。"""
+        with self._cond:
+            if self._closed:
+                raise ImporException("GeneratorExit", "生成器已被关闭", lineno)
+            self._out = value
+            self._cache.append(value)
+            self._state = "yielded"
+            self._cond.notify_all()
+            while self._state == "yielded":
+                self._cond.wait()
+            if self._closed:
+                raise ImporException("GeneratorExit", "生成器已被关闭", lineno)
+            v = self._in
+            self._in = None
+            return v
+
+    # ---------------- 调用方 ----------------
+    def _resume(self, send_value=None):
+        with self._cond:
+            if self._closed or self._state == "done":
+                raise StopIteration
+            if self._state == "error":
+                e = self._exc
+                self._exc = None
+                self._state = "done"
+                raise e
+            if self._thread is not None and self._thread is threading.current_thread():
+                raise ImporException(
+                    "GeneratorError",
+                    "生成器不能在自己的函数体里取自己的值（会自己等自己）")
+            self._in = send_value
+            self._state = "run"
+            if not self._started:
+                self._started = True
+                self._thread = threading.Thread(
+                    target=self._run, name="impor-gen", daemon=True)
+                self._thread.start()
+            else:
+                self._cond.notify_all()
+            while self._state == "run":
+                self._cond.wait()
+            if self._state == "yielded":
+                return self._out
+            if self._state == "error":
+                e = self._exc
+                self._exc = None
+                self._state = "done"
+                raise e
+            raise StopIteration
 
     def next(self):
-        if self._i >= len(self.values):
-            raise StopIteration
-        v = self.values[self._i]
-        self._i += 1
+        """取下一个值：先吃缓存，缓存见底再推进协程。"""
+        if self._i < len(self._cache):
+            v = self._cache[self._i]
+            self._i += 1
+            return v
+        v = self._resume(None)
+        self._i = len(self._cache)
         return v
 
+    def send(self, v):
+        """把 v 交回 yield 表达式，再取下一个值。"""
+        got = self._resume(v)
+        self._i = len(self._cache)
+        return got
+
+    def close(self):
+        with self._cond:
+            self._closed = True
+            self._state = "done"
+            self._cond.notify_all()
+
+    def _drain(self):
+        """把剩下的值全部取完，返回历史产出总数（len / str 用）。"""
+        while True:
+            try:
+                self._resume(None)
+            except StopIteration:
+                break
+        return len(self._cache)
+
+    def __iter__(self):
+        # 每次遍历都从 0 号开始；缓存见底时推进协程补齐——所以遍历两次结果相同
+        i = 0
+        while True:
+            if i < len(self._cache):
+                yield self._cache[i]
+                i += 1
+                continue
+            try:
+                self._resume(None)
+            except StopIteration:
+                return
+
     def __len__(self):
-        return len(self.values)
+        return self._drain()
 
     def __str__(self):
-        return "<取值序列 %s：%d 项>" % (self.name, len(self.values))
+        return "<取值序列 %s：%d 项>" % (self.name, self._drain())
 
 
 class ImporException(Exception):
@@ -216,6 +357,20 @@ class UserExceptionType:
 
     def __str__(self):
         return f"<异常类型 {self.name}>"
+
+
+_CTOR_CORES = ("init", "init__", "init_")
+
+
+def ctor_near_miss(name):
+    """方法名是否像 __init__ 写错了（下划线数量 / 大小写 / 前后缀）。
+
+    5.17.5：`def __init(a)`、`init`、`__Init__` 这类拼写语法上合法，
+    但 new 不会调用，字段全空，后面会在不相干的行上报「实例无属性」。
+    """
+    if name == "__init__":
+        return False
+    return str(name).strip("_").lower() in _CTOR_CORES
 
 
 class ImporClass:
@@ -341,10 +496,78 @@ class Color:
 
 
 class Env:
+    # v7.4：只有这四个基础类型参与运行语义。List<int>、自定义类型等保持不动，
+    # 由 typecheck 做静态检查——运行期悄悄改结构反而更危险。
+    BASIC_ANNS = ("int", "float", "str", "bool")
+
     def __init__(self, outer=None, store=None):
         self.store = store if store is not None else {}
         self.outer = outer
         self.consts = set()  # v2.17：只读常量名（本层作用域）
+        self.anns = {}       # v7.4：变量名 → 基础类型标注（本层作用域）
+
+    @staticmethod
+    def base_ann(ann):
+        """把 `float`、`float?`、`List<int>` 压成基础类型名；非基础类型返回空串。"""
+        if not ann:
+            return ""
+        a = str(ann).strip()
+        if a.endswith("?"):
+            a = a[:-1].strip()
+        return a if a in Env.BASIC_ANNS else ""
+
+    @staticmethod
+    def coerce(base, value, name, lineno=0, col=0):
+        """v7.4：类型标注参与运行语义。
+
+        - `float`：整数一律抬成浮点（`var x: float = 1` 得 `1.0`），这是 Impor 里
+          整数除法与浮点除法的分水岭；
+        - `int`：接受整数；浮点仅当是整值（`2.0`）才收，带小数报 TypeError，
+          不静默截断；
+        - `str` / `bool`：只校验，不做隐式转换（沿用「Impor 不做隐式转换」的既有口径）。
+        """
+        if not base or value is None:
+            return value
+        if isinstance(value, bool) and base in ("int", "float"):
+            raise ImporException(
+                "TypeError",
+                f"变量 {name} 标注为 {base}，但收到 bool（Impor 不做隐式转换）",
+                lineno, col=col)
+        if base == "float":
+            if isinstance(value, float):
+                return value
+            if isinstance(value, int):
+                return float(value)
+            raise ImporException(
+                "TypeError", f"变量 {name} 标注为 float，但收到 {type(value).__name__}",
+                lineno, col=col)
+        if base == "int":
+            if isinstance(value, int):
+                return value
+            if isinstance(value, float):
+                if value.is_integer():
+                    return int(value)
+                raise ImporException(
+                    "TypeError",
+                    f"变量 {name} 标注为 int，但 {value} 带小数"
+                    f"（Impor 不静默截断，请显式写 int({value})）",
+                    lineno, col=col)
+            raise ImporException(
+                "TypeError", f"变量 {name} 标注为 int，但收到 {type(value).__name__}",
+                lineno, col=col)
+        if base == "str":
+            if isinstance(value, str):
+                return value
+            raise ImporException(
+                "TypeError", f"变量 {name} 标注为 str，但收到 {type(value).__name__}",
+                lineno, col=col)
+        if base == "bool":
+            if isinstance(value, bool):
+                return value
+            raise ImporException(
+                "TypeError", f"变量 {name} 标注为 bool，但收到 {type(value).__name__}",
+                lineno, col=col)
+        return value
 
     def get(self, name):
         cur = self
@@ -369,22 +592,35 @@ class Env:
             raise ImporException("ConstError", f"常量 {name} 不可修改（const 只读）",
                                  lineno, col=col)
 
-    def set_local(self, name, value):
+    def set_local(self, name, value, ann=""):
+        base = self.base_ann(ann)
+        if base:
+            value = self.coerce(base, value, name)
+            self.anns[name] = base
         self.store[name] = value
 
-    def set_global(self, name, value):
+    def set_global(self, name, value, ann=""):
         cur = self
         while cur.outer is not None:
             cur = cur.outer
+        base = self.base_ann(ann)
+        if base:
+            value = self.coerce(base, value, name)
+            cur.anns[name] = base
         cur.store[name] = value
 
-    def set_nonlocal(self, name, value):
+    def set_nonlocal(self, name, value, ann=""):
+        base = self.base_ann(ann)
+        if base:
+            value = self.coerce(base, value, name)
         cur = self.outer
         while cur is not None:
             if cur.outer is None:
                 break  # 到达全局环境
             if name in cur.store:
                 cur.store[name] = value
+                if base:
+                    cur.anns[name] = base
                 return
             cur = cur.outer
         raise ImporException("ScopeError", f"nonlocal：找不到外层局部变量 '{name}'")
@@ -394,6 +630,11 @@ class Env:
         cur = self
         while cur is not None:
             if name in cur.store:
+                base = cur.anns.get(name, "")
+                if base:
+                    # v7.4：set 更新也守标注——`var x: float = 1` 之后 `set x = 2`
+                    # 仍然是 2.0，否则声明时的 float 会被一次赋值抹掉。
+                    value = self.coerce(base, value, name, lineno, col)
                 cur.store[name] = value
                 return
             cur = cur.outer
@@ -425,6 +666,9 @@ def _IDENTITY(v):
 
 
 def typename(v):
+    # 空值就是 None 本身：类型名按规范 §4.1 的 `none`（不是 Python 的 NoneType）。
+    if v is None:
+        return "none"
     if isinstance(v, ImporInstance):
         return v.cls.name
     if isinstance(v, ImporClass):
@@ -432,7 +676,7 @@ def typename(v):
     if isinstance(v, Module):
         return "module"
     if isinstance(v, Closure):
-        return "func"
+        return "function"
     if isinstance(v, Vec2):
         return "vec2"
     if isinstance(v, Color):
@@ -667,10 +911,53 @@ class Interpreter:
         gov = _enable(self, limits)
         return gov
 
+    def _prehoist_defs(self, node):
+        """5.17.5：顶层 def 提前绑定，消除解释器与原生后端的行为差。
+
+        C / 原生后端生成代码时函数一律落在文件作用域，所以「先调用、后定义」
+        在原生下能跑；解释器按语句顺序执行，同一份源码会抛 E1008。这里把
+        顶层函数声明先登记进**当前作用域**，让 `run` 和 `run --no-native` 对同一份
+        源码给出同一结果。若同名名字在顶层被 var / 赋值 / for 占用过，则跳过，
+        避免抢走「变量遮蔽函数」的原有顺序语义。
+
+        5.17.6：目标必须是 `self.cur_env`，不是 `self.global_env`。模块体在自己的
+        env 里执行（`_exec_module_body` 会把 cur_env 换成模块 env），写全局就等于
+        把模块的每个顶层 def 注入到**导入方**的全局作用域：`import std.algo` 会
+        顺带把 `std.thread.join`（1 参）盖到 `std.text.join`（2 参）上，
+        `join(["x"], "-")` 于是报「函数需要 1 个参数」。
+        """
+        target_env = self.cur_env
+        stmts = getattr(node, "stmts", None)
+        if not stmts:
+            return
+        shadowed = set()
+        for st in stmts:
+            t = type(st)
+            if t is Assign or t is CompoundAssign:
+                if isinstance(getattr(st, "name", None), str):
+                    shadowed.add(st.name)
+            elif t is For:
+                if isinstance(getattr(st, "var", None), str):
+                    shadowed.add(st.var)
+        for st in stmts:
+            if type(st) is not Def:
+                continue
+            if st.name in shadowed:
+                continue
+            clo = Closure(st.params, st.body, target_env, interp=self, name=st.name)
+            clo.is_async = bool(getattr(st, "is_async", False))
+            clo.is_generator = bool(getattr(st, "has_yield", False))
+            target_env.set_local(st.name, clo)
+
     def run(self, node):
         # 4.1：每次顶层执行重置额度；REPL/编辑器复用解释器不会被上一条命令拖累。
         if self.stab is not None:
             self.stab.begin()
+        # 5.17.5：顶层函数先入作用域，和原生后端保持一致（见 _prehoist_defs）。
+        try:
+            self._prehoist_defs(node)
+        except Exception:
+            pass
         # v3.7.8：模块级 defer 帧。退出（正常/异常/exit）时按 LIFO 执行。
         frame = []
         self._defer_frames.append(frame)
@@ -1054,8 +1341,12 @@ class Interpreter:
         """
         v = self.visit(n.expr)
         want = n.type_name
-        if want in ("int", "float", "str", "bool", "list", "dict",
-                    "class", "module", "func", "exception"):
+        if want in ("int", "float", "str", "bool", "none", "null", "nil",
+                    "list", "dict", "class", "module", "func", "exception"):
+            # none 是 typename() 的规范名；null/nil 是同一件事的写法别名，
+            # 与字面量 `null`/`nil` 保持一致，不能因为类型名只收 none 就把它们判成未知。
+            if want in ("null", "nil"):
+                want = "none"
             return typename(v) == want
         if want in ("object", "instance"):
             return isinstance(v, ImporInstance)
@@ -1198,6 +1489,31 @@ class Interpreter:
             self.stab.check_alloc(size, "重复拼接的字符串/数组", bytes_each=4,
                                   lineno=lineno, col=col)
 
+    def _contains(self, item, container, n):
+        """5.17.6：`item in container`。列表按值相等、字典按键、字符串按子串。
+
+        判据与 C 运行库的 rt_contains() 一一对应，四路后端结果必须一致。
+        """
+        if isinstance(container, (list, tuple)):
+            for x in container:
+                try:
+                    if x == item:
+                        return True
+                except Exception:
+                    pass
+            return False
+        if isinstance(container, str):
+            if not isinstance(item, str):
+                raise ImporException("TypeError",
+                                     "in 用在字符串上时，左边也得是字符串",
+                                     n.lineno, col=n.col)
+            return item in container
+        if isinstance(container, dict):
+            return item in container
+        raise ImporException("TypeError",
+                             "in 的右边必须是列表 / 字典 / 字符串",
+                             n.lineno, col=n.col)
+
     def visit_BinOp(self, n):
         op = n.op
         # 4.4：`and` / `or` 补上短路求值。此前 parser 已把 `&&`/`||` 归一成 `and`/`or`
@@ -1215,6 +1531,13 @@ class Interpreter:
         if type(l) is Num and type(r) is Num:
             a, b = l.val, r.val
             _i64 = self.int64_mode
+            # 5.17.6：`in` / `not in` 走 TypeErrror 分支，不能塞进下面的 try——
+            # 那里的 except 会把任何异常包成"未知运算符"，`1 in 5` 就报成
+            # `OpError: 未知运算符 in`，和另外三路的 TypeError 对不上。
+            if op == "in":
+                return self._contains(a, b, n)
+            if op == "not in":
+                return not self._contains(a, b, n)
             try:
                 if op == "+":
                     v = a + b
@@ -1229,6 +1552,12 @@ class Interpreter:
                     return a / b
                 if op == "%":
                     return a % b
+                if op in ("&", "|", "^"):
+                    return _bitop(a, b, op)
+                if op == "<<":
+                    return self._bit_shift(a, b, n)
+                if op == ">>":
+                    return self._bit_shift(a, b, n)
                 if op == ">":
                     return a > b
                 if op == "<":
@@ -1281,6 +1610,11 @@ class Interpreter:
                 return l == r
             if op == "!=":
                 return l != r
+        if type(l) is int and type(r) is int and op in ("&", "|", "^", "<<", ">>"):
+            # 位运算只对整数成立；字符串/列表/浮点一律 TypeError，不做隐式转换。
+            if op in ("&", "|", "^"):
+                return _bitop(l, r, op)
+            return self._bit_shift(l, r, n)
         try:
             if op == "+":
                 # v3.3：字符串与数字不能隐式拼接（与 C 后端语义一致）
@@ -1311,6 +1645,10 @@ class Interpreter:
                 return l == r
             if op == "!=":
                 return l != r
+            if op == "in":
+                return self._contains(l, r, n)
+            if op == "not in":
+                return not self._contains(l, r, n)
             if op == "and":
                 return l and r
             if op == "or":
@@ -1318,6 +1656,23 @@ class Interpreter:
         except Exception as e:
             raise wrap_py_error(e, n.lineno, n.col, self.filename)
         raise ImporException("OpError", f"未知运算符 {op}", n.lineno, col=n.col)
+
+    def _bit_shift(self, a, b, n):
+        """移位：计数按 x86 语义取低 6 位（0..63）；>> 是算术右移（补符号位），
+        与 native64 的 sar 一致——页表项第 63 位是 NX，右移时必须是符号扩展。
+
+        `<<` 不报 E1012：它是位操作，不是算术。`1 << 63` 的正确答案是
+        0x8000000000000000 这个**位型**（即 INT64_MIN），而不是「溢出中止」。
+        NX 位、页表基址、门描述符都靠这一条写得出来；一旦这里报错，
+        内核里就没有办法表达最高位。加减乘仍然照旧查溢出。"""
+        if b < 0:
+            raise ImporException("ValueError", "移位计数不能为负",
+                                 n.lineno, col=n.col)
+        k = b & 63
+        if n.op == "<<":
+            v = (a << k) & 0xFFFFFFFFFFFFFFFF
+            return v - 0x10000000000000000 if v >= 0x8000000000000000 else v
+        return a >> k
 
     def visit_UnaryOp(self, n):
         c = self.visit(n.child)
@@ -1329,6 +1684,12 @@ class Interpreter:
                 return self._i64(-c, n) if self.int64_mode else -c
             if n.op == "+":
                 return c
+            if n.op == "~":
+                # 按 64 位补码取反：~x == -x-1。int64 模式下也落在同一口径里。
+                if type(c) is not int:
+                    raise ImporException("TypeError", "~ 的操作数必须是整数",
+                                         n.lineno, col=n.col)
+                return self._i64(~c, n) if self.int64_mode else ~c
         except Exception as e:
             raise wrap_py_error(e, n.lineno, n.col, self.filename)
         raise ImporException("OpError", f"未知单目运算符 {n.op}", n.lineno, col=n.col)
@@ -1336,6 +1697,11 @@ class Interpreter:
     # ---------- 赋值 ----------
     def visit_Assign(self, n):
         v = self.visit(n.expr)
+        # v7.4：标注在声明处就生效，值按标注定型。
+        ann = getattr(n, "type_ann", "") or ""
+        base = Env.base_ann(ann)
+        if base:
+            v = Env.coerce(base, v, n.name, n.lineno, n.col)
         if n.scope == 'const':
             # v2.17 const 只读常量：重复声明报错
             if self.cur_env.has(n.name):
@@ -1343,6 +1709,8 @@ class Interpreter:
                                      f"常量 {n.name} 重复声明（const 只能声明一次）",
                                      n.lineno, col=n.col)
             self.cur_env.set_local(n.name, v)
+            if base:
+                self.cur_env.anns[n.name] = base
             self.cur_env.consts.add(n.name)
             self._any_const = True
             return v
@@ -1350,13 +1718,29 @@ class Interpreter:
             self.cur_env.check_mutable(n.name, n.lineno, n.col)
         if n.scope == 'global':
             self.cur_env.set_global(n.name, v)
+            if base:
+                cur = self.cur_env
+                while cur.outer is not None:
+                    cur = cur.outer
+                cur.anns[n.name] = base
         elif n.scope == 'nonlocal':
             self.cur_env.set_nonlocal(n.name, v)
+            if base:
+                cur = self.cur_env.outer
+                while cur is not None:
+                    if cur.outer is None:
+                        break
+                    if n.name in cur.store:
+                        cur.anns[n.name] = base
+                        break
+                    cur = cur.outer
         elif n.scope == 'update':
             # v2.10：set 就近更新——沿作用域链更新已存在绑定；无则写入当前环境
             self.cur_env.update_nearest(n.name, v, n.lineno, n.col)
         else:
             self.cur_env.set_local(n.name, v)
+            if base:
+                self.cur_env.anns[n.name] = base
         return v
 
     def visit_CompoundAssign(self, n):
@@ -2722,15 +3106,9 @@ class Interpreter:
         raise ReturnExc(self.visit(n.expr) if n.expr is not None else None)
 
     def _run_generator(self, f, args, n):
-        """6.0：带 yield 的函数被调用时，跑一遍函数体，收下交出来的值。"""
-        sink = []
-        old = getattr(self, "_yield_sink", None)
-        self._yield_sink = sink
-        try:
-            self._call_closure(f, args, n)
-        finally:
-            self._yield_sink = old
-        return ImporGenerator(sink, f.name or "<generator>")
+        """6.1：带 yield 的函数被调用时只造一个惰性流，函数体等第一次取值才跑。"""
+        return ImporGenerator(f.name or "<generator>", interp=self, fn=f,
+                              args=list(args), node=n)
 
     def _call_closure(self, f, args, n, kwargs=None):
         if self._call_depth >= self.max_depth:
@@ -2815,9 +3193,14 @@ class Interpreter:
             if getattr(f, "is_generator", False):
                 return self._run_generator(f, args, n)
             # 5.17.6：纯算术单 return 的小函数走宿主编译版，省掉 Env/Frame/ReturnExc
-            ff = f.fastfn
-            if ff is None:
-                ff = self._fast_def(f)
+            # 调试/稳定模式必须走树遍历：宿主快函数不推 Frame、也不经过 _exec_stmt，
+            # 函数体内的断点、单步和步数计量会静默失效（与 visit_While 的 plan_ok 同一理由）。
+            if self.debug_mode or self.stab is not None:
+                ff = None
+            else:
+                ff = f.fastfn
+                if ff is None:
+                    ff = self._fast_def(f)
             if ff and f.fastint64 == self.int64_mode:
                 try:
                     return ff(*args)
@@ -2877,6 +3260,22 @@ class Interpreter:
                 init_cls = cur
                 break
             cur = cur.base
+        if init is None:
+            # 5.17.5：构造函数名字写错时给出可读错误，而不是让字段凭空消失
+            near = None
+            cur = cls
+            while cur is not None and near is None:
+                for mname in getattr(cur, "methods", {}) or {}:
+                    if ctor_near_miss(mname):
+                        near = mname
+                        break
+                cur = cur.base
+            if near is not None:
+                raise ImporException(
+                    "CallError",
+                    "类 %s 的构造函数写成了 %s，应为 __init__；"
+                    "new 不会调用它，实例字段因此都是空的" % (cls.name, near),
+                    n.lineno, col=n.col)
         if init is not None:
             old_env = self.cur_env
             old_self, old_cls = self._cur_self, self._cur_cls
@@ -3246,22 +3645,19 @@ class Interpreter:
         return lv
 
     def visit_Yield(self, n):
-        """6.0：yield 把值交进当前函数的取值序列。"""
+        """6.1：yield 交出一个值并挂起；表达式值 = 调用方 send 进来的值。"""
         value = self.visit(n.expr) if n.expr is not None else None
+        g = getattr(self, "_gen_self", None)
+        if g is not None:
+            return g._yield(value, getattr(n, "lineno", 0))
         sink = getattr(self, "_yield_sink", None)
-        if sink is None:
-            raise ImporException(
-                "YieldError",
-                "yield 只能写在函数体里；顶层 yield 没有接收者",
-                n.lineno, col=n.col)
-        if len(sink) >= ImporGenerator.MAX_ITEMS:
-            raise ImporException(
-                "YieldError",
-                "yield 收集超过 %d 项。Impor 的 yield 是即时收集，不是惰性流，"
-                "写不出无限序列；要边算边用，请用回调或分页参数" % ImporGenerator.MAX_ITEMS,
-                n.lineno, col=n.col)
-        sink.append(value)
-        return None
+        if isinstance(sink, list):
+            sink.append(value)
+            return None
+        raise ImporException(
+            "YieldError",
+            "yield 只能写在函数体里；顶层 yield 没有接收者",
+            n.lineno, col=n.col)
 
     def _member_callable(self, obj, name, n):
         """取对象上可调用的成员：Impor 实例走类方法表，其余走 Python 属性。"""
@@ -3295,10 +3691,12 @@ class Interpreter:
         obj = self.visit(n.expr)
         entered = obj
         exit_fn = None
+        is_exit = False
         enter_fn = self._member_callable(obj, "__enter__", n)
         if enter_fn is not None:
             entered = self._call_member(enter_fn, [], n)
             exit_fn = self._member_callable(obj, "__exit__", n)
+            is_exit = exit_fn is not None
         else:
             exit_fn = self._member_callable(obj, "close", n)
         if n.name:
@@ -3306,14 +3704,41 @@ class Interpreter:
         try:
             for s in n.body:
                 self._exec_stmt(s)
-        finally:
-            if exit_fn is not None:
-                try:
-                    self._call_member(exit_fn, [], n)
-                except ImporException:
-                    raise
-                except Exception as e:
-                    raise wrap_py_error(e, n.lineno, n.col, self.filename)
+        except (BreakExc, ContinueExc, ExitScriptExc, ReturnExc):
+            self._call_exit(exit_fn, None, n, is_exit)
+            raise
+        except ImporException as e:
+            if not self._call_exit(exit_fn, e, n, is_exit):
+                raise
+        except Exception as e:
+            wrapped = wrap_py_error(e, n.lineno, n.col, self.filename)
+            if not self._call_exit(exit_fn, wrapped, n, is_exit):
+                raise
+        else:
+            self._call_exit(exit_fn, None, n, is_exit)
+
+    def _call_exit(self, exit_fn, exc, n, is_exit):
+        """6.2：调用收尾钩子。只有 __exit__ 会收到 (类型, 消息, null)，
+        并且只有它返回真值才算"这个异常我吞了"；close 协议不带参数、不吞异常。
+        返回 True 表示异常被吞掉。"""
+        if exit_fn is None:
+            return False
+        args = []
+        params = getattr(exit_fn, "params", None)
+        if is_exit and params is not None and len(params) >= 3:
+            if exc is not None:
+                args = [exc.name, getattr(exc, "msg", str(exc)), None]
+            else:
+                args = [None, None, None]
+        try:
+            r = self._call_member(exit_fn, args, n)
+        except ImporException:
+            raise
+        except Exception as e:
+            raise wrap_py_error(e, n.lineno, n.col, self.filename)
+        if is_exit and exc is not None and bool(r):
+            return True
+        return False
 
     def visit_Defer(self, n):
         # v3.7.8：defer 是“作用域注册”，不是立即执行；退出函数/模块时 LIFO 执行。
@@ -3478,24 +3903,33 @@ class Interpreter:
 
     def visit_MatchNode(self, n):
         subj = self.visit(n.subject)
-        for pattern, body in n.cases:
+        # 5.17.5：case 守卫。与 cases 并行的 case_guards，None 表示该分支无守卫。
+        _guards = getattr(n, "case_guards", []) or []
+        for _idx, (pattern, body) in enumerate(n.cases):
+            _g = _guards[_idx] if _idx < len(_guards) else None
             if isinstance(pattern, AdtPattern):
                 if not isinstance(subj, dict) or subj.get("__adt") != pattern.tag:
                     continue
                 for bind, fname in zip(pattern.fields, pattern.field_names):
                     if bind:
                         self.cur_env.set_local(bind, subj.get(fname))
+                if _g is not None and not self.visit(_g):
+                    continue
                 for s in body:
                     self._exec_stmt(s)
                 return None
             if isinstance(pattern, BindingPattern):
                 if pattern.name is not None:
                     self.cur_env.set_local(pattern.name, subj)
+                if _g is not None and not self.visit(_g):
+                    continue
                 for s in body:
                     self._exec_stmt(s)
                 return None
             pat_val = self.visit(pattern)
             if subj == pat_val:
+                if _g is not None and not self.visit(_g):
+                    continue
                 for s in body:
                     self._exec_stmt(s)
                 return None
@@ -3534,16 +3968,22 @@ def strip_header(src, strict=False, warn=False):
 
 
 def _iter_ast_nodes(obj):
-    """广度遍历 AST：只用于一次性规范化，遇到列表/元组/带 __dict__ 的节点就下沉。"""
-    if isinstance(obj, (list, tuple)):
-        for x in obj:
-            for n in _iter_ast_nodes(x):
-                yield n
-    elif hasattr(obj, "__dict__"):
-        yield obj
-        for v in list(vars(obj).values()):
-            for n in _iter_ast_nodes(v):
-                yield n
+    """遍历 AST：只用于一次性规范化，遇到列表/元组/带 __dict__ 的节点就下沉。
+
+    5.17.10：改成显式栈。原来每层递归都套一层生成器，2.5 万行 / 9.3 万节点
+    的脚本要 0.28 s，光"穿透 yield"就占了大部分；显式栈省掉这层开销。
+    顺序是深度优先（子节点逆序压栈），调用方只做查找/改属性，与顺序无关。
+    """
+    stack = [obj]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, (list, tuple)):
+            stack.extend(cur)
+            continue
+        d = getattr(cur, "__dict__", None)
+        if d is not None:
+            yield cur
+            stack.extend(d.values())
 
 
 def _normalize_method_self(root):
@@ -3571,5 +4011,11 @@ def parse_source(body, filename=None):
     """把代码体解析成 AST；filename 用于语法错误定位。"""
     tokens = tokenize(body)
     ast = Parser(tokens, filename).program()
-    _normalize_method_self(ast)
+    # 5.17.10：只在源码里真的写了 class 时才做 self 规范化。
+    # _normalize_method_self 要遍历整棵树去找 ClassDef：2.5 万行 / 9.3 万节点的
+    # 脚本实测要 0.5 s，而绝大多数大脚本里一个类都没有，这 0.5 s 纯粹白花。
+    # `class` 关键字一定以字面量形式出现在源码里，所以这个预判不可能漏掉真类
+    # （字符串里出现 class 只会多走一次遍历，不影响结果）。
+    if "class" in body:
+        _normalize_method_self(ast)
     return ast

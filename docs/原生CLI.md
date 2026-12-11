@@ -1,0 +1,248 @@
+# 原生 CLI（红线①：主入口不再依赖 CPython）
+
+`impor_native.exe` 是用 **Impor 自己写**、由 `imporc` 编出来的命令行入口。它覆盖的
+子命令，从敲命令到产出 exe 的整条链路上都没有 CPython：
+
+```
+impor build foo.impor
+  └─ impor_native.exe（Impor 源码 launcher/impor_cli.impor，tcc 编出的原生 exe）
+      └─ impor/imporc.exe（C 后端自举编译器）
+          └─ impor/tcc/win32/x86_64-win32-tcc.exe
+              └─ foo.exe（独立可执行文件）
+```
+
+## 覆盖范围
+
+| 子命令 | 状态 | 说明 |
+| --- | --- | --- |
+| `build <脚本> [-o 输出] [--quiet]` | 原生 | 产出 `<脚本名>.exe`，中间 C 文件留成 `<脚本名>.c` |
+| `run <脚本> [-- 参数...]` | 原生 | 编译后立即运行，退出码透传，产物用完即删 |
+| `check <脚本>` | 原生 | 试编译一次判「能不能编过」，产物与日志用完即删。**不做**类型/lint/导入检查 |
+| `new <文件名> [--template script\|lib]` | 原生 | 写模板文件；输出与 Python 侧**逐字节一致**（含 CRLF）。`game`/`pkg` 模板仍在 Python 侧 |
+| `fmt <文件> [--check] [-o 输出] [--indent N] [--max-line N]` | 原生 | 与 Python 侧 `impor/fmt.py` 同规则，输出**逐字节一致**；例外见下方「fmt 移植」 |
+| `teach` / `teach N` / `teach N --write` / `teach grade N 文件` | 原生 | 12 课讲义、练习、答案全部内置；判题＝编译后跑一遍比输出 |
+| `bench [--gate]` | 原生 | 只测 C 后端原生 exe（树遍历解释器在 CPython 侧，原生不测） |
+| `lint <文件...>` | 原生 | **文本级**检查：`set` 目标未定义（错误）、未使用变量、未使用导入（提示）。`--style` / `--fix` 仍在 Python 侧 |
+| `repl` | 原生 | 编译执行模式：每次输入把会话整段重编重跑，只显示新增输出；单条约 1–3 秒 |
+| `pkg init [目录]` | 原生 | 生成项目骨架（`impor.toml` / `main.impor` / `lib/*_lib.impor`），骨架可直接 `impor build` 跑通 |
+| `version` / `-V` / `--version` | 原生 | 读 `VERSION` 文件 + 打印 `imporc` 版本 |
+| `doctor` | 原生 | 自检 imporc / c_runtime.c / tcc / VERSION 是否在位 |
+| `help` / `-h` / `--help` | 原生 | 列出原生实现的命令，并指出其余命令仍在 Python 侧 |
+| `lsp` `dap` `editor` `test` `mem` `wasm` `vm` `bench-spec` … | Python | 命中时明确报「仍在 Python 侧」，退出码 3 |
+
+命中 Python 侧的命令不会静默失败，会打印：
+
+```
+impor: 子命令 lsp 仍在 Python 侧（需要 CPython）
+       请用：py -3.11 -m impor lsp ...（在仓库根目录执行）
+```
+
+## 构建与重编
+
+```powershell
+# 在仓库根目录
+impor\imporc.exe build launcher\impor_cli.impor -o impor_native.exe
+```
+
+`impor_native.exe` 会把 `impor/c_runtime.c` 内联进去（编译期读盘），**改运行库之后必须重编它**，
+否则它内联的还是旧运行库。
+
+`bootstrap/imporc_synonly.exe` 不能就地自举，要用上一代引导器（约 3.5 分钟）：
+
+```powershell
+# 工作目录里要有 impor\c_runtime.c 和 bootstrap\cc64.bat（路径含空格会让 cc64.bat 失败）
+cd %TEMP%\at5174
+...\Impor 5.17.0\bootstrap\imporc_prev5174b.exe build seed2.impor -o imporc_synonly.exe
+```
+
+## 接进启动链
+
+- 仓库根 `impor.bat`：第 0 顺位尝试 `impor_native.exe`，命中 `build/run/check/new/version/help/doctor`
+  直接走原生；否则按原顺序走 `ImporFast.exe` → `python -m impor` → `ImporPortable.exe`。
+- PATH 入口 `...\Programs\Impor\bin\impor.cmd`：解析出仓库位置后同样第 0 顺位走原生。
+- 想临时关掉：`set IMPOR_NO_NATIVE=1`。
+
+两个批处理都是 **GBK + CRLF**。用 UTF-8 写进去会让 cmd 按 GBK 解码，注释里的中文被切碎后
+半截当命令执行（症状是一堆 `'em' 不是内部或外部命令`，然后整段逻辑被跳过）。
+
+命令行判断必须在**顶层**，不能包在 `call :sub` 里——`exit /b` 在子程序里只是返回调用点，
+脚本会继续往下跑，原生和 Python 两条链就会都执行一遍（version 打印两遍就是这么来的）。
+
+## `check` 的语义边界（别当 Python 的 `check` 用）
+
+原生 `check` 是**前端闸门**，两条路：
+
+| 条件 | 走法 | 单次耗时 |
+| --- | --- | --- |
+| 仓库里有 `bootstrap/imporc_synonly.exe` | 调它的 `check` 模式：预处理 + 扫描 + 转译，跑完就停 | **137 ms**（直调）/ **291 ms**（经原生 CLI） |
+| 没有这个 exe | 退回老办法：真编一次，成功即删产物 | 1,838 ms |
+
+它**不**做 Python 侧那四件套（语法 AST 检查 / 导入图 / lint / 类型推导）。
+
+### parse-only 是怎么来的
+
+`imporc` 原来是 `[run|build]` 两模式。第四段加了个 `check`：走完与 `build` 完全相同的前端
+（`mi_expand_imports` → 剥头部 → `mi_brace_to_indent` → 预扫描登记函数 → `gen_block` 转译循环），
+在「组装 C 源码」之前 `exit(0)` ——**不读 `c_runtime.c`、不拼 C 字符串、不调 `cc64.bat`、不产出任何文件**。
+
+它是**同一份种子多编出来的一个 exe**（`bootstrap/imporc_synonly.exe`，1,156,608 字节，sha `FDA71B78F7BDDB49`），
+不是另写一个解析器。所以语法口径天然一致。
+
+为什么不直接替换 `impor/imporc.exe`：那个文件由另一条流水线在改（5.17.6 自举链），
+在别人正在改的产品上覆盖编译器等于制造冲突。等那边收尾、照新种子重编一次，
+`impor/imporc.exe check` 就自然有了，届时这个 synonly 可以删掉。
+
+### 口径验证：check 与 build 判定对拍
+
+`tests/kern` + `tests/sys` + `conformance/cases` 共 **142** 个样例，用
+`imporc_synonly check` 与 `imporc build` 各判一次：**141 一致**，唯一不一致是
+`tests/sys/s0_sum.impor`——`check` 通过、`build` 失败。
+
+失败原因不是版本差异，是**编译器自己的 bug**（**已在 v5.17.7 修掉**，见下方「编译器修复」）：
+
+```
+out2.c:7506: error: 'g_const' undeclared
+[cc64] bundled x86_64 tcc failed
+运行错误: 第4103行: RuntimeError: filemv: 移动/重命名失败 [E1099]
+```
+
+顶层 `const N = 3` 前端收得下，转译出的 C 却引用了一个从未声明的 `g_const`。第二个毛病更麻烦：
+tcc 失败后 `cc64.bat` 的退出码仍是 0，于是走到 `filemv` 抛 `E1099`，把真正的病因盖掉了。
+前者已修；后者（`cc64.bat` 退出码）仍未动，是批处理地盘。
+
+按现状，`check` 的准确说法是：**前端过了，不代表 C 层能过**。所以文案写「语法与转译」而不是「编译通过」。
+
+## 编译器修复（v5.17.7：三处代码生成）
+
+三条都是「前端收得下、C 产物编不过或直接崩」的同一类问题，改的是 `bootstrap/imporc.impor`：
+
+| 现象 | 真因 | 修法 |
+| --- | --- | --- |
+| 闭包里 `set n = n + 1` → `'g_n' undeclared` | `set` 关键字分支只认「本层局部 / 全局」两档，漏了「捕获来的外层变量」，把 `n` 写成 `g_n` | 新增 `lv_ref(name)`：局部 `(*l_x)` → 捕获 `(*c_x)` → 全局 `g_x`，三条赋值路径（`set x`、`set x[i]`、`set x.p`）统一走它 |
+| 顶层 `const N = 3` → `'g_const' undeclared` | 编译器根本不认识 `const/static/readonly`（Python 侧 parser 把它们归一成 scope="const" 的 Assign），`const` 被当成标识符表达式 | `gen_stmt` 新增一档，与 `var` 同构（只读约束留在解释器侧，C 产物只是不写回去） |
+| `set d.n = 1`（字典）直接段错误 | 一律生成 `rt_objset(d.o, ...)`，但字典是 `V_DICT`，载荷是 `Arr*` 而不是 `Obj*` | 运行时新增 `rt_setattr(Val, name, v)`：`V_OBJ` → `rt_objset`，`V_DICT` → `rt_dict_set`，其余报错；读取侧 `rt_getattr` 本来就是分派的，写入侧补齐后读写对称 |
+
+验证：`tests/sys/s0_sum.impor` 输出 5；闭包计数器输出 1、2 且两个实例互不影响；字典属性写 `{"n":2}` 写回 10；
+类实例 `self.x` 写回 5、9；`lambda` 捕获顶层变量正常。
+
+**回归**：`tests` + `examples` + `conformance` 共 253 个 `.impor` 用 `check` 全扫，失败集合与修前完全一致（29 个，
+全是 `struct` / `raw { }` / C 风格花括号这类系统级语法，与本次改动无关）；`tests` 里 23 个能过 `check` 的文件做真实
+C 构建，失败 2 个（`class P { }` + `from pt import P`，旧编译器同样失败）。
+
+**自举不动点**：用新编译器编译它自己的源码得到一代（1,227,264 字节），再用一代编出二代（1,246,208），
+二代编出三代（1,246,208），三代编出四代——**三、四代 sha 完全一致（`516B5C1918684527`）**，
+说明代码生成已收敛，不再抖动。产物存为 `bootstrap/imporc_5177.exe`，并已装到 `impor/imporc.exe`
+（旧版备份 `impor/imporc.exe.bak20261206`）。
+
+## `fmt` 移植（550 行 Python → 约 760 行 Impor）
+
+一开始判断「fmt 要完整解析器，搬不动」，读透 `impor/fmt.py` 后自己推翻了：它是**纯文本级**的——
+`_format_inline` 是字符状态机（空格/运算符/字符串/注释），缩进靠逐行 token 扫描，不建 AST。
+所以可以 1:1 移植，验收标准是「与 Python 侧输出逐字节相同」。
+
+规则常量照抄：`_BIN_OPS`（`+ - * / % == != < <= > >= = += -= *= /= %= ? : -> |> || &&`）、
+`_NO_SPACE_OPS`（`( ) [ ] { } , . !`）。Impor 里没有集合字面量，编码成 `~tok~` 拼接串，用 `strfind` 判成员。
+
+### `asm` 块的语义回退
+
+Python 的 `tokenize()` 遇到 `asm` 汇编块会抛 `ImporSyntaxError`，`_code_line_numbers` 捕获后返回 `{}`，
+于是整篇**只做行内空格与行尾清理，完全不重排缩进**。移植版必须复现这个回退：
+`f_has_asm()` 扫到 `asm` 开头的行，就把所有行的缩进层数打成 `-2`（不重排）。
+
+### 两处性能坑（都是 O(n²)）
+
+| 位置 | 原写法 | 真因 | 修法 |
+| --- | --- | --- | --- |
+| 切行 | 逐字符 `strcut(s, i, i+1)` 比前缀 | 每次 `strcut` 都从 0 扫到 i，162KB 的 `imporc.impor` 是 10¹⁰ 级 | 改用运行时内建 `split(s, sep)` |
+| 换行归一 | 逐字符拼 `out` | 同上，还叠加逐字符字符串拼接 | `s.replace("\r\n","\n")` → `.replace("\r","\n")` |
+
+修完 162KB 文件从「4 分钟没跑完」降到 **4.9 秒**；20KB 文件 0.43 秒；仓库里 99% 的脚本是几 KB，
+单次约 100 ms。经 PATH 调 `impor fmt`（原生）617 ms，同样命令走 Python 链 2,309 ms。
+
+### 逐字节对拍
+
+`examples` + `tests` + `conformance` + `launcher` + `stdlib` 全部 `.impor`（**253** 个）双端各跑一遍、比 sha：
+**252 一致，1 不一致**。
+
+不一致的是 `launcher/impor_cli.impor`（CLI 自己），差异只有一处：
+
+```
+-var rrun = run_wait(q(rout) + rextra)      ← Python 侧输出（缩进被抹成 0）
++    var rrun = run_wait(q(rout) + rextra)  ← 原生输出（保持 4 空格）
+```
+
+这是 **Python 侧的 bug，不是移植偏差**：`if gcmd == "run"` 分支尾部（`rrun` / `remove(rout)` /
+`rc1` / `exit(rrun)`）被 `_code_line_numbers` 判成第 0 层。成因是 Impor 的那个手写 `tokenize()`
+在这段 `while` 内嵌 `if/else` 之后 DEDENT 多吐了一层，`indent_depth` 提前归零。
+两份产物都能编过（Impor 允许顶层语句），但 Python 那份把这五行变成了**每次调用都会无条件执行的顶层代码**——
+`impor build` / `impor help` 都会去跑一次 `run_wait`。所以这里**不复现**这个 bug，原生保持正确缩进。
+
+其余坑：`strcut/len/ord` 是按字符而不是按字节；`arr_new` 不是内建，数组用 `var a = []` + `arrappend`；
+链式调用 `expr.replace(...)` 报「无法识别的语句 [ . ]」，必须落到中间变量再调；`.impor` 源文件是 CRLF，
+PowerShell 侧做文本替换前必须先把 `\r\n` 归一成 `\n`，否则 here-string 静默不命中。
+
+## `teach` / `bench` / `lint` / `repl` / `pkg init` 移植（约 1,300 行 Impor）
+
+这五个是「不依赖解释器、不依赖 WASM 后端」的那一半，所以先搬。数据全部内置：12 课正文与答案、
+bench 负载源码、`impor.toml` 骨架都从 `impor/teach.py` 与 `impor/cli.py` 的常量导出，
+用 `py -3.11` 脚本 dump 成 Impor 数组字面量（避免手写转义出错）。
+
+| 命令 | 实现要点 |
+| --- | --- |
+| `teach` | 课程表（12 课）、单课讲义、`--write` 写练习/答案、`grade` 判题＝静默编译 + 跑 exe + 抓 stdout 逐行 `rstrip` 比对 |
+| `bench` | 写 `BENCH_SCRIPT` 到临时文件 → 静默编译 → `monotonic()` 计时跑 exe；`--gate` 明确说明「gate.json 只定义解释器上限，原生 exe 无对应门槛」 |
+| `lint` | 文本级三条规则：`set X` 而 X 从未声明 → 错误；`var` 声明但零次读取 → 提示；`import` 名字零次读取 → 提示。格式对齐 `{file}:{line}:{col} [错误\|警告\|提示] {msg}` |
+| `repl` | 编译执行模式：会话累积，每次输入整段重跑，按「上次输出行数」做增量打印（状态留住、重复输出滤掉）；`if/while/def/class/try/match` 后自动续行 |
+| `pkg init` | 生成 `impor.toml` / `main.impor` / `lib/<name>_lib.impor`，骨架实测能编能跑 |
+
+实测：12 课答案 **11 课通过**；`bench` 编译 2.1–2.9 s、原生 exe 0.75–1.3 s；`lint` 四条样本全中；
+`repl` 会话里 `var a=10; var b=20; print(a+b)` → `30`、`vars` 列出 a/b、`if a > 5` 块输出 `big`。
+
+### 两处必须偏离 Python 模板
+
+`pkg init` 不能照抄 Python 侧的两行：
+
+1. 项目名用 `getcwd()` 取——`getenv("CD")` 在 C 产物里是空串，会把名字退化成 `_`，产出 `lib\__lib.impor`。
+2. 入口写 `from lib.<name>_lib import greet` 而不是 `import x` + `x.greet()`——
+   C 后端不支持「模块成员调用」，会报「不认识内建函数 greet」；`from … import` 会被展开，能跑。
+
+### 第 12 课（闭包）现在过了
+
+判题曾经报 `out2.c:8342: error: 'g_n' undeclared`，是**编译器 C 后端的闭包捕获缺口**
+（与 `g_const` 未声明同一族）。v5.17.7 补齐 `lv_ref` 之后，12 课答案 **12/12 判题通过**。
+
+## 还没搬的五个与它们的体量
+
+`lint` 的 AST 版在 `impor/analysis.py`（1,014 行）、`repl` 的解释器在 `impor/interpreter.py`（3,858 行）、
+`lsp` 982 行、`dap` 355 行、`wasm` 1,519 行、`vm`（`nvm.py`）1,196 行、
+`editor` 7,252 行（Tk GUI，且**根本不是 CLI 子命令**，只出现在 doctor 的模块清单里）。
+合计约 1.6 万行，全部绑定解释器或图形界面，属于红线①的下一段。
+
+## 两个踩过的坑
+
+| 现象 | 真因 | 修法 |
+| --- | --- | --- |
+| `proc_wait 的句柄无效` | 以为 `system()` 返回句柄；实际它阻塞执行并直接返回**子进程退出码** | `rc = system(cmd)`，`proc_wait` 只配 `proc_spawn` |
+| 编译成功但 `C 后端不认识这个内建函数 "remove"` | `rt_builtin_call` 是按名字派发的**生成区**，重新生成会把我加的 `rt_host_std` 钩子抹掉 | 钩子写进 `bootstrap/gen_builtin_dispatch.py` 的 HEAD 模板，和 `rt_std_extra` 一样 |
+
+## 已知边界
+
+- `build` 只支持 `-o` / `--quiet`。Python 侧的 `--cc gcc`、`-O2`、`--target`、`--lib`、`--dll`
+  等仍只在 Python CLI 上，请走 `py -3.11 -m impor build`。
+- 编译仍是「子集模式」：能力边界由 `imporc` 决定，与原生 CLI 无关。
+- `lint` 是文本级，没有 AST：不做类型推断、不做控制流分析，`--style` / `--fix` 不支持；
+  变量读取判定按「整词出现次数」算，同名出现在字符串里不会算读取。
+- `repl` 是编译执行模式，不是解释执行：每条输入都要重编整段会话（约 1–3 秒），
+  且不支持在会话中间定义后再改签名；标准输入被重定向时按行读取，适合脚本化测试。
+- `bench` 只测 C 后端：树遍历解释器与快速后端在 CPython 侧，`gate.json` 的阈值对原生 exe 无意义。
+- `pkg` 只有 `init`；`install` / `remove` / `list` / `search` / `lock` / `check` / `upgrade` / `registry`
+  仍走 Python，会明确打印后返回 3。
+- 编辑器、LSP、DAP、`wasm`、`vm` 这些还没搬——合计约 1.6 万行，属于红线①的下一段。
+- `run` 的产物名是 `<脚本名>__run.exe`；如果用户的程序自己不退出（服务进程），CLI 会一直等着。
+- `fmt` 在 162KB 这种量级的文件上要 4.9 秒（Python 侧约 1.5 秒），几 KB 的脚本约 100 ms。
+  慢的部分是缩进计算逐行 `strcut`，还没换成按行缓冲。
+- **Python 侧 `fmt` 有 bug，原生这里不复现**：大文件里 `while` 内嵌 `if/else` 之后，
+  `tokenize()` 多吐 DEDENT，`_code_line_numbers` 把整段函数体判成第 0 层。实测
+  `py -3.11 -m impor fmt bootstrap/imporc.impor` 的产物编译失败
+  （`cannot cast 'struct <anonymous>' to 'int'`），格式化前的原文件能编过。走原生 `fmt` 则正常。
+  所以这次移植不能拿「和 Python 逐字节相同」当唯一标准——Python 那边有两个文件是错的。

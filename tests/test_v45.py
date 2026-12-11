@@ -13,28 +13,38 @@ from impor.splash import SplashScreen, splash_enabled
 
 
 class TestSplashEnabled(unittest.TestCase):
+    """5.17.0 起过场**默认不播**（启动耗时里最大的一块），
+    所以这里断言的是新语义：默认关闭，只有 IMPOR_SPLASH 显式打开才播。"""
+
     def setUp(self):
         self._old = os.environ.get("IMPOR_NO_SPLASH")
+        self._old_on = os.environ.get("IMPOR_SPLASH")
 
     def tearDown(self):
         if self._old is None:
             os.environ.pop("IMPOR_NO_SPLASH", None)
         else:
             os.environ["IMPOR_NO_SPLASH"] = self._old
+        if self._old_on is None:
+            os.environ.pop("IMPOR_SPLASH", None)
+        else:
+            os.environ["IMPOR_SPLASH"] = self._old_on
 
-    def test_default(self):
+    def test_default_is_off(self):
         os.environ.pop("IMPOR_NO_SPLASH", None)
-        self.assertTrue(splash_enabled())
+        os.environ.pop("IMPOR_SPLASH", None)
+        self.assertFalse(splash_enabled())
+
+    def test_explicit_on(self):
+        os.environ.pop("IMPOR_NO_SPLASH", None)
+        for v in ("1", "true", "YES", "on", " 1 "):
+            os.environ["IMPOR_SPLASH"] = v
+            self.assertTrue(splash_enabled(), v)
 
     def test_disabled_values(self):
         for v in ("1", "true", "TRUE", "yes", "on", " 1 "):
             os.environ["IMPOR_NO_SPLASH"] = v
             self.assertFalse(splash_enabled(), v)
-
-    def test_other_values(self):
-        for v in ("0", "false", "no", "off", "anything"):
-            os.environ["IMPOR_NO_SPLASH"] = v
-            self.assertTrue(splash_enabled(), v)
 
 
 class TestSplashScreen(unittest.TestCase):

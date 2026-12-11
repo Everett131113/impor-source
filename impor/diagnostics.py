@@ -114,8 +114,10 @@ ERROR_CODES = {
     "ConstError": "E1009",
     "ImportError": "E1010",
     "ModuleNotFound": "E1015",
-    "RecursionError": "E1011",
-    "RecursionDeep": "E1011",
+    "RecursionError": "E1011",   # 唯一的别名对：RecursionDeep 是解释器自己的
+    "RecursionDeep": "E1011",    # 「超出 3200 层」异常名，与 RecursionError 同一件事，
+                                 # 四端必须给同一个码（C 侧的 rt_err_code 也只映射 RecursionError）。
+                                 # 见 ERROR_CODE_ALIASES：除这一对外，码与异常名一一对应。
     "OverflowError": "E1012",
     "MemoryError": "E1013",
     "ContractError": "E1014",
@@ -126,6 +128,12 @@ ERROR_CODES = {
     "OutputLimit": "E1023",
     "AllocLimit": "E1024",
     "RuntimeError": "E1099",
+}
+
+# 唯一允许「一个码对应多个异常名」的显式白名单。
+# 白名单之外，ERROR_CODES 的码与异常名必须一一对应（回归：tests/test_v42_diag.py::test_table）。
+ERROR_CODE_ALIASES = {
+    "E1011": ("RecursionError", "RecursionDeep"),
 }
 
 # 语法/编译期错误码：与运行错误分开编号，永不复用。
@@ -140,6 +148,8 @@ SYNTAX_CODES = {
     "E2007": "默认参数 / 变参写法不支持",
     "E2008": "类/继承语法不对（继承要用括号）",
     "E2099": "其他语法错误",
+    # 5.17.5：语义层码也从 E2xxx 段分配，紧接语法码之后，不与运行错误混号。
+    "E2103": "构造函数名字写错（类里没有 __init__）",
 }
 
 _SYNTAX_CODE_RULES = [
@@ -154,6 +164,7 @@ _SYNTAX_CODE_RULES = [
     (r"缩进|indent", "E2005"),
     (r"左值|lvalue|赋值左侧", "E2006"),
     (r"无法解析的记号", "E2002"),
+    (r"前面没有配对的 if|没有配对的 (else|elif|elseif)", "E2002"),
     (r"期望 .*得到|期望 ?[A-Z_]+|期望 ID|期望 (数字|字符串|标识符)", "E2002"),
 ]
 
@@ -163,7 +174,7 @@ ERROR_TITLES = {
     "E1002": ("TypeError", "类型不匹配", 'var x = 1 + "a"'),
     "E1003": ("IndexError", "下标越界", "var a = [1, 2]\nprint(a[5])"),
     "E1004": ("KeyError", "字典键不存在", 'var d = {"a": 1}\nprint(d["b"])'),
-    "E1005": ("ValueError", "值不合法", 'print(num("abc"))'),
+    "E1005": ("ValueError", "值不合法", "print(chr(0-1))"),
     "E1006": ("AttributeError", "属性/方法不存在", "var x = 1\nprint(x.nope)"),
     "E1007": ("AssertionError", "断言失败", "expect(1, 2, \"one\")"),
     "E1008": ("NameError", "名字未定义", "print(nope)"),
@@ -314,7 +325,7 @@ _RULES = [
      "补齐接口里列出的方法，或从 implements 列表里移除该接口；只声明不实现现在会直接报错。"),
     (r"TypeError|类型不匹配|不能将|不支持 .*类型",
      "操作数的类型不匹配；Impor 不做隐式类型转换。",
-     "用 str() / num() / int() / float() 显式转换后再运算，或修正其中一个操作数。"),
+     "用 str() / int() / to_num() 显式转换后再运算，或修正其中一个操作数。"),
     (r"ConstError|常量 .* 不可修改|只读",
      "const 声明的名字是只读的，再次赋值会破坏它的不变式。",
      "确实需要修改就把它声明成 var；否则把赋值改成对另一个变量的计算。"),

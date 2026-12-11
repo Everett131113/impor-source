@@ -48,6 +48,9 @@ THEME = {
     "sem_param": "#ffcb6b",
     "sem_field": "#82aaff",
     "sem_module": "#89ddff",
+    # 5.17.5：二级关键字的专属色（紫色层）。一级关键字走 accent/cyan，二级走这里，
+    # 让「结构性关键字」和「上下文关键字」在编辑器里一眼能分开。
+    "purple": "#c792ea",
 }
 
 DARK_THEME = dict(THEME)
@@ -67,6 +70,7 @@ LIGHT_THEME = {
     "minimap": "#f5f2ea", "minimap_line": "#c8c1b2", "minimap_kw": "#879dc7",
     "minimap_view": "#ded8ca", "toast": "#ffffff", "ok_badge": "#dcefd9",
     "sem_var": "#2f6b3f", "sem_param": "#7a4b00", "sem_field": "#2146f5", "sem_module": "#0d6e82",
+    "purple": "#8e44ad",
 }
 
 # 高对比主题：为低视力/强光环境准备，保持色相语义但把前景/背景差拉到最大
@@ -86,4 +90,5 @@ HIGH_CONTRAST_THEME = {
     "minimap": "#000000", "minimap_line": "#808080", "minimap_kw": "#ffffff",
     "minimap_view": "#303030", "toast": "#000000", "ok_badge": "#004000",
     "sem_var": "#00ff66", "sem_param": "#ffff00", "sem_field": "#00ffff", "sem_module": "#00ffff",
+    "purple": "#ff66ff",
 }

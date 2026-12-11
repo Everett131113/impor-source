@@ -37,6 +37,7 @@ import tkinter.font as tkfont
 from tkinter import ttk, filedialog, messagebox
 
 from . import __version__
+from .version import version_tuple
 from .icons import apply_window_icon
 from .lexer import KEYWORDS, BUILTIN_NAMES, HIGHLIGHT_KEYWORDS
 from .parser import Parser
@@ -63,8 +64,23 @@ Keymap = lazy_class(".keymap", "Keymap")
 
 
 def _inject_editor_globals(mod):
-    """editor_dialogs 等的运行期依赖 editor 模块的全局名（EXAMPLES / THEME 帮手等）。"""
-    mod.__dict__.update({k: v for k, v in globals().items() if k != "__builtins__"})
+    """把 editor 的全局名补进按需导入的模块（editor_dialogs 需要 EXAMPLES / THEME 帮手等）。
+
+    只补目标模块里没有的名字。这里以前是 __dict__.update(...) 整份覆盖，后果有两个：
+
+    1. editor_dialogs 自己定义的 CommandPalette / Finder / AboutDialog /
+       ExampleBrowser 被换成了本模块的惰性转发器；转发器执行时
+       getattr(editor_dialogs, name) 取回的就是它自己，于是无限递归，
+       直接把进程打成栈溢出（0xC00000FD）。这是 run_tests.py 全量跑到一半
+       进程无故死亡的真正原因。
+    2. __file__ / __name__ / __spec__ 等模块元信息也被一起覆盖，
+       editor_dialogs.__file__ 指向了 editor.py。
+    """
+    for k, v in globals().items():
+        if k.startswith("__") and k.endswith("__"):
+            continue
+        if k not in mod.__dict__:
+            mod.__dict__[k] = v
 
 
 # editor_dialogs 整个模块也按需导入（它自己会拉起 filedialog/simpledialog），
@@ -74,7 +90,12 @@ editor_dialogs = LazyModule(".editor_dialogs", on_load=_inject_editor_globals)
 
 def _dialog_factory(name):
     def _make(*args, **kwargs):
-        return getattr(editor_dialogs, name)(*args, **kwargs)
+        fn = getattr(editor_dialogs, name)
+        # 转发器解析到自己说明惰性模块被注入污染了。报错而不是继续递归：
+        # 递归下去不是 RecursionError，而是 C 栈直接溢出把整个进程杀掉。
+        if fn is _make:
+            raise RuntimeError("惰性转发器取回了自己：%s（editor_dialogs 被覆盖）" % name)
+        return fn(*args, **kwargs)
     _make.__name__ = name
     _make.__qualname__ = name
     return _make
@@ -6062,8 +6083,8 @@ class App(EditorGroupsMixin, PanelsMixin, RuntimeMixin):
                 return
             latest = str(data.get("version") or "")
             try:
-                cur = tuple(int(x) for x in __version__.split("."))
-                new = tuple(int(x) for x in latest.split("."))
+                cur = version_tuple()
+                new = version_tuple(latest)
             except Exception:
                 return
             if new <= cur:
@@ -6132,8 +6153,8 @@ class App(EditorGroupsMixin, PanelsMixin, RuntimeMixin):
             return
         latest = str(data.get("version") or __version__)
         try:
-            cur = tuple(int(x) for x in __version__.split("."))
-            new = tuple(int(x) for x in latest.split("."))
+            cur = version_tuple()
+            new = version_tuple(latest)
         except Exception:
             cur = new = (0,)
         if new <= cur:
@@ -6142,7 +6163,7 @@ class App(EditorGroupsMixin, PanelsMixin, RuntimeMixin):
         minv = str(data.get("min_version") or "")
         if minv:
             try:
-                if cur < tuple(int(x) for x in minv.split(".")):
+                if cur < version_tuple(minv):
                     messagebox.showerror("需要先升级", f"该更新要求最低版本 {minv}，当前 {__version__}。",
                                          parent=self.root)
                     return

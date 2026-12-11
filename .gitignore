@@ -26,6 +26,8 @@ desktop.ini
 
 # Impor 运行时与构建中间产物
 .impor/
+# 编译缓存：每台机器都会变，入库只会产生噪声（曾经误入库过 build-cache.json）
+**/.impor-cache/
 !examples/quickstart/.impor/
 !examples/quickstart/.impor/ffi_allow.json
 imporc_args.txt
@@ -92,3 +94,6 @@ Impor(I++) 3.6.*/
 !examples/ffi/.impor/ffi_allow.json
 
 examples/quickstart/sample.copy.txt
+
+# imporc run 的产物缓存（v7.6）
+_run_tmp/

@@ -136,7 +136,8 @@ class TestDictSliceCrossBackend(unittest.TestCase):
     def test_imporc_backend(self):
         rc, out = run_imporc(DICT_SLICE_SRC)
         self.assertEqual(rc, 0)
-        lines = [l for l in out.splitlines() if not l.startswith("imporc.impor:")]
+        lines = [l for l in out.splitlines()
+                 if not l.startswith("imporc.impor:") and "已生成" not in l]
         self.assertEqual(lines, EXPECTED)
 
 

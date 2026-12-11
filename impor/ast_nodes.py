@@ -457,6 +457,9 @@ class MatchNode(AST):
         # 7.3：subject 是枚举绑定时记录枚举名与成员，供穷尽性检查。
         self.enum_name = None
         self.enum_members = []
+        # 5.17.5：case 守卫（`case 1 when x > 0:`）。与 cases 一一对应的并行列表，
+        # None 表示该分支没有守卫。保持 cases 仍是 (pattern, body) 二元组，老后端不受影响。
+        self.case_guards = []
         self.lineno = lineno
         self.col = col
 

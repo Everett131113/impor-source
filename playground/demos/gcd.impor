@@ -1,0 +1,10 @@
+// 最大公约数：欧几里得，只用 while + 取模
+def gcd(a, b)
+    while b != 0
+        var t = b
+        set b = a % b
+        set a = t
+    return a
+
+print(gcd(1071, 462))
+print(gcd(360, 210))

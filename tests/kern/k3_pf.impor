@@ -106,7 +106,7 @@ def k_irq() {
         }
         var err = 0
         raw {
-            err = peek64(frame + 120)     // 15 个寄存器之后是错误码（桩已统一）
+            err = peek64(frame + 120) // 15 个寄存器之后是错误码（桩已统一）
         }
         kputs("#PF caught by our own IDT\n")
         kputs("CR2 = 0x")
@@ -120,7 +120,7 @@ def k_irq() {
             kputs("0 (页不存在)\n")
         }
         raw {
-            outb(0xF4, 0)                 // 干净退出，交给门禁断言
+            outb(0xF4, 0) // 干净退出，交给门禁断言
         }
         while 1 {
         }
@@ -157,14 +157,14 @@ raw {
     kgate(32, isr_addr(32))
 }
 raw {
-    poke16(IDTR, 4095)          // 256 项 × 16 字节 - 1
+    poke16(IDTR, 4095) // 256 项 × 16 字节 - 1
     poke64(IDTR + 2, IDT)
     lidt(IDTR)
 }
 kputs("idt: 4 gates installed (8/13/14/32), lidtr loaded\n")
 kputs("now writing to unmapped 0x90000000 ...\n")
 raw {
-    poke64(0x90000000, 1)       // 这一句必然 #PF
+    poke64(0x90000000, 1) // 这一句必然 #PF
 }
 kputs("this line must never print\n")
 raw {
