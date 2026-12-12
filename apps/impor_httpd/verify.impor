@@ -154,7 +154,7 @@ def body_of(resp) {
 def main() {
     nb.startup()
 
-    var child = proc.spawn("python Impor.py run apps/impor_httpd/server.impor " + to_str(PORT) + " > " + SRV_LOG + " 2>&1")
+    var child = proc.spawn("impor_native.exe run apps/impor_httpd/server.impor " + to_str(PORT) + " > " + SRV_LOG + " 2>&1")
     ok("拉起服务进程", child > 0, "child=" + to_str(child))
 
     // 探活：轮询连得上 /health

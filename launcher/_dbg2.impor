@@ -1,0 +1,29 @@
+# launcher/_dbg2.impor —— 看 exedir / basename / home_dir 在 launcher 目录下的结果
+def basename(p)
+    var i = len(p) - 1
+    var c = ""
+    while i >= 0
+        set c = strcut(p, i, i + 1)
+        if c == "/"
+            return strcut(p, i + 1, len(p))
+        if c == "\\"
+            return strcut(p, i + 1, len(p))
+        set i = i - 1
+    return p
+
+def dirname(p)
+    var i = len(p) - 1
+    var c = ""
+    while i >= 0
+        set c = strcut(p, i, i + 1)
+        if c == "/"
+            return strcut(p, 0, i)
+        if c == "\\"
+            return strcut(p, 0, i)
+        set i = i - 1
+    return ""
+
+var here = exedir()
+print("exedir  = [" + here + "]")
+print("basename= [" + basename(here) + "]")
+print("dirname = [" + dirname(here) + "]")

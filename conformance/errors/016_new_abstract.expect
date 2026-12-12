@@ -1,0 +1,12 @@
+# 期望：new 一个抽象类必须编译失败，退出码 2
+#
+# 参考实现：Base 是抽象类，不能 new；new 它的具体子类（rc=2，run 也拦）。
+#
+# 同一套检查也覆盖 interface：`new Shape()` 报「Shape 是 interface，不能 new」。
+# 两条都是编译期错误——留到 C 层会变成 rt_new 找不到类的运行时崩溃。
+#
+# 5.17.12 起：class 分支识别 abstract class / abstract def，
+# new 分支在读到类名后立刻查 gifs / gabs 两张表。
+rc=nonzero
+must=抽象类
+must=不能 new

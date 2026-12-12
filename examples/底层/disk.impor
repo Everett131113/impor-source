@@ -1,0 +1,52 @@
+// examples/底层/disk.impor — 直接读物理磁盘的原始扇区
+//
+// 这是 Ring3（用户态）能做到的最"贴硬件"的事之一：
+//   用 CreateFileA 打开 \\.\PhysicalDrive0，绕过文件系统，直接读扇区。
+// 需要管理员权限，否则会被系统拒绝（返回 -1）。
+//
+// 运行：右键「物理磁盘.bat」→ 以管理员身份运行
+
+use std.lowlevel
+
+print("========== 物理磁盘读取 ==========")
+print("")
+
+var d = open_drive(0)
+if d == - 1 {
+    print("打不开 \\\\.\\PhysicalDrive0")
+    print("原因几乎一定是权限不够：请右键 bat → 以管理员身份运行。")
+    exit(0)
+}
+
+print("已打开 PhysicalDrive0，句柄 =", d)
+print("")
+
+// 第 0 扇区 = 主引导记录 MBR
+var sec = alloc(2048)
+var n = read_sectors(d, 0, 1, sec)
+print("第 0 扇区读到", n, "字节")
+print("")
+print("MBR 前 64 字节：")
+print(hexdump(sec, 64))
+print("")
+var s1 = rd8(sec + 510)
+var s2 = rd8(sec + 511)
+print("扇区末尾签名: " + str(s1) + " " + str(s2) + "  （应为 85 170，即 0x55 0xAA）")
+print("")
+
+// 分区表：偏移 446 开始，4 项 x 16 字节
+print("分区表：")
+var i = 0
+while i < 4 {
+    var p = sec + 446 + i * 16
+    var t = rd8(p + 4)
+    if t != 0 {
+        print("  分区", i + 1, "  类型 =", t, "  起始 LBA =", rd32(p + 8), "  扇区数 =", rd32(p + 12))
+    }
+    set i = i + 1
+}
+
+release(sec)
+close_handle(d)
+print("")
+print("完成。这段代码没有用任何现成的磁盘工具，全是 Impor 自己发出去的。")

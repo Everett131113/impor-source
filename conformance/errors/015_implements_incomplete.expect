@@ -1,0 +1,14 @@
+# 期望：implements 的接口方法没实现完，必须编译失败，退出码 2
+#
+# 参考实现（typecheck.py 的 implements-incomplete）：
+#   Square 声明 implements Shape，但没有实现：label
+#   run / build / check 都拦，rc=2。
+#
+# imporc 5.17.11 及以前直接在 class 头报「class 需要缩进块」——
+# implements 这个词压根没被识别，和契约毫无关系。
+#
+# 5.17.12 起 class 分支解析 implements（逗号分隔多个接口），
+# 解析完类体后沿继承链查每个接口方法，缺一个就拒绝。
+rc=nonzero
+must=implements
+must=没有实现

@@ -143,34 +143,104 @@ py -3 -m pip install -e . --no-build-isolation
 
 ### 3.2 一致性用例
 
-`impor test`（原生运行器，与 `conformance/golden` 逐行比对）：
+`impor test`（原生运行器，143 条用例逐条编译 → 运行 → 与 `conformance/golden` 逐行比对）：
 
-> 结果见 §3.4（跑完整 143 条后回填）
+```
+用例 143 个：通过 143，输出不一致 0，编译失败 0，缺基准 0
+耗时 375700 ms
+```
+
+单条约 2.6 秒（其中编译 ~1.5 秒、进程创建 ~1 秒；这台机器每次进程启动都要过一遍
+Windows Defender，是主要开销）。这一轮跑的是收敛后的自举编译器（517c），比第一轮
+用 517a 跑出的 `628700 ms` 快了约 40%。
 
 ### 3.3 自举：不靠 CPython 重建编译器
 
-> 结果见 §3.4
+编译器 `bootstrap/imporc.impor`（约 190 KB，4658 行）由它自己编译，不用 CPython。
+链条是：517a → 517b → 517c → 517d，每一代都是「上一代编译器编译同一份源码」：
+
+| 代 | 由谁编译 | 大小 | SHA256 前 12 位 |
+|---|---|---|---|
+| 517b | 517a（改声明顺序之前的那代） | 1,365,504 B | `B3340942EAEA` |
+| 517c | 517b | 1,365,504 B | `D6BD8769908D` |
+| 517d | 517c | 1,365,504 B | `D6BD8769908D` ★ |
+
+**517c 与 517d 逐字节完全相同，生成的 C 文件也完全相同**（704,323 B，hash `8CBD7B705077`），
+即编译器已经收敛（fixpoint）：从这一代起，无论重建多少次，产物都不再变化。
+
+517b 与 517c 曾有 628 字节差异，原因是 517b 由「改声明顺序之前」的 517a 生成，C 里字符串
+常量池少一个字符，后续所有 `lea reg,[rip+disp]` 的偏移整体 +1。同一代编译器之间没有这个差异，
+所以这不是缺陷。
+
+两个自举工具都用 Impor 重写好了，全程不经过 CPython：
+
+| 工具 | 作用 | 耗时 |
+|---|---|---|
+| `tools/rebuild_imporc.impor` | 用当前编译器重建 `impor/imporc.exe`，旧文件备份成 `bootstrap/imporc_prev.exe`，并同步 `arg_script.impor` | 约 8 分钟 |
+| `tools/fixpoint.impor` | 连编三轮并逐字节比对第 2/3 轮产物，判定是否收敛 | 约 24 分钟 |
+
+跑法：`impor_native.exe run tools/rebuild_imporc.impor`
 
 ### 3.4 实测记录
 
-（本节在验收完成后填写真实数字）
+| 项目 | 数字 |
+|---|---|
+| 编译器源码 | `bootstrap/imporc.impor`，190 KB / 4658 行 |
+| 一轮自举耗时 | 496.7 s（517a→517b）、477.6 s（517c→517d） |
+| 峰值内存 | 约 4.1 GB（修插值前是 `MemoryError [E1013]`，改分段切片后不再爆） |
+| 产物大小 | 1,365,504 B（三代相同） |
+| 生成的 C | 704,323 B / hash `8CBD7B705077`（517b 与 517c 出的完全一致） |
+| 一致性用例 | 143 / 143 通过，375,700 ms |
+| 入口自检 | `impor.bat version` 输出原生 CLI + `imporc v5.17`；`impor run examples/quickstart/hello.impor` 正常输出 |
 
 ---
 
-## 4. 还剩什么（诚实清单）
+## 4. 物理资产：已经搬走了
 
-| 项 | 大小 | 性质 | 建议 |
-|---|---|---|---|
-| `Impor编辑器.exe` | 44 MB | PyInstaller，内嵌 CPython | 用 imcc + FFI 重写成纯 Impor GUI，或先用 `build/tui_editor.exe` 顶上 |
-| `ImporPortable.exe` | 13.2 MB | PyInstaller | 同上；或直接删除，改用 `impor.bat` |
-| `dist/impor.pyz` | 1.9 MB | Python zipapp | 删；原生 CLI 已覆盖 |
-| `dist/srv_pack.exe` | 8.5 MB | PyInstaller | 视 `impor serve` 是否还要保留 |
-| `impor/`（97 个 .py，73554 行） | 3.25 MB | 参考实现 | 保留作对照（`set IMPOR_SOURCE=1`），或归档到 `legacy/` |
-| `tests/`（96 个 .py） | — | Python 单测 | 逐步迁到 `impor test` 的 golden 体系 |
-| `lsp` / `dap` | — | 需要长驻进程 | 原生重写（JSON-RPC over stdio），属独立工程 |
+5.17.11 收尾时做了一次「物理去 Python」：**514 个 .py（7.39 MB）全部移入
+`_archive_python/`，目录结构原样保留，清单见 `_archive_python/MANIFEST.txt`**。
+PyInstaller 产物也一起搬进去了（`_archive_python/_bin/`）：
 
-一句话：**默认路径已经零 CPython**；上面这些是「物理上还躺在那儿的 CPython 资产」，
-不影响任何人装完就能写、能跑、能测、能改编译器。
+| 项 | 大小 | 去向 |
+|---|---|---|
+| `Impor编辑器.exe` | 44 MB | → `_archive_python/_bin/` |
+| `ImporPortable.exe` | 13.2 MB | → `_archive_python/_bin/` |
+| `dist/impor.pyz` | 1.9 MB | → `_archive_python/_bin/` |
+| `dist/srv_pack.exe` | 8.5 MB | → `_archive_python/_bin/` |
+| `impor/` 97 个 .py（73,554 行） | 3.25 MB | → `_archive_python/impor/` |
+| `tests/` 96 个 .py | — | → `_archive_python/tests/` |
+| `dist/_pyz_src/` 90 个 .py | — | → `_archive_python/dist/_pyz_src/` |
+| `tools/` 80 个 .py | — | → `_archive_python/tools/` |
+| `selfhost/n64_*` 103 个 .py | — | → `_archive_python/selfhost/` |
+
+搬完之后，除了 `_backup_*` 历史备份目录，**仓库里已经没有活着的 .py**；`impor/` 目录本身还在，
+因为 `c_runtime.c`、`std/*.impor`、随包 tcc 都在里面，只是 .py 被清空了。
+
+真正被替换（而不是归档）的少数工具，已用 Impor 重写：
+
+| 原来 | 现在 | 说明 |
+|---|---|---|
+| `bootstrap/rebuild_imporc.py` + `bootstrap/_setstack.py` | `tools/rebuild_imporc.impor` | 重建编译器 + 备份 + 同步 `arg_script.impor` |
+| `tools/selfhost_fixpoint.py`、`bootstrap/selfhost_check.py` | `tools/fixpoint.impor` | 连编三轮、逐字节判收敛 |
+
+调用点也清干净了（原先会在运行时拉起 CPython 的 4 处）：
+
+| 文件 | 改动 |
+|---|---|
+| `apps/impor_focus/运行专注计时器.bat` | `python ..\..\Impor.py run` → `..\..\impor_native.exe run` |
+| `examples/c_abi/build.bat` | 删掉 python 分支；原生管线不出 DLL，改为明确提示需要预置 `lib.dll` |
+| `apps/impor_httpd/verify.impor` 第 157 行 | `proc.spawn("python Impor.py run ...")` → `"impor_native.exe run ..."` |
+| `apps/impor_httpd/features_selftest.impor` 第 179 行 | 同上 |
+
+仍未原生化的只剩两件，都是独立工程，不影响写代码/跑代码/测代码/改编译器：
+
+| 项 | 性质 | 建议 |
+|---|---|---|
+| `lsp` / `dap` | 需要长驻进程的 JSON-RPC 服务 | 原生重写，属独立工程 |
+| 共享库（`--lib` 产出 .dll） | 编译器目前只产出 .exe | 想用 C ABI 就得补这一块 |
+
+一句话：**默认路径零 CPython，物理资产也已清空**；剩下的都是「还没实现的功能」，
+不是「偷偷依赖 Python」。
 
 ---
 

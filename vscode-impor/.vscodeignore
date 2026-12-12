@@ -1,0 +1,4 @@
+.vscode/**
+PUBLISH.md
+**/_ver.py
+package-lock.json

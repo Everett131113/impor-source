@@ -55,11 +55,31 @@ var gassign_raw = "" # 变量原始名（gassign_kind=var，用于全局登记�
 var genum_types = "" # enum 类型名表（"Color|" 形式，用于 Color.MEMBER 改写）
 var gclosure = "" # 闭包函数定义段（v4.2）
 var gdecls = "" # 前置声明段（闭包原型 / 函数值对象，v4.2）
+# 5.17.11：gdeclared / gtmp 原本声明在文件末尾的 main 段，但前面函数里已经在用。
+# 老的 Python 侧编译器不查「先声明后使用」，Impor 自写编译器查——这就是自举卡在
+# 第 953 行的原因。把声明挪到所有使用之前，自举链才闭合。
+var gdeclared = "|" # 当前函数里已声明过盒子的局部名
+var gtmp = 0 # gen_* 系列共用的临时量
+# 5.17.12：--lib 模式（产出 DLL + 头文件）
+# gexpdefs 存导出函数签名表：|名字:类型1,类型2:返回类型|名字:...|
+# glib = 1 时，代码生成阶段在 main 之前插入 C ABI 包装，并把产物交给 tcc -shared。
+var gexpdefs = "|"
+var glib = 0
+var glibhdr = ""
 var gcaps = "" # 当前嵌套函数可捕获的外层局部名（"a|b|"）
 var gclos_seq = 0 # 闭包序号
 var gclosure_depth = 0 # 嵌套函数层数（只支持一层）
 var gcalln = 0 # 已生成的调用个数（判"这一侧有没有副作用"，给求值顺序用）
 var gbo = 0 # 求值顺序临时变量序号
+# 5.17.12：契约层（interface / implements / abstract）的符号表。
+# 全部是编译期静态检查，运行期接口与抽象类都不存在——类照样是 ClassInfo，
+# 方法照样是函数指针，只是"写得不对"在这里就被拦下来。
+var gifs = "" # interface 名表 "|Shape|Rect|"
+var gifm = "" # interface 方法 "|Shape=area|name|"
+var gclsm = "" # 类自身方法 "|Square=area|name|"
+var gclsb = "" # 类父类 "|Square=Base|"
+var gabs = "" # abstract class 名表 "|Base|"
+var gnextabs = 0 # 下一个 class 是否由 abstract 修饰
 
 # ---------- 工具 ----------
 def strfind(hay, needle)
@@ -1095,6 +1115,18 @@ def parse_primary0()
             # 5.17.9：`new 盒` 省略空括号也允许，等价于 `new 盒()`——参考实现接受这种写法。
             var clsname = gtok
             scan()
+            # 5.17.12：接口和抽象类都不能实例化。参考实现把这两条当硬错误
+            # （run / build / check 都拦，rc=2），不能在 C 层留到运行时。
+            if strfind(gifs, "|" + clsname + "|") >= 0
+                print(gname, ": 第", mi_line_at(gpos), "行:", clsname, "是 interface，不能 new；new 一个实现它的类")
+                set grc = 2
+                set gfail = true
+                return "v_null()"
+            if strfind(gabs, "|" + clsname + "|") >= 0
+                print(gname, ": 第", mi_line_at(gpos), "行:", clsname, "是抽象类，不能 new；new 它的具体子类")
+                set grc = 2
+                set gfail = true
+                return "v_null()"
             var cargs = ""
             var cn = 0
             if gtok == "("
@@ -2378,6 +2410,132 @@ def gen_block2()
         gen_block()
     return true
 
+def mi_kv_get(tbl, k)
+    # 5.17.12：从 "|k=v|k2=v2" 这类表里取 v。找不到返回 ""。
+    # 表里每个键都带前导竖线（追加时统一写 "|" + k + "="），否则第一个键查不到。
+    var p = strfind(tbl, "|" + k + "=")
+    if p < 0
+        return ""
+    var s = p + len(k) + 2
+    var e = strfind(strcut(tbl, s, len(tbl)), "|")
+    if e < 0
+        return ""
+    return strcut(tbl, s, s + e)
+
+def mi_cls_has_m(cn, m)
+    # 5.17.12：cn 的继承链上有没有方法 m。自己算不了就得往上找——
+    # 子类 implements 一个接口、方法写在父类里，是合法写法。
+    # 注意参数不能叫 cls：cls 是保留关键字（E2002），词法阶段就拦掉。
+    var cur = cn
+    var d = 0
+    while d < 16
+        var ms = mi_kv_get(gclsm, cur)
+        # 方法表是逗号分隔、不带尾分隔符的（area,label）。
+        # 以前用 | 分隔，mi_kv_get 只返回第一个 | 之前的部分，切分循环永远收不了尾。
+        if len(ms) > 0
+            if strfind("," + ms + ",", "," + m + ",") >= 0
+                return 1
+        set cur = mi_kv_get(gclsb, cur)
+        if len(cur) == 0
+            return 0
+        set d = d + 1
+    return 0
+
+def gen_interface()
+    # 5.17.12：interface I / interface I(Base) / interface I extends B
+    # 接口在运行期不存在：类照样是 ClassInfo、方法照样是函数指针，接口只活在编译期。
+    # 所以这里一条 C 都不生成，只把方法签名登记进 gifm，供 class implements 查契约。
+    scan()
+    if gtype != 1
+        print(gname, ": 第", mi_line_at(gpos), "行: interface 后需要接口名")
+        set grc = 2
+        set gfail = true
+        return false
+    var iname = gtok
+    scan()
+    mi_skip_angle()
+    var ibase = ""
+    if gtok == "("
+        scan()
+        set ibase = gtok
+        scan()
+        expect_op(")")
+    if gtok == "extends"
+        scan()
+        set ibase = gtok
+        scan()
+    if gtok == ":"
+        scan()
+    if gtype != 6
+        print(gname, ": 第", mi_line_at(gpos), "行: interface 需要缩进块")
+        set grc = 2
+        set gfail = true
+        return false
+    scan()
+    var imeths = ""
+    while gtype != 7 and gtype != 5 and not gfail
+        if gtok == "def"
+            scan()
+            if gtype != 1
+                print(gname, ": 第", mi_line_at(gpos), "行: 接口方法名应为标识符")
+                set grc = 2
+                set gfail = true
+                return false
+            var inm = gtok
+            scan()
+            mi_skip_angle()
+            expect_op("(")
+            # 参数整体跳过：括号配对即可，类型标注本来就要擦除
+            var pd = 0
+            while gtype != 5 and not gfail
+                if gtok == "("
+                    set pd = pd + 1
+                if gtok == ")"
+                    if pd == 0
+                        break
+                    set pd = pd - 1
+                scan()
+            expect_op(")")
+            mi_skip_ret()
+            # 接口成员只能写签名。参考实现的 run 放过带体写法（typecheck 的
+            # interface-body 才拦），这里直接拒绝——生成一个没人调的函数比报错更糟。
+            var mhasb = 0
+            set mhasb = 0
+            if gtype == 6
+                set mhasb = 1
+            if gtok == "{"
+                set mhasb = 1
+            if mhasb == 1
+                print(gname, ": 第", mi_line_at(gpos), "行: interface", iname, "的", inm, "不能带实现；接口成员只写签名")
+                set grc = 2
+                set gfail = true
+                return false
+            set imeths = imeths + inm + ","
+        else
+            if gtok == "var"
+                print(gname, ": 第", mi_line_at(gpos), "行: interface", iname, "不能有字段；接口只声明方法签名")
+            else
+                print(gname, ": 第", mi_line_at(gpos), "行: interface 体内只允许方法签名 def，遇到 [", gtok, "]")
+            set grc = 2
+            set gfail = true
+            return false
+    if gtype == 7
+        scan()
+    # 接口继承接口：把父接口的方法并进来，这样 implements 子接口时一次查全
+    var bms = ""
+    if len(ibase) > 0
+        set bms = mi_kv_get(gifm, ibase)
+        if len(bms) == 0
+            print(gname, ": 第", mi_line_at(gpos), "行: interface", iname, "继承的", ibase, "不是已声明的 interface")
+            set grc = 2
+            set gfail = true
+            return false
+        # 父接口的方法串不带尾逗号，补一个再和自己的拼，否则 "a,b" + "c," 会粘成 "bc"
+        set bms = bms + ","
+    set gifm = gifm + "|" + iname + "=" + bms + imeths + "|"
+    set gifs = gifs + "|" + iname + "|"
+    return true
+
 def mi_is_declared(name)
     # 5.17.12：这个名字声明过没有。三张表的口径不一样，不能混着查：
     #   gvars     顶层全局变量   "a|b|"    首元素前面没有竖线（add_var 逐个追加）
@@ -2605,6 +2763,26 @@ def gen_stmt()
         expect_op(")")
         out(pcode + "rt_print_nl();\n")
         return true
+    if t == "write"
+        # 5.17.12：不带换行的输出，给 LSP/DAP 这类需要精确字节流的程序用。
+        # write(a, b) 依次写出，不插分隔符、不补换行。
+        scan()
+        expect_op("(")
+        var wcode = ""
+        if gtok != ")"
+            while 1
+                var we = parse_expr()
+                set gtmp = gtmp + 1
+                var wv = "_pw" + to_str(gtmp)
+                out("Val " + wv + " = " + we + ";\n")
+                set wcode = wcode + "rt_write_val(" + wv + "); "
+                if gtok == ","
+                    scan()
+                else
+                    break
+        expect_op(")")
+        out(wcode + "\n")
+        return true
     if t == "enum"
         # enum 类型：成员脱糖为 __enum_类型_成员 整型常量（v3.8）。
         # 支持大括号块与缩进块；成员可用逗号/分号/换行分隔。
@@ -2761,7 +2939,20 @@ def gen_stmt()
         set gfuncs = gfuncs + "static ClassInfo ci_" + stname + " = {\"" + stname + "\", \"" + stname + "\", \"\", mt_" + stname + ", " + sfip + "};\n"
         out("reg_class(&ci_" + stname + ");\n")
         return true
-    if t == "class"
+    if t == "interface"
+        return gen_interface()
+    if t == "abstract"
+        # 5.17.12：`abstract class Base`。只切换两件事：允许带抽象成员、不能 new。
+        # 关键字吃掉后不重开一条 class 解析路径——下面的 class 分支改成按 gtok 判断，
+        # scan 过了就能直接落进去，解析逻辑只有一份。
+        scan()
+        if gtok != "class"
+            print(gname, ": 第", mi_line_at(gpos), "行: abstract 只能修饰类（abstract class 名称）")
+            set grc = 2
+            set gfail = true
+            return false
+        set gnextabs = 1
+    if gtok == "class"
         # class 类名[(基类)]:  缩进块内为方法(def)与字段(var)
         scan()
         var clsname = gtok
@@ -2777,6 +2968,21 @@ def gen_stmt()
             set basename = gtok
             scan()
             expect_op(")")
+        if gtok == "extends"
+            # 5.17.12：`class A extends B` 与 `class A(B)` 等价（参考实现两种都收）
+            scan()
+            set basename = gtok
+            scan()
+        var impls = ""
+        if gtok == "implements"
+            scan()
+            while 1
+                set impls = impls + gtok + "|"
+                scan()
+                if gtok == ","
+                    scan()
+                else
+                    break
         if gtok == ":"
             # 5.17.10：`class A:` / `class B(A):` 的冒号
             scan()
@@ -2785,10 +2991,25 @@ def gen_stmt()
             set gfail = true
             return false
         scan()
+        if gnextabs == 1
+            set gabs = gabs + "|" + clsname + "|"
+            set gnextabs = 0
         var mtlist = ""
         var fiedefs = ""
+        var clsmeths = ""
+        var clsmabs = ""
+        var mhasb = 0
         set gcur_cls = clsname
         while gtype != 7 and gtype != 5 and not gfail
+            if gtok == "abstract"
+                # 5.17.12：class 体内的 `abstract def hi()`。吃掉修饰符，
+                # 后面必须跟 def；方法本身无体，走下面的"无体 = 抽象成员"分支。
+                scan()
+                if gtok != "def"
+                    print(gname, ": 第", mi_line_at(gpos), "行: abstract 只能修饰方法（abstract def 名称(...)）")
+                    set grc = 2
+                    set gfail = true
+                    return false
             if gtok == "def"
                 scan()
                 var mname = gtok
@@ -2826,6 +3047,17 @@ def gen_stmt()
                             break
                 expect_op(")")
                 mi_skip_ret()
+                # 5.17.12：无体方法 = 抽象成员（`abstract def hi()` / interface 成员）。
+                # 有体时下一个 token 必定是缩进增加（gtype 6）或 `{`；否则就是签名。
+                set clsmeths = clsmeths + mname + ","
+                set mhasb = 0
+                if gtype == 6
+                    set mhasb = 1
+                if gtok == "{"
+                    set mhasb = 1
+                if mhasb == 0
+                    set clsmabs = clsmabs + mname + ","
+                    continue
                 set glocals = mplocals
                 set gfuncs = gfuncs + "static Val m_" + clsname + "_" + mname + "(Obj *self, Val *args) {\n"
                 set gmethod = true
@@ -2868,6 +3100,43 @@ def gen_stmt()
                     return false
         if gtype == 7
             scan()
+        # 5.17.12：契约层。先登记本类，再检查——
+        # 抽象成员是否允许、implements 的接口是否存在、接口方法是否都实现了。
+        set gclsm = gclsm + "|" + clsname + "=" + clsmeths + "|"
+        set gclsb = gclsb + "|" + clsname + "=" + basename + "|"
+        if len(clsmabs) > 0
+            if strfind(gabs, "|" + clsname + "|") < 0
+                print(gname, ": 第", mi_line_at(gpos), "行:", clsname, "有抽象成员（", clsmabs, "），类本身要写成 abstract class", clsname)
+                set grc = 2
+                set gfail = true
+                return false
+        var ichk = impls
+        while len(ichk) > 0
+            var bp = strfind(ichk, "|")
+            var ifn = strcut(ichk, 0, bp)
+            set ichk = strcut(ichk, bp + 1, len(ichk))
+            if len(ifn) > 0
+                if strfind(gifs, "|" + ifn + "|") < 0
+                    print(gname, ": 第", mi_line_at(gpos), "行:", clsname, "implements", ifn, "，但", ifn, "不是本文件里声明过的 interface")
+                    set grc = 2
+                    set gfail = true
+                    return false
+                var ims = mi_kv_get(gifm, ifn)
+                while len(ims) > 0
+                    var bp2 = strfind(ims, ",")
+                    var mn = ims
+                    if bp2 >= 0
+                        set mn = strcut(ims, 0, bp2)
+                        set ims = strcut(ims, bp2 + 1, len(ims))
+                    else
+                        set ims = ""
+                    if len(mn) > 0
+                        if mi_cls_has_m(clsname, mn) == 0
+                            if strfind(gabs, "|" + clsname + "|") < 0
+                                print(gname, ": 第", mi_line_at(gpos), "行:", clsname, "声明 implements", ifn, "，但没有实现：", mn)
+                                set grc = 2
+                                set gfail = true
+                                return false
         var fip = "0"
         if len(fiedefs) > 0
             set gfuncs = gfuncs + "static void fi_" + clsname + "(Obj *o) {\n" + fiedefs + "}\n"
@@ -3798,6 +4067,181 @@ def mi_export_symbols(src)
             break
     return out
 
+# ===== 5.17.12：--lib 模式（产出 DLL + 头文件）=====
+# 设计参照老 Python 侧 impor/cabi.py：只导出顶层 export def，
+# 参数和返回值必须显式标注 int / float / bool / str / size_t / void。
+# 生成的符号统一加 impor_ 前缀，避免和 C 标准库撞名。
+
+def mi_ctype(t)
+    if t == "int"
+        return "long long"
+    if t == "float"
+        return "double"
+    if t == "bool"
+        return "int"
+    if t == "str"
+        return "const char *"
+    if t == "size_t"
+        return "size_t"
+    if t == "void"
+        return "void"
+    return ""
+
+def mi_toval(t, a)
+    if t == "int"
+        return "v_int(" + a + ")"
+    if t == "float"
+        return "v_float(" + a + ")"
+    if t == "bool"
+        return "v_bool(" + a + ")"
+    if t == "str"
+        return "v_str(" + a + ")"
+    if t == "size_t"
+        return "v_int((long long)" + a + ")"
+    return "v_null()"
+
+def mi_fromval(t, e)
+    if t == "int"
+        return "return rt_int(" + e + ");"
+    if t == "float"
+        return "return rt_num(" + e + ");"
+    if t == "bool"
+        return "return rt_truth(" + e + ");"
+    if t == "str"
+        return "return strdup(rt_str_of(" + e + "));"
+    if t == "size_t"
+        return "return (size_t)rt_int(" + e + ");"
+    return "return;"
+
+# 扫源码里的 export def，产出 |名字:类型1,类型2:返回类型|...| 这样的表
+def mi_export_defs(src)
+    var n = len(src)
+    var i = 0
+    var out = "|"
+    while i <= n
+        var nl = strfind(strcut(src, i, n), "\n")
+        var end = n
+        var line = strcut(src, i, n)
+        if nl >= 0
+            set end = i + nl
+            set line = strcut(src, i, end)
+        var t = mi_trim(line)
+        if strfind(t, "export def ") == 0
+            var rest = strcut(t, 11, len(t))
+            var k1 = strfind(rest, "(")
+            var k2 = strfind(rest, ")")
+            if k1 > 0 and k2 > k1
+                var nm = mi_trim(strcut(rest, 0, k1))
+                var ps = mi_trim(strcut(rest, k1 + 1, k2))
+                var tail = strcut(rest, k2 + 1, len(rest))
+                var rt = "void"
+                var ka = strfind(tail, "->")
+                if ka >= 0
+                    var raw = mi_trim(strcut(tail, ka + 2, len(tail)))
+                    if strfind(raw, "{") >= 0
+                        set raw = mi_trim(strcut(raw, 0, strfind(raw, "{")))
+                    set rt = raw
+                var ty = ""
+                if len(ps) > 0
+                    var j = 0
+                    var cur = ""
+                    while j <= len(ps)
+                        var ch = ""
+                        if j < len(ps)
+                            set ch = strcut(ps, j, j + 1)
+                        if ch == "," or j >= len(ps)
+                            var one = mi_trim(cur)
+                            set cur = ""
+                            if len(one) > 0
+                                var kc = strfind(one, ":")
+                                var tt = "?"
+                                if kc >= 0
+                                    set tt = mi_trim(strcut(one, kc + 1, len(one)))
+                                if len(ty) > 0
+                                    set ty = ty + ","
+                                set ty = ty + tt
+                        else
+                            set cur = cur + ch
+                        set j = j + 1
+                set out = out + nm + ":" + ty + ":" + rt + "|"
+        set i = end + 1
+        if end >= n
+            break
+    return out
+
+# 生成一个导出函数的包装；同时把声明追加到 glibhdr
+def mi_wrap_one(nm, ty, rt)
+    var cty = mi_ctype(rt)
+    if len(cty) == 0
+        return "/* 跳过 " + nm + "：返回类型不支持（只能是 int/float/bool/str/size_t/void） */\n"
+    var sig = ""
+    var cargs = ""
+    var k = 0
+    var cur = ""
+    var idx = 0
+    var bad = 0
+    while k <= len(ty)
+        var ch = ""
+        if k < len(ty)
+            set ch = strcut(ty, k, k + 1)
+        if ch == "," or k >= len(ty)
+            var one = mi_trim(cur)
+            set cur = ""
+            if len(one) > 0
+                var cc = mi_ctype(one)
+                if len(cc) == 0
+                    set bad = 1
+                else
+                    var an = "a" + to_str(idx)
+                    if idx > 0
+                        set sig = sig + ", "
+                        set cargs = cargs + ", "
+                    set sig = sig + cc + " " + an
+                    set cargs = cargs + mi_toval(one, an)
+                    set idx = idx + 1
+        else
+            set cur = cur + ch
+        set k = k + 1
+    if bad == 1
+        return "/* 跳过 " + nm + "：有参数类型不支持（只能是 int/float/bool/str/size_t） */\n"
+    if idx == 0
+        set sig = "void"
+    set glibhdr = glibhdr + "IMPOR_API " + cty + " impor_" + nm + "(" + sig + ");\n"
+    var body = ""
+    if rt == "void"
+        set body = "    c_" + nm + "(" + cargs + ");\n    return;\n"
+    else
+        set body = "    Val _r = c_" + nm + "(" + cargs + ");\n    " + mi_fromval(rt, "_r") + "\n"
+    return "IMPOR_API " + cty + " impor_" + nm + "(" + sig + ") {\n" + body + "}\n"
+
+def mi_lib_wrap(defs)
+    set glibhdr = ""
+    var out = "\n/* ===== 5.17.12 C ABI 包装：由 imporc --lib 生成，勿手改 ===== */\n"
+    set out = out + "#define IMPOR_API __declspec(dllexport)\n#include <stdlib.h>\n#include <string.h>\n"
+    var i = 0
+    var cur = ""
+    while i <= len(defs)
+        var ch = ""
+        if i < len(defs)
+            set ch = strcut(defs, i, i + 1)
+        if ch == "|" or i >= len(defs)
+            var entry = cur
+            set cur = ""
+            if len(entry) > 0
+                var c1 = strfind(entry, ":")
+                var rest = strcut(entry, c1 + 1, len(entry))
+                var c2 = strfind(rest, ":")
+                var nm2 = strcut(entry, 0, c1)
+                var ty2 = strcut(rest, 0, c2)
+                var rt2 = strcut(rest, c2 + 1, len(rest))
+                set out = out + mi_wrap_one(nm2, ty2, rt2)
+        else
+            set cur = cur + ch
+        set i = i + 1
+    set out = out + "IMPOR_API void impor_free_str(const char *s) { (void)s; }\n"
+    set out = out + "IMPOR_API void impor_runtime_shutdown(void) { }\n"
+    return out
+
 def mi_decl_symbols(src)
     var n = len(src)
     var i = 0
@@ -4359,7 +4803,7 @@ def mi_expand_imports(src, script)
 var gm = ""
 # 5.17.4：当前函数里已经声明过盒子的局部名（for 迭代变量在块外声明，
 # 同名第二次出现只赋新盒子，不再 Val *l_x 重声明）
-var gdeclared = "|"
+# 5.17.11：var gdeclared 已挪到文件前部（自举要「先声明后使用」）
 # v3.8.1：优先读真实进程参数；直接运行 imporc.exe 时不再依赖 imporc_args.txt。
 # 无参数时才回退到 wrapper 写入的文件（imporc.cmd / 自举脚本）。
 var cargs = args()
@@ -4373,7 +4817,7 @@ else
     set gm = fileread("imporc_args.txt")
 set gargs = gm
 set gp2 = 0
-var gtmp = 0
+# 5.17.11：var gtmp 已挪到文件前部
 next_arg()
 var gmode = "build"
 var gscript = "arg_script.impor"
@@ -4411,6 +4855,10 @@ if len(gt2) > 0
                 exit(2)
             set goutname = gt2
             next_arg()
+        elif gt2 == "--lib"
+            # 5.17.12：产出 DLL（window 下 .dll，配合同目录的 .h）
+            set glib = 1
+            next_arg()
         elif gmode == "run"
             set gextra = gextra + " "
             if strfind(gt2, " ") >= 0
@@ -4439,6 +4887,11 @@ if len(ghome) == 0
     set ghome = "."
 
 var src = fileread(gscript)
+# 5.17.12：--lib 模式得在剥掉 export 之前把签名抓下来
+if glib == 1
+    set gexpdefs = mi_export_defs(src)
+    if goutname == "out2.exe"
+        set goutname = "out2.dll"
 set gname = gscript
 # 5.17.4：先剥头部再展开 import —— 内联会把模块源码塞到文件最前面，
 # 头部就不再是第 0 个字符，important<<...: 会被当表达式解析（token= <）。
@@ -4595,6 +5048,9 @@ else
     # 函数定义（文件作用域）
     set ccode = ccode + gfuncs
     set ccode = ccode + gclosure
+    # 5.17.12：DLL 模式在 main 之前插入 C ABI 包装
+    if glib == 1
+        set ccode = ccode + mi_lib_wrap(gexpdefs)
     set ccode = ccode + "int main(int argc, char **argv) {\n    rt_args_init(argc, argv);\n" + gout + "    return 0;\n}\n"
 
     if gmode == "run"
@@ -4639,6 +5095,27 @@ else
     # v4.6：改走 bootstrap/cc64.bat —— 优先 64 位 gcc（32 位 tcc 产物只有 2GB 地址空间，
     #       编译本种子自身时峰值约 2.0GB，会撞上限报 MemoryError[E1013]），无 gcc 时回退内置 tcc。
     var gtccout = "out2_tcc.exe"
+    # 5.17.12：DLL 模式走 tcc -shared，产物是同名 .dll + .h
+    if glib == 1
+        var htxt = "/* 由 Impor imporc --lib 生成，勿手改。 */\n#ifndef IMPOR_LIB_H\n#define IMPOR_LIB_H\n\n#include <stddef.h>\n\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n#ifndef IMPOR_API\n#  define IMPOR_API __declspec(dllexport)\n#endif\n\n"
+        set htxt = htxt + glibhdr
+        set htxt = htxt + "\nIMPOR_API void impor_free_str(const char *s);\nIMPOR_API void impor_runtime_shutdown(void);\n\n#ifdef __cplusplus\n}\n#endif\n\n#endif\n"
+        filewrite("out2_lib.h", htxt)
+        var dllout = "out2_tcc.dll"
+        if fileexists(dllout)
+            system("del /q \"" + dllout + "\"")
+        var lrc = system("\"" + ghome + "\\impor\\tcc\\win32\\x86_64-win32-tcc.exe\" -shared -rdynamic -DIMPOR_BUILD_DLL out2.c -o " + dllout)
+        if not fileexists(dllout)
+            print(gname, ": 第", mi_line_at(gpos), "行: DLL 链接失败 rc=", lrc)
+            exit(2)
+        var hname = goutname
+        if strfind(hname, ".dll") >= 0
+            set hname = strcut(hname, 0, len(hname) - 4) + ".h"
+        if goutname != dllout
+            filemv(dllout, goutname)
+        filemv("out2_lib.h", hname)
+        print(gname, ": 已生成 ", goutname, " 和 ", hname)
+        exit(0)
     if fileexists(gtccout)
         system("del /q \"" + gtccout + "\"")
     var rc = system("\"" + ghome + "\\bootstrap\\cc64.bat\" out2.c -o \"" + gtccout + "\"")

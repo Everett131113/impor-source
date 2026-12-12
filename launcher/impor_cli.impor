@@ -108,6 +108,9 @@ def keep_c(out)
     filemv("out2.c", t)
     return 0
 
+# 5.17.12：build 的额外开关（目前只有 --lib），原样透传给 imporc
+var gb_extra = ""
+
 # 跑一个命令并等它结束，返回退出码。
 # 注意：Impor 的 system() 是阻塞的、直接返回子进程退出码（不是句柄）；
 # proc_wait 只用于 proc_spawn 拿到的句柄，混用会报"句柄无效"。
@@ -115,6 +118,23 @@ def run_wait(cmd)
     return system(cmd)
 
 def build_one(src, out)
+    if len(src) == 0
+        print("impor: 缺少脚本文件")
+        return 2
+    if not fileexists(src)
+        print("impor: 找不到脚本 " + src)
+        return 2
+    var oc = imporc_path()
+    if oc == ""
+        print("impor: 找不到 imporc.exe —— 应位于 impor/imporc.exe 或与 impor.exe 同目录")
+        return 2
+    var cmd = q(oc) + " build " + q(src) + " -o " + q(out) + gb_extra
+    var rc = run_wait(cmd)
+    if rc == 0
+        keep_c(out)
+    return rc
+
+def build_one_old(src, out)
     if len(src) == 0
         print("impor: 缺少脚本文件")
         return 2
@@ -1585,6 +1605,8 @@ if gcmd == "build"
     if len(bsrc) > 0
         set bout = stem_of(basename(bsrc)) + ".exe"
     var bquiet = 0
+    var blib = 0
+    set gb_extra = ""
     while bi < gn
         var ba = gargs[bi]
         if ba == "-o"
@@ -1593,8 +1615,16 @@ if gcmd == "build"
                 set bout = gargs[bi]
         if ba == "--quiet"
             set bquiet = 1
+        if ba == "--lib"
+            # 5.17.12：产出 DLL + 头文件
+            set blib = 1
         set bi = bi + 1
+    if blib == 1
+        set gb_extra = " --lib"
+        if strfind(bout, ".dll") < 0
+            set bout = stem_of(bout) + ".dll"
     var brc = build_one(bsrc, bout)
+    set gb_extra = ""
     if brc == 0 and bquiet == 0
         print("已生成 " + bout)
     exit(brc)

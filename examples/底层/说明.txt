@@ -1,0 +1,21 @@
+Impor 底层层 —— 说明
+====================
+
+这里演示 Impor 怎么直接驱动电脑最底层。
+
+三个演示：
+  1. 底层总览.bat      —— 内存 / CPU / 机器码 / 内核，一次看全（不需要管理员）
+  2. 机器码实验室.bat  —— 看着 CPU 执行你写的字节（不需要管理员）
+  3. 物理磁盘.bat      —— 读磁盘第 0 扇区（MBR），需要右键"以管理员身份运行"
+
+原理一句话：用 VirtualAlloc 要一页可执行内存 → 把机器码字节写进去 →
+CreateThread 让它跑 → 从退出码或内存里读结果。
+有了这一步，CPU 的每条指令（cpuid / rdtsc / syscall / 自定义）都对 Impor 开放。
+
+代码本身在：..\..\impor\std\lowlevel.impor
+详细说明在：..\..\docs\底层能力.md
+
+注意：
+  * 机器码字节写错会直接崩进程，改之前先备份。
+  * 这些演示依赖同目录 .impor\ffi_allow.json 里的 DLL 清单，别删。
+  * 全程不经过 Python，也不经过 C 手写：Impor 源码 → imporc → C → 内置 TCC → exe。

@@ -38,7 +38,7 @@ conformance\check.bat -UpdateGolden      rem 重新生成基准（双编译器�
 逐字节比对。`-UpdateGolden` 会用 stage1 重建 stage2、两个编译器各编一遍、输出
 逐字节相同才写盘。基准的来源与新增用例的做法见 `golden/README.md`。
 
-实测：`PATH` 只剩 `C:\Windows\System32` 时 159/159 通过，全程无 `python.exe`。
+实测：`PATH` 只剩 `C:\Windows\System32` 时 162/162 通过，全程无 `python.exe`。
 CI：`.github/workflows/native.yml`（`ci.yml` 仍保留旧的 Python 套件，两者并存）。
 
 ## 用例清单（140 个成功用例，全部位于三后端公共子集）
@@ -140,10 +140,10 @@ mustnot=警告          # 不允许出现的子串，可写多条
 
 错误用例不参与 `-UpdateGolden`（期望是手写的，不需要生成）。
 
-当前 14 个：`001_cross_line_else`、`002_cross_line_elif`、`003_default_param`、
+当前 16 个：`001_cross_line_else`、`002_cross_line_elif`、`003_default_param`、
 `004_variadic_param`、`005_list_comprehension`、`006_dict_comprehension`、`007_syntax_error`、
 `008_const_reassign`、`009_const_reassign_set`、`010_int_annotation_float`、
-`011_str_annotation_num`、`012_async_rejected`、`013_yield_rejected`、`014_undeclared_set`。
+`011_str_annotation_num`、`012_async_rejected`、`013_yield_rejected`、`014_undeclared_set`、`015_implements_incomplete`、`016_new_abstract`。
 
 后四个是 5.17.9 补的只读与标注校验，属于"imporc 拒绝、参考实现也拒绝但时机不同"——
 参考实现在运行期抛 `ConstError` / `TypeError`，这里锁的是编译期不给产物。它们在这里的
@@ -170,10 +170,55 @@ mustnot=警告          # 不允许出现的子串，可写多条
 | # | 场景 | 参考实现 | imporc 当前 |
 | --- | --- | --- | --- |
 | 1 | `yield` 生成器 | 输出 `0 1 2` | 编译期明确拒绝（rc=2；C 后端没有协程） |
-| 2 | `interface` / `implements` / `abstract class` | 支持并做契约检查 | 编译失败 |
-| 3 | 真实应用 `apps/impor_focus/focus.impor` | 可编译并 `--selftest` 通过 | 语法已经过了，卡在 `os.environ` / `tkinter.*` 的宿主库绑定（C 层报 `g_environ` undeclared） |
+| 2 | 真实应用 `apps/impor_focus/focus.impor` | 可编译并 `--selftest` 通过 | 语法已经过了，卡在 `os.environ` / `tkinter.*` 的宿主库绑定（C 层报 `g_environ` undeclared） |
 
-原第 3 条「未声明赋值」已在 5.17.12 关掉，见下一节。
+原第 2 条「`interface` / `implements` / `abstract class`」已在 5.17.12 关掉，见下方两节。
+
+## 5.17.12 关掉的第九条：契约层（interface / implements / abstract）
+
+迁移 `tests/` 时这一条被记成「编译失败」——实际是三个词压根没进语法：`interface` 落进
+兜底表达式语句后触发「意外的缩进开始」，`implements` 让 class 头直接报「class 需要缩进块」，
+`abstract` 在类体里报「未知语句」。
+
+先按参考实现把契约口径测清楚（`py -3.11 Impor.py run`，五个脚本）：
+
+| 场景 | 参考实现 `run` |
+| --- | --- |
+| interface + 完整 implements | rc=0，正常执行 |
+| 少实现一个方法 | **rc=2** `Square 声明 implements Shape，但没有实现：name` |
+| `new` 一个 interface | **rc=2** `Shape 是 interface，不能 new` |
+| abstract class + 具体子类 | rc=0，正常执行 |
+| interface 成员带实现体 | rc=0（`run` 放过，只有 `check` 的 `interface-body` 会拦） |
+
+两条错误是**硬错误**：`run` / `build` / `check` 都拦，不是可忽略的注解提示。
+
+实现要点：
+
+- 接口在运行期完全不存在。`gen_interface()` 只把方法签名登记进 `gifm`，**一条 C 都不生成**——
+  类照样是 `ClassInfo`、方法照样是函数指针，接口只活在编译期。
+- `class` 分支补 `implements A, B` 与 `extends B`；无体 `def` 判为抽象成员
+  （有体时下一个 token 必定是缩进增加或 `{`，否则就是签名）。
+- `abstract` 只是修饰符：吃掉关键字后不另开一条 class 解析路径，class 分支入口改成按
+  `gtok` 判断，scan 过了直接落进去，解析逻辑只有一份。
+- `new` 分支读到类名后立刻查 `gifs` / `gabs`，命中就 `rc=2`——留到 C 层只会变成
+  `rt_new` 找不到类的运行时崩溃。
+
+**和参考实现的一处有意偏离**：interface 成员带实现体，参考实现的 `run` 放过，这里在编译期
+拒绝。理由是 `typecheck.py` 自己把 `interface-body` 定义成错误，`run` 没拦只是漏了；生成一个
+没人调的函数比报错更糟。差异表不再列这一条，因为它是「更严」而不是「行为不同」。
+
+**踩到的三个坑**（都会伪装成别的问题）：
+
+1. `def mi_cls_has_m(cls, m)` —— `cls` 是保留关键字（`E2002`），词法阶段就被拦掉，
+   报错却飘到 962 行的 `gdeclared` 上，看着像单遍时序问题。换名即消失。
+2. 方法表最初用 `|` 分隔，而 `mi_kv_get` 取不到尾分隔符，`while len(ims) > 0` 的切分
+   永远收不了尾——一个 6 行的 interface 用例直接把编译器挂死。改逗号分隔、无尾符。
+3. `print("行: " + clsname + " ...")` —— **实参位不能出现二元运算符**，整条构建静默失败
+   （只有 `NO OUTPUT`，没有报错）。改回多参数形式。
+
+`errors/015_implements_incomplete`、`errors/016_new_abstract` 锁错误路径，
+`cases/143_interface_contract` 锁成功路径（含 abstract class 实现半个接口、子类补全、
+接口继承接口四种形态，golden 双编译器互证）。
 
 ## 5.17.12 关掉的第八条：未声明赋值
 
@@ -376,10 +421,13 @@ imporc 没有"试解析再回滚"的能力，只能在文本层改写成 `("..."
   要做成真正的类型检查得先有符号表，那是下一步的事。
 - **`gconsts` 是全局的，不分作用域**。两个不同函数里各自 `const x` 不冲突（同名也只记一次），
   但一个函数里的 `const x` 会让另一个函数里同名的 `var x` 赋值也被拒。自举源码里没有这种
-  写法，全量 159 个用例也无一触发。
+  写法，全量 162 个用例也无一触发。
 
 表里剩下的两条全是「缺语法或内部能力」，没有一条是"结果不对还静默"的：`yield` 要 C 后端
 有协程，`focus.impor` 得先补 `os` / `tkinter` 那批宿主库绑定。
+
+`interface` 那一条关掉之后，差异表里再没有「结果不对还静默」的条目了——剩下两条都是
+「明着不支持」：一条编译期明确拒绝，一条还没走到语义层。
 
 修法的要点记在这里，防止以后回退：`gen_block()` 的单行块遇到 `else`/`elif`/`elseif`
 时，只有在**同一个 token 前面没有换行**的情况下才 `break` 交还给 `if` 的链式解析。

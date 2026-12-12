@@ -3635,6 +3635,9 @@ static Val rt_cmp(Val a, Val b, const char *op) {
 static void rt_pstr(const char *s) { printf("%s", s ? s : ""); fflush(stdout); }
 static void rt_print_val(Val v) { Val s = rt_tostr(v); printf("%s", s.s); fflush(stdout); }
 static void rt_print_nl(void) { printf("\n"); fflush(stdout); }
+/* 5.17.12: write(x) -- 原样写出，不加分隔符也不加换行。
+   给 LSP / DAP 这类要按字节控制 stdout 的程序用（Content-Length 头不能多一个 \n）。 */
+static void rt_write_val(Val v) { Val s = rt_tostr(v); printf("%s", s.s); fflush(stdout); }
 static void rt_print_sep(void) { printf(" "); fflush(stdout); }
 
 /* ---------- 输入 ---------- */
@@ -7670,6 +7673,7 @@ static Val rt_builtin_call(const char *name, Val *a, int n) {
     if (!strcmp(name, "max_arr")) return rt_maxarr(rt_ba(a, n, 0));
     if (!strcmp(name, "mem")) return rt_mem();
     if (!strcmp(name, "mem_get8")) return rt_mem_get8(rt_ba(a, n, 0));
+    if (!strcmp(name, "_probe_rt")) return v_int(4242);
     if (!strcmp(name, "memstats")) return rt_memstats();
     if (!strcmp(name, "min")) return rt_min2(rt_ba(a, n, 0), rt_ba(a, n, 1));
     if (!strcmp(name, "min_arr")) return rt_minarr(rt_ba(a, n, 0));

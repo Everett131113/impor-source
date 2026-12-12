@@ -176,7 +176,7 @@ def send_chunked(sock, path, pieces) {
 def main() {
     nb.startup()
 
-    var child = proc.spawn("python Impor.py run apps/impor_httpd/features.impor " + to_str(PORT) + " > " + SRV_LOG + " 2>&1")
+    var child = proc.spawn("impor_native.exe run apps/impor_httpd/features.impor " + to_str(PORT) + " > " + SRV_LOG + " 2>&1")
     ok("拉起特性服务", child > 0, "child=" + to_str(child))
 
     var ready = 0

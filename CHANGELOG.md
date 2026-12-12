@@ -8,6 +8,23 @@ Impor (I++) 的版本变更记录。每条只列**用户可感知的变化**；�
 
 ## [未发布]
 
+### 5.17.7：底层层——机器码、直进内核、原始磁盘
+
+新增 `std/lowlevel.impor`，让 Impor 不借 C、不借 Python 直接驱动硬件：
+
+- **机器码**：`VirtualAlloc(PAGE_EXECUTE_READWRITE)` 要一页可执行内存，`memset` 逐字节写 x64 指令，
+  `CreateThread` 把它当函数入口跑，结果从退出码或约定内存读回。入口是 `run_code()` / `code_page()`。
+- **8 参调用器**：`call_win32()` 用机器码搭桥（4 个寄存器 + 4 个栈参数），补上 ffi_call 动态模式
+  最多 6 个参数的限制，`CreateFileA` 这类 7 参函数也能调（实测 `GetFileAttributesA` / `CreateFileA` 正确返回）。
+- **CPU**：`cpuid()` / `cpu_vendor()` / `cpu_brand()` / `cpu_features()` / `rdtsc()`。
+- **内核**：`ssn("NtXxx")` 从 ntdll 函数桩里抠系统调用号（找 `0F 05` 再往回找 `B8`），
+  `raw_syscall()` 直接发 `syscall` 进 ring0（实测 `NtYieldExecution` 拿回 `STATUS_NO_YIELD_PERFORMED`），
+  `nt()` 走 ntdll 调内核函数，另有 `kernel_time()` / `perf_counter()` / `status_text()`。
+- **设备**：`open_drive()` / `read_sectors()` / `hexdump()`，读 `\\.\PhysicalDriveN` 原始扇区（需管理员）。
+
+演示在 `examples/底层/`（底层总览 / 机器码实验室 / 物理磁盘），说明见 `docs/底层能力.md`。
+边界也写在文档里：端口 I/O、MSR、中断、DMA 仍然必须要 Ring0 驱动，不是语言层能绕过的。
+
 ### 5.17.6：补上语言本体的两处缺口——`in` 与匿名函数
 
 这两处不是"少个语法糖"，是**写不出正常代码**的缺口：判断"在不在里面"只能手写循环，

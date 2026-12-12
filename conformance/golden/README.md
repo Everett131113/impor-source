@@ -19,7 +19,7 @@
 ## 生成与校验
 
 ```powershell
-# 校验：159 个用例，只用 imporc.exe，不碰 Python
+# 校验：162 个用例，只用 imporc.exe，不碰 Python
 pwsh -NoProfile -File conformance\run_native.ps1
 
 # 改基准：双编译器互证，任何阶段都不碰 Python

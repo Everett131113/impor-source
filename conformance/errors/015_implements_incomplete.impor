@@ -1,0 +1,10 @@
+interface Shape
+    def area()
+    def label()
+
+class Square implements Shape
+    def area()
+        return 4
+
+var s = new Square()
+print(s.area())
