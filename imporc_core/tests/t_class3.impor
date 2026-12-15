@@ -1,0 +1,9 @@
+class A
+    var v = 5
+    def get(self)
+        return 42
+
+print(A)
+print(A.get)
+var a = new A
+print(a.get)

@@ -1,0 +1,22 @@
+# inproc_plugin.impor —— 进程内 VM 的验收脚本（第一版）
+#
+# 重点不是"能跑"，而是三件事：
+#   1. host_call 能真的把字送到宿主，并拿回宿主算出来的东西；
+#   2. 顶层定义的函数，宿主能带参数调用；
+#   3. 打印不写 stdout，而是交给宿主（宿主自己决定是给用户看还是塞进日志）。
+
+print("boot mode =", host_call("get_config", "{}"))
+
+def greet(who)
+    var up = host_call("upper", who)
+    return "hello " + up
+
+def sum_to(n)
+    # 宿主的参数一律是字符串（不猜类型），脚本自己转 —— "007" 这种坑只能这么躲
+    var m = int(n)
+    var i = 1
+    var s = 0
+    while i <= m
+        set s = s + i
+        set i = i + 1
+    return s

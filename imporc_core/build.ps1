@@ -1,0 +1,85 @@
+# build.ps1 —— ImporC 核心构建脚本
+#
+#   .\build.ps1              编译并运行 tests\ 下全部测试
+#   .\build.ps1 -Lib         只编静态库 build\impcore.a
+#   .\build.ps1 -Gen         先重跑 UCD 表生成器（换 Unicode 版本时才需要）
+#   .\build.ps1 -Bench       跑一遍微基准（码位查表 / 字典写入）
+
+param(
+    [switch]$Lib,
+    [switch]$Gen,
+    [switch]$Bench,
+    [string]$Tcc = 'C:\Users\41482\Desktop\总Impor文件\关于Impor\Impor 5.17.0\impor\tcc\win32\tcc.exe'
+)
+
+$ErrorActionPreference = 'Stop'
+$root = $PSScriptRoot
+Set-Location -LiteralPath $root
+$OutputEncoding = [Text.UTF8Encoding]::new($false)
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+
+if ($Gen) {
+    Write-Host '[1/4] 重新生成 UCD 表 ...'
+    python -X utf8 tools/gen_ucd.py
+}
+
+$srcUcd  = 'src/ucd/ucd_tables.c'
+$srcCore = @('src/core/imp_unicode.c', 'src/core/imp_hash.c', 'src/core/imp_dict.c', 'src/core/imp_buf.c', 'src/core/imp_list.c', 'src/core/imp_alloc.c', 'src/core/imp_gc.c', 'src/core/imp_obj.c', 'src/core/imp_int.c', 'src/core/imp_set.c', 'src/core/imp_code.c', 'src/core/imp_vm.c', 'src/core/imp_parse.c', 'src/core/imp_cjson.c', 'src/core/imp_cregex.c', 'src/core/imp_ctime.c')
+$inc     = @('-I', 'src/ucd', '-I', 'src/core')
+$outDir  = 'build'
+New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+if (-not (Test-Path -LiteralPath $srcUcd)) { throw "缺少 $srcUcd，先跑 .\build.ps1 -Gen" }
+if (-not (Test-Path -LiteralPath $Tcc)) {
+    $alt = Get-Command tcc.exe -ErrorAction SilentlyContinue
+    if ($alt) { $Tcc = $alt.Source } else { throw '找不到 tcc.exe，用 -Tcc 指定路径' }
+}
+$cc = $Tcc
+Write-Host "[2/4] 编译器：$cc"
+
+if (-not $Lib) {
+    # 先把核心编成 .o，再逐个链接测试。
+    # 16.6 MB 的 UCD 表只编一次，整轮构建从 8 分钟降到 1 分钟出头。
+    Write-Host '[3/4] 编译核心目标文件 ...'
+    $objDir = "$outDir/obj"
+    New-Item -ItemType Directory -Force -Path $objDir | Out-Null
+    $objs = @()
+    foreach ($f in @($srcCore) + @($srcUcd)) {
+        $o = "$objDir/" + [IO.Path]::GetFileNameWithoutExtension($f) + '.o'
+        $need = $true
+        if ((Test-Path -LiteralPath $o) -and ((Get-Item -LiteralPath $o).LastWriteTime -gt (Get-Item -LiteralPath $f).LastWriteTime)) { $need = $false }
+        if ($need) {
+            & $cc -c @inc $f -o $o
+            if ($LASTEXITCODE) { throw "$f 编译失败" }
+        }
+        $objs += $o
+    }
+
+    Write-Host '[4/4] 链接并运行全部测试 ...'
+    $tests = Get-ChildItem -LiteralPath 'tests' -Filter '*.c' | Sort-Object Name
+    $failed = @()
+    foreach ($t in $tests) {
+        $exe = "$outDir/" + $t.BaseName + '.exe'
+        & $cc @inc $t.FullName $objs -o $exe
+        if ($LASTEXITCODE) { $failed += $t.Name; continue }
+        Write-Host "--- $($t.Name) ---"
+        & $exe
+        if ($LASTEXITCODE) { $failed += $t.Name }
+    }
+    if ($failed.Count) { Write-Host ("失败：" + ($failed -join ', ')) -ForegroundColor Red; exit 1 }
+    Write-Host '构建 + 测试全部通过' -ForegroundColor Green
+    exit 0
+}
+
+Write-Host '[3/4] 编译静态库 ...'
+$objs = @()
+foreach ($f in @($srcUcd) + $srcCore) {
+    $o = "$outDir/" + [IO.Path]::GetFileNameWithoutExtension($f) + '.o'
+    & $cc -c @inc $f -o $o
+    if ($LASTEXITCODE) { throw "$f 编译失败" }
+    $objs += $o
+}
+if (Test-Path "$outDir/impcore.a") { Remove-Item "$outDir/impcore.a" -Force }
+& $cc -ar rcs "$outDir/impcore.a" $objs
+if ($LASTEXITCODE) { throw '打包静态库失败' }
+Write-Host "[4/4] 已生成 $outDir/impcore.a" -ForegroundColor Green

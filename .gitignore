@@ -97,3 +97,6 @@ examples/quickstart/sample.copy.txt
 
 # imporc run 的产物缓存（v7.6）
 _run_tmp/
+
+# Unicode 数据表：由 tools/gen_ucd.py 生成（16MB），clone 后跑一次即可，不入库
+imporc_core/src/ucd/ucd_tables.c

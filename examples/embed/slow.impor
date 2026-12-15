@@ -1,0 +1,9 @@
+# slow.impor —— 沙箱验收用的"坏插件"
+#
+# 故意永不退出，用来验证宿主不会被插件挂死。
+# 期望：impor_vm_run 在预算耗尽后返回 IMPOR_ERR_TIMEOUT，
+#       timed_out=1，宿主进程照常继续（不是"等一个死循环"）。
+
+var i = 0
+while 1 == 1
+    set i = i + 1

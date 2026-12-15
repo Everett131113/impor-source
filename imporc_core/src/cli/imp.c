@@ -1,0 +1,147 @@
+/* imp.c —— Impor 核心的命令行入口
+ *
+ * 用法：imp <脚本文件>           读文件 → 编译 → 跑
+ *       imp -c <脚本文件>        只编译，不执行（语法一致性批量检查用）
+ *       imp -s <脚本文件>        只编译并打印字节码长度（编译耗时基准用）
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "imp_alloc.h"
+#include "imp_code.h"
+#include "imp_gc.h"
+#include "imp_int.h"
+#include "imp_obj.h"
+#include "imp_parse.h"
+#include "imp_set.h"
+#include "imp_vm.h"
+
+static char *read_file(const char *path, size_t *out_len)
+{
+    FILE *fp = fopen(path, "rb");
+    char *buf;
+    long n;
+    if (!fp) return NULL;
+    fseek(fp, 0, SEEK_END);
+    n = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    if (n < 0) { fclose(fp); return NULL; }
+    buf = (char *)malloc((size_t)n + 1);
+    if (!buf) { fclose(fp); return NULL; }
+    if (n > 0 && fread(buf, 1, (size_t)n, fp) != (size_t)n) { free(buf); fclose(fp); return NULL; }
+    buf[n] = 0;
+    fclose(fp);
+    *out_len = (size_t)n;
+    return buf;
+}
+
+typedef struct { int build_only; int dump_size; } CliOpt;
+
+/* 递归反汇编：BUILD_FUNC 的常量里存的是 ImpFunc，只有把子函数也打出来
+ * 才能看清方法体到底编译成了什么。打印顺序是主 chunk → 各子函数 → 孙函数。 */
+static ImpFunc *g_seen[512];
+static int g_nseen = 0;
+
+static void disasm_deep(ImpFunc *f, const char *label)
+{
+    uint32_t i;
+    if (!f || g_nseen >= 512) return;
+    {
+        int k, dup = 0;
+        for (k = 0; k < g_nseen; k++) if (g_seen[k] == f) dup = 1;
+        if (dup) return;
+        g_seen[g_nseen++] = f;
+    }
+    printf("\n===== %s：%s（%u 个局部槽，%u 字节）=====\n",
+           label, f->name ? f->name : "?", (unsigned)f->nlocals, (unsigned)f->chunk.len);
+    imp_chunk_disasm(&f->chunk, f->name ? f->name : "?");
+    for (i = 0; i < f->chunk.nconst; i++) {
+        ImpV c = f->chunk.consts[i];
+        if (imp_v_is_ptr(c) && imp_obj_type(c) == IMP_OT_FUNC) {
+            ImpFunc *sub = imp_v_as_func(c);
+            char buf[128];
+            snprintf(buf, sizeof(buf), "%s/%s", label, sub->name ? sub->name : "?");
+            disasm_deep(sub, buf);
+        }
+    }
+}
+
+
+/* ---- 崩溃探针：只用于定位内存破坏，正式发布可删 ---- */
+__declspec(dllimport) void *__stdcall SetUnhandledExceptionFilter(void *fn);
+static long __stdcall win_crash_filter(void *info)
+{
+    fprintf(stderr, "[crash] fired raw=%p\n", info); fflush(stderr);
+    unsigned *p = (unsigned *)info;      /* EXCEPTION_POINTERS* */
+    unsigned *r = (unsigned *)p[0];      /* EXCEPTION_RECORD* */
+    unsigned code = r[0];
+    void *addr = (void *)r[3];
+    unsigned nparam = r[4];
+    unsigned *ei = (unsigned *)r[5];
+    fprintf(stderr, "\n[crash] code=0x%08X pc=%p nparam=%u", code, addr, nparam);
+    if (code == 0xC0000005u && nparam >= 2) {
+        fprintf(stderr, " %s at %p", ei[0] ? "WRITE" : "READ", (void *)ei[1]);
+        imp_alloc_debug_dump((void *)ei[1]);
+    }
+    fprintf(stderr, "\n");
+    fflush(stderr);
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    SetUnhandledExceptionFilter((void *)win_crash_filter);
+    CliOpt extra;
+    char err[512];
+    char *src;
+    size_t len = 0;
+    ImpFunc *f;
+
+    extra.build_only = 0;
+    extra.dump_size = 0;
+    if (argc >= 2 && argv[1][0] == '-' && argv[1][1]) {
+        if (strcmp(argv[1], "-c") == 0) extra.build_only = 1;
+        else if (strcmp(argv[1], "-s") == 0) { extra.build_only = 1; extra.dump_size = 1; }
+        else { printf("未知选项：%s\n", argv[1]); return 2; }
+        argv++;
+        argc--;
+    }
+    if (argc < 2) {
+        printf("用法：imp [-c|-s] <脚本文件>\n");
+        return 2;
+    }
+    src = read_file(argv[1], &len);
+    if (!src) {
+        printf("打不开文件：%s\n", argv[1]);
+        return 2;
+    }
+
+    imp_alloc_init();
+    imp_gc_init(8u * 1024u * 1024u);
+    imp_obj_init();
+    imp_int_init();
+    imp_set_init();
+    imp_vm_init();
+
+    f = imp_compile(src, len, err, sizeof(err));
+    if (!f) {
+        printf("编译错误：%s\n", err);
+        free(src);
+        return 1;
+    }
+    if (extra.build_only) {
+        printf("编译通过：%u 字节字节码，%u 个常量\n",
+               (unsigned)f->chunk.len, (unsigned)f->chunk.nconst);
+        disasm_deep(f, "main");
+        free(src);
+        return 0;
+    }
+    imp_vm_run(f);
+    {
+        const char *e = imp_vm_last_error();
+        if (e && e[0]) printf("运行错误：%s\n", e);
+    }
+    free(src);
+    return 0;
+}
