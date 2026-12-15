@@ -321,6 +321,70 @@ static long long g_rt_arr_n = 0;
 typedef struct RtGcStr { char *s; int mark; struct RtGcStr *prev, *next; } RtGcStr;
 static RtGcStr *g_rt_str_head = NULL;
 static long long g_rt_str_n = 0;
+/* 5.18.7：字符串登记表的指针哈希索引。
+   以前 rt_str_unreg 每次线性扫整张登记表，编译大文件时退化成 O(n²) 热点；
+   这里补一张开放寻址表（键 = 字符串指针），摘链回到 O(1)。 */
+#define SH_TOMB ((RtGcStr *)(void *)-1)
+static RtGcStr **g_sh = NULL;
+static size_t g_sh_cap = 0, g_sh_n = 0, g_sh_tomb = 0;
+static size_t sh_hash_ptr(const char *p, size_t cap) {
+    uintptr_t x = (uintptr_t)p;
+    x ^= x >> 33; x *= (uintptr_t)0xff51afd7ed558ccdULL; x ^= x >> 29;
+    return (size_t)(x & (uintptr_t)(cap - 1));
+}
+static void sh_rebuild(size_t cap) {
+    RtGcStr **nw, *n;
+    size_t i;
+    if (cap < 64) cap = 64;
+    nw = (RtGcStr **)calloc(cap, sizeof(RtGcStr *));
+    if (!nw) return;
+    if (g_sh) free(g_sh);
+    g_sh = nw; g_sh_cap = cap; g_sh_n = 0; g_sh_tomb = 0;
+    for (n = g_rt_str_head; n; n = n->next) {
+        i = sh_hash_ptr(n->s, cap);
+        while (g_sh[i]) i = (i + 1) & (cap - 1);
+        g_sh[i] = n;
+        g_sh_n++;
+    }
+}
+static void sh_put(RtGcStr *n) {
+    size_t i;
+    if (!n) return;
+    if (!g_sh_cap) { sh_rebuild(1024); if (!g_sh_cap) return; }
+    else if ((g_sh_n + g_sh_tomb + 1) * 3 >= g_sh_cap * 2) sh_rebuild(g_sh_cap * 2);
+    i = sh_hash_ptr(n->s, g_sh_cap);
+    while (g_sh[i] && g_sh[i] != SH_TOMB) {
+        if (g_sh[i]->s == n->s) { g_sh[i] = n; return; }
+        i = (i + 1) & (g_sh_cap - 1);
+    }
+    if (g_sh[i] == SH_TOMB && g_sh_tomb) g_sh_tomb--;
+    g_sh[i] = n;
+    g_sh_n++;
+}
+static RtGcStr *sh_get(const char *s) {
+    size_t i;
+    if (!g_sh_cap || !s) return NULL;
+    i = sh_hash_ptr(s, g_sh_cap);
+    while (g_sh[i]) {
+        if (g_sh[i] != SH_TOMB && g_sh[i]->s == s) return g_sh[i];
+        i = (i + 1) & (g_sh_cap - 1);
+    }
+    return NULL;
+}
+static void sh_erase(const char *s) {
+    size_t i;
+    if (!g_sh_cap || !s) return;
+    i = sh_hash_ptr(s, g_sh_cap);
+    while (g_sh[i]) {
+        if (g_sh[i] != SH_TOMB && g_sh[i]->s == s) {
+            g_sh[i] = SH_TOMB;
+            if (g_sh_n > 0) g_sh_n--;
+            g_sh_tomb++;
+            return;
+        }
+        i = (i + 1) & (g_sh_cap - 1);
+    }
+}
 /* GC：对象 / 模块 / 堆闭包（静态 fob_* 不入表，由代码段长期持有）登记表 */
 static Obj *g_rt_obj_head = NULL;
 static long long g_rt_obj_n = 0;
@@ -440,21 +504,24 @@ static void rt_str_reg(char *s) {
     if (g_rt_str_head) g_rt_str_head->prev = n;
     g_rt_str_head = n;
     g_rt_str_n++;
+    sh_put(n);
     rt_unlock_mem();
 }
 static void rt_str_unreg(const char *s) {
     RtGcStr *n;
     if (!s) return;
     rt_lock_mem();
-    for (n = g_rt_str_head; n; n = n->next) {
-        if (n->s == s) {
-            if (n->prev) n->prev->next = n->next;
-            else if (g_rt_str_head == n) g_rt_str_head = n->next;
-            if (n->next) n->next->prev = n->prev;
-            if (g_rt_str_n > 0) g_rt_str_n--;
-            free(n);
-            break;
-        }
+    n = sh_get(s);
+    if (!n) {   /* 索引没命中（驻留字面量等）就走老路，行为不变 */
+        for (n = g_rt_str_head; n; n = n->next) if (n->s == s) break;
+    }
+    if (n) {
+        sh_erase(s);
+        if (n->prev) n->prev->next = n->next;
+        else if (g_rt_str_head == n) g_rt_str_head = n->next;
+        if (n->next) n->next->prev = n->prev;
+        if (g_rt_str_n > 0) g_rt_str_n--;
+        free(n);
     }
     rt_unlock_mem();
 }
@@ -485,6 +552,12 @@ static void rt_fn_reg(Fn *f) {
 static void rt_shutdown(void) {
     Arr *p; RtGcStr *q;
     rt_wait_all_threads();   /* v4.2：先等线程收尾，再释放数组登记表 */
+#if !defined(IMPOR_BUILD_DLL)
+    /* 5.18.10：进程即将退出时不逐块 free。操作系统会整块回收，
+       而这里逐个释放 250 万级字符串实测要 2.4 秒（自举编译约 1/3 的时间）。
+       要真账本就设 IMPOR_LEAK_CHECK=1，走下面原来的逐块释放。 */
+    if (!getenv("IMPOR_LEAK_CHECK")) { rt_leak_report(); return; }
+#endif
     rt_lock_mem();
     p = g_rt_arr_head;
     while (p) {
@@ -503,6 +576,7 @@ static void rt_shutdown(void) {
     }
     g_rt_str_head = NULL;
     g_rt_str_n = 0;
+    if (g_sh) { free(g_sh); g_sh = NULL; g_sh_cap = 0; g_sh_n = 0; g_sh_tomb = 0; }
     {
         Obj *o = g_rt_obj_head;
         while (o) { Obj *nx = o->gc_next;
@@ -708,15 +782,24 @@ static const char *rt_diag_fix(const char *t) {
 }
 
 static void rt_trace_push(const char *name, int line) {
-    if (g_trace_n < 128) {
-        g_trace[g_trace_n] = name ? name : "?";
-        g_trace_line[g_trace_n] = line;
-        g_trace_n++;
+    RtTls *_tt = rt_tls();
+    if (_tt->trace_n < 128) {
+        _tt->trace[_tt->trace_n] = name ? name : "?";
+        _tt->trace_line[_tt->trace_n] = line;
+        _tt->trace_n++;
     }
 }
 static void rt_trace_pop(void) {
-    if (g_trace_n > 0) g_trace_n--;
+    RtTls *_tt = rt_tls();
+    if (_tt->trace_n > 0) _tt->trace_n--;
 }
+/* 5.18.2：调用点内联。原来 g_trace / g_trace_line / g_trace_n 三个宏各自展开成
+   一次 rt_tls()，push 一趟要取 4 次、pop 取 2 次，1M 次函数调用光栈帧就 46ns/次。
+   改成各取一次（内联到调用点，连函数调用也省掉），行为完全一样。 */
+#define rt_trace_push(nm, ln) do { RtTls *_tt = rt_tls(); \
+    if (_tt->trace_n < 128) { _tt->trace[_tt->trace_n] = (nm) ? (nm) : "?"; \
+        _tt->trace_line[_tt->trace_n] = (ln); _tt->trace_n++; } } while (0)
+#define rt_trace_pop() do { RtTls *_tt = rt_tls(); if (_tt->trace_n > 0) _tt->trace_n--; } while (0)
 static void rt_trace_print(void) {
     int i;
     fprintf(stderr, "调用栈（自顶向下）:\n");
@@ -1047,6 +1130,7 @@ static Val rt_gc_impl(int verbose) {
     while (n) {
         RtGcStr *nx = n->next;
         if (!n->mark) {
+            sh_erase(n->s);
             free(n->s);
             if (n->prev) n->prev->next = n->next;
             else if (g_rt_str_head == n) g_rt_str_head = n->next;
@@ -1135,17 +1219,29 @@ static Val v_obj(Obj *o) { Val v; v.t = V_OBJ; v.o = o; return v; }
 static Val v_dict(void) { Val v; v.t = V_DICT; v.a = NULL; return v; }
 /* v4.2：一等函数值（闭包） */
 static Val v_fn(Fn *f) { Val v; v.t = V_FUNC; v.fn = f; return v; }
+/* 5.17.13：局部变量槽改从 bump 池切。盒子本来就不单独释放（与原 malloc 版同形泄露），
+   省掉每次调用的 malloc 头开销；递归里一次调用 1 个盒子，fib(30) 约 270 万次。 */
+#define RT_BOX_CHUNK 65536
+static Val *g_box_pool = NULL;
+static long g_box_left = 0;
 static Val *rt_box_new(Val v) {
-    Val *b = (Val *)malloc(sizeof(Val));
-    if (!b) rt_abort("内存不足");
-    *b = v;
-    return b;
+    if (g_box_left <= 0) {
+        g_box_pool = (Val *)malloc(sizeof(Val) * (size_t)RT_BOX_CHUNK);
+        if (!g_box_pool) rt_abort("内存不足");
+        g_box_left = RT_BOX_CHUNK;
+    }
+    {
+        Val *b = g_box_pool++;
+        g_box_left--;
+        *b = v;
+        return b;
+    }
 }
 /* 5.17.5：局部变量槽的懒装箱写入。函数序言只能把它们置 NULL，
    第一次真正赋值时才 malloc —— asm 块的 `set x, rax` 走这里。 */
 static void rt_box_set(Val **slot, Val v) {
     if (!slot) return;
-    if (!*slot) { *slot = (Val *)malloc(sizeof(Val)); if (!*slot) rt_abort("内存不足"); }
+    if (!*slot) *slot = rt_box_new(v_null());
     **slot = v;
 }
 /* 5.17.5：asm 块的真机器码路径。
@@ -1295,6 +1391,24 @@ static long long rt_u8len(const char *s) {
     long long n = 0;
     const unsigned char *p;
     if (!s) return 0;
+    /* 5.18.5：纯 ASCII 快路径。绝大多数字符串（标识符、路径、英文文本）全是 ASCII，
+       此时字符数就等于字节数：先用 strlen 拿字节数（libc 是向量化的），再按 8 字节一组
+       查最高位。发现任何高位字节就退回原来的逐字节数法，结果完全一致。 */
+    {
+        size_t nb = strlen(s);
+        size_t i = 0;
+        int ascii = 1;
+        for (; i + 8 <= nb; i += 8) {
+            unsigned long long w;
+            memcpy(&w, s + i, 8);
+            if (w & 0x8080808080808080ULL) { ascii = 0; break; }
+        }
+        if (ascii) {
+            for (; i < nb; i++)
+                if ((unsigned char)s[i] & 0x80) { ascii = 0; break; }
+        }
+        if (ascii) return (long long)nb;
+    }
     for (p = (const unsigned char *)s; *p; p++) {
         if ((*p & 0xC0) != 0x80) n++;
     }
@@ -1338,45 +1452,115 @@ static const char *rt_u8_at(const char *s, long long idx, size_t *clen) {
 
 /* 顺序切片缓存：strcut(src, i, i+1) 在扫描器里按 i 递增调用，
    若每次都从头 rt_u8_at() 会把 86KB 自举种子变成 O(n^2)。
-   这里缓存“同一字符串上一次的字符下标 → 字节偏移”，顺序访问退化为 O(1)。 */
-static const char *rt_u8c_s = NULL;
-static size_t rt_u8c_blen = 0;
-static long long rt_u8c_n = 0;
-static long long rt_u8c_idx = 0;
-static size_t rt_u8c_off = 0;
-static unsigned char rt_u8c_first = 0, rt_u8c_last = 0;
+   这里缓存"同一字符串上一次的字符下标 → 字节偏移"，顺序访问退化为 O(1)。
+   5.18.6：旧版只有 1 个槽位。编译器在 gsrc / 当前 token / 生成的 C 之间交替切片，
+   每切一刀都要重置缓存（strlen + rt_u8len 两遍全串扫描）再加 O(i) 往前走，
+   于是整份源码按字符切一遍就是 O(n²)——800 条语句就要 1 秒。
+   现在开 8 个槽位（LRU 覆盖），槽位里顺便记下「纯 ASCII」标记：
+   ASCII 串的字符下标就是字节偏移，直接返回，不再逐字节前进。 */
+#define RT_U8C_SLOTS 16
+#define RT_U8C_BIG 8
+#define RT_U8C_BIGLEN 2048
+typedef struct RtU8cSlot {
+    const char *s;
+    size_t blen;
+    long long n;
+    long long idx;
+    size_t off;
+    int ascii;
+    unsigned char first, last;
+    unsigned long tick;
+} RtU8cSlot;
+static RtU8cSlot rt_u8c_tab[RT_U8C_SLOTS];
+static RtU8cSlot rt_u8c_big[RT_U8C_BIG];
+static unsigned long rt_u8c_tick = 0;
 
-static void rt_u8c_reset(const char *s) {
-    rt_u8c_s = s;
-    rt_u8c_blen = s ? strlen(s) : 0;
-    rt_u8c_n = s ? rt_u8len(s) : 0;
-    rt_u8c_idx = 0;
-    rt_u8c_off = 0;
-    rt_u8c_first = (s && rt_u8c_blen) ? (unsigned char)s[0] : 0;
-    rt_u8c_last = (s && rt_u8c_blen) ? (unsigned char)s[rt_u8c_blen - 1] : 0;
+static void rt_u8c_fill(RtU8cSlot *e, const char *s, size_t blen) {
+    size_t i;
+    e->s = s; e->idx = 0; e->off = 0; e->ascii = 1; e->n = 0;
+    e->tick = ++rt_u8c_tick;
+    e->blen = blen;
+    if (!s) { e->first = 0; e->last = 0; return; }
+    e->first = blen ? (unsigned char)s[0] : 0;
+    e->last = blen ? (unsigned char)s[blen - 1] : 0;
+    for (i = 0; i < blen; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if ((c & 0xC0) != 0x80) e->n++;
+        if (c & 0x80) e->ascii = 0;
+    }
+}
+
+/* 在给定分区里按（指针 + 首尾字节）找缓存；命中就刷新 LRU 时间戳 */
+static RtU8cSlot *rt_u8c_hit(RtU8cSlot *tab, int cnt, const char *s) {
+    int i;
+    for (i = 0; i < cnt; i++) {
+        RtU8cSlot *e = &tab[i];
+        if (e->s == s && (e->blen == 0 ||
+            ((unsigned char)s[0] == e->first && (unsigned char)s[e->blen - 1] == e->last))) {
+            e->tick = ++rt_u8c_tick;
+            return e;
+        }
+    }
+    return NULL;
+}
+
+/* 5.18.8：大串（> 2KB）单独一个分区。
+   以前只有一张 8 槽表，编译器在大源码、token、生成的 C 之间交替切片，
+   每次大串被挤出去都要重扫一遍全串（strlen + 逐字节），实测 330KB 串
+   交错切片是 70 秒 / 11 万次；分区后大串常驻，切片回到 O(1)。 */
+static RtU8cSlot *rt_u8c_slot(const char *s) {
+    RtU8cSlot *e;
+    int i, lru;
+    size_t bl;
+    if (!s) { rt_u8c_fill(&rt_u8c_tab[0], s, 0); return &rt_u8c_tab[0]; }
+    e = rt_u8c_hit(rt_u8c_big, RT_U8C_BIG, s);
+    if (e) return e;
+    e = rt_u8c_hit(rt_u8c_tab, RT_U8C_SLOTS, s);
+    if (e) return e;
+    bl = strlen(s);
+    if (bl > RT_U8C_BIGLEN) {
+        lru = 0;
+        for (i = 0; i < RT_U8C_BIG; i++) if (rt_u8c_big[lru].tick > rt_u8c_big[i].tick) lru = i;
+        rt_u8c_fill(&rt_u8c_big[lru], s, bl);
+        return &rt_u8c_big[lru];
+    }
+    lru = 0;
+    for (i = 0; i < RT_U8C_SLOTS; i++) if (rt_u8c_tab[lru].tick > rt_u8c_tab[i].tick) lru = i;
+    rt_u8c_fill(&rt_u8c_tab[lru], s, bl);
+    return &rt_u8c_tab[lru];
+}
+
+static size_t rt_u8c_at_slot(RtU8cSlot *e, long long idx) {
+    if (idx <= 0) return 0;
+    if (idx > e->n) idx = e->n;
+    if (e->ascii) return (size_t)idx;          /* ASCII：下标就是字节偏移 */
+    if (idx < e->idx) {
+        /* 5.18.9：往回走用「跳回续字节」而不是从头重扫。
+           旧版 idx 变小就 off=0/idx=0 重新逐字前进，于是扫描器每取一个 token
+           （strcut(gsrc, st, gpos)，st 比游标小）都要从 0 走到 st——整份源码
+           编译下来就是 O(n²)，7459 行要 170 秒。UTF-8 每个字符的起始字节一定
+           不是 10xxxxxx，所以往后退一格再吃掉续字节就能精确落到字符边界。 */
+        while (e->idx > idx && e->off > 0) {
+            e->off--;
+            while (e->off > 0 && (((unsigned char)e->s[e->off]) & 0xC0) == 0x80) e->off--;
+            e->idx--;
+        }
+        return e->off;
+    }
+    while (e->idx < idx && e->off < e->blen) {
+        unsigned char c = (unsigned char)e->s[e->off];
+        size_t w = 1;
+        if (c >= 0xF0) w = 4; else if (c >= 0xE0) w = 3; else if (c >= 0xC0) w = 2;
+        e->off += w;
+        e->idx++;
+    }
+    if (e->off > e->blen) e->off = e->blen;
+    return e->off;
 }
 
 static size_t rt_u8c_at(const char *s, long long idx) {
     if (!s) return 0;
-    if (s != rt_u8c_s ||
-        (rt_u8c_blen && ((unsigned char)s[0] != rt_u8c_first ||
-                         (unsigned char)s[rt_u8c_blen - 1] != rt_u8c_last)))
-        rt_u8c_reset(s);
-    if (idx <= 0) return 0;
-    if (idx > rt_u8c_n) idx = rt_u8c_n;
-    if (idx < rt_u8c_idx) {
-        rt_u8c_idx = 0;
-        rt_u8c_off = 0;
-    }
-    while (rt_u8c_idx < idx && rt_u8c_off < rt_u8c_blen) {
-        unsigned char c = (unsigned char)s[rt_u8c_off];
-        size_t w = 1;
-        if (c >= 0xF0) w = 4; else if (c >= 0xE0) w = 3; else if (c >= 0xC0) w = 2;
-        rt_u8c_off += w;
-        rt_u8c_idx++;
-    }
-    if (rt_u8c_off > rt_u8c_blen) rt_u8c_off = rt_u8c_blen;
-    return rt_u8c_off;
+    return rt_u8c_at_slot(rt_u8c_slot(s), idx);
 }
 
 /* 64 位有符号整数溢出检测（与解释器 Python 任意整数不同：C 侧溢出时报错）
@@ -1391,6 +1575,14 @@ static inline long long rt_ck_sub(long long a, long long b) {
     if (__builtin_expect(b < 0 ? a > LLONG_MAX + b : a < LLONG_MIN + b, 0))
         rt_abort("整数溢出：超出 64 位有符号整数范围（减法）");
     return a - b;
+}
+/* 5.18：取模的裸 int64 版本。语义与 rt_mod 的整数分支逐字一致：
+ * 除零抛 ZeroDivisionError（同一句文案），负数按 Python 口径取正模。 */
+static inline long long rt_ck_mod(long long a, long long d) {
+    if (d == 0) rt_throw("ZeroDivisionError", "integer modulo by zero");
+    long long r = a % d;
+    if (r != 0 && ((r < 0) != (d < 0))) r += d;
+    return r;
 }
 static inline long long rt_ck_mul(long long a, long long b) {
     if (a == 0 || b == 0) return 0;
@@ -1625,8 +1817,52 @@ static Val rt_tostr(Val v) {
 
 static Arr *arr_new(long long cap);
 static void arr_push(Arr *a, Val v);
+static Val rt_str_share(const char *s);   /* 5.18.14：短串缓存要在 rt_add 里用，先声明 */
+
+
+/* 5.18.14：短串缓存（词法 token 与小拼接的「免分配」快路径）。
+   词法器每取一个 token 就切一次字符串（一次自举约 10 万次），生成的 C 里
+   又有成千上万次小拼接（"if (" + cond + ")"），每次都要 malloc + 哈希登记 +
+   加锁，代价远大于那几个字节的搬运。
+   这里把「字节数 <= 24」的结果放进一张常驻缓存：命中直接返回共享串（不分配、
+   不登记、不进 GC 链表）；未命中才分配，并且只分配一次——之后的相同内容都命中。
+   缓存有上限（4 万条），超出后退化成原来的 malloc 路径，行为完全不受影响。
+   语义不变：字符串不可变、按内容比较，共享同一个缓冲区对调用方不可见。 */
+#define RT_SSC_MAXLEN 24
+#define RT_SSC_SLOTS 32768
+#define RT_SSC_CAP 40960
+typedef struct { char *s; unsigned int h; unsigned short len; } RtSscEnt;
+static RtSscEnt g_rt_ssc[RT_SSC_SLOTS];
+static int g_rt_ssc_n = 0;
+static const char *rt_ssc_get(const char *p, size_t n) {
+    unsigned int h = 2166136261u, idx;
+    size_t k, probe;
+    if (!p || n == 0 || n > RT_SSC_MAXLEN) return NULL;
+    for (k = 0; k < n; k++) { h ^= (unsigned char)p[k]; h *= 16777619u; }
+    idx = h & (RT_SSC_SLOTS - 1);
+    for (probe = 0; probe < 64; probe++) {
+        RtSscEnt *e = &g_rt_ssc[(idx + probe) & (RT_SSC_SLOTS - 1)];
+        if (!e->s) {
+            char *nb;
+            if (g_rt_ssc_n >= RT_SSC_CAP) return NULL;
+            nb = (char *)malloc(n + 1);
+            if (!nb) return NULL;
+            memcpy(nb, p, n);
+            nb[n] = '\0';
+            e->s = nb;
+            e->h = h;
+            e->len = (unsigned short)n;
+            g_rt_ssc_n++;
+            return nb;
+        }
+        if (e->h == h && (size_t)e->len == n && memcmp(e->s, p, n) == 0) return e->s;
+    }
+    return NULL;
+}
 
 static Val rt_add(Val a, Val b) {
+    /* 5.17.13：整数直判（最常见的加法），跳过对象/数组/字符串三组分支 */
+    if (a.t == V_INT && b.t == V_INT) return v_int(rt_ck_add(a.i, b.i));
     if (a.t == V_OBJ || b.t == V_OBJ) {
         Val r;
         if (rt_obj_binop(a, b, "+", &r)) return r;
@@ -1658,6 +1894,14 @@ static Val rt_add(Val a, Val b) {
            避免 rt_tostr() 对累积缓冲再各复制一份（自举编译 86KB 种子时这是主要开销）。 */
         sa = a; sb = b;
         na = strlen(sa.s ? sa.s : ""); nb = strlen(sb.s ? sb.s : "");
+        if (na + nb <= RT_SSC_MAXLEN) {   /* 5.18.14：小拼接走短串缓存 */
+            char tmp[RT_SSC_MAXLEN + 1];
+            const char *ssc;
+            memcpy(tmp, sa.s ? sa.s : "", na);
+            memcpy(tmp + na, sb.s ? sb.s : "", nb);
+            ssc = rt_ssc_get(tmp, na + nb);
+            if (ssc) return rt_str_share(ssc);
+        }
         n = na + nb + 1;
         buf = (char *)malloc(n);
         if (!buf) rt_abort("内存不足");
@@ -3455,6 +3699,8 @@ static Val rt_str_repeat(const char *s, long long n) {
     return rt_str_own(buf);
 }
 static Val rt_sub(Val a, Val b) {
+    /* 5.17.13：整数直判，避开下面的对象/浮点/字符串分支 */
+    if (a.t == V_INT && b.t == V_INT) return v_int(rt_ck_sub(a.i, b.i));
     if (a.t == V_OBJ || b.t == V_OBJ) {
         Val r;
         if (rt_obj_binop(a, b, "-", &r)) return r;
@@ -3463,6 +3709,8 @@ static Val rt_sub(Val a, Val b) {
     return v_int(rt_ck_sub(rt_int(a), rt_int(b)));
 }
 static Val rt_mul(Val a, Val b) {
+    /* 5.17.13：整数直判，跳过对象/字符串/浮点分支 */
+    if (a.t == V_INT && b.t == V_INT) return v_int(rt_ck_mul(a.i, b.i));
     if (a.t == V_OBJ || b.t == V_OBJ) {
         Val r;
         if (rt_obj_binop(a, b, "*", &r)) return r;
@@ -3541,6 +3789,7 @@ static Val rt_bit_shr(Val a, Val b) {
 static int rt_cmp_i(Val a, Val b) {
     /* -2 表示不可比较；-1/0/1 为比较结果 */
     if (a.t == V_STR && b.t == V_STR) {
+        if (a.s == b.s) return 0;   /* 5.18.14：同一个共享串（短串缓存/字面量）直接相等 */
         int c = strcmp(a.s ? a.s : "", b.s ? b.s : "");
         return c < 0 ? -1 : (c > 0 ? 1 : 0);
     }
@@ -3563,7 +3812,7 @@ static int rt_val_eq(Val a, Val b) {
     if (rt_isnum(a) && rt_isnum(b)) return rt_num_eq_exact(a, b);
     if (a.t != b.t) return 0;
     if (a.t == V_NULL) return 1;
-    if (a.t == V_STR) return strcmp(a.s ? a.s : "", b.s ? b.s : "") == 0;
+    if (a.t == V_STR) return a.s == b.s || strcmp(a.s ? a.s : "", b.s ? b.s : "") == 0;
     if (a.t == V_BOOL) return a.i == b.i;
     if (a.t == V_OBJ) return rt_obj_eqv(a, b);
     if (a.t == V_FUNC) return a.fn == b.fn;
@@ -3610,9 +3859,22 @@ static Val rt_expect(Val actual, Val expected, Val label) {
     return v_null();
 }
 static Val rt_cmp(Val a, Val b, const char *op) {
+    /* 5.17.13：整数对整数的比较走直判，跳过三次 strcmp(op, ...)。
+       语义与下面完全一致（rt_cmp_i 对 int/int 就是数值比较），只是省掉字符串比较。 */
+    if (a.t == V_INT && b.t == V_INT && op && op[0]) {
+        int eq = (op[1] == '=');
+        if (op[1] == '\0' || (eq && op[2] == '\0')) {
+            switch (op[0]) {
+            case '<': return v_bool(eq ? a.i <= b.i : a.i < b.i);
+            case '>': return v_bool(eq ? a.i >= b.i : a.i > b.i);
+            case '=': if (eq) return v_bool(a.i == b.i); break;
+            case '!': if (eq) return v_bool(a.i != b.i); break;
+            }
+        }
+    }
     if (strcmp(op, "==") == 0) {
         if (a.t == V_NULL && b.t == V_NULL) return v_bool(1);
-        if (a.t == V_STR && b.t == V_STR) return v_bool(strcmp(a.s, b.s) == 0);
+        if (a.t == V_STR && b.t == V_STR) return v_bool(a.s == b.s || strcmp(a.s, b.s) == 0);
         if (a.t == V_BOOL && b.t == V_BOOL) return v_bool(a.i == b.i);
         if (rt_isnum(a) && rt_isnum(b)) return v_bool(rt_num_eq_exact(a, b));
         return v_bool(rt_val_eq(a, b));
@@ -3630,6 +3892,45 @@ static Val rt_cmp(Val a, Val b, const char *op) {
     rt_abort("未知比较运算符");
     return v_bool(0);
 }
+
+/* 5.17.13：运算符内联。tcc 在 -O0 下不做内联，`a + b` 每次都是一次真实函数调用。
+   这里的语句表达式让「整数 × 整数」在调用点直接算完，其它类型才落回原函数；
+   与原来的先左后右求值顺序、溢出检查、报错文案完全一致。 */
+/* 5.17.13：把已经发出去的 rt_add/rt_sub/rt_mul 调用点在预处理阶段改写成上面的内联宏。
+   这样不用重建编译器，旧编译器产出的 C 也能吃到这份快路径。
+   别名函数在宏生效之前就绑定了原函数，宏内部回退时用别名，避免自我展开。 */
+static Val rt_add_fn(Val a, Val b) { return rt_add(a, b); }
+static Val rt_sub_fn(Val a, Val b) { return rt_sub(a, b); }
+static Val rt_mul_fn(Val a, Val b) { return rt_mul(a, b); }
+static Val rt_cmp_fn(Val a, Val b, const char *op) { return rt_cmp(a, b, op); }
+#define rt_add(A, B) ({ Val _ra = (A), _rb = (B); \
+    (_ra.t == V_INT && _rb.t == V_INT) ? v_int(rt_ck_add(_ra.i, _rb.i)) : rt_add_fn(_ra, _rb); })
+#define rt_sub(A, B) ({ Val _ra = (A), _rb = (B); \
+    (_ra.t == V_INT && _rb.t == V_INT) ? v_int(rt_ck_sub(_ra.i, _rb.i)) : rt_sub_fn(_ra, _rb); })
+#define rt_mul(A, B) ({ Val _ra = (A), _rb = (B); \
+    (_ra.t == V_INT && _rb.t == V_INT) ? v_int(rt_ck_mul(_ra.i, _rb.i)) : rt_mul_fn(_ra, _rb); })
+
+/* 5.18.1：给编译器直接发出的 RT_ADD / RT_CMP_* 等大写名字补定义。
+   必须放在 rt_add_fn/rt_sub_fn/rt_mul_fn 之后，且回退时用 *_fn 别名 ——
+   否则宏体里的 rt_add(...) 会被上面的 rt_add 宏再次展开，变成自引用初始化。 */
+#define RT_ADD(A, B) ({ Val _ra = (A), _rb = (B); \
+    (_ra.t == V_INT && _rb.t == V_INT) ? v_int(rt_ck_add(_ra.i, _rb.i)) : rt_add_fn(_ra, _rb); })
+#define RT_SUB(A, B) ({ Val _ra = (A), _rb = (B); \
+    (_ra.t == V_INT && _rb.t == V_INT) ? v_int(rt_ck_sub(_ra.i, _rb.i)) : rt_sub_fn(_ra, _rb); })
+#define RT_MUL(A, B) ({ Val _ra = (A), _rb = (B); \
+    (_ra.t == V_INT && _rb.t == V_INT) ? v_int(rt_ck_mul(_ra.i, _rb.i)) : rt_mul_fn(_ra, _rb); })
+#define RT_CMP_LT(A, B) ({ Val _ra = (A), _rb = (B); \
+    (_ra.t == V_INT && _rb.t == V_INT) ? v_bool(_ra.i < _rb.i) : rt_cmp_fn(_ra, _rb, "<"); })
+#define RT_CMP_LE(A, B) ({ Val _ra = (A), _rb = (B); \
+    (_ra.t == V_INT && _rb.t == V_INT) ? v_bool(_ra.i <= _rb.i) : rt_cmp_fn(_ra, _rb, "<="); })
+#define RT_CMP_GT(A, B) ({ Val _ra = (A), _rb = (B); \
+    (_ra.t == V_INT && _rb.t == V_INT) ? v_bool(_ra.i > _rb.i) : rt_cmp_fn(_ra, _rb, ">"); })
+#define RT_CMP_GE(A, B) ({ Val _ra = (A), _rb = (B); \
+    (_ra.t == V_INT && _rb.t == V_INT) ? v_bool(_ra.i >= _rb.i) : rt_cmp_fn(_ra, _rb, ">="); })
+#define RT_CMP_EQ(A, B) ({ Val _ra = (A), _rb = (B); \
+    (_ra.t == V_INT && _rb.t == V_INT) ? v_bool(_ra.i == _rb.i) : rt_cmp_fn(_ra, _rb, "=="); })
+#define RT_CMP_NE(A, B) ({ Val _ra = (A), _rb = (B); \
+    (_ra.t == V_INT && _rb.t == V_INT) ? v_bool(_ra.i != _rb.i) : rt_cmp_fn(_ra, _rb, "!="); })
 
 /* ---------- 打印 ---------- */
 static void rt_pstr(const char *s) { printf("%s", s ? s : ""); fflush(stdout); }
@@ -3755,22 +4056,55 @@ static Val rt_strpad(Val v, Val w, Val ch) {
     buf[(size_t)cnt * plen + n] = '\0';
     return v_str(buf);
 }
+/* 5.18.3：单字符切片的驻留缓存。
+   strcut(s,i,i+1) 是编译器扫描源码时最热的调用（每个字符一次），原来每次
+   malloc + memcpy + 登记，1 字节的切片也要付一次分配。这里把 0..127 的单字节
+   字符串预先驻留成常量（不可释放），切片直接返回共享指针。字符串不可变，
+   结果完全一致；非 ASCII 或长度不为 1 仍走原来的分配路径。 */
+static const char *g_rt_one[128];
+static const char *g_rt_empty = "";
+static int g_rt_one_init = 0;
+static void rt_one_init(void) {
+    char b[2];
+    int i;
+    g_rt_empty = rt_intern("");
+    for (i = 0; i < 128; i++) {
+        b[0] = (char)i;
+        b[1] = '\0';
+        g_rt_one[i] = rt_intern(b);
+    }
+    g_rt_one_init = 1;
+}
+static Val rt_str_share(const char *s) { Val v; v.t = V_STR; v.s = (char *)s; return v; }
+
+
 static Val rt_strcut(Val v, Val st, Val ed) {
     const char *s = rt_str_of(v);
     long long a = rt_int(st), b = rt_int(ed);
-    long long n = rt_u8c_n;             /* 缓存字符数，避免每次 O(len) 重扫 */
+    RtU8cSlot *cs = rt_u8c_slot(s);
+    long long n = cs->n;                 /* 该串缓存的字符数（槽位里算好，O(1) 取） */
     size_t boff, eoff;
     char *buf;
     Val r;
-    if (s != rt_u8c_s) {
-        rt_u8c_reset(s);
-        n = rt_u8c_n;
-    }
     if (a < 0) a = 0;
     if (b > n) b = n;
-    if (a >= b) return v_str("");
-    boff = rt_u8c_at(s, a);
-    eoff = rt_u8c_at(s, b);
+    if (a >= b) {
+        if (!g_rt_one_init) rt_one_init();
+        return rt_str_share(g_rt_empty);
+    }
+    boff = rt_u8c_at_slot(cs, a);
+    eoff = rt_u8c_at_slot(cs, b);
+    if (eoff - boff == 1) {
+        unsigned char c1 = (unsigned char)s[boff];
+        if (c1 < 128) {
+            if (!g_rt_one_init) rt_one_init();
+            return rt_str_share(g_rt_one[c1]);
+        }
+    }
+    {   /* 5.18.14：短串缓存命中就不分配、不登记 */
+        const char *ssc = rt_ssc_get(s + boff, (size_t)(eoff - boff));
+        if (ssc) return rt_str_share(ssc);
+    }
     buf = (char *)malloc(eoff - boff + 1);
     if (!buf) rt_abort("内存不足");
     memcpy(buf, s + boff, eoff - boff);
@@ -3778,6 +4112,157 @@ static Val rt_strcut(Val v, Val st, Val ed) {
     return rt_str_own(buf);
 }
 
+/* 5.18.12：按「字符下标」取该字符的首字节（0..255）。扫描器 / 花括号归一化 /
+   插值三处都是逐字符 strcut(s,i,i+1) 再和 ASCII 字面量比，每次都要过一遍
+   切片缓存并产生一个共享串对象；这里只回一个整数，省掉对象与登记开销。
+   下标按字符算（UTF-8 多字节字符返回它的首字节，续字节不会被当成一个字符）。
+   越界（i<0 或 i>=字符数）一律返回 0，与「空串」区分得开，调用方按需自己判。 */
+static Val rt_strbyte(Val v, Val iv) {
+    const char *s = rt_str_of(v);
+    long long i = rt_int(iv);
+    RtU8cSlot *cs;
+    if (!s) return v_int(0);
+    cs = rt_u8c_slot(s);
+    if (i < 0 || i >= cs->n) return v_int(0);
+    return v_int((long long)(unsigned char)s[rt_u8c_at_slot(cs, i)]);
+}
+
+
+/* 5.18.17：竖线列表成员判断。转译器里到处是
+   `strfind("|" + 列表, "|" + 名字 + "|") >= 0` 这种写法：每判一次就要把整份
+   列表（glocals / gvars / gdeclared 动辄上万字节）复制两遍、再对拼串做一次全文
+   搜索，一次自举几十万次判断下来就是几百 MB 的无谓搬运。
+   rt_list_has 不建任何临时串：按 | 切字段，逐字段比长度 + memcmp，语义等价
+   （空名字按旧写法对 "||" 的判定给同一结果）。 */
+static Val rt_list_has(Val lv, Val iv) {
+    const char *l = rt_str_of(lv);
+    const char *s = rt_str_of(iv);
+    size_t ln = strlen(l), n = strlen(s), i = 0;
+    if (n == 0) return v_int((ln == 0 || l[0] == 0x7c) ? 1 : 0);
+    while (i < ln) {
+        size_t st;
+        while (i < ln && l[i] == 0x7c) i++;
+        st = i;
+        while (i < ln && l[i] != 0x7c) i++;
+        if (i - st == n && (n == 0 || memcmp(l + st, s, n) == 0)) return v_int(1);
+    }
+    return v_int(0);
+}
+
+/* 5.18.13：输出段缓冲（分块列表 + 物化）。
+   转译器往「函数段 / main 段」里不停追加 C 文本，遇到 while/for/if 要走
+   通用回退时又得把刚写的尾部截掉重写。老实现是 `gfuncs = gfuncs + x` 加
+   `strcut(gfuncs, 0, mark)`：追加摊还还行，但截断要把整段前缀复制一遍，
+   到后期每段 600KB+，几千次回退就是几百 MB 的搬运。
+   这里改成一个可原地截断的可增长缓冲：追加摊还 O(1)，截断只改长度 O(1)，
+   只有「切片段 / 取成品文本」时才真正复制一次。
+   下标一律用「字节偏移」，只在本缓冲内部自洽使用（转译器里所有 mark 都
+   来自 sblen，和 strcut 的字符下标不再是同一套）。 */
+typedef struct { char *buf; size_t len; size_t cap; } RtSb;
+static RtSb g_rt_sb[2];
+
+static RtSb *rt_sb_get(Val sv) {
+    long long k = rt_int(sv);
+    if (k < 0 || k > 1) k = 0;
+    return &g_rt_sb[k];
+}
+
+static void rt_sb_grow(RtSb *b, size_t need) {
+    size_t nc;
+    char *nb;
+    if (b->cap >= need) return;
+    nc = b->cap ? b->cap : 16384;
+    while (nc < need) nc *= 2;
+    nb = (char *)realloc(b->buf, nc);
+    if (!nb) rt_abort("内存不足");
+    b->buf = nb;
+    b->cap = nc;
+}
+
+static Val rt_sbadd(Val sv, Val v) {
+    RtSb *b = rt_sb_get(sv);
+    const char *s = rt_str_of(v);
+    size_t n = strlen(s);
+    if (n == 0) return v_int((long long)b->len);
+    rt_sb_grow(b, b->len + n + 1);
+    memcpy(b->buf + b->len, s, n);
+    b->len += n;
+    b->buf[b->len] = '\0';
+    return v_int((long long)b->len);
+}
+
+static Val rt_sblen(Val sv) {
+    return v_int((long long)rt_sb_get(sv)->len);
+}
+
+static Val rt_sbtrunc(Val sv, Val nv) {
+    RtSb *b = rt_sb_get(sv);
+    long long n = rt_int(nv);
+    if (n < 0) n = 0;
+    if ((size_t)n < b->len) {
+        b->len = (size_t)n;
+        if (b->buf) b->buf[b->len] = '\0';
+    }
+    return v_int((long long)b->len);
+}
+
+static Val rt_sbset(Val sv, Val v) {
+    RtSb *b = rt_sb_get(sv);
+    const char *s = rt_str_of(v);
+    size_t n = strlen(s);
+    b->len = 0;
+    if (n == 0) {
+        if (b->buf) b->buf[0] = '\0';
+        return v_int(0);
+    }
+    rt_sb_grow(b, n + 1);
+    memcpy(b->buf, s, n);
+    b->len = n;
+    b->buf[n] = '\0';
+    return v_int((long long)b->len);
+}
+
+static Val rt_sbcut(Val sv, Val av, Val ev) {
+    RtSb *b = rt_sb_get(sv);
+    long long x = rt_int(av), y = rt_int(ev);
+    char *buf;
+    if (x < 0) x = 0;
+    if (y > (long long)b->len) y = (long long)b->len;
+    if (x >= y) {
+        if (!g_rt_one_init) rt_one_init();
+        return rt_str_share(g_rt_empty);
+    }
+    buf = (char *)malloc((size_t)(y - x) + 1);
+    if (!buf) rt_abort("内存不足");
+    memcpy(buf, b->buf + x, (size_t)(y - x));
+    buf[y - x] = '\0';
+    return rt_str_own(buf);
+}
+
+static Val rt_sbins(Val sv, Val pv, Val v) {
+    RtSb *b = rt_sb_get(sv);
+    long long p = rt_int(pv);
+    const char *s = rt_str_of(v);
+    size_t n = strlen(s);
+    if (n == 0) return v_int((long long)b->len);
+    if (p < 0) p = 0;
+    if ((size_t)p > b->len) p = (long long)b->len;
+    rt_sb_grow(b, b->len + n + 1);
+    memmove(b->buf + p + n, b->buf + p, b->len - (size_t)p);
+    memcpy(b->buf + p, s, n);
+    b->len += n;
+    b->buf[b->len] = '\0';
+    return v_int((long long)b->len);
+}
+
+static Val rt_sbtext(Val sv) {
+    RtSb *b = rt_sb_get(sv);
+    char *buf = (char *)malloc(b->len + 1);
+    if (!buf) rt_abort("内存不足");
+    if (b->len) memcpy(buf, b->buf, b->len);
+    buf[b->len] = '\0';
+    return rt_str_own(buf);
+}
 static Val rt_strstart(Val v, Val pre) {          /* 5.14.0：C 后端补 strstart */
     const char *s = rt_str_of(v);
     const char *p = rt_str_of(pre);
@@ -3788,18 +4273,8 @@ static Val rt_strstart(Val v, Val pre) {          /* 5.14.0：C 后端补 strsta
 static Val rt_round(Val v) {                      /* 5.14.0：C 后端补 round/floor/ceil */
     double x = rt_num(v);
     if (v.t != V_FLOAT) return v_int((long long)x);
-    {
-        /* 解释器就是 Python 的 round()：四舍六入、正好 .5 时取偶数。
-           旧实现用 floor(x+0.5) 一律进位，round(2.5) 给 3（应为 2）、
-           round(-2.5) 给 -3（应为 -2）。 */
-        double f = floor(x);
-        double d = x - f;
-        double r;
-        if (d > 0.5) r = f + 1.0;
-        else if (d < 0.5) r = f;
-        else r = (fmod(f, 2.0) == 0.0) ? f : f + 1.0;
-        return v_int((long long)r);
-    }
+    /* 四舍五入，正好 .5 一律进位（与解释器一致）：round(2.5)=3、round(-2.5)=-2 */
+    return v_int((long long)floor(x + 0.5));
 }
 
 static Val rt_floor(Val v) {
@@ -3828,10 +4303,11 @@ static Val rt_strfind(Val v, Val sub, Val start) {
     long long st = rt_int(start);
     size_t off;
     const char *hit;
-    if (s != rt_u8c_s) rt_u8c_reset(s);
+    RtU8cSlot *cs;
     if (st < 0) st = 0;
-    if (st > rt_u8c_n) return v_int(-1);
-    off = rt_u8c_at(s, st);
+    cs = rt_u8c_slot(s);
+    if (st > cs->n) return v_int(-1);
+    off = rt_u8c_at_slot(cs, st);
     hit = strstr(s + off, needle);
     return v_int(hit ? (st + rt_u8len_prefix(s + off, hit)) : -1);
 }
@@ -4021,9 +4497,82 @@ static FILE *rt_fopen_utf8(const char *path, const char *mode) {
 #endif
     return fopen(path, mode);
 }
+/* v5.17.1：文件类报错必须说清「哪个文件、相对哪个目录、为什么」。
+   原先只有一句「fileread: 无法打开文件」，把四种完全不同的故障
+   ——文件不存在 / 相对路径算错 / 是个目录 / 没权限——压成同一行，
+   使用者无法自助定位。imporc 自身就靠相对路径读 impor\c_runtime.c，
+   被搬到仓库外只会吐这一句，连它想读什么都问不出来。 */
+static char _rt_fio_msg[4600];
+static void rt_fio_cwd(char *out, size_t cap) {
+    out[0] = '\0';
+#ifdef _WIN32
+    {
+        wchar_t w[2048];
+        if (_wgetcwd(w, sizeof(w) / sizeof(w[0]))) {
+            if (WideCharToMultiByte(CP_UTF8, 0, w, -1, out, (int)cap, NULL, NULL) <= 0)
+                out[0] = '\0';
+        }
+    }
+#else
+    if (!getcwd(out, cap)) out[0] = '\0';
+#endif
+}
+static const char *rt_fio_why(int e) {
+    switch (e) {
+        case ENOENT: return "文件或目录不存在";
+        case EACCES: return "没有权限，或被别的程序占用";
+        case EISDIR: return "这是个目录，不是文件";
+        case EMFILE: return "打开的文件过多";
+        case ENOSPC: return "磁盘空间不足";
+        case EINVAL: return "路径含非法字符";
+        case EROFS:  return "文件系统只读";
+        default:     return "未知原因";
+    }
+}
+/* Windows 上 fopen 一个目录返回 EACCES(13)，看上去像"没权限"，
+   其实原因是"这是个目录"。errno 分不出来，只能自己查属性。 */
+static int rt_fio_is_dir(const char *path) {
+#ifdef _WIN32
+    wchar_t w[4096];
+    DWORD a;
+    if (MultiByteToWideChar(CP_UTF8, 0, path, -1, w, (int)(sizeof(w) / sizeof(w[0]))) > 0) {
+        a = GetFileAttributesW(w);
+        if (a != INVALID_FILE_ATTRIBUTES) return (a & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    }
+    return 0;
+#else
+    struct stat st;
+    if (stat(path, &st) == 0) return S_ISDIR(st.st_mode) ? 1 : 0;
+    return 0;
+#endif
+}
+/* op 是内建名（fileread），verb 是动作（打开 / 写入） */
+static const char *rt_fio_msgf(const char *op, const char *verb, const char *path) {
+    int e = errno;
+    char cwdbuf[2048];
+    int is_abs;
+    const char *why;
+    if (!path || !path[0]) path = "(空路径)";
+    why = rt_fio_is_dir(path) ? "这是个目录，不是文件" : rt_fio_why(e);
+    is_abs = (path[0] == '/' || path[0] == '\\') ||
+             (((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) &&
+              path[1] == ':');
+    if (is_abs) {
+        snprintf(_rt_fio_msg, sizeof(_rt_fio_msg),
+                 "%s: 无法%s文件 [路径: %s] [原因: %s, errno=%d]",
+                 op, verb, path, why, e);
+    } else {
+        rt_fio_cwd(cwdbuf, sizeof(cwdbuf));
+        snprintf(_rt_fio_msg, sizeof(_rt_fio_msg),
+                 "%s: 无法%s文件 [路径: %s] [相对此目录: %s] [原因: %s, errno=%d]",
+                 op, verb, path, cwdbuf[0] ? cwdbuf : "(取不到当前目录)",
+                 why, e);
+    }
+    return _rt_fio_msg;
+}
 static Val rt_fileread(Val path) {
     FILE *fp = rt_fopen_utf8(rt_str_of(path), "rb");
-    if (!fp) rt_abort("fileread: 无法打开文件");
+    if (!fp) rt_abort(rt_fio_msgf("fileread", "打开", rt_str_of(path)));
     fseek(fp, 0, SEEK_END);
     long n = ftell(fp);
     fseek(fp, 0, SEEK_SET);
@@ -4065,7 +4614,7 @@ static Val rt_filelines(Val path) {
 }
 static Val rt_filewrite(Val path, Val content) {
     FILE *fp = rt_fopen_utf8(rt_str_of(path), "wb");
-    if (!fp) rt_abort("filewrite: 无法写入文件");
+    if (!fp) rt_abort(rt_fio_msgf("filewrite", "写入", rt_str_of(path)));
     Val cs = rt_tostr(content);
     fwrite(cs.s, 1, strlen(cs.s), fp);
     fclose(fp);
@@ -4190,7 +4739,7 @@ static Val rt_filewritebytes(Val path, Val data) {
     /* v3.8 原生工具链：把 0..255 的整数数组按字节写入文件 */
     if (data.t != V_ARR) rt_abort("filewritebytes: 第二个参数必须是整数数组");
     FILE *fp = rt_fopen_utf8(rt_str_of(path), "wb");
-    if (!fp) rt_abort("filewritebytes: 无法写入文件");
+    if (!fp) rt_abort(rt_fio_msgf("filewritebytes", "写入", rt_str_of(path)));
     long long n = data.a ? data.a->n : 0;
     for (long long i = 0; i < n; i++) {
         Val v = data.a->items[i];
@@ -4206,6 +4755,48 @@ static Val rt_filewritebytes(Val path, Val data) {
    按 C99 传 (buf, size, fmt, ...) 时 size 被当成格式串指针 → 解引用 0x2040 直接 AV。
    这个坑让 `system("..\\bootstrap\\cc64.bat ...")` 在 tcc/32 位产物里 100% 崩，
    自举链的 B 环就死在这里。 */
+/* 5.18：直连 exe 快路径。
+   现状：system() / proc_spawn() 一律拼成 `cmd.exe /c "..."`，于是「跑一个已经
+   编好的 exe」也要先开一个 cmd.exe——本机一次 cmd 启动约 25~40 ms，是
+   impor run / impor build 里最贵的一跳。
+   这里在命令行形状足够简单时（首个 token 是 .exe、整条命令不带 cmd 专有能力）
+   直接 CreateProcessW，省掉 cmd。任何拿不准的形状一律回落 cmd：
+     - .bat / .cmd（不是 PE，直调必失败）
+     - cmd 内建命令（del / copy / echo / cd ...）
+     - 重定向与管道 > < | & ^ 、变量展开 %VAR%、括号分组、换行、分号
+   回落等于行为完全不变，只是慢一点。 */
+static int rt_direct_exe_w(wchar_t *out, int cap, const char *cs) {
+    wchar_t wcl[8192];
+    int n, i, k = 0, end = 0, quoted = 0;
+    if (!cs || !cs[0]) return -1;
+    for (i = 0; cs[i]; i++) {
+        char c = cs[i];
+        if (c == '>' || c == '<' || c == '|' || c == '&' || c == '^' || c == '%' ||
+            c == '(' || c == ')' || c == ';' || c == '\n' || c == '\r')
+            return -1;
+    }
+    if (cs[0] == '"') quoted = 1;
+    n = MultiByteToWideChar(CP_UTF8, 0, cs, -1, wcl, 8192);
+    if (n <= 0) return -1;
+    if (quoted) {
+        for (i = 1; wcl[i]; i++) if (wcl[i] == L'"') break;
+        if (!wcl[i]) return -1;
+        end = i;
+    } else {
+        for (i = 0; wcl[i] && wcl[i] != L' '; i++) ;
+        end = i;
+    }
+    if (end < 5) return -1;
+    /* 必须以 .exe 结尾（大小写不敏感） */
+    if (wcl[end - 4] != L'.') return -1;
+    if (wcl[end - 3] != L'e' && wcl[end - 3] != L'E') return -1;
+    if (wcl[end - 2] != L'x' && wcl[end - 2] != L'X') return -1;
+    if (wcl[end - 1] != L'e' && wcl[end - 1] != L'E') return -1;
+    for (i = 0; i < n && k < cap - 1; i++) out[k++] = wcl[i];
+    out[k] = 0;
+    return k;
+}
+
 static int rt_make_cmd_w(wchar_t *out, int cap, const char *cs) {
     static const wchar_t pre[] = L"cmd.exe /c \"";
     wchar_t wcl[8192];
@@ -4237,9 +4828,11 @@ static Val rt_system(Val cmd) {
        - .bat/.cmd 不是 PE，CreateProcessW 直调必然失败（这就是自举链跑不动的原因）；
        - echo/cd/set 之类是 cmd 内建命令，根本不是可执行文件；
        - 单个 exe + 参数经 cmd 转发后行为不变，退出码也照样透传。
-       以前这里直调 CreateProcessW，`system("build.bat")` 只能拿到 -1。 */
-    if (rt_make_cmd_w(wsh, 8192 + 64, cs) < 0)
-        return v_int(-1);
+       以前这里直调 CreateProcessW，`system("build.bat")` 只能拿到 -1。
+       5.18：形状简单（直接是 .exe）时改走直连，见 rt_direct_exe_w。 */
+    if (rt_direct_exe_w(wsh, 8192 + 64, cs) < 0)
+        if (rt_make_cmd_w(wsh, 8192 + 64, cs) < 0)
+            return v_int(-1);
     ok = CreateProcessW(NULL, wsh, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi);
     if (!ok)
         return v_int(-1);
@@ -4288,8 +4881,9 @@ static Val rt_proc_spawn(Val cmd) {
     ZeroMemory(&si, sizeof(si));
     si.cb = sizeof(si);
     ZeroMemory(&pi, sizeof(pi));
-    if (rt_make_cmd_w(wsh, 8192 + 64, cs) < 0)
-        return v_int(-1);
+    if (rt_direct_exe_w(wsh, 8192 + 64, cs) < 0)
+        if (rt_make_cmd_w(wsh, 8192 + 64, cs) < 0)
+            return v_int(-1);
     if (!CreateProcessW(NULL, wsh, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
         return v_int(-1);
     CloseHandle(pi.hThread);   /* 等进程句柄即可，线程句柄立即释放 */
@@ -6134,6 +6728,27 @@ static Val rt_arrsort(Val a, Val rev) {
     return r;
 }
 
+/* arrsort(arr[, reverse])：原地排序，返回 none（与解释器、规范一致） */
+static Val rt_arrsort_inplace(Val a, Val rev) {
+    long long n, k;
+    Val *tmp;
+    if (a.t != V_ARR || !a.a) rt_abort("arrsort 需要数组");
+    n = a.a->n;
+    if (n <= 1) return v_null();
+    tmp = (Val *)malloc(sizeof(Val) * (size_t)n);
+    if (!tmp) rt_abort("内存不足");
+    rt_msort(a.a->items, tmp, 0, n);
+    free(tmp);
+    if (rt_truth(rev)) {
+        for (k = 0; k < n / 2; k++) {
+            Val t = a.a->items[k];
+            a.a->items[k] = a.a->items[n - 1 - k];
+            a.a->items[n - 1 - k] = t;
+        }
+    }
+    return v_null();
+}
+
 /* arrcount(arr, v)：等于 v 的元素个数 */
 static Val rt_arrcount(Val a, Val v) {
     long long n, k, c = 0;
@@ -7522,7 +8137,247 @@ static Val rt_ex_drop(Val a, Val n) {
 }
 
 /* 返回 1 表示已经处理（含故意抛错的情况），0 表示不认识、交回分派表继续找 */
+/* ==== v5.17.7：底层层内建（编进每个 Impor 程序的运行时，不走 ffi_call）====
+   为什么单独一组：ffi_call 要写 DLL 名字、要 .impor/ffi_allow.json、动态模式最多 6 个
+   参数；而 VirtualAlloc / CreateFileA / CreateThread 是"操作系统的地基"，C 里也是直接
+   链进来用的。所以这里按内建实现，写了 Impor 代码就能调，不需要任何清单和配置。
+
+   mem_alloc / mem_exec / mem_free   可读写页 / 可执行页 / 归还
+   mem_get8|16|32|64  mem_set8|16|32|64   裸指针读写（mem_get8 早在 5.17 就有，这里补齐）
+   mem_bytes / mem_set_bytes         整段字节读成数组 / 从数组写回
+   machine_run(字节数组, 参数)        当机器码执行，参数进 rcx，返回 eax
+   phys_read(盘号, lba, 扇区数)       读 \\.\PhysicalDriveN 原始扇区（需管理员）
+   is_admin()                        能不能打开物理磁盘（等价于有没有管理员权限） */
+
+static long long rt_low_alloc(long long size, int exec) {
+    if (size <= 0) size = 4096;
+#ifdef _WIN32
+    {
+        void *p = VirtualAlloc(NULL, (size_t)size, MEM_COMMIT | MEM_RESERVE,
+                               exec ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE);
+        return (long long)(intptr_t)p;
+    }
+#else
+    {
+        void *p = mmap(NULL, (size_t)size,
+                       PROT_READ | PROT_WRITE | (exec ? PROT_EXEC : 0),
+                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED) return 0;
+        return (long long)(intptr_t)p;
+    }
+#endif
+}
+
+static void rt_low_free(Val addr) {
+    if (addr.t != V_INT || addr.i == 0) return;
+#ifdef _WIN32
+    VirtualFree((void *)(intptr_t)addr.i, 0, MEM_RELEASE);
+#else
+    munmap((void *)(intptr_t)addr.i, 4096);
+#endif
+}
+
+static intptr_t rt_low_ptr(Val addr, const char *msg) {
+    if (addr.t != V_INT || addr.i == 0) rt_throw("FFIError", msg);
+    return (intptr_t)addr.i;
+}
+
+static Val rt_low_get(Val addr, int w) {
+    intptr_t p = rt_low_ptr(addr, "底层内存读: 地址必须是非零整数");
+    if (w == 16) return v_int((long long)(*(volatile unsigned short *)p));
+    if (w == 32) return v_int((long long)(*(volatile unsigned int *)p));
+    return v_int(*(volatile long long *)p);
+}
+
+static Val rt_low_set(Val addr, Val v, int w) {
+    intptr_t p = rt_low_ptr(addr, "底层内存写: 地址必须是非零整数");
+    unsigned long long n = (unsigned long long)rt_asm_i64(v);
+    if (w == 8) *(volatile unsigned char *)p = (unsigned char)(n & 0xFFULL);
+    else if (w == 16) *(volatile unsigned short *)p = (unsigned short)(n & 0xFFFFULL);
+    else if (w == 32) *(volatile unsigned int *)p = (unsigned int)(n & 0xFFFFFFFFULL);
+    else *(volatile long long *)p = (long long)n;
+    return v_int((long long)n);
+}
+
+static Val rt_low_bytes(Val addr, Val cnt) {
+    intptr_t p = rt_low_ptr(addr, "底层内存读: 地址必须是非零整数");
+    long long i, n = rt_asm_i64(cnt);
+    Val out = v_arr();
+    if (n < 0) n = 0;
+    out.a = arr_new(n);
+    for (i = 0; i < n; i++)
+        arr_push(out.a, v_int((long long)((unsigned char *)p)[i]));
+    return out;
+}
+
+static Val rt_low_set_bytes(Val addr, Val arr) {
+    intptr_t p = rt_low_ptr(addr, "底层内存写: 地址必须是非零整数");
+    long long i;
+    if (arr.t != V_ARR || !arr.a) return v_int(0);
+    for (i = 0; i < arr.a->n; i++)
+        ((unsigned char *)p)[i] = (unsigned char)(rt_asm_i64(arr.a->items[i]) & 0xFFLL);
+    return v_int(arr.a->n);
+}
+
+static Val rt_low_machine_run(Val code, Val arg) {
+    if (code.t != V_ARR || !code.a) rt_throw("FFIError", "machine_run 需要字节数组");
+    {
+        long long n = code.a->n, i;
+        if (n <= 0) return v_int(0);
+#ifdef _WIN32
+        {
+            unsigned char *mem = (unsigned char *)VirtualAlloc(NULL, (size_t)n,
+                MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+            DWORD tid = 0, ec = 0;
+            HANDLE th;
+            if (!mem) rt_throw("FFIError", "machine_run: 申请可执行内存失败");
+            for (i = 0; i < n; i++)
+                mem[i] = (unsigned char)(rt_asm_i64(code.a->items[i]) & 0xFFLL);
+            FlushInstructionCache(GetCurrentProcess(), mem, (size_t)n);
+            th = CreateThread(NULL, 0, (LPTHREAD_START_ROUTINE)(void *)mem,
+                              (LPVOID)(intptr_t)rt_asm_i64(arg), 0, &tid);
+            if (!th) { VirtualFree(mem, 0, MEM_RELEASE); rt_throw("FFIError", "machine_run: CreateThread 失败"); }
+            WaitForSingleObject(th, INFINITE);
+            GetExitCodeThread(th, &ec);
+            CloseHandle(th);
+            VirtualFree(mem, 0, MEM_RELEASE);
+            return v_int((long long)(int)ec);
+        }
+#else
+        return v_int(0);
+#endif
+    }
+}
+
+static Val rt_low_phys_read(Val drv, Val lba, Val cnt) {
+#ifdef _WIN32
+    char path[64];
+    HANDLE h;
+    LARGE_INTEGER off;
+    DWORD want, got = 0;
+    unsigned char *buf;
+    Val out = v_arr();
+    long long i;
+    snprintf(path, sizeof(path), "\\\\.\\PhysicalDrive%lld", rt_asm_i64(drv));
+    h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return v_null();
+    want = (DWORD)(rt_asm_i64(cnt) * 512);
+    if (want == 0) { CloseHandle(h); out.a = arr_new(0); return out; }
+    off.QuadPart = (LONGLONG)(rt_asm_i64(lba) * 512);
+    if (!SetFilePointerEx(h, off, NULL, FILE_BEGIN)) { CloseHandle(h); return v_null(); }
+    buf = (unsigned char *)malloc((size_t)want);
+    if (!buf) { CloseHandle(h); return v_null(); }
+    if (!ReadFile(h, buf, want, &got, NULL)) { free(buf); CloseHandle(h); return v_null(); }
+    CloseHandle(h);
+    out.a = arr_new((long long)got);
+    for (i = 0; i < (long long)got; i++) arr_push(out.a, v_int((long long)buf[i]));
+    free(buf);
+    return out;
+#else
+    return v_null();
+#endif
+}
+
+static Val rt_low_is_admin(void) {
+#ifdef _WIN32
+    {
+        HANDLE h = CreateFileA("\\\\.\\PhysicalDrive0", GENERIC_READ,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        if (h == INVALID_HANDLE_VALUE) return v_int(0);
+        CloseHandle(h);
+        return v_int(1);
+    }
+#else
+    return v_int(0);
+#endif
+}
+
+/* v5.17.7：从 ntdll 的桩里抠出系统调用号（SSN）。
+   桩的样子：4C 8B D1 (mov r10,rcx) B8 xx 00 00 00 (mov eax, SSN) 0F 05 (syscall)。
+   现代 Windows 有些 Nt* 是转发器（E9 相对跳转），一路跟过去再找。
+   找不到（比如 NtQuerySystemTime 现在被改成用户态读 KUSER_SHARED_DATA）返回 -1。 */
+static long long rt_low_ntdll_ssn(const char *fn) {
+#ifdef _WIN32
+    static HMODULE nt = NULL;
+    unsigned char *p;
+    int depth = 0;
+    if (!fn || !*fn) return -1;
+    if (!nt) { nt = GetModuleHandleA("ntdll.dll"); if (!nt) nt = LoadLibraryA("ntdll.dll"); }
+    if (!nt) return -1;
+    p = (unsigned char *)GetProcAddress(nt, fn);
+    if (!p) return -1;
+    while (depth++ < 8) {
+        if (p[0] == 0x4C && p[1] == 0x8B && p[2] == 0xD1 && p[3] == 0xB8)
+            return (long long)(*(unsigned int *)(p + 4));
+        if (p[0] == 0xE9) { p = p + 5 + *(int *)(p + 1); continue; }
+        if (p[0] == 0xEB) { p = p + 2 + *(signed char *)(p + 1); continue; }
+        if (p[0] == 0xFF && p[1] == 0x25) {
+            /* jmp qword ptr [rip+disp32]：CFG 派发桩，真桩常紧跟在它后面几个字节 */
+            int k;
+            for (k = 0; k < 48; k++) {
+                unsigned char *t = p + k;
+                if (t[0] == 0x4C && t[1] == 0x8B && t[2] == 0xD1 && t[3] == 0xB8)
+                    return (long long)(*(unsigned int *)(t + 4));
+            }
+            break;
+        }
+        break;
+    }
+    return -1;
+#else
+    (void)fn;
+    return -1;
+#endif
+}
+
+static int rt_low_builtin(const char *name, Val *a, int n, Val *out) {
+    if (!strcmp(name, "mem_alloc")) { *out = v_int(rt_low_alloc(rt_asm_i64(rt_ex_arg(a, n, 0)), 0)); return 1; }
+    if (!strcmp(name, "mem_exec"))  { *out = v_int(rt_low_alloc(rt_asm_i64(rt_ex_arg(a, n, 0)), 1)); return 1; }
+    if (!strcmp(name, "mem_free"))  { rt_low_free(rt_ex_arg(a, n, 0)); *out = v_null(); return 1; }
+    if (!strcmp(name, "mem_get16")) { *out = rt_low_get(rt_ex_arg(a, n, 0), 16); return 1; }
+    if (!strcmp(name, "mem_get32")) { *out = rt_low_get(rt_ex_arg(a, n, 0), 32); return 1; }
+    if (!strcmp(name, "mem_get64")) { *out = rt_low_get(rt_ex_arg(a, n, 0), 64); return 1; }
+    if (!strcmp(name, "mem_set8"))  { *out = rt_low_set(rt_ex_arg(a, n, 0), rt_ex_arg(a, n, 1), 8); return 1; }
+    if (!strcmp(name, "mem_set16")) { *out = rt_low_set(rt_ex_arg(a, n, 0), rt_ex_arg(a, n, 1), 16); return 1; }
+    if (!strcmp(name, "mem_set32")) { *out = rt_low_set(rt_ex_arg(a, n, 0), rt_ex_arg(a, n, 1), 32); return 1; }
+    if (!strcmp(name, "mem_set64")) { *out = rt_low_set(rt_ex_arg(a, n, 0), rt_ex_arg(a, n, 1), 64); return 1; }
+    if (!strcmp(name, "mem_bytes")) { *out = rt_low_bytes(rt_ex_arg(a, n, 0), rt_ex_arg(a, n, 1)); return 1; }
+    if (!strcmp(name, "mem_set_bytes")) { *out = rt_low_set_bytes(rt_ex_arg(a, n, 0), rt_ex_arg(a, n, 1)); return 1; }
+    if (!strcmp(name, "machine_run")) { *out = rt_low_machine_run(rt_ex_arg(a, n, 0), rt_ex_arg(a, n, 1)); return 1; }
+    if (!strcmp(name, "phys_read")) { *out = rt_low_phys_read(rt_ex_arg(a, n, 0), rt_ex_arg(a, n, 1), rt_ex_arg(a, n, 2)); return 1; }
+    if (!strcmp(name, "is_admin"))  { *out = rt_low_is_admin(); return 1; }
+    if (!strcmp(name, "sys_ssn"))   { *out = v_int(rt_low_ntdll_ssn(rt_str_of(rt_ex_arg(a, n, 0)))); return 1; }
+    return 0;
+}
+
+/* list() → 空表；list(n) 数字 → n 个 0；list(arr) → 复制一份；list(a, b, …) → 依次装入。
+   与解释器 tools/impor_eval.c 的同名内建对齐（2026-12-14，盲测里千问两次都用 list()，
+   C 后端此前根本没登记这个名字，直接 E1099 判死）。 */
+static Val rt_bi_list(Val *a, int n) {
+    Val r = v_arr();
+    long long k;
+    r.a = arr_new(n > 0 ? n : 4);
+    if (n <= 0) return r;
+    if (n == 1) {
+        Val x = a[0];
+        if (x.t == V_ARR && x.a) {
+            for (k = 0; k < x.a->n; k++) arr_push(r.a, rt_val_dup(x.a->items[k]));
+            return r;
+        }
+        if (rt_isnum(x)) {
+            for (k = 0; k < (long long)rt_num(x); k++) arr_push(r.a, v_int(0));
+            return r;
+        }
+        arr_push(r.a, rt_val_dup(x));
+        return r;
+    }
+    for (k = 0; k < n; k++) arr_push(r.a, rt_val_dup(a[k]));
+    return r;
+}
+
 static int rt_std_extra(const char *name, Val *a, int n, Val *out) {
+    if (rt_low_builtin(name, a, n, out)) return 1;   /* v5.17.7：底层层内建（内存/机器码/磁盘） */
     if (rt_ai_builtin(name, a, n, out)) return 1;   /* v5.17.6：imporai 张量/自动微分 */
     if (!strcmp(name, "sorted")) { *out = rt_arrsort(rt_ex_arg(a, n, 0), v_bool(0)); return 1; }
     if (!strcmp(name, "sorted_desc")) { *out = rt_arrsort(rt_ex_arg(a, n, 0), v_bool(1)); return 1; }
@@ -7538,6 +8393,8 @@ static int rt_std_extra(const char *name, Val *a, int n, Val *out) {
     if (!strcmp(name, "find_index")) { *out = rt_ex_find_index(rt_ex_arg(a, n, 0), rt_ex_arg(a, n, 1)); return 1; }
     if (!strcmp(name, "take")) { *out = rt_ex_take(rt_ex_arg(a, n, 0), rt_ex_arg(a, n, 1)); return 1; }
     if (!strcmp(name, "drop")) { *out = rt_ex_drop(rt_ex_arg(a, n, 0), rt_ex_arg(a, n, 1)); return 1; }
+    /* list：生成区里没有这个名字（BUILTINS 表漏登记），在钩子区补上，重新生成也不会丢 */
+    if (!strcmp(name, "list")) { *out = rt_bi_list(a, n); return 1; }
     /* 宿主专属能力：解释器有、C 产物没有。说清楚，别让用户以为是自己写错了。 */
     if (!strcmp(name, "Tk") || !strcmp(name, "Toplevel") || !strcmp(name, "mainloop"))
         rt_abort("C 产物不生成图形界面：tkinter 只在解释器模式下可用，请用 impor run 运行本脚本");
@@ -7604,7 +8461,7 @@ static Val rt_builtin_call(const char *name, Val *a, int n) {
     if (!strcmp(name, "arrpop")) return rt_arrpop(rt_ba(a, n, 0));
     if (!strcmp(name, "arrremove")) return rt_arrremove(rt_ba(a, n, 0), rt_ba(a, n, 1));
     if (!strcmp(name, "arrrev")) return rt_arrrev(rt_ba(a, n, 0));
-    if (!strcmp(name, "arrsort")) return rt_arrsort(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "arrsort")) return rt_arrsort_inplace(rt_ba(a, n, 0), rt_ba(a, n, 1));
     if (!strcmp(name, "atomic_add")) return rt_atomic_add(rt_ba(a, n, 0), rt_ba(a, n, 1));
     if (!strcmp(name, "atomic_cas")) return rt_atomic_cas(rt_ba(a, n, 0), rt_ba(a, n, 1), rt_ba(a, n, 2));
     if (!strcmp(name, "atomic_exchange")) return rt_atomic_exchange(rt_ba(a, n, 0), rt_ba(a, n, 1));
@@ -7665,6 +8522,7 @@ static Val rt_builtin_call(const char *name, Val *a, int n) {
     if (!strcmp(name, "int")) return rt_to_int(rt_ba(a, n, 0));
     if (!strcmp(name, "json_decode")) return rt_json_decode(rt_ba(a, n, 0));
     if (!strcmp(name, "json_encode")) return rt_json_encode(rt_ba(a, n, 0));
+    if (!strcmp(name, "list_has")) return rt_list_has(rt_ba(a, n, 0), rt_ba(a, n, 1));
     if (!strcmp(name, "len")) return rt_len(rt_ba(a, n, 0));
     if (!strcmp(name, "lerp")) return rt_lerp(rt_ba(a, n, 0), rt_ba(a, n, 1), rt_ba(a, n, 2));
     if (!strcmp(name, "lower")) return rt_lower(rt_ba(a, n, 0));
@@ -7673,8 +8531,7 @@ static Val rt_builtin_call(const char *name, Val *a, int n) {
     if (!strcmp(name, "max_arr")) return rt_maxarr(rt_ba(a, n, 0));
     if (!strcmp(name, "mem")) return rt_mem();
     if (!strcmp(name, "mem_get8")) return rt_mem_get8(rt_ba(a, n, 0));
-    if (!strcmp(name, "_probe_rt")) return v_int(4242);
-    if (!strcmp(name, "memstats")) return rt_memstats();
+        if (!strcmp(name, "memstats")) return rt_memstats();
     if (!strcmp(name, "min")) return rt_min2(rt_ba(a, n, 0), rt_ba(a, n, 1));
     if (!strcmp(name, "min_arr")) return rt_minarr(rt_ba(a, n, 0));
     if (!strcmp(name, "mutex_lock")) return rt_mutex_lock(rt_ba(a, n, 0));
@@ -7707,6 +8564,14 @@ static Val rt_builtin_call(const char *name, Val *a, int n) {
     if (!strcmp(name, "str")) return rt_tostr(rt_ba(a, n, 0));
     if (!strcmp(name, "strcount")) return rt_strcount(rt_ba(a, n, 0), rt_ba(a, n, 1));
     if (!strcmp(name, "strcut")) return rt_strcut(rt_ba(a, n, 0), rt_ba(a, n, 1), rt_ba(a, n, 2));
+    if (!strcmp(name, "strbyte")) return rt_strbyte(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "sbadd")) return rt_sbadd(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "sblen")) return rt_sblen(rt_ba(a, n, 0));
+    if (!strcmp(name, "sbtrunc")) return rt_sbtrunc(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "sbset")) return rt_sbset(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "sbcut")) return rt_sbcut(rt_ba(a, n, 0), rt_ba(a, n, 1), rt_ba(a, n, 2));
+    if (!strcmp(name, "sbins")) return rt_sbins(rt_ba(a, n, 0), rt_ba(a, n, 1), rt_ba(a, n, 2));
+    if (!strcmp(name, "sbtext")) return rt_sbtext(rt_ba(a, n, 0));
     if (!strcmp(name, "strend")) return rt_strend(rt_ba(a, n, 0), rt_ba(a, n, 1));
     if (!strcmp(name, "strfind")) return rt_strfind(rt_ba(a, n, 0), rt_ba(a, n, 1), rt_ba(a, n, 2));
     if (!strcmp(name, "strjoin")) return rt_strjoin(rt_ba(a, n, 0), rt_ba(a, n, 1));

@@ -276,3 +276,94 @@ bench 负载源码、`impor.toml` 骨架都从 `impor/teach.py` 与 `impor/cli.p
 文档里的能力声明必须附可复现的实测，否则会连续误导开发。
 这一节至少误导过两轮：v2 嵌入时按「没有 system」绕路；工具开发时按「没有 args」写死常量。
 以后任何「某内建不可用」的结论，都要带一条能跑的命令和它的真实输出。
+
+## 文件类报错现在会说清「哪个文件、相对哪个目录、为什么」（v5.17.1）
+
+改 `impor\c_runtime.c` 的三个运行时函数：`rt_fileread` / `rt_filewrite` / `rt_filewritebytes`。
+
+### 为什么必须改
+
+旧报错只有一句话：
+
+```
+运行错误: 第0行: RuntimeError: fileread: 无法打开文件 [E1099]
+```
+
+同一句话背后可能是四种完全不同的故障，使用者一个都分不出来：
+
+1. 文件真的不存在
+2. 相对路径算错了（cwd 不是他以为的那个目录）
+3. 路径指到一个目录
+4. 文件没权限 / 被别的程序锁着
+
+而 `imporc.exe` 自己就踩在第 2 种上：它编译期靠相对路径读
+`impor\c_runtime.c` 和 `impor\tcc\`，一旦 exe 被复制到仓库外面，
+只会吐上面那句话——**连它想读什么都不会说**。
+
+### 现在长什么样
+
+四种场景实测：
+
+```
+相对路径不存在
+  fileread: 无法打开文件 [路径: no_such.impor] [相对此目录: C:\...\err_probe] [原因: 文件或目录不存在, errno=2]
+
+绝对路径不存在
+  fileread: 无法打开文件 [路径: D:\que_meiyou_zhege\ghost.csv] [原因: 文件或目录不存在, errno=2]
+
+路径是个目录
+  fileread: 无法打开文件 [路径: C:\...\Temp\err_probe] [原因: 这是个目录，不是文件, errno=13]
+
+filewrite 到不存在的目录
+  filewrite: 无法写入文件 [路径: D:\no_such_dir\out.txt] [原因: 文件或目录不存在, errno=2]
+```
+
+两条设计取舍：
+
+- **相对路径才打当前目录**。绝对路径再打一遍 cwd 是噪音。
+- **目录要单独判**。Windows 上 `fopen` 一个目录返回 `EACCES(13)`，
+  按 errno 猜会说成「没有权限」，误导性比原报错还强。改用
+  `GetFileAttributesW` 查属性，是目录就直接说清楚。
+
+### 顺带把 imporc 的「被搬走」变成可解释的
+
+`bootstrap\imporc.impor` 在读运行库之前加了存在性检查：
+
+```
+[错误] 找不到编译器运行库 c_runtime.c
+
+  想读的文件  : .\impor\c_runtime.c
+  推算的仓库根: .
+  exe 所在目录: C:\Users\...\Temp\outside_repo
+
+  常见原因：imporc.exe 被复制到了仓库外面。
+  imporc 不是单个文件就能跑的——它编译时要用仓库里的 impor/c_runtime.c
+  作为产物运行库，还要用 impor/tcc/ 里的 C 编译器。
+
+  处理办法：把 imporc.exe 放回 <仓库>\impor\ 目录下再执行；
+            或者从仓库根目录用相对路径调用它。
+```
+
+### 重建链里修掉的一个真 bug
+
+`tools\rebuild_imporc.impor` 的 `[3/4] 覆盖` 步骤原先只看 `copy` 返回码。
+实际跑的时候出现过「编译完成」紧接着「覆盖失败，退出」——刚编出来的
+`_rebuild.exe` 还被系统或杀软占用，`copy` 当场返回非 0，但新编译器其实好的。
+
+改成：比对 `filesize` 是否真的一致，不一致就 `sleep(1)` 重试，最多 6 次；
+仍然失败则打印可手动执行的 `copy /y` 命令。
+
+### 这一节的实测命令
+
+```powershell
+# 造三种故障：相对路径 / 绝对路径 / 目录
+imporc.exe build rd.impor -o rd.exe
+.\rd.exe no_such.impor
+.\rd.exe D:\que_meiyou_zhege\ghost.csv
+.\rd.exe .
+
+# 把编译器搬到仓库外，看它怎么解释
+copy impor\imporc.exe $env:TEMP\outside_repo\
+cd $env:TEMP\outside_repo
+.\imporc.exe build h.impor -o h.exe
+```

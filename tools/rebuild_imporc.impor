@@ -87,9 +87,27 @@ if not fileexists(tmp)
     exit(1)
 print("[2/4] 编译完成           -> " + basename(tmp))
 
-var mv = system("copy /y " + q(tmp) + " " + q(dst) + " > nul 2>&1")
-if mv != 0
-    print("[3/4] 覆盖失败；新产物留在 " + basename(tmp))
+# 5.17.1：覆盖这一步原先只看 copy 的返回码，失败过一次——
+# 刚编完的 _rebuild.exe 还被系统/杀软占用，copy 当场返回非 0，
+# 于是脚本报「覆盖失败」然后退出，可新编译器其实已经编好了。
+# 现在改成：看文件大小是否真的一致，不一致就等一会儿重试。
+var mv = -1
+var tryn = 0
+var settled = 0
+while tryn < 6
+    set mv = system("copy /y " + q(tmp) + " " + q(dst) + " > nul 2>&1")
+    if mv == 0
+        if filesize(dst) == filesize(tmp)
+            set settled = 1
+            set tryn = 6
+    if settled == 0
+        set tryn = tryn + 1
+        if tryn < 6
+            sleep(1)
+if settled == 0
+    print("[3/4] 覆盖失败（已重试 6 次）；新产物留在 " + basename(tmp))
+    print("       常见原因：刚编出来的 exe 正被系统或杀毒软件占用。")
+    print("       手动覆盖：copy /y \"" + tmp + "\" \"" + dst + "\"")
     exit(1)
 print("[3/4] 已安装新编译器     -> " + dst)
 

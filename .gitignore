@@ -103,3 +103,6 @@ imporc_core/src/ucd/ucd_tables.c
 
 # imporc 的增量编译侧车，内容就是脚本全文（明文泄漏源）。永远不入库。
 *.impsrc
+
+bootstrap/imporc_prev.exe
+bootstrap/_rebuild.exe
