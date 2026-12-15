@@ -1,4 +1,4 @@
-// modbus_poll.impor —— Modbus TCP 采集器（1.0.0）
+// modbus_poll.impor —— Modbus TCP 采集器（1.1.0）
 // ---------------------------------------------------------------------------
 // 干什么：连一台支持 Modbus TCP 的设备（PLC / 仪表 / 变频器 / 电表），
 //         读一段寄存器，把原始值打印出来并存成 CSV。
@@ -9,9 +9,17 @@
 //     modbus_poll.exe                          # 读默认配置 127.0.0.1:502 单元1 起始0 数量10
 //     modbus_poll.exe 192.168.1.10             # 只改 IP
 //     modbus_poll.exe 192.168.1.10 502 1 0 10  # host port unit start count
-//     modbus_poll.exe 192.168.1.10 502 1 0 10 4   # 最后一个参数换功能码
+//     modbus_poll.exe 192.168.1.10 502 1 0 10 4    # 第 6 个参数换功能码
+//     modbus_poll.exe 192.168.1.10 502 1 0 10 3 3000 3
+//                                              # 第 7 个=接收超时毫秒，第 8 个=重试次数
 //
 //     功能码：3=保持寄存器（默认）4=输入寄存器 1=线圈 2=离散输入
+//     默认超时 2000 毫秒、重试 2 次。设备半死时最多等 3×(2 秒+重连)，不会挂死。
+//
+// 退出码：
+//     0 成功   1 参数不对   2 连不上   3 发送失败
+//     4 超时（设备不应答）  5 设备关了连接   6 协议异常   7 设备回异常码
+//     8 写 CSV 失败
 //
 // 输出：
 //     控制台一张表 + 同目录 modbus_result.csv（时间,地址,原始u16,有符号,f32)
@@ -19,11 +27,13 @@
 // 为什么这个工具值得存在：它验证了 Impor 最硬的一条——原生后端用 ffi 直连
 // ws2_32.dll 走 raw socket，产出的 exe 不依赖 Python、不依赖任何运行库。
 // 2026-12-16 实测：WSAStartup→socket→connect→send→recv 全链路通。
+// 2026-12-16 v1.1.0：加 SO_RCVTIMEO 接收超时 + 超时重连重试。
 // ---------------------------------------------------------------------------
 
 const WS = "ws2_32.dll"
 const CRT = "msvcrt.dll"
-const VER = "1.0.0"
+const K32 = "kernel32.dll"
+const VER = "1.1.0"
 
 # ============ 配置区 ============
 var g_host = "127.0.0.1"
@@ -32,6 +42,12 @@ var g_unit = 1
 var g_start = 0
 var g_count = 10
 var g_fc = 3
+var g_timeout = 2000     # 单次 recv 超时（毫秒）。设备不应答时最多等这么久。
+var g_retries = 2        # 超时后重试次数。默认 2 = 总共尝试 3 次。
+var g_hdr = 0            # 响应帧缓冲区，poll_round 成功后内容有效
+var g_fail = 0           # 最近一次失败的类别，直接当退出码用
+var g_failmsg = ""       # 失败的说明文字
+var g_wait_ms = 0        # recv_exact 最后一次失败前实际等了多久（区分超时和重置用）
 
 # ============ 字节工具 ============
 # Impor 没有 ffi_write_i32，但 socket 结构体是逐字节的。
@@ -39,9 +55,13 @@ var g_fc = 3
 def mem_set8(addr, v)
     ffi_call(CRT, "memset", [addr, v, 1], "addr", ["addr", "int", "int"], "cdecl")
 
+# 毫秒计时。GetTickCount 是 32 位、开机起算，跨 49 天会回绕——
+# 一次采集最多几秒，碰不到。用它只为了区分"等满了超时"和"立刻被打断"。
+def tick()
+    return ffi_call(K32, "GetTickCount", [], "int", [], "stdcall")
+
 def u16(buf, off)
     return mem_get8(buf + off) * 256 + mem_get8(buf + off + 1)
-
 def s16(buf, off)
     var v = u16(buf, off)
     if v >= 32768
@@ -145,13 +165,54 @@ def send_all(s, buf, n)
         set sent = sent + k
     return sent
 
+# ============ 接收超时 ============
+# Windows 的 SO_RCVTIMEO 收的是 **DWORD 毫秒**，不是 BSD 的 timeval。
+# 2026-12-16 三组对照实测（假从站 accept 但不回应）：
+#     不设超时            → recv 8 秒后仍然阻塞（挂死）
+#     timeval（8 字节）   → setsockopt 返回 0，但 recv 16 毫秒就返回 -1
+#     DWORD（4 字节）     → setsockopt 返回 0，recv 整 3000 毫秒返回 -1   ✓
+#
+# 第二种最坑：它返回 0（成功），内核只读前 4 字节当毫秒数，
+# tv_sec=3 就被当成 3 毫秒。看着成功，实际把超时设成了 3 毫秒——
+# 那种"设备好像掉线了"的假故障，根源在这里。
+def mb_set_timeout(s, ms)
+    var d = ffi_alloc(4)
+    mem_set8(d + 0, ms - div(ms, 256) * 256)
+    mem_set8(d + 1, div(ms, 256) - div(ms, 65536) * 256)
+    mem_set8(d + 2, div(ms, 65536) - div(ms, 16777216) * 256)
+    mem_set8(d + 3, div(ms, 16777216))
+    return ffi_call(WS, "setsockopt", [s, 65535, 4102, d, 4], "int", ["int", "int", "int", "addr", "int"], "stdcall")
+
+# recv_exact 返回三种值：
+#     n     读全了
+#     0..n  读了一部分就中断
+#     -1    超时，或者连接被对面重置
+#     -2    对端正常关闭（recv 返回 0，说明对面发了 FIN）
+#
+# 区分 -1 和 -2 不是学术问题：超时说明设备还活着但不吭声（单元号写错？
+# 网关没配？），关闭说明对面进程退了。现场排查方向完全不同。
+#
+# -1 里还混着两种情况，靠 g_wait_ms 再分一次：
+#     等满了超时值才返回  → 设备不应答（真超时）
+#     远早于超时值就返回  → 对面把连接重置了（端口后面不是 Modbus 服务）
+# 这个区分是实测逼出来的：给假从站加 -CloseAtOnce，recv 在 100 毫秒就返回 -1，
+# 单看返回值会误报成"超时"，给出的排查建议全是错的。
+#
+# 另外：WSAGetLastError 经 ffi 调用拿不到真值（实测恒为 2，被 ffi 包装层
+# 覆盖了），所以这里不靠错误码，只靠 recv 的返回值和耗时判断。
 def recv_exact(s, buf, n)
     var got = 0
+    var t0 = tick()
     while got < n
         var k = ffi_call(WS, "recv", [s, buf + got, n - got, 0], "int", ["int", "addr", "int", "int"], "stdcall")
-        if k <= 0
+        if k < 0
+            set g_wait_ms = tick() - t0
             return -1
+        if k == 0
+            set g_wait_ms = tick() - t0
+            return -2
         set got = got + k
+    set g_wait_ms = tick() - t0
     return got
 
 # ============ 时间 ============
@@ -250,6 +311,103 @@ def pad_right(s, n)
         set t = t + " "
     return t
 
+# ============ 一次完整采集 ============
+# 返回 0 = 成功，响应帧在 g_hdr 里；否则负值，失败类别在 g_fail。
+# 每次调用自己建连接、自己关连接——超时后 socket 里的残留字节没法确定，
+# 重连一次比想办法排空干净要可靠得多，现场设备上也就多几十毫秒。
+def poll_round()
+    set g_fail = 0
+    set g_failmsg = ""
+
+    var s = mb_connect(g_host, g_port)
+    if s < 0
+        set g_fail = 2
+        set g_failmsg = "连不上 " + g_host + ":" + str(g_port)
+        return -1
+
+    var so = mb_set_timeout(s, g_timeout)
+    if so != 0
+        print("  警告：设置接收超时失败（setsockopt 返回 ", so, "）")
+        print("  设备不应答时本次可能长时间挂住。")
+
+    var req = build_req(g_unit, g_fc, g_start, g_count)
+    var sr = send_all(s, req, 12)
+    if sr != 12
+        set g_fail = 3
+        set g_failmsg = "请求只发出 " + str(sr) + "/12 字节"
+        ffi_call(WS, "closesocket", [s], "int", ["int"], "stdcall")
+        return -2
+
+    # 先读 7 字节 MBAP 头，拿到长度字段再读剩下的。
+    # 为什么分两次：一次读 512 字节会阻塞到超时才返回，设备少回一个字节就白等。
+    var n1 = recv_exact(s, g_hdr, 7)
+    if n1 != 7
+        if n1 == -2
+            set g_fail = 5
+            set g_failmsg = "设备在读响应头时就关闭了连接（对面发了 FIN）"
+        else
+            if g_wait_ms < div(g_timeout, 2)
+                set g_fail = 5
+                var wtxt = " " + str(g_wait_ms) + " 毫秒"
+                if g_wait_ms < 16
+                    set wtxt = "不到 16 毫秒"
+                set g_failmsg = "连接被对面重置：只用了" + wtxt + "就返回，远早于 " + str(g_timeout) + " 毫秒的超时。这不是设备不应答，是这个端口上的服务根本不说 Modbus。"
+            else
+                set g_fail = 4
+                set g_failmsg = "读响应头超时：等满 " + str(g_wait_ms) + " 毫秒没收到任何字节"
+        ffi_call(WS, "closesocket", [s], "int", ["int"], "stdcall")
+        return -3
+
+    var mlen = u16(g_hdr, 4)
+    if mlen < 2 or mlen > 260
+        set g_fail = 6
+        set g_failmsg = "响应长度字段异常：" + str(mlen) + "（正常应在 2~260）。这台设备可能不是 Modbus TCP，或者 502 端口上是别的服务。"
+        ffi_call(WS, "closesocket", [s], "int", ["int"], "stdcall")
+        return -4
+
+    var n2 = recv_exact(s, g_hdr + 7, mlen - 1)
+    if n2 != mlen - 1
+        if n2 == -2
+            set g_fail = 5
+            set g_failmsg = "设备在读响应体时关闭了连接（期望 " + str(mlen - 1) + " 字节）"
+        else
+            if g_wait_ms < div(g_timeout, 2)
+                set g_fail = 5
+                set g_failmsg = "读响应体时连接被对面重置（" + str(g_wait_ms) + " 毫秒，早于超时）"
+            else
+                set g_fail = 4
+                set g_failmsg = "读响应体超时：头收到了，正文缺 " + str(mlen - 1) + " 字节，等了 " + str(g_wait_ms) + " 毫秒"
+        ffi_call(WS, "closesocket", [s], "int", ["int"], "stdcall")
+        return -5
+
+    var rfc = mem_get8(g_hdr + 7)
+    if rfc >= 128
+        var exc = mem_get8(g_hdr + 8)
+        var exc_name = "未知异常（码 " + str(exc) + "）"
+        if exc == 1
+            set exc_name = "非法功能码（设备不支持功能 " + str(g_fc) + "）"
+        if exc == 2
+            set exc_name = "非法数据地址（起始地址 " + str(g_start) + " 超出设备范围）"
+        if exc == 3
+            set exc_name = "非法数据值（数量 " + str(g_count) + " 超出设备允许）"
+        if exc == 4
+            set exc_name = "从站设备故障"
+        if exc == 6
+            set exc_name = "从站设备忙"
+        set g_fail = 7
+        set g_failmsg = "设备回了异常响应：" + exc_name
+        ffi_call(WS, "closesocket", [s], "int", ["int"], "stdcall")
+        return -6
+
+    if rfc != g_fc
+        set g_fail = 6
+        set g_failmsg = "设备回的功能码是 " + str(rfc) + "，与请求的 " + str(g_fc) + " 不一致"
+        ffi_call(WS, "closesocket", [s], "int", ["int"], "stdcall")
+        return -7
+
+    ffi_call(WS, "closesocket", [s], "int", ["int"], "stdcall")
+    return 0
+
 # ============ 主流程 ============
 var cli = args()
 if len(cli) >= 1
@@ -264,6 +422,10 @@ if len(cli) >= 5
     set g_count = to_num(cli[4])
 if len(cli) >= 6
     set g_fc = to_num(cli[5])
+if len(cli) >= 7
+    set g_timeout = to_num(cli[6])
+if len(cli) >= 8
+    set g_retries = to_num(cli[7])
 
 if g_count < 1 or g_count > 125
     print("寄存器数量必须在 1~125 之间（Modbus 协议上限），你写的是 ", g_count)
@@ -271,62 +433,69 @@ if g_count < 1 or g_count > 125
 if g_fc != 1 and g_fc != 2 and g_fc != 3 and g_fc != 4
     print("功能码只支持 1/2/3/4，你写的是 ", g_fc)
     exit(1)
+if g_timeout < 100
+    print("接收超时不能小于 100 毫秒，你写的是 ", g_timeout)
+    exit(1)
+if g_retries < 0
+    print("重试次数不能是负数，你写的是 ", g_retries)
+    exit(1)
+if g_retries > 10
+    print("重试次数最多 10 次，你写的是 ", g_retries)
+    exit(1)
 
 print("Modbus TCP 采集器 v", VER)
 print("目标：", g_host, ":", g_port, "  单元 ", g_unit, "  功能码 ", g_fc, "  起始 ", g_start, "  数量 ", g_count)
+print("超时：", g_timeout, " 毫秒   重试：", g_retries, " 次（最多尝试 ", g_retries + 1, " 次）")
 print("")
 
-var s = mb_connect(g_host, g_port)
-if s < 0
-    exit(2)
-print("已连接。")
+# ---- 采集（超时重试）----
+# 只对"读超时"和"对面关连接"重试：这两种是现场最常见的偶发故障，
+# 重连一次通常就过去了。连不上、地址非法、协议不对重试也没意义，直接报错。
+set g_hdr = ffi_alloc(1024)
+var rc = poll_round()
+var attempt = 0
+var stop = 0
+while stop == 0
+    if rc == 0
+        set stop = 1
+    else
+        if g_fail == 4 or g_fail == 5
+            if attempt < g_retries
+                set attempt = attempt + 1
+                print("  ", g_failmsg)
+                print("  -> 重连重试（第 ", attempt, " 次，共 ", g_retries, " 次）")
+                set rc = poll_round()
+            else
+                set stop = 1
+        else
+            set stop = 1
 
-var req = build_req(g_unit, g_fc, g_start, g_count)
-var sr = send_all(s, req, 12)
-if sr != 12
-    print("请求发送失败（只发出 ", sr, "/12 字节）")
-    exit(3)
+if rc != 0
+    print("")
+    print("采集失败：", g_failmsg)
+    if attempt > 0
+        print("已重试 ", attempt, " 次，每次都失败。")
+    if g_fail == 4
+        print("")
+        print("设备连着但一直不吐数据。现场常见的四种原因，按可能性排：")
+        print("  1. 单元号不对。多台设备挂在同一个 Modbus 网关上时，网关按单元号转发，")
+        print("     填错了它不报错，就是一声不吭。你填的是 ", g_unit, "，试试 1 或 255。")
+        print("  2. 设备刚上电还在初始化，或者正被另一个主站（组态软件、PLC）独占。")
+        print("  3. 502 后面其实是 Modbus RTU 转 TCP 的网关，得先在网关里配好串口参数。")
+        print("  4. 设备限流，两次请求间隔太短。把超时调大再试一次。")
+    if g_fail == 5
+        print("")
+        print("连接被对面断开或重置。IP 和端口是通的，但那个服务不按 Modbus 说话——")
+        print("常见于端口号填错：502 上实际跑的是 HTTP、OPC UA 或厂商私有协议。")
+        print("也可能是设备刚重启过，还没来得及恢复监听。")
+    exit(g_fail)
 
-# 先读 7 字节 MBAP 头，拿到长度字段再读剩下的。
-# 为什么分两次：一次读 512 字节会阻塞到超时才返回，设备少回一个字节就白等。
-var hdr = ffi_alloc(1024)
-var n1 = recv_exact(s, hdr, 7)
-if n1 != 7
-    print("读响应头失败（只读到 ", n1, " 字节）。设备可能不是 Modbus TCP，")
-    print("或者端口 502 上跑的是别的服务。")
-    exit(4)
+if attempt > 0
+    print("")
+    print("重试成功（共尝试 ", attempt + 1, " 次）。")
 
-var mlen = u16(hdr, 4)
-if mlen < 2 or mlen > 260
-    print("响应长度字段异常：", mlen, "（正常应在 2~260）")
-    exit(5)
-
-var n2 = recv_exact(s, hdr + 7, mlen - 1)
-if n2 != mlen - 1
-    print("读响应体失败（期望 ", mlen - 1, " 字节，读到 ", n2, "）")
-    exit(6)
-
-var rfc = mem_get8(hdr + 7)
-if rfc >= 128
-    var exc = mem_get8(hdr + 8)
-    var exc_name = "未知异常"
-    if exc == 1
-        set exc_name = "非法功能码（设备不支持功能 " + str(g_fc) + "）"
-    if exc == 2
-        set exc_name = "非法数据地址（起始地址 " + str(g_start) + " 超出设备范围）"
-    if exc == 3
-        set exc_name = "非法数据值（数量 " + str(g_count) + " 超出设备允许）"
-    if exc == 4
-        set exc_name = "从站设备故障"
-    print("设备回了异常响应：", exc_name)
-    exit(7)
-
-if rfc != g_fc
-    print("设备回的功能码是 ", rfc, "，与请求的 ", g_fc, " 不一致")
-    exit(8)
-
-var bc = mem_get8(hdr + 8)
-var data = hdr + 9
+var bc = mem_get8(g_hdr + 8)
+var data = g_hdr + 9
 print("")
 
 # ---- 表头 ----
@@ -386,7 +555,7 @@ if filewrite(out, csv)
 else
     print("")
     print("写 CSV 失败：", out)
+    exit(8)
 
-ffi_call(WS, "closesocket", [s], "int", ["int"], "stdcall")
 print("完成。")
 exit(0)

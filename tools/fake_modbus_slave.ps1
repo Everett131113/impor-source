@@ -8,6 +8,14 @@
 #   pwsh -File tools\fake_modbus_slave.ps1 -Port 502 -Registers 20
 #   pwsh -File tools\fake_modbus_slave.ps1 -Serve 3               # 连续服务 3 次请求
 #
+# 复现坏设备（用来验证采集器的超时逻辑，2026-12-16 加）：
+#   -Silent            连得上但一个字节都不回 —— 最常见的「设备半死」。
+#                      配合采集器默认参数，应在 3×2 秒后以退出码 4 结束。
+#   -CloseAtOnce       连上立刻关闭 —— 端口后面其实是别的服务。
+#                      应在 100 毫秒内以退出码 5 结束（不是 4）。
+#   pwsh -File tools\fake_modbus_slave.ps1 -Port 15041 -Silent
+#   pwsh -File tools\fake_modbus_slave.ps1 -Port 15042 -CloseAtOnce
+#
 # 验证：
 #   另开一个窗口： apps\modbus_poll\modbus_poll.exe 127.0.0.1 15020 1 0 10 3
 #
@@ -21,7 +29,10 @@ param(
     [int]$Port = 15020,
     [int]$Registers = 10,
     [int]$Serve = 1,
-    [int]$Unit = 1
+    [int]$Unit = 1,
+    [switch]$Silent,
+    [int]$SilentSeconds = 30,
+    [switch]$CloseAtOnce
 )
 
 $ErrorActionPreference = 'Stop'
@@ -45,6 +56,24 @@ Write-Host "另开窗口运行： apps\modbus_poll\modbus_poll.exe 127.0.0.1 $Po
 $served = 0
 while ($served -lt $Serve) {
     $client = $listener.AcceptTcpClient()
+
+    # 三种坏设备都能复现，用来验证采集器的超时和报错：
+    #   -Silent        连得上，但一个字节都不回（最常见的"设备半死"）
+    #   -CloseAtOnce   连上立刻关（端口后面是别的服务）
+    if ($CloseAtOnce) {
+        Write-Host "收到连接，按 -CloseAtOnce 立即关闭。"
+        $client.Close()
+        $served++
+        continue
+    }
+    if ($Silent) {
+        Write-Host "收到连接，按 -Silent 保持 $SilentSeconds 秒不回应。"
+        Start-Sleep -Seconds $SilentSeconds
+        $client.Close()
+        $served++
+        continue
+    }
+
     try {
         $stream = $client.GetStream()
         $stream.ReadTimeout = 5000
