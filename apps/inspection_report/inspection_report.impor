@@ -31,6 +31,55 @@ const OPERATOR = "（未填写）"
 var LB = chr(123)
 var RB = chr(125)
 
+# ============ 命令行参数 ============
+# args() 拿到的是「不含程序名」的用户参数。这带来两个实际用法：
+#   1) 命令行：检测报告生成器.exe 现场数据.csv 报告.html 批次A
+#   2) 拖拽：把 csv 直接拖到 exe 图标上（Windows 把文件路径当 argv[1]）
+# 之前写死 const 是因为 AI 手册说原生后端没有 args——2026-12-15 实测这个说法是错的，
+# args/getenv/filemkdir/filelist/filesize/exit 全部可用，手册已改。
+var g_argv = args()
+var g_csv = ""
+var g_out = ""
+var g_batch = BATCH
+var g_operator = OPERATOR
+if len(g_argv) >= 1
+    set g_csv = g_argv[0]
+if len(g_argv) >= 2
+    set g_out = g_argv[1]
+if len(g_argv) >= 3
+    set g_batch = g_argv[2]
+if len(g_argv) >= 4
+    set g_operator = g_argv[3]
+
+# 路径拆分。原生后端没有 getenv("CD")（C 产物里返回空串），
+# 所以「报告放哪」只能从输入文件路径推——这反而是用户期望的位置：
+# 拖 d:\现场数据.csv 上去，报告就落在 d:\现场数据-报告.html，不会跑到奇怪的目录。
+def last_sep(p)
+    var i = 0
+    var last = -1
+    while i < len(p)
+        var c = strcut(p, i, i + 1)
+        if c == "/"
+            set last = i
+        if c == "\\"
+            set last = i
+        set i = i + 1
+    return last
+
+def dir_of(p)
+    var last = last_sep(p)
+    if last < 0
+        return ""
+    return strcut(p, 0, last + 1)
+
+def stem_of_path(p)
+    var last = last_sep(p)
+    var base = strcut(p, last + 1, len(p))
+    var j = strfind(base, ".")
+    if j > 0
+        return strcut(base, 0, j)
+    return base
+
 # ============ 小工具 ============
 
 def fmt1(x)
@@ -147,18 +196,8 @@ def demo_rows()
 # 客户拿着报告去交差，页脚写错来源就是事故。
 var gb_src = ""
 
-def load_rows()
-    var path = ""
-    if fileexists(CSV_NAME)
-        set path = CSV_NAME
-    if len(path) == 0
-        if fileexists(CSV_ALT)
-            set path = CSV_ALT
-    if len(path) == 0
-        print("[提示] 没找到 " + CSV_NAME + "，用内置演示数据生成一份样例报告。")
-        print("       把真实数据存成 " + CSV_NAME + " 放在同一文件夹，再双击一次即可。")
-        set gb_src = "内置演示数据（非真实检测数据）"
-        return demo_rows()
+# 解析一个明确的文件；返回空列表表示这个文件不可用。
+def parse_file(path)
     print("读取：" + path)
     set gb_src = path
     var rows = []
@@ -173,6 +212,34 @@ def load_rows()
             arrappend(rows, r)
         set i = i + 1
     print("  有效数据 " + str(len(rows)) + " 行，跳过 " + str(skip) + " 行（表头/空行/格式不符）")
+    return rows
+
+def load_rows()
+    # 用户明确点了文件的场合（拖拽 / 命令行），不许静默降级。
+    # 找不到就报错退出——拿演示数据顶替真实数据，客户会拿一份假报告去交差。
+    if len(g_csv) > 0
+        if not fileexists(g_csv)
+            print("[错误] 找不到文件：" + g_csv)
+            print("       请检查路径，或直接把 csv 拖到本程序图标上。")
+            return []
+        var rr = parse_file(g_csv)
+        if len(rr) == 0
+            print("[错误] " + g_csv + " 里没有一行能解析的数据。")
+            print("       格式应为：时间,测点,测量值,下限,上限")
+            return []
+        return rr
+    var path = ""
+    if fileexists(CSV_NAME)
+        set path = CSV_NAME
+    if len(path) == 0
+        if fileexists(CSV_ALT)
+            set path = CSV_ALT
+    if len(path) == 0
+        print("[提示] 没找到 " + CSV_NAME + "，用内置演示数据生成一份样例报告。")
+        print("       用法：把 csv 拖到本程序图标上，或 " + CSV_NAME + " 放在同一文件夹双击。")
+        set gb_src = "内置演示数据（非真实检测数据）"
+        return demo_rows()
+    var rows = parse_file(path)
     if len(rows) == 0
         print("[警告] 一行有效数据都没解析出来，改用内置演示数据。")
         set gb_src = "内置演示数据（" + path + " 无有效行）"
@@ -305,6 +372,24 @@ print("==============================================")
 var t_begin = clock()
 
 var rows = load_rows()
+if len(rows) == 0
+    print("")
+    print("未生成报告。用法：")
+    print("    检测报告生成器.exe  [csv路径] [输出html] [批次号] [检验员]")
+    print("")
+    print("    也可以直接把 csv 文件拖到本程序图标上。")
+    sleep(5)
+    exit(1)
+
+# 输出路径没指定时的默认值：
+#   给了 csv -> 放在 csv 旁边，名字叫「<原名>-报告.html」（拖拽场景下最符合直觉）
+#   没给 csv -> 当前目录的 report.html
+if len(g_out) == 0
+    if len(g_csv) > 0
+        set g_out = dir_of(g_csv) + stem_of_path(g_csv) + "-报告.html"
+    else
+        set g_out = OUT_NAME
+
 var names = uniq_names(rows)
 print("测点数：" + str(len(names)))
 
@@ -329,7 +414,7 @@ if total_bad > 0
 var H = ""
 set H = H + "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n"
 set H = H + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n"
-set H = H + "<title>" + esc(TITLE) + " - " + esc(BATCH) + "</title>\n<style>\n"
+set H = H + "<title>" + esc(TITLE) + " - " + esc(g_batch) + "</title>\n<style>\n"
 set H = H + "*@LB@box-sizing:border-box;margin:0;padding:0;@RB@\n"
 set H = H + "body@LB@font-family:\"Microsoft YaHei\",\"PingFang SC\",\"Segoe UI\",sans-serif;background:#f4f6f8;color:#1f2937;line-height:1.6;padding:24px@RB@\n"
 set H = H + ".wrap@LB@max-width:900px;margin:0 auto;background:#fff;border-radius:8px;overflow:hidden;box-shadow:0 1px 3px rgba(0,0,0,.08)@RB@\n"
@@ -369,8 +454,8 @@ set H = H + "@media print@LB@body@LB@background:#fff;padding:0@RB@.wrap@LB@box-s
 set H = H + "</style>\n</head>\n<body>\n<div class=\"wrap\">\n"
 
 set H = H + "<header>\n<h1>" + esc(TITLE) + "</h1>\n<div class=\"meta\">"
-set H = H + "<span>批次：" + esc(BATCH) + "</span>"
-set H = H + "<span>检验员：" + esc(OPERATOR) + "</span>"
+set H = H + "<span>批次：" + esc(g_batch) + "</span>"
+set H = H + "<span>检验员：" + esc(g_operator) + "</span>"
 set H = H + "<span>生成：" + esc(fmt_now()) + "</span>"
 set H = H + "</div>\n</header>\n"
 
@@ -437,10 +522,10 @@ set H = H + "</footer>\n</div>\n</body>\n</html>\n"
 set H = strreplace(H, "@LB@", LB)
 set H = strreplace(H, "@RB@", RB)
 
-filewrite(OUT_NAME, H)
+filewrite(g_out, H)
 
 print("----------------------------------------------")
-print("已生成：" + OUT_NAME)
+print("已生成：" + g_out)
 print("总判定：" + verdict + "　超差点：" + str(total_bad) + " / " + str(total) )
 var cost = int(round((clock() - t_begin) * 1000))
 print("耗时：" + str(cost) + " ms")

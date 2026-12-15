@@ -31,6 +31,7 @@ param(
     [string]$Version = "0.0.0",
     [string]$Out = "",
     [string]$Contact = "",
+    [string]$Usage = "",
     [switch]$KeepTemp
 )
 
@@ -168,6 +169,15 @@ $built = Get-Date -Format 'yyyy-MM-dd HH:mm:ss K'
 $contactLine = $Contact
 if ($contactLine -eq "") { $contactLine = "（此处应填写作者联系方式；本包由 tools/seal_pack.ps1 自动生成，忘填会原样留空）" }
 
+# 这个程序自己的用法。通用模板只能说「双击运行」，说了等于没说——
+# 客户拿到 exe 不会知道可以拖文件上去。调用方用 -Usage 补这一段。
+$usageBlock = ""
+if ($Usage -ne "") {
+    $usageBlock = "`r`n" + $Usage.TrimEnd() + "`r`n"
+} else {
+    $usageBlock = "`r`n（本程序的具体操作方式请咨询作者。）`r`n"
+}
+
 $readme = @"
 $Name  $Version
 ================================================================
@@ -183,6 +193,7 @@ Windows 7 SP1 / Windows 10 / Windows 11。
 【怎么用】
 1. 先把压缩包解压出来（不要在压缩包里直接双击，会跑不起来）
 2. 双击 $exeName
+$usageBlock
 
 【怎么确认这个文件没被人改过】
 打开命令提示符（Win+R 输入 cmd 回车），执行：
