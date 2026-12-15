@@ -6723,6 +6723,12 @@ def mi_read_module(modname, script)
         if fileexists(mpath)
             set msrc = fileread(mpath)
     if len(msrc) == 0
+        # 5.19：独立分发布局——exe 旁边的 impor\ 里可能带着 std，
+        #        从任何工作目录调用都能命中，不要求 cwd 正好是 exe 目录。
+        set mpath = gexedir + "/impor/" + rel
+        if fileexists(mpath)
+            set msrc = fileread(mpath)
+    if len(msrc) == 0
         # 脚本在仓库外（临时目录）时，cwd 没有 impor/；回落到 exe 所在安装目录
         set mpath = ghome + "/impor/" + rel
         if fileexists(mpath)
@@ -7226,14 +7232,20 @@ if len(gt2) > 0
 # 明确写着 tcc，就直接调随包的 64 位 tcc.exe，一个 shell 都不经过。
 # 写着 gcc、或文件不存在（首次）→ 照旧走 cc64.bat，行为与以前完全一致。
 def cc_cmd(src, out, home)
+    # 5.19：改用 find_res 解析好的 g_tcc / g_ccbat，支持独立分发布局。
+    # 另外：独立包里没有 cc64.bat、新机器上也没有 cc_probe.txt 这个探测缓存，
+    # 所以只要 tcc 就在手边就直接调用它，不再要求探测文件先说「tcc」。
+    # 参数与 cc64.bat 的 tcc 分支逐字一致（同一个栈保留值）。
     var base = getenv("LOCALAPPDATA", "")
     if len(base) > 0
         var probe = base + "\\Impor\\cc_probe.txt"
-        var tcc = home + "\\impor\\tcc\\win32\\x86_64-win32-tcc.exe"
-        if fileexists(probe) and fileexists(tcc)
+        if fileexists(probe) and len(g_tcc) > 0
             if trim(fileread(probe)) == "tcc"
-                # 与 cc64.bat 的回退分支逐字一致的参数：同一个 tcc、同一个栈保留值
-                return "\"" + tcc + "\" " + src + " -o " + out + " -Wl,-stack,67108864"
+                return "\"" + g_tcc + "\" " + src + " -o " + out + " -Wl,-stack,67108864"
+    if len(g_tcc) > 0
+        return "\"" + g_tcc + "\" " + src + " -o " + out + " -Wl,-stack,67108864"
+    if len(g_ccbat) > 0
+        return "\"" + g_ccbat + "\" " + src + " -o " + out
     return "\"" + home + "\\bootstrap\\cc64.bat\" " + src + " -o " + out
 
 var gexedir = exedir()
@@ -7249,6 +7261,29 @@ if glast == "impor"
     set ghome = strcut(gexedir, 0, gk)
 if len(ghome) == 0
     set ghome = "."
+
+# 5.19：资源定位分层——先看 exe 旁边（独立分发布局），再看仓库。
+# 原先写死 ghome + "\impor\..."，于是 imporc.exe 只要被复制出仓库，
+# 就既读不到 c_runtime.c 也调不到 tcc，等于只能留在仓库里用。
+# 现在两种布局都认：
+#   独立包   <任意目录>\imporc.exe + c_runtime.c + tcc\win32\...
+#   仓库     <仓库>\impor\imporc.exe + <仓库>\impor\c_runtime.c + <仓库>\impor\tcc\...
+def find_res(sub, second)
+    var a = gexedir + "\\" + sub
+    if fileexists(a)
+        return a
+    var b = ""
+    if len(second) > 0
+        set b = ghome + "\\" + second + "\\" + sub
+    else
+        set b = ghome + "\\" + sub
+    if fileexists(b)
+        return b
+    return ""
+
+var g_rtpath = find_res("c_runtime.c", "impor")
+var g_tcc    = find_res("tcc\\win32\\x86_64-win32-tcc.exe", "impor")
+var g_ccbat  = find_res("bootstrap\\cc64.bat", "")
 
 var src = fileread(gscript)
 # 5.18：原样留一份入口源码。src 后面会被剥头部、展开 import，不再是入口文件的内容，
@@ -7266,7 +7301,7 @@ if gmode == "build" and glib == 0
     if fileexists(goutname)
         var sidef = goutname + ".impsrc"
         if fileexists(sidef)
-            var stamp = graw + "\n@@rt:" + to_str(filesize(ghome + "\\impor\\c_runtime.c"))
+            var stamp = graw + "\n@@rt:" + to_str(filesize(g_rtpath))
             if fileread(sidef) == stamp
                 print(gname, ": 已是最新（源码未变，跳过编译） ", goutname)
                 exit(0)
@@ -7391,24 +7426,26 @@ else
         exit(0)
     # 组装 C 源码
     # v5.17.1：先检查运行库在不在，再读。
-    # imporc 不是单体程序：编译期必须读 仓库\impor\c_runtime.c。
-    # 直接 fileread 的话，exe 被搬出仓库只会得到「无法打开文件」，
-    # 使用者不知道它在找什么、为什么找不到。
-    var rtpath = ghome + "\\impor\\c_runtime.c"
+    # imporc 不是单体程序：编译期必须读一份 c_runtime.c 当产物运行库。
+    # 5.19 起认两种布局：exe 旁边（独立包）或 仓库\impor\（仓库内）。
+    var rtpath = g_rtpath
+    if len(rtpath) == 0
+        set rtpath = ghome + "\\impor\\c_runtime.c"
     if not fileexists(rtpath)
         print("")
         print("[错误] 找不到编译器运行库 c_runtime.c")
         print("")
         print("  想读的文件  : " + rtpath)
         print("  推算的仓库根: " + ghome)
-        print("  exe 所在目录: " + exedir())
+        print("  exe 所在目录: " + gexedir)
         print("")
-        print("  常见原因：imporc.exe 被复制到了仓库外面。")
-        print("  imporc 不是单个文件就能跑的——它编译时要用仓库里的 impor/c_runtime.c")
-        print("  作为产物运行库，还要用 impor/tcc/ 里的 C 编译器。")
+        print("  查找顺序是：exe 旁边的 c_runtime.c → <仓库>\\impor\\c_runtime.c")
+        print("  两处都没有。imporc 不是单个文件就能跑的——它需要这份 C 运行库")
+        print("  拼进产物，还需要 tcc 把 C 编成 exe。")
         print("")
-        print("  处理办法：把 imporc.exe 放回 <仓库>\\impor\\ 目录下再执行；")
-        print("            或者从仓库根目录用相对路径调用它。")
+        print("  处理办法：")
+        print("    · 用独立包：imporc.exe 和 c_runtime.c、tcc\\ 放在同一个文件夹")
+        print("    · 用仓库：把 imporc.exe 放回 <仓库>\\impor\\ 目录下再执行")
         print("")
         exit(1)
     var rt = fileread(rtpath)
@@ -7516,7 +7553,7 @@ else
         var dllout = "out2_tcc.dll"
         if fileexists(dllout)
             system("del /q \"" + dllout + "\"")
-        var lrc = system("\"" + ghome + "\\impor\\tcc\\win32\\x86_64-win32-tcc.exe\" -shared -rdynamic -DIMPOR_BUILD_DLL out2.c -o " + dllout)
+        var lrc = system("\"" + g_tcc + "\" -shared -rdynamic -DIMPOR_BUILD_DLL out2.c -o " + dllout)
         if not fileexists(dllout)
             print(gname, ": 第", mi_line_at(gpos), "行: DLL 链接失败 rc=", lrc)
             exit(2)

@@ -367,3 +367,90 @@ copy impor\imporc.exe $env:TEMP\outside_repo\
 cd $env:TEMP\outside_repo
 .\imporc.exe build h.impor -o h.exe
 ```
+
+## 编译器现在能脱离仓库单独分发（v5.19 / 2026-12-15 深夜）
+
+### 之前卡在哪
+
+`imporc` 编译时按 `<仓库>\impor\...` 拼路径读两样东西：
+
+- `c_runtime.c` —— 要拼进产物的 C 运行库
+- `tcc\win32\x86_64-win32-tcc.exe` —— 把 C 编成 exe 的编译器
+
+`ghome` 是从 `exedir()` 推出来的（exe 目录名是 `impor` 就取上一级，否则 `.`）。
+于是只要把 exe 复制出去，两样都找不到，编译器等于只能活在仓库里。
+
+### 改法：资源定位分层
+
+新增 `find_res(sub, second)`，按「先 exe 旁边、再仓库」查：
+
+```impor
+def find_res(sub, second)
+    var a = gexedir + "\\" + sub          # 独立包布局
+    if fileexists(a)
+        return a
+    var b = ghome + "\\" + second + "\\" + sub   # 仓库布局
+    if fileexists(b)
+        return b
+    return ""
+
+var g_rtpath = find_res("c_runtime.c", "impor")
+var g_tcc    = find_res("tcc\\win32\\x86_64-win32-tcc.exe", "impor")
+var g_ccbat  = find_res("bootstrap\\cc64.bat", "")
+```
+
+四处调用点改成用这三个解析后的路径：`cc_cmd` 里选编译器、读运行库、
+`.impsrc` 增量戳里记运行库大小、`--lib` 编 DLL 时调 tcc。
+
+顺带去掉一个历史包袱：原来只有 `%LOCALAPPDATA%\Impor\cc_probe.txt`
+写着 `tcc` 时才敢直接调 tcc，否则一律走 `cc64.bat`。独立包和全新机器上
+都没有这个探测缓存，所以现在改成「tcc 在手边就直接用」。
+
+`import` 的搜索链也加了一条 `<exe目录>/impor/<模块>`，这样从任意工作目录
+调用编译器都能找到包内的 `std`，不要求 cwd 正好是包目录。
+
+### 包长什么样
+
+```
+Impor编译器-5.17.1\
+  imporc.exe              2,803,712 字节
+  c_runtime.c               386,895 字节
+  读我.txt
+  tcc\win32\                1.6 MB（99 文件，核心是 tcc.exe / libtcc.dll）
+  impor\std\                0.26 MB（60 文件）
+```
+
+压缩后 **1,441,967 字节（1.4 MB）**，解压 4.93 MB / 162 文件。
+
+一条命令出包：
+
+```powershell
+pwsh -File tools\pack_compiler.ps1 -Version 5.17.1
+```
+
+脚本会做四道检查：必需文件齐全 → 打包目录无源码泄漏 → **隔离目录 + 裸 PATH
+真编一个 hello 并运行** → 记录 SHA-256。试跑不过就直接失败，不给包。
+
+### 实测（裸 PATH = 只有 System32，全机无 Python）
+
+| 场景 | 结果 |
+|---|---|
+| 包目录里编 hello | ✓ 396,288 字节，输出 `pack ok: 42` |
+| 用 `use std.text` / `use std.mathx` | ✓ `upper` / `trim` / `join` / `gcd` / `fact` 全对 |
+| 从完全无关的目录调用编译器 | ✓ 编译与运行都正常 |
+| 编真实工具（检测报告生成器，约 500 行） | ✓ 647 ms → 629,248 字节，跑出 7,454 字节报告 |
+
+### 仍然成立的三条限制
+
+1. **产物依赖 `msvcrt.dll` + `kernel32.dll`**，这是 Windows 自带的，不算外部依赖。
+   但也不是「零依赖静态链接」——真要静态链接得换编译器。
+2. **`std` 只有包内那 60 个模块**。用户自己的 `import foo` 走脚本同目录和 cwd，
+   想加第三方模块就放在脚本旁边。
+3. **一份 tcc 0.9.27（2013 年的版本）**。它编得动现在的 `c_runtime.c`，
+   但 C 标准支持停在 C99 的一部分。想用新语法就得换 tcc 或接 clang。
+
+### 对外可以说的一句话
+
+> Impor 编译器是一个 1.4 MB 的压缩包，解压后不需要安装任何东西，
+> 直接把 Impor 源码编译成独立 exe。目标机器不需要 Python、不需要 .NET、
+> 不需要 Visual Studio。
