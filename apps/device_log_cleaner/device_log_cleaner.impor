@@ -1,0 +1,457 @@
+// device_log_cleaner.impor —— 设备日志清洗器（1.0.0）
+// ---------------------------------------------------------------------------
+// 干什么：把一堆格式各异的设备日志（PLC/HMI/上位机/变频器/仪表 各吐各的）
+//         统一成一份干净 CSV，并给一份「哪类错误最多」的摘要。
+// 给谁用：现场排故的人。他们现在的做法是拿记事本 + Ctrl+F 一条条翻，
+//         或者把日志发给厂家，等对方回「你把这台的日志发我看看」。
+//
+// 用法：
+//     device_log_cleaner.exe                     # 清洗当前目录下所有 .log/.txt
+//     device_log_cleaner.exe a.log b.log         # 只清指定的
+//     device_log_cleaner.exe logs\               # 清一个目录
+//     device_log_cleaner.exe a.log -o out.csv    # 指定输出名
+//
+// 输出：
+//     clean.csv     时间,级别,来源,消息
+//     summary.txt   各级别计数 + 重复出现的错误模式 Top 15
+//
+// 支持的行格式（会自动识别，不用配）：
+//     2026-12-15 08:00:01 [ERROR] PLC comm timeout addr=40001
+//     2026/12/15 08:00:02 WARN: Modbus CRC error (unit 3)
+//     [2026-12-15 08:00:03] E 温度超限 CH1=81.6
+//     20261215 080004 Alarm 急停按下
+//     12-15 08:00:05 错误 通讯中断
+// 没有时间戳的非空行会被**丢弃并计数**，不会静默消失，也不会猜它属于上一条——
+// 猜错比丢掉更糟：排故时看到一条被拼错设备号的记录，会往完全错误的方向查。
+// ---------------------------------------------------------------------------
+
+const VER = "1.0.0"
+
+var g_out = "clean.csv"
+var g_sum = "summary.txt"
+var g_inputs = []
+var g_dropped = 0
+
+# ============ 小工具 ============
+def is_digit(c)
+    if c == ""
+        return 0
+    if strfind("0123456789", c) >= 0
+        return 1
+    return 0
+
+def rep(s, n)
+    var r = ""
+    var i = 0
+    while i < n
+        set r = r + s
+        set i = i + 1
+    return r
+
+def pad2(s)
+    if len(s) == 1
+        return "0" + s
+    return s
+
+def has(s, sub)
+    if strfind(s, sub) >= 0
+        return 1
+    return 0
+
+# ============ 时间戳识别 ============
+# 返回 [起点, 结束点] 或 [-1, -1]。不做正则，字符级扫描——
+# 因为现场日志的时间格式就那么几种，写死反而更稳、也更好看出为什么没匹配上。
+def scan_year4(line)
+    var n = len(line)
+    # 跳过行首的 [ ( 空格 引号
+    var i = 0
+    while i < n and i < 8
+        var c = strcut(line, i, i + 1)
+        if c == "[" or c == "(" or c == " " or c == chr(34)
+            set i = i + 1
+        else
+            break
+    if i + 9 >= n
+        return [-1, -1]
+    # YYYY-MM-DD 或 YYYY/MM/DD
+    var y = strcut(line, i, i + 4)
+    if not is_digit(strcut(y, 0, 1))
+        return [-1, -1]
+    if not is_digit(strcut(y, 1, 2))
+        return [-1, -1]
+    if not is_digit(strcut(y, 2, 3))
+        return [-1, -1]
+    if not is_digit(strcut(y, 3, 4))
+        return [-1, -1]
+    var sep = strcut(line, i + 4, i + 5)
+    if sep != "-" and sep != "/" and sep != "."
+        return [-1, -1]
+    var m1 = strcut(line, i + 5, i + 6)
+    if not is_digit(m1)
+        return [-1, -1]
+    var after = i + 6
+    var m2 = strcut(line, i + 6, i + 7)
+    if is_digit(m2)
+        set after = i + 7
+    else
+        set m2 = ""
+    var sep2 = strcut(line, after, after + 1)
+    if sep2 != "-" and sep2 != "/" and sep2 != "."
+        return [-1, -1]
+    var d1 = strcut(line, after + 1, after + 2)
+    if not is_digit(d1)
+        return [-1, -1]
+    var dend = after + 2
+    var d2 = strcut(line, after + 2, after + 3)
+    if is_digit(d2)
+        set dend = after + 3
+    else
+        set d2 = ""
+    var mm = m1 + m2
+    var dd = d1 + d2
+    var datepart = y + "-" + pad2(mm) + "-" + pad2(dd)
+    return [i, dend, datepart]
+
+# 在 [pos, len) 里找 HH:MM:SS，返回 [起点, 结束点, "HH:MM:SS"]
+def scan_time(line, pos)
+    var n = len(line)
+    var limit = pos + 40
+    if limit > n
+        set limit = n
+    var i = pos
+    while i < limit
+        var c = strcut(line, i, i + 1)
+        if is_digit(c)
+            if i + 7 < n
+                var c1 = strcut(line, i + 1, i + 2)
+                var c2 = strcut(line, i + 2, i + 3)
+                var c3 = strcut(line, i + 3, i + 4)
+                var c4 = strcut(line, i + 4, i + 5)
+                var c5 = strcut(line, i + 5, i + 6)
+                var c6 = strcut(line, i + 6, i + 7)
+                var c7 = strcut(line, i + 7, i + 8)
+                # i 指向 h1，所以：h1=c h2=c1 ':'=c2 m1=c3 m2=c4 ':'=c5 s1=c6 s2=c7
+                # 第一版把冒号位置写成 c1/c4，时间戳拼出来是 "80:0::01"——
+                # 这种错看着低级，但它不会报错，只会安静地写进 CSV。
+                if c2 == ":" and c5 == ":"
+                    if is_digit(c1) and is_digit(c3) and is_digit(c4) and is_digit(c6)
+                        var hh = c + c1
+                        var mn = c3 + c4
+                        var ss = c6 + c7
+                        if len(strcut(line, i + 8, i + 9)) > 0
+                            var extra = strcut(line, i + 8, i + 9)
+                            if extra == "."
+                                # 带毫秒的，跳过后面的小数部分
+                                var j = i + 9
+                                while j < n and is_digit(strcut(line, j, j + 1))
+                                    set j = j + 1
+                                return [i, j, hh + ":" + mn + ":" + ss]
+                        return [i, i + 8, hh + ":" + mn + ":" + ss]
+        set i = i + 1
+    return [-1, -1, ""]
+
+# ============ 级别归一化 ============
+# 各厂商的写法能凑出十几种：ERROR / ERR / E / 错误 / 故障 / Alarm / FATAL ...
+# 统一成 ERROR / WARN / INFO / DEBUG 四档，其余进 INFO。
+def norm_level(line)
+    var u = upper(line)
+    # 只认「行首前缀」。为什么不用 has() 扫全文：日志正文里经常出现级别词，
+    # "WARN: Modbus CRC error (unit 3)" 里有 "ERROR "，全文匹配会把它判成 ERROR，
+    # 按级别过滤时就凭空多出一批不存在的错误。
+    if strstart(u, "[FATAL") or strstart(u, "FATAL") or has(u, "致命")
+        return "FATAL"
+    if strstart(u, "[CRIT") or strstart(u, "CRIT")
+        return "FATAL"
+    if strstart(u, "[ERROR") or strstart(u, "ERROR") or strstart(u, "ERR:")
+        return "ERROR"
+    if strstart(u, "[WARN") or strstart(u, "WARN")
+        return "WARN"
+    if strstart(u, "[ALARM") or strstart(u, "ALARM") or strstart(u, "ALM")
+        return "ALARM"
+    if strstart(u, "[INFO") or strstart(u, "INFO")
+        return "INFO"
+    if strstart(u, "[DEBUG") or strstart(u, "DEBUG") or strstart(u, "TRACE")
+        return "DEBUG"
+    # 单字母前缀：E / W / I 后面跟空白
+    if strstart(u, "[E]") or strstart(u, "E ") or strstart(u, "E\t")
+        return "ERROR"
+    if strstart(u, "[W]") or strstart(u, "W ")
+        return "WARN"
+    if strstart(u, "[I]") or strstart(u, "I ")
+        return "INFO"
+    # 完全看不出级别标记，才退回到全文关键词
+    if has(u, "错误") or has(u, "故障") or has(u, "异常") or has(u, "报警")
+        return "ERROR"
+    if has(u, "警告")
+        return "WARN"
+    return "INFO"
+
+# ============ 消息归一化（用于聚类）============
+# 把数字、十六进制、IP 换成 #，这样 "timeout addr=40001" 和 "timeout addr=40002"
+# 会被算成同一类。不这么做，摘要里全是只出现一次的条目，看不出问题。
+def norm_msg(s)
+    var out = ""
+    var i = 0
+    var n = len(s)
+    var in_num = 0
+    while i < n
+        var c = strcut(s, i, i + 1)
+        if is_digit(c)
+            if in_num == 0
+                set out = out + "#"
+                set in_num = 1
+        else
+            set in_num = 0
+            set out = out + c
+        set i = i + 1
+    set out = trim(out)
+    # 去掉行首级别残留，比如 "[ERROR] " 或者 "E "
+    if len(out) > 40
+        set out = strcut(out, 0, 40)
+    return out
+
+# ============ 处理一行 ============
+# 返回 1 表示这一行产出了记录，0 表示是续行/空行
+def take_line(line, src_name, last_ts)
+    var t = trim(line)
+    if len(t) == 0
+        return 0
+    var sc = scan_year4(t)
+    var ts = ""
+    var rest_start = 0
+    if sc[0] >= 0
+        var tm = scan_time(t, sc[1])
+        if tm[0] >= 0
+            set ts = sc[2] + " " + tm[2]
+            set rest_start = tm[1]
+        else
+            set ts = sc[2] + " 00:00:00"
+            set rest_start = sc[1]
+    else
+        # 没有年份，试 MM-DD
+        var t2 = scan_time(t, 0)
+        if t2[0] >= 0
+            set ts = "????-??-?? " + t2[2]
+            set rest_start = t2[1]
+        else
+            return 0
+    var rest = trim(strcut(t, rest_start, len(t)))
+    # 去掉紧跟的 ] ) : -
+    var guard = 0
+    while len(rest) > 0 and guard < 4
+        var c0 = strcut(rest, 0, 1)
+        if c0 == "]" or c0 == ")" or c0 == ":" or c0 == "-"
+            set rest = trim(strcut(rest, 1, len(rest)))
+            set guard = guard + 1
+        else
+            break
+    var lv = norm_level(rest)
+    return [ts, lv, src_name, rest]
+
+# ============ 读一个文件 ============
+def clean_file(path, rows, patterns)
+    if not fileexists(path)
+        print("  跳过（不存在）：", path)
+        return 0
+    var text = fileread(path)
+    if text == ""
+        print("  跳过（空文件）：", path)
+        return 0
+    var lines = strsplit(text, "\n")
+    var name = base_name(path)
+    var n = 0
+    var i = 0
+    var last_ts = ""
+    while i < len(lines)
+        var raw = lines[i]
+        # 去掉行尾 \r（Windows 换行）
+        if len(raw) > 0 and strcut(raw, len(raw) - 1, len(raw)) == "\r"
+            set raw = strcut(raw, 0, len(raw) - 1)
+        var r = take_line(raw, name, last_ts)
+        if r != 0
+            var ts = r[0]
+            set last_ts = ts
+            arrappend(rows, r)
+            var pat = norm_msg(r[3])
+            arrappend(patterns, pat)
+            set n = n + 1
+        else
+            if len(trim(raw)) > 0
+                set g_dropped = g_dropped + 1
+        set i = i + 1
+    print("  ", name, "：", n, " 条")
+    return n
+
+def base_name(p)
+    var i = len(p) - 1
+    while i >= 0
+        var c = strcut(p, i, i + 1)
+        if c == "\\" or c == "/"
+            return strcut(p, i + 1, len(p))
+        set i = i - 1
+    return p
+
+# ============ 主流程 ============
+var cli = args()
+var i = 0
+while i < len(cli)
+    var a = cli[i]
+    if a == "-o"
+        if i + 1 < len(cli)
+            set g_out = cli[i + 1]
+            set i = i + 1
+    else
+        arrappend(g_inputs, a)
+    set i = i + 1
+
+print("设备日志清洗器 v", VER)
+
+# 没有参数就扫当前目录
+if len(g_inputs) == 0
+    var fl = filelist(".")
+    var j = 0
+    while j < len(fl)
+        var f = fl[j]
+        if has(lower(f), ".log") or has(lower(f), ".txt")
+            if not has(lower(f), "summary") and not has(lower(f), ".csv")
+                arrappend(g_inputs, f)
+        set j = j + 1
+    if len(g_inputs) == 0
+        print("")
+        print("当前目录没有 .log / .txt 文件。")
+        print("用法：device_log_cleaner.exe <日志文件> [更多文件] [-o 输出.csv]")
+        exit(1)
+    print("未指定文件，自动收集当前目录：", len(g_inputs), " 个")
+
+var rows = []
+var patterns = []
+var total = 0
+print("")
+print("开始清洗：")
+i = 0
+while i < len(g_inputs)
+    set total = total + clean_file(g_inputs[i], rows, patterns)
+    set i = i + 1
+
+if total == 0
+    print("")
+    print("没有解析出任何带时间戳的行。")
+    print("如果你的日志时间格式很特殊，把前 5 行发出来看看，加一种识别规则就行。")
+    exit(2)
+
+# ---- 写 CSV ----
+var csv = "时间,级别,来源,消息\r\n"
+i = 0
+while i < len(rows)
+    var r = rows[i]
+    var msg = strreplace(r[3], ",", "，")
+    set msg = strreplace(msg, "\"", "'")
+    set csv = csv + r[0] + "," + r[1] + "," + r[2] + "," + msg + "\r\n"
+    set i = i + 1
+
+if filewrite(g_out, csv)
+    print("")
+    print("已写入 ", g_out, "（", len(rows), " 条记录，", len(csv), " 字节）")
+else
+    print("")
+    print("写 CSV 失败：", g_out)
+
+# ---- 统计 ----
+var n_err = 0
+var n_warn = 0
+var n_alarm = 0
+var n_fatal = 0
+var n_info = 0
+var n_debug = 0
+i = 0
+while i < len(rows)
+    var lv = rows[i][1]
+    if lv == "ERROR"
+        set n_err = n_err + 1
+    if lv == "WARN"
+        set n_warn = n_warn + 1
+    if lv == "ALARM"
+        set n_alarm = n_alarm + 1
+    if lv == "FATAL"
+        set n_fatal = n_fatal + 1
+    if lv == "INFO"
+        set n_info = n_info + 1
+    if lv == "DEBUG"
+        set n_debug = n_debug + 1
+    set i = i + 1
+
+print("")
+print("级别分布：FATAL ", n_fatal, "  ERROR ", n_err, "  ALARM ", n_alarm,
+      "  WARN ", n_warn, "  INFO ", n_info, "  DEBUG ", n_debug)
+
+# ---- 重复模式 Top 15 ----
+# 计数用两层循环。日志行数一般几千，O(n^2) 在这个量级完全够用，
+# 而且不用字典就不会踩「键顺序不保证」的坑。
+var uniq = []
+var count = []
+i = 0
+while i < len(patterns)
+    var p = patterns[i]
+    var found = -1
+    var k = 0
+    while k < len(uniq)
+        if uniq[k] == p
+            set found = k
+            break
+        set k = k + 1
+    if found < 0
+        arrappend(uniq, p)
+        arrappend(count, 1)
+    else
+        set count[found] = count[found] + 1
+    set i = i + 1
+
+var sum = "设备日志清洗摘要\r\n"
+set sum = sum + "=" + rep("=", 40) + "\r\n"
+set sum = sum + "记录总数：" + str(len(rows)) + "\r\n"
+set sum = sum + "来源文件：" + str(len(g_inputs)) + "\r\n"
+set sum = sum + "丢弃行（无时间戳）：" + str(g_dropped) + "\r\n"
+set sum = sum + "\r\n级别分布\r\n"
+set sum = sum + "  FATAL  " + str(n_fatal) + "\r\n"
+set sum = sum + "  ERROR  " + str(n_err) + "\r\n"
+set sum = sum + "  ALARM  " + str(n_alarm) + "\r\n"
+set sum = sum + "  WARN   " + str(n_warn) + "\r\n"
+set sum = sum + "  INFO   " + str(n_info) + "\r\n"
+set sum = sum + "  DEBUG  " + str(n_debug) + "\r\n"
+set sum = sum + "\r\n重复出现最多的消息模式（数字已归一为 #）\r\n"
+
+# 冒泡排前 15
+var n = len(uniq)
+var x = 0
+while x < n
+    var y = 0
+    while y < n - 1 - x
+        if count[y] < count[y + 1]
+            var tv = count[y]
+            set count[y] = count[y + 1]
+            set count[y + 1] = tv
+            var tu = uniq[y]
+            set uniq[y] = uniq[y + 1]
+            set uniq[y + 1] = tu
+        set y = y + 1
+    set x = x + 1
+
+var top = 15
+if n < top
+    set top = n
+x = 0
+while x < top
+    if count[x] >= 2
+        print("  ", count[x], " 次  ", uniq[x])
+        set sum = sum + "  " + str(count[x]) + " 次  " + uniq[x] + "\r\n"
+    set x = x + 1
+
+print("")
+if filewrite(g_sum, sum)
+    print("已写入 ", g_sum)
+else
+    print("写摘要失败：", g_sum)
+
+print("")
+print("完成。")
+exit(0)

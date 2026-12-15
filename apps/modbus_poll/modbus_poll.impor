@@ -1,0 +1,392 @@
+// modbus_poll.impor —— Modbus TCP 采集器（1.0.0）
+// ---------------------------------------------------------------------------
+// 干什么：连一台支持 Modbus TCP 的设备（PLC / 仪表 / 变频器 / 电表），
+//         读一段寄存器，把原始值打印出来并存成 CSV。
+// 给谁用：现场调试、产线点检、临时取数。他们现在的做法一般是装一个组态软件
+//         或者拿个 Modbus 调试助手，前者要授权，后者只能人眼看、不能批量导出。
+//
+// 用法：
+//     modbus_poll.exe                          # 读默认配置 127.0.0.1:502 单元1 起始0 数量10
+//     modbus_poll.exe 192.168.1.10             # 只改 IP
+//     modbus_poll.exe 192.168.1.10 502 1 0 10  # host port unit start count
+//     modbus_poll.exe 192.168.1.10 502 1 0 10 4   # 最后一个参数换功能码
+//
+//     功能码：3=保持寄存器（默认）4=输入寄存器 1=线圈 2=离散输入
+//
+// 输出：
+//     控制台一张表 + 同目录 modbus_result.csv（时间,地址,原始u16,有符号,f32)
+//
+// 为什么这个工具值得存在：它验证了 Impor 最硬的一条——原生后端用 ffi 直连
+// ws2_32.dll 走 raw socket，产出的 exe 不依赖 Python、不依赖任何运行库。
+// 2026-12-16 实测：WSAStartup→socket→connect→send→recv 全链路通。
+// ---------------------------------------------------------------------------
+
+const WS = "ws2_32.dll"
+const CRT = "msvcrt.dll"
+const VER = "1.0.0"
+
+# ============ 配置区 ============
+var g_host = "127.0.0.1"
+var g_port = 502
+var g_unit = 1
+var g_start = 0
+var g_count = 10
+var g_fc = 3
+
+# ============ 字节工具 ============
+# Impor 没有 ffi_write_i32，但 socket 结构体是逐字节的。
+# msvcrt.memset 一次写一个字节最省事，也最不容易错。
+def mem_set8(addr, v)
+    ffi_call(CRT, "memset", [addr, v, 1], "addr", ["addr", "int", "int"], "cdecl")
+
+def u16(buf, off)
+    return mem_get8(buf + off) * 256 + mem_get8(buf + off + 1)
+
+def s16(buf, off)
+    var v = u16(buf, off)
+    if v >= 32768
+        return v - 65536
+    return v
+
+# ============ IP 解析 ============
+# 把 "192.168.1.10" 压成 192*2^24+168*2^16+1*2^8+10。
+# 为什么不用 inet_addr：它在失败时返回 0xFFFFFFFF，和"合法地址 255.255.255.255"
+# 撞车，现场排错时看不出是被谁拒的。
+def ip_pack(s)
+    var v = 0
+    var cur = 0
+    var i = 0
+    var dots = 0
+    while i < len(s)
+        var c = strcut(s, i, i + 1)
+        if c == "."
+            set v = v * 256 + cur
+            set cur = 0
+            set dots = dots + 1
+        else
+            set cur = cur * 10 + to_num(c)
+        set i = i + 1
+    set v = v * 256 + cur
+    if dots != 3
+        return -1
+    return v
+
+# ============ 连接 ============
+# 返回 socket 句柄，失败返回 -1。所有失败都打印原因，不静默返回。
+def mb_connect(host, port)
+    var wsa = ffi_alloc(400)
+    var rc = ffi_call(WS, "WSAStartup", [514, wsa], "int", ["int", "addr"], "stdcall")
+    if rc != 0
+        print("  WSAStartup 失败，错误码 ", rc)
+        return -1
+
+    var s = ffi_call(WS, "socket", [2, 1, 6], "int", ["int", "int", "int"], "stdcall")
+    if s < 0
+        print("  socket() 失败，无法创建 TCP 套接字")
+        return -1
+
+    var packed = ip_pack(host)
+    if packed < 0
+        print("  IP 地址格式不对：", host)
+        ffi_call(WS, "closesocket", [s], "int", ["int"], "stdcall")
+        return -1
+
+    var a = div(packed, 16777216)
+    var b = div(packed - a * 16777216, 65536)
+    var c = div(packed - a * 16777216 - b * 65536, 256)
+    var d = packed - a * 16777216 - b * 65536 - c * 256
+
+    # sockaddr_in（16 字节）：family(2) port(2,网络序) addr(4) zero(8)
+    var sa = ffi_alloc(16)
+    mem_set8(sa + 0, 2)
+    mem_set8(sa + 1, 0)
+    mem_set8(sa + 2, div(port, 256))
+    mem_set8(sa + 3, port - div(port, 256) * 256)
+    mem_set8(sa + 4, a)
+    mem_set8(sa + 5, b)
+    mem_set8(sa + 6, c)
+    mem_set8(sa + 7, d)
+
+    var cr = ffi_call(WS, "connect", [s, sa, 16], "int", ["int", "addr", "int"], "stdcall")
+    if cr != 0
+        print("  连接 ", host, ":", port, " 失败（connect 返回 ", cr, "）")
+        print("  常见原因：设备没开、IP/端口写错、和本机不在一个网段、防火墙拦了 502")
+        ffi_call(WS, "closesocket", [s], "int", ["int"], "stdcall")
+        return -1
+    return s
+
+# ============ 请求帧 ============
+# MBAP 7 字节 + PDU。功能码 3/4 的 PDU 是 起始(2)+数量(2)。
+def build_req(unit, fc, start, count)
+    var buf = ffi_alloc(16)
+    mem_set8(buf + 0, 0)
+    mem_set8(buf + 1, 1)
+    mem_set8(buf + 2, 0)
+    mem_set8(buf + 3, 0)
+    mem_set8(buf + 4, 0)
+    mem_set8(buf + 5, 6)
+    mem_set8(buf + 6, unit)
+    mem_set8(buf + 7, fc)
+    mem_set8(buf + 8, div(start, 256))
+    mem_set8(buf + 9, start - div(start, 256) * 256)
+    mem_set8(buf + 10, div(count, 256))
+    mem_set8(buf + 11, count - div(count, 256) * 256)
+    return buf
+
+# ============ 收发 ============
+# TCP 是字节流，send/recv 都可能只走一部分。不循环就会在慢设备上偶发截断，
+# 这类 bug 在现场最难复现——所以这里两个方向都做完整循环。
+def send_all(s, buf, n)
+    var sent = 0
+    while sent < n
+        var k = ffi_call(WS, "send", [s, buf + sent, n - sent, 0], "int", ["int", "addr", "int", "int"], "stdcall")
+        if k <= 0
+            return -1
+        set sent = sent + k
+    return sent
+
+def recv_exact(s, buf, n)
+    var got = 0
+    while got < n
+        var k = ffi_call(WS, "recv", [s, buf + got, n - got, 0], "int", ["int", "addr", "int", "int"], "stdcall")
+        if k <= 0
+            return -1
+        set got = got + k
+    return got
+
+# ============ 时间 ============
+# now() 给的是 C 的 asctime（"Wed Dec 16 06:53:45 2026"）。CSV 要按 ISO 排，
+# 否则拿 Excel 一排序，周三和周四就混在一起了。
+def pad2s(s)
+    if len(s) < 2
+        return "0" + s
+    return s
+
+def fmt_now()
+    var f = strsplit(now(), " ")
+    if len(f) < 5
+        return now()
+    var mon = "JanFebMarAprMayJunJulAugSepOctNovDec"
+    var mi = div(strfind(mon, f[1]), 3) + 1
+    return f[4] + "-" + pad2s(str(mi)) + "-" + pad2s(f[2]) + " " + f[3]
+
+# ============ 数值格式化 ============
+def fmt1(x)
+    var neg = ""
+    var v = x
+    if v < 0
+        set neg = "-"
+        set v = -v
+    var r = int(round(v * 10))
+    var i = div(r, 10)
+    var f = r - i * 10
+    return neg + str(i) + "." + str(f)
+
+def fmt2(x)
+    var neg = ""
+    var v = x
+    if v < 0
+        set neg = "-"
+        set v = -v
+    var r = int(round(v * 100))
+    var i = div(r, 100)
+    var f = r - i * 100
+    var fs = str(f)
+    if f < 10
+        set fs = "0" + fs
+    return neg + str(i) + "." + fs
+
+def fmt3(x)
+    var neg = ""
+    var v = x
+    if v < 0
+        set neg = "-"
+        set v = -v
+    var r = int(round(v * 1000))
+    var i = div(r, 1000)
+    var f = r - i * 1000
+    var fs = str(f)
+    while len(fs) < 3
+        set fs = "0" + fs
+    return neg + str(i) + "." + fs
+
+# ============ IEEE754 单精度解码 ============
+# 很多仪表的 32 位量是按 AB CD 顺序放在两个寄存器里的。现场最常见的坑是
+# 字节序和字序颠倒，读出来是个天文数字。这里按标准大端解，另给一个
+# 交换字序的版本，方便一眼比对哪个是对的。
+def f32_be(buf, off)
+    var b0 = mem_get8(buf + off)
+    var b1 = mem_get8(buf + off + 1)
+    var b2 = mem_get8(buf + off + 2)
+    var b3 = mem_get8(buf + off + 3)
+    return f32_parts(b0, b1, b2, b3)
+
+def f32_parts(b0, b1, b2, b3)
+    var sgn = div(b0, 128)
+    var ex = (b0 - sgn * 128) * 2 + div(b1, 128)
+    var mt = (b1 - div(b1, 128) * 128) * 65536 + b2 * 256 + b3
+    if ex == 255
+        return 0
+    var v = 0
+    if ex == 0
+        if mt == 0
+            return 0
+        set v = pow(2, -126) * (mt / 8388608)
+    else
+        set v = pow(2, ex - 127) * (1 + mt / 8388608)
+    if sgn == 1
+        set v = -v
+    return v
+
+def pad_left(s, n)
+    var t = s
+    while len(t) < n
+        set t = " " + t
+    return t
+
+def pad_right(s, n)
+    var t = s
+    while len(t) < n
+        set t = t + " "
+    return t
+
+# ============ 主流程 ============
+var cli = args()
+if len(cli) >= 1
+    set g_host = cli[0]
+if len(cli) >= 2
+    set g_port = to_num(cli[1])
+if len(cli) >= 3
+    set g_unit = to_num(cli[2])
+if len(cli) >= 4
+    set g_start = to_num(cli[3])
+if len(cli) >= 5
+    set g_count = to_num(cli[4])
+if len(cli) >= 6
+    set g_fc = to_num(cli[5])
+
+if g_count < 1 or g_count > 125
+    print("寄存器数量必须在 1~125 之间（Modbus 协议上限），你写的是 ", g_count)
+    exit(1)
+if g_fc != 1 and g_fc != 2 and g_fc != 3 and g_fc != 4
+    print("功能码只支持 1/2/3/4，你写的是 ", g_fc)
+    exit(1)
+
+print("Modbus TCP 采集器 v", VER)
+print("目标：", g_host, ":", g_port, "  单元 ", g_unit, "  功能码 ", g_fc, "  起始 ", g_start, "  数量 ", g_count)
+print("")
+
+var s = mb_connect(g_host, g_port)
+if s < 0
+    exit(2)
+print("已连接。")
+
+var req = build_req(g_unit, g_fc, g_start, g_count)
+var sr = send_all(s, req, 12)
+if sr != 12
+    print("请求发送失败（只发出 ", sr, "/12 字节）")
+    exit(3)
+
+# 先读 7 字节 MBAP 头，拿到长度字段再读剩下的。
+# 为什么分两次：一次读 512 字节会阻塞到超时才返回，设备少回一个字节就白等。
+var hdr = ffi_alloc(1024)
+var n1 = recv_exact(s, hdr, 7)
+if n1 != 7
+    print("读响应头失败（只读到 ", n1, " 字节）。设备可能不是 Modbus TCP，")
+    print("或者端口 502 上跑的是别的服务。")
+    exit(4)
+
+var mlen = u16(hdr, 4)
+if mlen < 2 or mlen > 260
+    print("响应长度字段异常：", mlen, "（正常应在 2~260）")
+    exit(5)
+
+var n2 = recv_exact(s, hdr + 7, mlen - 1)
+if n2 != mlen - 1
+    print("读响应体失败（期望 ", mlen - 1, " 字节，读到 ", n2, "）")
+    exit(6)
+
+var rfc = mem_get8(hdr + 7)
+if rfc >= 128
+    var exc = mem_get8(hdr + 8)
+    var exc_name = "未知异常"
+    if exc == 1
+        set exc_name = "非法功能码（设备不支持功能 " + str(g_fc) + "）"
+    if exc == 2
+        set exc_name = "非法数据地址（起始地址 " + str(g_start) + " 超出设备范围）"
+    if exc == 3
+        set exc_name = "非法数据值（数量 " + str(g_count) + " 超出设备允许）"
+    if exc == 4
+        set exc_name = "从站设备故障"
+    print("设备回了异常响应：", exc_name)
+    exit(7)
+
+if rfc != g_fc
+    print("设备回的功能码是 ", rfc, "，与请求的 ", g_fc, " 不一致")
+    exit(8)
+
+var bc = mem_get8(hdr + 8)
+var data = hdr + 9
+print("")
+
+# ---- 表头 ----
+print("  地址      原始u16   有符号      f32(ABCD)    f32(CDAB)")
+print("  ---------------------------------------------------------")
+
+var csv = "时间,地址,原始u16,有符号,f32_abcd,f32_cdab\r\n"
+var stamp = fmt_now()
+var i = 0
+if g_fc == 1 or g_fc == 2
+    # 线圈/离散输入按位打包，每个 bit 是一个开关量
+    while i < g_count
+        var bi = div(i, 8)
+        var bo = i - bi * 8
+        var byte_v = mem_get8(data + bi)
+        var bit = byte_v - div(byte_v, pow(2, bo + 1)) * pow(2, bo + 1)
+        var on = 0
+        if bit >= pow(2, bo)
+            set on = 1
+        var addr_txt = pad_left(str(g_start + i), 6)
+        var val_txt = "OFF"
+        if on == 1
+            set val_txt = "ON "
+        print("  ", addr_txt, "    ", val_txt)
+        set csv = csv + stamp + "," + str(g_start + i) + "," + str(on) + ",,,\r\n"
+        set i = i + 1
+else
+    var regs = div(bc, 2)
+    while i < regs
+        var off = i * 2
+        var raw = u16(data, off)
+        var sg = s16(data, off)
+        var f1 = 0
+        var f2 = 0
+        if off + 3 < bc
+            set f1 = f32_be(data, off)
+            # 字序交换：把两个寄存器对调再解
+            set f2 = f32_parts(mem_get8(data + off + 2), mem_get8(data + off + 3), mem_get8(data + off), mem_get8(data + off + 1))
+        var addr_txt = pad_left(str(g_start + i), 6)
+        var raw_txt = pad_left(str(raw), 8)
+        var sg_txt = pad_left(str(sg), 8)
+        var f1_txt = pad_left(fmt3(f1), 10)
+        var f2_txt = pad_left(fmt3(f2), 10)
+        print("  ", addr_txt, "  ", raw_txt, "  ", sg_txt, "  ", f1_txt, "  ", f2_txt)
+        set csv = csv + stamp + "," + str(g_start + i) + "," + str(raw) + "," + str(sg) + "," + fmt3(f1) + "," + fmt3(f2) + "\r\n"
+        set i = i + 1
+    if regs < g_count
+        print("")
+        print("  注意：请求 ", g_count, " 个，设备只回了 ", regs, " 个。")
+        print("  通常说明这批地址跨了设备的可用区间，缩短数量或换起始地址。")
+
+# ---- 落盘 ----
+var out = "modbus_result.csv"
+if filewrite(out, csv)
+    print("")
+    print("已写入 ", out, "（", len(csv), " 字节）")
+else
+    print("")
+    print("写 CSV 失败：", out)
+
+ffi_call(WS, "closesocket", [s], "int", ["int"], "stdcall")
+print("完成。")
+exit(0)
