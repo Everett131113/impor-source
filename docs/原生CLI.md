@@ -246,3 +246,24 @@ bench 负载源码、`impor.toml` 骨架都从 `impor/teach.py` 与 `impor/cli.p
   `py -3.11 -m impor fmt bootstrap/imporc.impor` 的产物编译失败
   （`cannot cast 'struct <anonymous>' to 'int'`），格式化前的原文件能编过。走原生 `fmt` 则正常。
   所以这次移植不能拿「和 Python 逐字节相同」当唯一标准——Python 那边有两个文件是错的。
+## 原生后端的三个能力缺口（2026-12-15，写检测报告生成器时撞到的）
+
+`ai/IMPOR-FOR-AI.md` 把这三条列在「原生未实现」里，写真实工具时全部撞上了。
+不是文档问题，是能力缺口——每一个都直接改变工具的形态：
+
+1. **没有 `args`**。宿主传不进命令行参数，所以 `.impor` 编成 exe 之后，
+   输入路径只能写成文件顶部的 `const`，现场要改就得重编。
+   → 影响：任何「拖一个文件到 exe 上」的用法都做不了。
+2. **没有 `getenv`**。拿不到 `%APPDATA%`、`%TEMP%`、`%USERPROFILE%`，
+   配置无处可放，只能把文件放在 exe 旁边靠相对路径。
+   → 影响：做不了「首次运行在用户目录建配置」这类常规行为。
+3. **`system` 未实现**。程序不能启动别的进程。
+   → 影响：生成完报告不能自动 `start report.html`，只能靠 `sleep` 让控制台多留几秒，
+   或者让用户自己去文件夹里点。
+
+这三条和「脱离 CPython」是两码事：CPython 侧一直有，是原生后端没搬。
+优先级建议：`args` > `getenv` > `system`。
+`args` 尤其关键——现在每个工具都得重编才能换个输入文件，这在现场是不可接受的。
+
+（`filewrite` / `fileread` / `filelines` / `fileexists` 都有，够用；
+`filemkdir` 缺，但可以用相对路径绕过。）

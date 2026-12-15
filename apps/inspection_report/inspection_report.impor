@@ -1,0 +1,452 @@
+// inspection_report.impor —— 检测数据报告生成器
+// ---------------------------------------------------------------------------
+// 干什么：读一份 CSV 检测数据，生成一份单文件 HTML 报告（可直接打印成 PDF）。
+// 给谁用：检测站、质检工位、设备巡检。他们现在多半在用 Excel 手搓报告，
+//         一次要半小时，还容易抄错行。
+//
+// 输入 CSV 格式（第一行表头可留可删）：
+//     时间,测点,测量值,下限,上限
+//     2026-12-15 08:00:01,CH1-温度,72.4,60,80
+//
+// 用法：
+//     1) 把 input.csv 和本程序放在同一个文件夹
+//     2) 双击 exe
+//     3) 同目录生成 report.html，用浏览器打开或直接 Ctrl+P 打印
+//     没有 input.csv 时会用内置演示数据跑一遍，方便先看效果。
+//
+// 为什么要写这个：这是「Impor 能干活」的证据。一个语言能不能落地，
+// 不看它能算几个质数，看它能不能在半天内交付一个别人今天就要用的工具。
+// ---------------------------------------------------------------------------
+
+# ============ 配置区（现场改这几行就够） ============
+const CSV_NAME = "input.csv"
+const CSV_ALT = "samples.csv"
+const OUT_NAME = "report.html"
+const TITLE = "检测数据报告"
+const BATCH = "DEMO-2026-12-15"
+const OPERATOR = "（未填写）"
+
+# 花括号在 Impor 字符串里是活的插值符，直接写 CSS 会被当成变量求值。
+# 这里统一用 @LB@ / @RB@ 占位，最后一次性替换掉。比到处拼 chr(123) 干净得多。
+var LB = chr(123)
+var RB = chr(125)
+
+# ============ 小工具 ============
+
+def fmt1(x)
+    var neg = ""
+    var v = x
+    if v < 0
+        set neg = "-"
+        set v = -v
+    var r = int(round(v * 10))
+    var i = div(r, 10)
+    var f = r - i * 10
+    return neg + str(i) + "." + str(f)
+
+def fmt2(x)
+    var neg = ""
+    var v = x
+    if v < 0
+        set neg = "-"
+        set v = -v
+    var r = int(round(v * 100))
+    var i = div(r, 100)
+    var f = r - i * 100
+    var fs = str(f)
+    if f < 10
+        set fs = "0" + fs
+    return neg + str(i) + "." + fs
+
+# 按数值范围自动选小数位。
+# 为什么要这个：压力这类量程只有 0.15 的数据，一律保留 1 位会把 0.45 显示成 0.5，
+# 规格上下限直接被抹平——那不是排版问题，是报告失真。
+def fmt_by_span(v, span)
+    var s = span
+    if s < 0
+        set s = -s
+    if s < 2
+        return fmt2(v)
+    return fmt1(v)
+
+def esc(s)
+    var t = strreplace(s, "&", "&amp;")
+    set t = strreplace(t, "<", "&lt;")
+    set t = strreplace(t, ">", "&gt;")
+    return t
+
+# now() 返回的是 C 的 asctime 格式（"Tue Dec 15 21:28:21 2026"），
+# 直接印进报告里跟中文环境不搭。转成 "2026-12-15 21:28:21"。
+def pad2(s)
+    if len(s) < 2
+        return "0" + s
+    return s
+
+def fmt_now()
+    var f = strsplit(now(), " ")
+    if len(f) < 5
+        return now()
+    var mon = "JanFebMarAprMayJunJulAugSepOctNovDec"
+    var mi = div(strfind(mon, f[1]), 3) + 1
+    return f[4] + "-" + pad2(str(mi)) + "-" + pad2(f[2]) + " " + f[3]
+
+def is_num_start(s)
+    var t = trim(s)
+    if len(t) == 0
+        return 0
+    var c = strcut(t, 0, 1)
+    var ok = "0123456789-+."
+    if strfind(ok, c) < 0
+        return 0
+    return 1
+
+# 一行 CSV -> 记录字典；不合格返回 none
+def parse_row(line)
+    var t = trim(line)
+    if len(t) == 0
+        return none
+    if strstart(t, "#")
+        return none
+    var f = strsplit(t, ",")
+    if len(f) < 5
+        return none
+    if not is_num_start(f[2])
+        return none
+    if not is_num_start(f[3])
+        return none
+    if not is_num_start(f[4])
+        return none
+    return {"t": trim(f[0]), "n": trim(f[1]), "v": to_num(trim(f[2])),
+            "lo": to_num(trim(f[3])), "hi": to_num(trim(f[4]))}
+
+# 内置演示数据：24 个点，CH1 有 2 个超差，CH2 全程合格。
+# 不是随机数——随机数每次跑出来都不一样，客户没法拿来核对。
+def demo_rows()
+    var rows = []
+    var v1 = [71.2, 71.8, 72.4, 72.9, 73.3, 73.6, 74.0, 74.2,
+              74.5, 74.8, 75.1, 75.3, 75.0, 74.6, 74.1, 73.5,
+              72.8, 72.1, 81.6, 71.4, 70.8, 70.2, 69.7, 85.2]
+    var i = 0
+    while i < len(v1)
+        var mm = i + 1
+        var ts = "2026-12-15 08:" + strpad(str(mm), 2, "0") + ":00"
+        arrappend(rows, {"t": ts, "n": "CH1-炉温", "v": v1[i], "lo": 60, "hi": 80})
+        set i = i + 1
+    var v2 = [4.98, 5.01, 5.02, 5.00, 4.99, 5.03, 5.01, 4.97,
+              4.98, 5.00, 5.02, 5.04, 5.01, 4.99, 4.96, 4.98,
+              5.00, 5.01, 5.03, 4.99, 5.00, 5.02, 5.01, 4.98]
+    var j = 0
+    while j < len(v2)
+        var mm2 = j + 1
+        var ts2 = "2026-12-15 08:" + strpad(str(mm2), 2, "0") + ":00"
+        arrappend(rows, {"t": ts2, "n": "CH2-电流", "v": v2[j], "lo": 4.5, "hi": 5.5})
+        set j = j + 1
+    return rows
+
+# 记录数据真实来源，写进报告页脚。演示数据不许冒充真实数据——
+# 客户拿着报告去交差，页脚写错来源就是事故。
+var gb_src = ""
+
+def load_rows()
+    var path = ""
+    if fileexists(CSV_NAME)
+        set path = CSV_NAME
+    if len(path) == 0
+        if fileexists(CSV_ALT)
+            set path = CSV_ALT
+    if len(path) == 0
+        print("[提示] 没找到 " + CSV_NAME + "，用内置演示数据生成一份样例报告。")
+        print("       把真实数据存成 " + CSV_NAME + " 放在同一文件夹，再双击一次即可。")
+        set gb_src = "内置演示数据（非真实检测数据）"
+        return demo_rows()
+    print("读取：" + path)
+    set gb_src = path
+    var rows = []
+    var lines = filelines(path)
+    var i = 0
+    var skip = 0
+    while i < len(lines)
+        var r = parse_row(lines[i])
+        if r == none
+            set skip = skip + 1
+        else
+            arrappend(rows, r)
+        set i = i + 1
+    print("  有效数据 " + str(len(rows)) + " 行，跳过 " + str(skip) + " 行（表头/空行/格式不符）")
+    if len(rows) == 0
+        print("[警告] 一行有效数据都没解析出来，改用内置演示数据。")
+        set gb_src = "内置演示数据（" + path + " 无有效行）"
+        return demo_rows()
+    return rows
+
+# 收集不重复的测点名，保持出现顺序
+def uniq_names(rows)
+    var names = []
+    for r in rows
+        if arrfind(names, r["n"]) < 0
+            arrappend(names, r["n"])
+    return names
+
+# 单个测点的统计
+def stat_of(rows, name)
+    var cnt = 0
+    var bad = 0
+    var sum = 0.0
+    var vmin = 0.0
+    var vmax = 0.0
+    var first = 1
+    var lo = 0
+    var hi = 0
+    for r in rows
+        if r["n"] == name
+            set cnt = cnt + 1
+            set sum = sum + r["v"]
+            if first == 1
+                set vmin = r["v"]
+                set vmax = r["v"]
+                set lo = r["lo"]
+                set hi = r["hi"]
+                set first = 0
+            else
+                if r["v"] < vmin
+                    set vmin = r["v"]
+                if r["v"] > vmax
+                    set vmax = r["v"]
+            if r["v"] < r["lo"]
+                set bad = bad + 1
+            if r["v"] > r["hi"]
+                set bad = bad + 1
+    var avg = 0.0
+    if cnt > 0
+        set avg = sum / cnt
+    return {"cnt": cnt, "bad": bad, "min": vmin, "max": vmax, "avg": avg, "lo": lo, "hi": hi}
+
+# 一个测点的 SVG 折线图
+def svg_for(rows, name, st)
+    var pts = []
+    for r in rows
+        if r["n"] == name
+            arrappend(pts, r)
+    var n = len(pts)
+    var W = 780
+    var H = 250
+    var PL = 62
+    var PR = 20
+    var PT = 18
+    var PB = 30
+    # 纵轴范围：把数据与上下限都包进去，再留 8% 余量，避免线贴边
+    var ymin = st["min"]
+    var ymax = st["max"]
+    if st["lo"] < ymin
+        set ymin = st["lo"]
+    if st["hi"] > ymax
+        set ymax = st["hi"]
+    if ymax - ymin < 0.0001
+        set ymax = ymin + 1.0
+    var span = ymax - ymin
+    set ymin = ymin - span * 0.08
+    set ymax = ymax + span * 0.08
+    var plotw = W - PL - PR
+    var ploth = H - PT - PB
+    var yspan = ymax - ymin
+    var s = "<svg viewBox=\"0 0 " + str(W) + " " + str(H) + "\" width=\"100%\" role=\"img\">"
+    # 横网格 4 条 + 左侧刻度
+    var g = 0
+    while g <= 4
+        var yv = ymax - (ymax - ymin) * g / 4.0
+        var yy = PT + ploth * g / 4.0
+        set s = s + "<line x1=\"" + str(PL) + "\" y1=\"" + fmt1(yy) + "\" x2=\"" + str(W - PR) + "\" y2=\"" + fmt1(yy) + "\" class=\"grid\"/>"
+        set s = s + "<text x=\"" + str(PL - 8) + "\" y=\"" + fmt1(yy + 4) + "\" class=\"axis\" text-anchor=\"end\">" + fmt_by_span(yv, yspan) + "</text>"
+        set g = g + 1
+    # 上下限参考线（绿=上限，橙=下限）
+    var yhi = PT + ploth * (ymax - st["hi"]) / (ymax - ymin)
+    var ylo = PT + ploth * (ymax - st["lo"]) / (ymax - ymin)
+    var lspan = st["hi"] - st["lo"]
+    set s = s + "<line x1=\"" + str(PL) + "\" y1=\"" + fmt1(yhi) + "\" x2=\"" + str(W - PR) + "\" y2=\"" + fmt1(yhi) + "\" class=\"lim-hi\"/>"
+    set s = s + "<line x1=\"" + str(PL) + "\" y1=\"" + fmt1(ylo) + "\" x2=\"" + str(W - PR) + "\" y2=\"" + fmt1(ylo) + "\" class=\"lim-lo\"/>"
+    set s = s + "<text x=\"" + str(W - PR - 2) + "\" y=\"" + fmt1(yhi - 5) + "\" class=\"limtxt hi\" text-anchor=\"end\">上限 " + fmt_by_span(st["hi"], lspan) + "</text>"
+    set s = s + "<text x=\"" + str(W - PR - 2) + "\" y=\"" + fmt1(ylo + 14) + "\" class=\"limtxt lo\" text-anchor=\"end\">下限 " + fmt_by_span(st["lo"], lspan) + "</text>"
+    # 折线
+    if n > 1
+        var ptxt = ""
+        var i = 0
+        while i < n
+            var x = PL + plotw * i / (n - 1.0)
+            var y = PT + ploth * (ymax - pts[i]["v"]) / (ymax - ymin)
+            if i > 0
+                set ptxt = ptxt + " "
+            set ptxt = ptxt + fmt1(x) + "," + fmt1(y)
+            set i = i + 1
+        set s = s + "<polyline points=\"" + ptxt + "\" class=\"line\"/>"
+    # 数据点：超差红，正常蓝
+    var k = 0
+    while k < n
+        var x2 = PL + plotw * k / (n - 1.0)
+        var y2 = PT + ploth * (ymax - pts[k]["v"]) / (ymax - ymin)
+        var cls = "dot"
+        if pts[k]["v"] < pts[k]["lo"]
+            set cls = "dot bad"
+        if pts[k]["v"] > pts[k]["hi"]
+            set cls = "dot bad"
+        set s = s + "<circle cx=\"" + fmt1(x2) + "\" cy=\"" + fmt1(y2) + "\" r=\"3.2\" class=\"" + cls + "\"/>"
+        set k = k + 1
+    # 首尾时间标注
+    if n > 0
+        set s = s + "<text x=\"" + str(PL) + "\" y=\"" + str(H - 8) + "\" class=\"axis\">" + esc(pts[0]["t"]) + "</text>"
+        set s = s + "<text x=\"" + str(W - PR) + "\" y=\"" + str(H - 8) + "\" class=\"axis\" text-anchor=\"end\">" + esc(pts[n - 1]["t"]) + "</text>"
+    set s = s + "</svg>"
+    return s
+
+# ============ 主流程 ============
+
+print("==============================================")
+print(" " + TITLE)
+print("==============================================")
+var t_begin = clock()
+
+var rows = load_rows()
+var names = uniq_names(rows)
+print("测点数：" + str(len(names)))
+
+var total = len(rows)
+var total_bad = 0
+var bad_rows = []
+for r in rows
+    if r["v"] < r["lo"]
+        set total_bad = total_bad + 1
+        arrappend(bad_rows, r)
+    if r["v"] > r["hi"]
+        set total_bad = total_bad + 1
+        arrappend(bad_rows, r)
+
+var verdict = "合格"
+var vcls = "ok"
+if total_bad > 0
+    set verdict = "不合格"
+    set vcls = "ng"
+
+# ---- 拼 HTML ----
+var H = ""
+set H = H + "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n"
+set H = H + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n"
+set H = H + "<title>" + esc(TITLE) + " - " + esc(BATCH) + "</title>\n<style>\n"
+set H = H + "*@LB@box-sizing:border-box;margin:0;padding:0;@RB@\n"
+set H = H + "body@LB@font-family:\"Microsoft YaHei\",\"PingFang SC\",\"Segoe UI\",sans-serif;background:#f4f6f8;color:#1f2937;line-height:1.6;padding:24px@RB@\n"
+set H = H + ".wrap@LB@max-width:900px;margin:0 auto;background:#fff;border-radius:8px;overflow:hidden;box-shadow:0 1px 3px rgba(0,0,0,.08)@RB@\n"
+set H = H + "header@LB@background:#1e3a5f;color:#fff;padding:26px 32px@RB@\n"
+set H = H + "header h1@LB@font-size:21px;font-weight:600;letter-spacing:.5px@RB@\n"
+set H = H + "header .meta@LB@margin-top:10px;font-size:13px;color:#c9d6e5@RB@\n"
+set H = H + "header .meta span@LB@margin-right:22px@RB@\n"
+set H = H + ".kpi@LB@display:flex;gap:1px;background:#e5e9ee@RB@\n"
+set H = H + ".kpi div@LB@flex:1;background:#fff;padding:20px 24px@RB@\n"
+set H = H + ".kpi .label@LB@font-size:12px;color:#6b7280;letter-spacing:.5px@RB@\n"
+set H = H + ".kpi .value@LB@font-size:26px;font-weight:600;margin-top:4px@RB@\n"
+set H = H + ".ok@LB@color:#15803d@RB@\n"
+set H = H + ".ng@LB@color:#b91c1c@RB@\n"
+set H = H + "section@LB@padding:26px 32px;border-top:1px solid #eef1f4@RB@\n"
+set H = H + "h2@LB@font-size:15px;font-weight:600;color:#1e3a5f;margin-bottom:14px;padding-left:9px;border-left:3px solid #2563eb@RB@\n"
+set H = H + "table@LB@width:100%;border-collapse:collapse;font-size:13.5px@RB@\n"
+set H = H + "th@LB@background:#f8fafc;text-align:left;padding:9px 12px;font-weight:600;color:#4b5563;border-bottom:1px solid #e5e9ee;white-space:nowrap@RB@\n"
+set H = H + "td@LB@padding:9px 12px;border-bottom:1px solid #f1f4f7@RB@\n"
+set H = H + "tr:last-child td@LB@border-bottom:none@RB@\n"
+set H = H + ".tag@LB@display:inline-block;padding:1px 8px;border-radius:3px;font-size:12px;font-weight:600@RB@\n"
+set H = H + ".tag.ok@LB@background:#dcfce7;color:#15803d@RB@\n"
+set H = H + ".tag.ng@LB@background:#fee2e2;color:#b91c1c@RB@\n"
+set H = H + ".chart@LB@margin-bottom:26px@RB@\n"
+set H = H + ".chart h3@LB@font-size:13.5px;font-weight:600;color:#374151;margin-bottom:6px@RB@\n"
+set H = H + "svg .grid@LB@stroke:#eef1f4;stroke-width:1@RB@\n"
+set H = H + "svg .axis@LB@font-size:11px;fill:#9ca3af@RB@\n"
+set H = H + "svg .line@LB@fill:none;stroke:#2563eb;stroke-width:1.8@RB@\n"
+set H = H + "svg .lim-hi@LB@stroke:#16a34a;stroke-width:1.2;stroke-dasharray:5 4@RB@\n"
+set H = H + "svg .lim-lo@LB@stroke:#f59e0b;stroke-width:1.2;stroke-dasharray:5 4@RB@\n"
+set H = H + "svg .limtxt@LB@font-size:11px@RB@\n"
+set H = H + "svg .limtxt.hi@LB@fill:#16a34a@RB@\n"
+set H = H + "svg .limtxt.lo@LB@fill:#f59e0b@RB@\n"
+set H = H + "svg .dot@LB@fill:#2563eb@RB@\n"
+set H = H + "svg .dot.bad@LB@fill:#dc2626;stroke:#fff;stroke-width:1@RB@\n"
+set H = H + "footer@LB@padding:18px 32px;background:#f8fafc;border-top:1px solid #eef1f4;font-size:12px;color:#9ca3af@RB@\n"
+set H = H + "@media print@LB@body@LB@background:#fff;padding:0@RB@.wrap@LB@box-shadow:none@RB@@RB@\n"
+set H = H + "</style>\n</head>\n<body>\n<div class=\"wrap\">\n"
+
+set H = H + "<header>\n<h1>" + esc(TITLE) + "</h1>\n<div class=\"meta\">"
+set H = H + "<span>批次：" + esc(BATCH) + "</span>"
+set H = H + "<span>检验员：" + esc(OPERATOR) + "</span>"
+set H = H + "<span>生成：" + esc(fmt_now()) + "</span>"
+set H = H + "</div>\n</header>\n"
+
+set H = H + "<div class=\"kpi\">\n"
+set H = H + "<div><div class=\"label\">总判定</div><div class=\"value " + vcls + "\">" + verdict + "</div></div>\n"
+set H = H + "<div><div class=\"label\">采样点</div><div class=\"value\">" + str(total) + "</div></div>\n"
+set H = H + "<div><div class=\"label\">超差点</div><div class=\"value " + vcls + "\">" + str(total_bad) + "</div></div>\n"
+set H = H + "<div><div class=\"label\">测点通道</div><div class=\"value\">" + str(len(names)) + "</div></div>\n"
+set H = H + "</div>\n"
+
+# 概览表
+set H = H + "<section>\n<h2>测点概览</h2>\n<table>\n<tr><th>测点</th><th>样本数</th><th>最小</th><th>最大</th><th>均值</th><th>规格范围</th><th>超差</th><th>判定</th></tr>\n"
+for nm in names
+    var st = stat_of(rows, nm)
+    var tg = "<span class=\"tag ok\">合格</span>"
+    if st["bad"] > 0
+        set tg = "<span class=\"tag ng\">超差 " + str(st["bad"]) + "</span>"
+    var dspan = st["max"] - st["min"]
+    var lspan2 = st["hi"] - st["lo"]
+    set H = H + "<tr><td>" + esc(nm) + "</td><td>" + str(st["cnt"]) + "</td><td>" + fmt_by_span(st["min"], dspan) + "</td><td>" + fmt_by_span(st["max"], dspan) + "</td><td>" + fmt_by_span(st["avg"], dspan) + "</td><td>" + fmt_by_span(st["lo"], lspan2) + " ~ " + fmt_by_span(st["hi"], lspan2) + "</td><td>" + str(st["bad"]) + "</td><td>" + tg + "</td></tr>\n"
+set H = H + "</table>\n</section>\n"
+
+# 趋势图
+set H = H + "<section>\n<h2>趋势图</h2>\n"
+var drawn = 0
+for nm in names
+    if drawn < 6
+        var st2 = stat_of(rows, nm)
+        set H = H + "<div class=\"chart\"><h3>" + esc(nm) + "（红点为超差）</h3>\n"
+        set H = H + svg_for(rows, nm, st2)
+        set H = H + "\n</div>\n"
+        set drawn = drawn + 1
+if len(names) > 6
+    set H = H + "<p style=\"font-size:12.5px;color:#9ca3af\">测点较多，此处只画前 6 个通道。</p>\n"
+if len(names) == 0
+    set H = H + "<p>无数据。</p>\n"
+set H = H + "</section>\n"
+
+# 超差明细
+set H = H + "<section>\n<h2>超差明细</h2>\n"
+if total_bad == 0
+    set H = H + "<p style=\"color:#15803d\">全部采样点均在规格范围内。</p>\n"
+else
+    set H = H + "<table>\n<tr><th>时间</th><th>测点</th><th>测量值</th><th>下限</th><th>上限</th><th>偏差</th></tr>\n"
+    for r in bad_rows
+        var dev = 0.0
+        var dir = ""
+        if r["v"] < r["lo"]
+            set dev = r["lo"] - r["v"]
+            set dir = "低于下限 "
+        else
+            set dev = r["v"] - r["hi"]
+            set dir = "高于上限 "
+        var rs = r["hi"] - r["lo"]
+        set H = H + "<tr><td>" + esc(r["t"]) + "</td><td>" + esc(r["n"]) + "</td><td style=\"color:#b91c1c;font-weight:600\">" + fmt_by_span(r["v"], rs) + "</td><td>" + fmt_by_span(r["lo"], rs) + "</td><td>" + fmt_by_span(r["hi"], rs) + "</td><td>" + dir + fmt_by_span(dev, rs) + "</td></tr>\n"
+    set H = H + "</table>\n"
+set H = H + "</section>\n"
+
+set H = H + "<footer>\n本报告由 Impor（I++）程序自动生成，源文件 inspection_report.impor。\n"
+set H = H + "数据来源：" + esc(gb_src) + "　判定规则：测量值落在 [下限, 上限] 闭区间内为合格。\n"
+set H = H + "</footer>\n</div>\n</body>\n</html>\n"
+
+# 收尾：把占位符换成真花括号
+set H = strreplace(H, "@LB@", LB)
+set H = strreplace(H, "@RB@", RB)
+
+filewrite(OUT_NAME, H)
+
+print("----------------------------------------------")
+print("已生成：" + OUT_NAME)
+print("总判定：" + verdict + "　超差点：" + str(total_bad) + " / " + str(total) )
+var cost = int(round((clock() - t_begin) * 1000))
+print("耗时：" + str(cost) + " ms")
+print("用浏览器打开它，或按 Ctrl+P 直接打印成 PDF。")
+print("----------------------------------------------")
+
+# 双击运行时控制台会在程序结束后立刻关掉，给 3 秒让人看清结果。
+# （原生后端没有 system/input，不能自动帮用户打开浏览器。）
+sleep(3)
