@@ -338,6 +338,16 @@ def bo_seq(l, lc, r, rc, kind, extra)
         set core = "rt_div(" + sl + ", " + sr + ")"
     if kind == "mod"
         set core = "rt_mod(" + sl + ", " + sr + ")"
+    if kind == "bitand"
+        set core = "rt_bit_and(" + sl + ", " + sr + ")"
+    if kind == "bitor"
+        set core = "rt_bit_or(" + sl + ", " + sr + ")"
+    if kind == "bitxor"
+        set core = "rt_bit_xor(" + sl + ", " + sr + ")"
+    if kind == "shl"
+        set core = "rt_bit_shl(" + sl + ", " + sr + ")"
+    if kind == "shr"
+        set core = "rt_bit_shr(" + sl + ", " + sr + ")"
     if kind == "cmp"
         # 5.18.2：同样必须发小写 rt_cmp(a, b, "op")，重复合条件的改写器认得它
         set core = "rt_cmp(" + sl + ", " + sr + ", \"" + extra + "\")"
@@ -852,6 +862,22 @@ def scan()
         return
     if is_digit_b(bb)
         set st = gpos
+        # 5.18.16：十六进制 0x1F / 0X1f。位运算和哈希代码里到处是掩码，
+        # 没有十六进制就得把每个掩码手算成十进制，写不动也读不懂。
+        # 只在 0 后面紧跟 x/X 时才走这条路，`0` 和 `0.5` 的行为一字不变。
+        if bb == 48 and gpos + 1 < n
+            var x1 = strbyte(gsrc, gpos + 1)
+            if x1 == 120 or x1 == 88
+                set gpos = gpos + 2
+                while gpos < n
+                    set d = strbyte(gsrc, gpos)
+                    if is_digit_b(d) or (d >= 97 and d <= 102) or (d >= 65 and d <= 70)
+                        set gpos = gpos + 1
+                    else
+                        break
+                set gtok = strcut(gsrc, st, gpos)
+                set gtype = 2
+                return
         while gpos < n
             set d = strbyte(gsrc, gpos)
             if is_digit_b(d) or d == 46
@@ -902,6 +928,18 @@ def scan()
         return
     if bb == 33 and nx < n and nb == 61
         set gtok = "!="
+        set gtype = 4
+        set gpos = gpos + 2
+        return
+    # 5.18.16：移位 << >>。必须先于 <= >= 判定，否则 a << b 会被吃成 a < (< b)。
+    # 单字符 & | ^ ~ 走末尾的单字符回退，不需要在这里登记。
+    if bb == 60 and nx < n and nb == 60
+        set gtok = "<<"
+        set gtype = 4
+        set gpos = gpos + 2
+        return
+    if bb == 62 and nx < n and nb == 62
+        set gtok = ">>"
         set gtype = 4
         set gpos = gpos + 2
         return
@@ -1596,6 +1634,10 @@ def parse_unary()
     if gtok == "!"
         scan()
         return "rt_not(" + parse_unary() + ")"
+    # 5.18.16：按位取反 ~x。只接受整数，浮点/字符串由运行库报 TypeError。
+    if gtok == "~"
+        scan()
+        return "rt_bit_not(" + parse_unary() + ")"
     return parse_primary()
 
 def parse_mul()
@@ -1649,16 +1691,77 @@ def parse_add()
                 break
     return a
 
-def parse_cmp()
+# 5.18.16：位运算四层，优先级照 Python——| 最松，^ 次之，& 再次，<< >> 最紧，
+# 全部夹在比较（parse_cmp）和加减（parse_add）之间。
+# 口诀：a & b == c 里 == 先算，所以 & 必须比比较松；a + b & c 里 + 先算，
+# 所以 & 必须比加减紧。这样写成 1 | 2 ^ 3 & 4 << 1 时顺序是 1 | (2 ^ (3 & (4 << 1)))。
+def parse_shift()
     var c0 = gcalln
     var a = parse_add()
+    var la = gcalln > c0
+    while 1
+        if gtok == "<<" or gtok == ">>"
+            var op = gtok
+            scan()
+            set c0 = gcalln
+            var rbs = parse_add()
+            if op == "<<"
+                set a = bo_seq(a, la, rbs, gcalln > c0, "shl", "")
+            else
+                set a = bo_seq(a, la, rbs, gcalln > c0, "shr", "")
+            set la = la or (gcalln > c0)
+        else
+            break
+    return a
+
+def parse_bitand()
+    var c0 = gcalln
+    var a = parse_shift()
+    var la = gcalln > c0
+    while gtok == "&"
+        # 注意 && 已被词法折成 "and"，走到这里的 & 一定是按位与
+        scan()
+        set c0 = gcalln
+        var rba2 = parse_shift()
+        set a = bo_seq(a, la, rba2, gcalln > c0, "bitand", "")
+        set la = la or (gcalln > c0)
+    return a
+
+def parse_bitxor()
+    var c0 = gcalln
+    var a = parse_bitand()
+    var la = gcalln > c0
+    while gtok == "^"
+        scan()
+        set c0 = gcalln
+        var rbx = parse_bitand()
+        set a = bo_seq(a, la, rbx, gcalln > c0, "bitxor", "")
+        set la = la or (gcalln > c0)
+    return a
+
+def parse_bitor()
+    var c0 = gcalln
+    var a = parse_bitxor()
+    var la = gcalln > c0
+    while gtok == "|"
+        # || 已被词法折成 "or"、|> 折成 "|>"，所以这里的 | 一定是按位或
+        scan()
+        set c0 = gcalln
+        var rbo = parse_bitxor()
+        set a = bo_seq(a, la, rbo, gcalln > c0, "bitor", "")
+        set la = la or (gcalln > c0)
+    return a
+
+def parse_cmp()
+    var c0 = gcalln
+    var a = parse_bitor()
     var la = gcalln > c0
     while 1
         if gtok == "==" or gtok == "!=" or gtok == "<" or gtok == ">" or gtok == "<=" or gtok == ">="
             var op = gtok
             scan()
             set c0 = gcalln
-            var rbc = parse_add()
+            var rbc = parse_bitor()
             set a = bo_seq(a, la, rbc, gcalln > c0, "cmp", op)
             set la = la or (gcalln > c0)
         else
@@ -1667,7 +1770,7 @@ def parse_cmp()
             if gtok == "in"
                 scan()
                 set c0 = gcalln
-                var rbi = parse_add()
+                var rbi = parse_bitor()
                 set a = bo_seq(a, la, rbi, gcalln > c0, "in", "")
                 set la = la or (gcalln > c0)
             else
@@ -1680,7 +1783,7 @@ def parse_cmp()
                         return a
                     scan()
                     set c0 = gcalln
-                    var rbn = parse_add()
+                    var rbn = parse_bitor()
                     set a = bo_seq(a, la, rbn, gcalln > c0, "notin", "")
                     set la = la or (gcalln > c0)
                 else
@@ -7016,6 +7119,54 @@ def mi_preregister(s)
         set i = eol + 1
     return true
 
+def mi_digest(s)
+    # 依赖指纹：长度 + 头 48 + 尾 48 字节。够挡住正常改动，又不必把整个
+    # 模块全文塞进侧车（lib/std 四十多个模块，全文会让侧车涨到几十 KB）。
+    var n = len(s)
+    if n <= 96
+        return to_str(n) + ":" + s
+    return to_str(n) + ":" + strcut(s, 0, 48) + ":" + strcut(s, n - 48, n)
+
+def mi_deps_walk(src, script, seen0, depth)
+    # 5.18.16：增量跳过的戳记必须含 import 进来的模块。
+    # 以前戳记只有「入口源码 + 运行库大小」，于是改了 lib/std/hashx.impor
+    # 再编译主脚本，判定照样说「源码未变，跳过编译」，改的标准库根本没进去。
+    # 这里把每个被引用的模块按「名字 + 指纹」并进戳记，模块改一个字就会重编。
+    # 递归走深层依赖（A 引 B、B 引 C），深度上限 6 防住互相引用的死循环。
+    var acc = ""
+    var seen = seen0
+    if depth > 6
+        return acc
+    var n = len(src)
+    var i = 0
+    while i <= n
+        var end = mi_eol(src, i)
+        var t = mi_trim(strcut(src, i, end))
+        var name = ""
+        if strfind(t, "use ") == 0 or strfind(t, "use(") == 0
+            set name = mi_trim(strcut(t, 3, len(t)))
+        else
+            if strfind(t, "import ") == 0
+                set name = mi_trim(strcut(t, 6, len(t)))
+        if len(name) > 0
+            if strcut(name, 0, 1) == "("
+                set name = mi_trim(strcut(name, 1, len(name)))
+                if len(name) > 0 and strcut(name, len(name) - 1, len(name)) == ")"
+                    set name = mi_trim(strcut(name, 0, len(name) - 1))
+            if strfind(name, " as ") >= 0
+                set name = mi_trim(strcut(name, 0, strfind(name, " as ")))
+            if len(name) > 0 and list_has(seen, name) == 0
+                set seen = seen + name + "|"
+                var msrc = mi_read_module(name, script)
+                set acc = acc + "\n@@dep:" + name + ":" + mi_digest(msrc)
+                if len(msrc) > 0
+                    set acc = acc + mi_deps_walk(msrc, script, seen, depth + 1)
+        set i = end + 1
+    return acc
+
+def mi_deps_stamp(src, script)
+    return mi_deps_walk(src, script, "|", 0)
+
 def mi_expand_imports(src, script)
     var n = len(src)
     var i = 0
@@ -7323,7 +7474,7 @@ if gmode == "build" and glib == 0
     if fileexists(goutname)
         var sidef = goutname + ".impsrc"
         if fileexists(sidef)
-            var stamp = graw + "\n@@rt:" + to_str(filesize(g_rtpath))
+            var stamp = graw + "\n@@rt:" + to_str(filesize(g_rtpath)) + mi_deps_stamp(graw, gscript)
             if fileread(sidef) == stamp
                 print(gname, ": 已是最新（源码未变，跳过编译） ", goutname)
                 exit(0)
@@ -7600,7 +7751,7 @@ else
             filemv(gtccout, goutname)
         # 5.18：记下这次的源码全文当侧车，下次 build 同样内容可以整段跳过
         # （省掉「35 万行运行库再编一遍」的 590 ms）。写失败不影响产物。
-        filewrite(goutname + ".impsrc", graw + "\n@@rt:" + to_str(filesize(ghome + "\\impor\\c_runtime.c")))
+        filewrite(goutname + ".impsrc", graw + "\n@@rt:" + to_str(filesize(g_rtpath)) + mi_deps_stamp(graw, gscript))
         print(gname, ": 已生成 ", goutname)
         if gmode == "run"
             var rc2 = system("\"" + goutname + "\"")

@@ -138,16 +138,16 @@ bundled tcc is 0.9.27 from 2013, so C support stops partway into C99.
 pwsh -File tools\verify_bootstrap.ps1            # or add -CleanPath to hide python entirely
 ```
 
-The compiler source is `bootstrap\imporc.impor`: **7,609 lines, 203 functions,
+The compiler source is `bootstrap\imporc.impor`: **7,760 lines, 210 functions,
 zero `import`** — lexer, parser, semantic checks, C code generation and runtime
 injection, all in Impor. Feed it to the shipped `imporc.exe` and you get an
 executable; feed that executable the same source and you get **the same bytes**:
 
 | Generation | Built by | Size | SHA-256 |
 |---|---|---|---|
-| G0 (seed) | shipped in `impor\imporc.exe` | 2,807,296 | `12E4870A…0806` |
-| G1 | G0 compiles `imporc.impor` (1.9 s) | 2,807,296 | `12E4870A…0806` |
-| G2 | **G1** compiles `imporc.impor` (1.9 s) | 2,807,296 | `12E4870A…0806` |
+| G0 (seed) | shipped in `impor\imporc.exe` | 2,859,520 | `72B4294F…D69D` |
+| G1 | G0 compiles `imporc.impor` (1.9 s) | 2,859,520 | `72B4294F…D69D` |
+| G2 | **G1** compiles `imporc.impor` (1.9 s) | 2,859,520 | `72B4294F…D69D` |
 
 `G1 == G2` means the source and the compiler are self-consistent (a fixpoint).
 `G0 == G1` is the stronger statement: **the seed already sits on that fixpoint**,
