@@ -14,6 +14,16 @@ def _lx_join(xs: list, sep: str) -> str
         i += 1
     return s
 
+# 5.18.17：`self.ops1.contains(ch)` —— contains 不是字符串方法，
+# 一跑到就报 E1006「字符串无此方法」。改用逐字符比较。
+def _lx_has(s: str, ch: str) -> bool
+    var i = 0
+    while i < len(s)
+        if s[i] == ch
+            return true
+        i += 1
+    return false
+
 exception LexError
 
 class Token
@@ -198,7 +208,7 @@ class Lexer
                 self.adv()
                 return {"kind": "op", "text": o, "line": ln, "col": cl}
         var ch = self.adv()
-        if self.ops1.contains(ch)
+        if _lx_has(self.ops1, ch)
             return {"kind": "op", "text": ch, "line": ln, "col": cl}
         return {"kind": "err", "text": ch, "line": ln, "col": cl}
 

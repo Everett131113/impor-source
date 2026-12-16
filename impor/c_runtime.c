@@ -1332,7 +1332,16 @@ static Val rt_fn_mk(FnCode code, int arity, const char *name, int ncap, ...) {
     }
     return rt_fn_new(code, env, ncap, name, arity);
 }
+static Val rt_new(const char *clsname, Val *args, int n);
 static Val rt_call(Val fv, Val *args, int n) {
+    if (fv.t == V_MODULE) {
+        /* v5.18.17：类引用（rt_cls_ref 造的值带 "@cls:" 前缀）被调用 = 构造实例。 */
+        Mod *mm = (Mod *)fv.o;
+        if (mm && mm->name && strncmp(mm->name, "@cls:", 5) == 0)
+            return rt_new(mm->name + 5, args, n);
+        rt_throw("TypeError", "模块不是函数，不能调用");
+        return v_null();
+    }
     if (fv.t != V_FUNC || !fv.fn)
         rt_throw("TypeError", "这个值不是函数，不能调用");
     if (n != fv.fn->arity)
@@ -2297,8 +2306,7 @@ static Val rt_module_new(Val namev, Val attrs) {
     rt_mod_reg(m);
     return v_mod(m);
 }
-static int mod_find(Mod *m, const char *name, Val *out) {
-    if (!m || m->attrs.t != V_DICT || !m->attrs.a) return 0;
+static int mod_find(Mod *m, const char *name, Val *out) {    if (!m || m->attrs.t != V_DICT || !m->attrs.a) return 0;
     for (long long i = 0; i + 1 < m->attrs.a->n; i += 2) {
         if (m->attrs.a->items[i].t == V_STR &&
             strcmp(m->attrs.a->items[i].s ? m->attrs.a->items[i].s : "", name ? name : "") == 0) {
@@ -3241,7 +3249,9 @@ static Val rt_method(Val self, const char *name, Val *args, int n) {
     if (self.t == V_MODULE) {
         Val fn;
         if (mod_find((Mod *)self.o, m, &fn)) {
-            if (fn.t == V_FUNC) return rt_call(fn, args, n);
+            /* v5.18.17：模块导出表里的类写成 rt_cls_ref 造的 V_MODULE，
+               m.Foo(...) 要先放行到 rt_call，再由那边识别 "@cls:" 前缀转 rt_new。 */
+            if (fn.t == V_FUNC || fn.t == V_MODULE) return rt_call(fn, args, n);
             rt_throw("TypeError", "模块属性不是函数，不能调用");
             return v_null();
         }
@@ -3541,6 +3551,30 @@ static Val rt_new(const char *clsname, Val *args, int n) {
     }
     if (found) found->fn(o, args);
     return v_obj(o);
+}
+
+/* v5.18.17：类引用值。
+   模块导出表以前只收 def / var，类完全不出现在模块对象上——
+   于是 `import mylib` 之后写 mylib.Foo("x") 直接报「模块没有属性 Foo」，
+   lib/std 里 lexer / rand / bst / table / vmsim 全都卡在这里。
+   现在导出表里一个类写成 rt_cls_ref("类名")：造一个 V_MODULE 值，
+   名字带 "@cls:" 前缀当标记；之后 m.Foo(...) 由 rt_call 识别这个标记，
+   转成 rt_new("类名", args, n)。 */
+static Val rt_cls_ref(Val namev) {
+    const char *clsname = (namev.t == V_STR && namev.s) ? namev.s : "";
+    Mod *m = (Mod *)malloc(sizeof(Mod));
+    size_t bl;
+    char *tag;
+    if (!m) rt_abort("内存不足");
+    bl = strlen(clsname);
+    tag = (char *)malloc(bl + 6);
+    if (!tag) rt_abort("内存不足");
+    memcpy(tag, "@cls:", 5);
+    if (bl) memcpy(tag + 5, clsname, bl);
+    tag[5 + bl] = '\0';    m->name = tag;
+    m->attrs = rt_dict_new();
+    rt_mod_reg(m);
+    return v_mod(m);
 }
 
 /* ---------- 命令行参数（imporc 生成的 main 传入） ---------- */
