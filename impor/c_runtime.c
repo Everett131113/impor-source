@@ -2002,12 +2002,13 @@ static Val rt_arr_set(Val a, Val b, Val c) {
     if (a.t != V_ARR || !a.a) rt_throw("TypeError", "下标赋值需要数组");
     long long i = rt_int(b);
     if (i < 0 || i >= a.a->n) rt_throw("IndexError", "list index out of range");
-    /* 先复制再释放：c 可能正是槽里那个值（如 a[0] = a[0]、
-       d["k"] = arrappend(d["k"], x)——arrappend 原地改并返回同一引用），
-       先 free 会让 rt_val_dup 读到已释放内存。 */
-    Val dup = rt_val_dup(c);
-    rt_val_free(a.a->items[i]);
-    a.a->items[i] = dup;
+    /* 5.17.19（语义规范 V2/V7）：存引用，不复制、不释放旧值。
+       以前这里是"dup 一份再 free 旧值"，造成两个后果：
+         ① var t = a[i]; a[i] = 别的 → t 悬垂（旧值被就地 free）；
+         ② a[i] = 某个数组 → 存进去的是副本，改原数组容器里不跟着变，
+            与 rt_arr_get 返回裸指针（引用）合起来就是半引用半值。
+       谁负责回收：GC（rt_gc_impl 保守扫 C 栈 + 根表），见 docs/semantics.md V7。 */
+    a.a->items[i] = c;
     return c;
 }
 
@@ -2034,15 +2035,21 @@ static Val rt_dict_set(Val d, Val k, Val v) {
     if (d.t != V_DICT || !d.a) rt_throw("TypeError", "字典赋值需要字典对象");
     for (long long i = 0; i + 1 < d.a->n; i += 2) {
         if (rt_key_eq(d.a->items[i], k)) {
-            /* 先复制再释放：v 可能引用旧值本身（含 arrappend 原地改后返回同一引用） */
-            Val dup = rt_val_dup(v);
-            rt_val_free(d.a->items[i + 1]);
-            d.a->items[i + 1] = dup;
+            /* 5.17.19（语义规范 V2/V7）：存引用，不复制、不释放旧值。
+               旧写法 dup + free 是 bst 崩掉的根因：
+                 var t = x.get("r")   → t 与槽里同一份
+                 x.set("r", y)        → 旧值被 free，t 变悬垂
+                 y.set("l", t)        → 对已释放内存深拷贝，读出碎片
+               以及 AVL 旋转写出共享图（keys_of 出现重复节点）。
+               回收交给 GC，见 docs/semantics.md。 */
+            d.a->items[i + 1] = v;
             return v;
         }
     }
+    /* 键仍然 dup（键要独立稳定，且字符串 dup 本来就是同指针、数组键罕见）；
+       值存引用。 */
     arr_push(d.a, rt_val_dup(k));
-    arr_push(d.a, rt_val_dup(v));
+    arr_push(d.a, v);
     return v;
 }
 static Val rt_dict_get(Val d, Val k) {
@@ -2280,8 +2287,9 @@ static Val rt_objset(Obj *o, const char *name, Val v) {
     if (!o) rt_abort("空对象写属性");
     int k = obj_find(o, name);
     if (k >= 0) {
-        rt_val_free(o->fs[k].v);
-        o->fs[k].v = rt_val_dup(v);
+        /* 5.17.19（V7）：不 free 旧字段值 —— 它可能正被别的变量/参数引用。
+           也不 dup：对象字段同样是引用语义，改原值字段跟着变。 */
+        o->fs[k].v = v;
         return v;
     }
     if (o->n >= o->cap) {
@@ -2290,7 +2298,7 @@ static Val rt_objset(Obj *o, const char *name, Val v) {
         if (!o->fs) rt_abort("内存不足");
     }
     o->fs[o->n].name = strdup(name);
-    o->fs[o->n].v = rt_val_dup(v);
+    o->fs[o->n].v = v;
     o->n++;
     return v;
 }

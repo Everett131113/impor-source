@@ -141,12 +141,19 @@ def depth_of(n) -> int
     return hgt(n)
 
 def range_query(n, lo, hi) -> list
+    # 5.17.19：sub / i 必须在函数第一行声明。
+    # 以前 sub、i 是在第一个 if 块里 `var` 的，第二个 if 块直接 `sub = ...` 复用；
+    # 当 n.get("k") > lo 为假时那两条 var 根本没执行，槽位没分配，赋值就写到野指针上
+    # → 访问冲突 0xC0000005（最小复现：if 块里 var t，块外 t = 2，块未执行时崩）。
+    # 这是编译器缺陷（已记为第 15 条），库这边先按"声明提到函数顶部"的写法规避。
     var out = []
+    var sub = []
+    var i = 0
     if n == nil
         return out
     if n.get("k") > lo
-        var sub = range_query(n.get("l"), lo, hi)
-        var i = 0
+        sub = range_query(n.get("l"), lo, hi)
+        i = 0
         while i < len(sub)
             out.append(sub.get(i))
             i += 1
