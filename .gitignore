@@ -110,3 +110,23 @@ bootstrap/_rebuild.exe
 # 代码签名私钥，绝对不能进仓库（docs/签名指南.md）
 *.pfx
 *.p12
+# ── WebView2 用户数据目录（2026-12-16 从索引移除）
+# 这是浏览器运行时生成的 profile，里面有 History / Cookies / Login Data
+# 这类真实隐私数据，每台机器都不同。任何情况下都不该入库。
+*.WebView2/
+
+# ── 编译器历史备份与试错产物
+impor/*.bak
+impor/*.bak_*
+impor/*.bak-*
+impor/c_runtime.c.keep_*
+impor/impor_bench.c
+impor/imporc_*.exe
+
+# ── impor build 生成的中间 C（每个约 400 KB，内含整份运行时，勿手改）
+/*.c
+
+# ── 运行时锁与采集结果
+/impor.lock
+/modbus_result.csv
+/Users*Temp*.txt
