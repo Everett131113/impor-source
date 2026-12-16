@@ -1,47 +1,37 @@
-﻿# 5 分钟陌生人测试（v3.10 第一版）
+﻿# 5 分钟陌生人测试（5.17.12 原生版）
 #
-# 目标：一个刚 clone 仓库、没有读文档的人，跑这一条命令就能确认
-#  ① 工具链能起来  ② 解释器能跑  ③ 能编出脱离 Python 的 exe
-#  ④ 能编出 C ABI 源码包  ⑤ 三后端一致性门禁通过
+# 目标：一个刚 clone 仓库、没读文档的人，跑这一条命令就能确认
+#  ① 工具链能起来  ② 脚本能跑  ③ 能编出独立 exe（不需要装任何东西）
+#  ④ 能把 .impor 编成 DLL 给 C 用  ⑤ 全量一致性门禁通过
 #
 # 用法：
-#   powershell -ExecutionPolicy Bypass -File tools/five_minute_check.ps1
 #   pwsh -File tools/five_minute_check.ps1
-#   powershell -ExecutionPolicy Bypass -File tools/five_minute_check.ps1 -Full
+#   pwsh -File tools/five_minute_check.ps1 -Sample 30     # conformance 只跑前 30 个用例
 #
-# 默认 conformance 等距抽样 30 个用例，给慢机留出 300 s 余量；
-# -Full 跑全部用例（作者本机约 180 s）。
-#
-# 可用环境变量 IMPOR_PYTHON 指定 Python；默认按 python / py -3 顺序找。
+# 5.17.12 起这条链上不再需要 Python：impor.bat → impor_native.exe（Impor 自写）
+# → impor\imporc.exe（Impor 自写）→ 随包 tcc → 产物 exe / dll。
+# 全量 conformance 在本机约 400 s，所以总时间上限放到 900 s；只想快速验环境用 -Sample。
 
-param([switch]$Full)
+param(
+    [int]$Sample = 0
+)
 
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 Set-Location $Root
 
-function Resolve-Python {
-    if ($env:IMPOR_PYTHON -and (Test-Path -LiteralPath $env:IMPOR_PYTHON)) {
-        return $env:IMPOR_PYTHON
-    }
-    foreach ($cand in @("python", "python3")) {
-        $cmd = Get-Command $cand -ErrorAction SilentlyContinue
-        if ($cmd) { return $cmd.Source }
-    }
-    $py = Get-Command py -ErrorAction SilentlyContinue
-    if ($py) { return $py.Source }
-    throw "找不到 Python；请安装 Python 3.11+ 或设置 IMPOR_PYTHON"
+$Cli = Join-Path $Root "impor_native.exe"
+if (-not (Test-Path -LiteralPath $Cli)) {
+    throw "找不到 impor_native.exe；先在仓库根跑一次 impor.bat（它会用 impor\imporc.exe 重建自己）"
 }
+$Tcc = Join-Path $Root "impor\tcc\win32\x86_64-win32-tcc.exe"
+if (-not (Test-Path -LiteralPath $Tcc)) { throw "找不到随包 tcc：$Tcc" }
 
-$Python = Resolve-Python
 $Steps = [System.Collections.Generic.List[object]]::new()
 $Failures = 0
 
 function Invoke-Step {
-    param(
-        [string]$Name,
-        [scriptblock]$Body
-    )
+    param([string]$Name, [scriptblock]$Body)
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     Write-Host ""
     Write-Host ("==> " + $Name) -ForegroundColor Cyan
@@ -65,37 +55,41 @@ $Tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("impor_five_minute_" + [guid
 New-Item -ItemType Directory -Force -Path $Tmp | Out-Null
 
 try {
-    Invoke-Step "① 版本与平台" {
-        & $Python Impor.py version
+    Invoke-Step "① 版本（原生 CLI）" {
+        & $Cli version
     }
 
-    Invoke-Step "② 解释器跑 hello" {
-        & $Python Impor.py run examples/hello.impor
+    Invoke-Step "② 脚本直接跑" {
+        & $Cli run examples\hello.impor
     }
 
-    Invoke-Step "③ 编 exe 并脱离 Python 运行" {
+    Invoke-Step "③ 编出独立 exe 并运行" {
         $exe = Join-Path $Tmp "hello.exe"
-        & $Python Impor.py build examples/hello.impor -o $exe
-        if ($LASTEXITCODE -ne 0) { throw "build 失败" }
+        & $Cli build examples\hello.impor -o $exe
         if (-not (Test-Path -LiteralPath $exe)) { throw "没有生成 $exe" }
         & $exe
         if ($LASTEXITCODE -ne 0) { throw "生成的 exe 运行失败" }
     }
 
-    Invoke-Step "④ C ABI 源码包" {
-        $out = Join-Path $Tmp "cabi"
-        & $Python Impor.py build --lib --c-source examples/c_abi/ci_lib.impor -o $out
-        if ($LASTEXITCODE -ne 0) { throw "C ABI 源码包生成失败" }
-        foreach ($f in @("ci_lib.c", "ci_lib.h", "ci_lib.def", "build_msvc.bat", "build_gcc.bat")) {
-            if (-not (Test-Path -LiteralPath (Join-Path $out $f))) { throw "缺少 $f" }
-        }
+    Invoke-Step "④ .impor 编成 DLL 给 C 链接" {
+        $dll = Join-Path $Tmp "lib.dll"
+        $hdr = Join-Path $Tmp "lib.h"
+        & $Cli build examples\c_abi\lib.impor -o $dll --lib
+        if (-not (Test-Path -LiteralPath $dll)) { throw "没有生成 $dll" }
+        if (-not (Test-Path -LiteralPath $hdr)) { throw "没有生成 $hdr" }
+        $demo = Join-Path $Tmp "demo.exe"
+        & $Tcc "-I$Tmp" "examples\c_abi\demo.c" $dll -o $demo
+        if (-not (Test-Path -LiteralPath $demo)) { throw "tcc 链接失败" }
+        $out = & $demo
+        Write-Host ($out -join "  ")
+        if (($out -join "`n") -notmatch "add\(2, 3\) = 5") { throw "DLL 调用结果不对" }
     }
 
-    Invoke-Step "⑤ 三后端一致性 conformance" {
-        if ($Full) {
-            & $Python Impor.py conformance
+    Invoke-Step "⑤ 一致性门禁" {
+        if ($Sample -gt 0) {
+            & $Cli test --limit $Sample
         } else {
-            & $Python Impor.py conformance --sample 30
+            & $Cli test
         }
     }
 }
@@ -110,14 +104,14 @@ foreach ($s in $Steps) {
     $mark = if ($s.Ok) { "OK  " } else { "FAIL" }
     Write-Host ("  [{0}] {1,-28} {2,8:N2} s" -f $mark, $s.Name, $s.Seconds)
 }
-Write-Host ("  总计 {0:N2} s / 上限 300 s" -f $Total)
+Write-Host ("  总计 {0:N2} s / 上限 900 s" -f $Total)
 if ($Failures -gt 0) {
     Write-Host ("  结果：{0} 步失败" -f $Failures) -ForegroundColor Red
     exit 1
 }
-if ($Total -gt 300) {
-    Write-Host "  结果：超时（> 300 s）" -ForegroundColor Red
+if ($Total -gt 900) {
+    Write-Host "  结果：超时（> 900 s）" -ForegroundColor Red
     exit 1
 }
-Write-Host "  结果：五步全 OK" -ForegroundColor Green
+Write-Host "  结果：五步全 OK（没有用到 Python）" -ForegroundColor Green
 exit 0

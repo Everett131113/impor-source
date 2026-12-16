@@ -133,3 +133,10 @@ impor/imporc_*.exe
 # ── 示例里编译出来的中间 C 与 exe（示例本身入库，产物不入库）
 examples/底层/*.c
 examples/底层/*.exe
+# ── 原生工具的编译产物与临时备份（源码入库，exe 不入库）
+tools/*.exe
+tools/*.bak*
+tools/*.bak
+apps/*/*.exe
+vscode-impor/bin/
+vscode-impor/*.vsix
