@@ -169,7 +169,7 @@ void *imp_alloc(size_t n)
         b->cls = 0xFFFFFFFFu;
         b->magic = IMP_ALLOC_MAGIC;
         b->link = (uint64_t)n;                 /* 大对象把长度记在 link 里，free 才对得上账 */
-        g_stats.malloc_fallbacks++;
+        g_stats.large_allocs++;
         g_stats.live_bytes += n;
         g_stats.live_blocks++;
         g_stats.total_allocs++;

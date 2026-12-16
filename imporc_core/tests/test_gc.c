@@ -126,11 +126,12 @@ static void test_alloc(void)
     imp_alloc_stats(&st);
     ok(st.live_blocks == 0, "全部释放后活块为 0", (long)st.live_blocks, 0);
 
-    /* 大对象走 malloc 兜底，账也要对得上 */
+    /* 超过最大档（1 MiB）走独占 chunk，账也要对得上。
+     * 注意别用 5000 这种值：它在 8192 档里，根本走不到这个分支。 */
     {
-        void *p = imp_alloc(5000);
+        void *p = imp_alloc(1500000);
         imp_alloc_stats(&st);
-        ok(st.malloc_fallbacks == 1, "大对象走兜底", (long)st.malloc_fallbacks, 1);
+        ok(st.large_allocs == 1, "超过 1 MiB 走独占 chunk", (long)st.large_allocs, 1);
         imp_free(p);
         imp_alloc_stats(&st);
         ok(st.live_blocks == 0 && st.live_bytes == 0, "大对象释放后账目归零",

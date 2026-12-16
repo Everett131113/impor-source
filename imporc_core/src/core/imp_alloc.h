@@ -35,10 +35,12 @@ typedef struct {
     size_t total_frees;
     size_t chunks;
     size_t peak_live_bytes;
-    size_t malloc_fallbacks;  /* 超过最大 class、退化到 malloc 的次数 */
+    size_t large_allocs;  /* 超过最大档（1 MiB）、走独占 chunk 的次数 */
 } ImpAllocStats;
 
-/* 统计的块大小档位，上限 1024 字节；再大就走 malloc */
+/* 块大小档位：24 档，16 B ~ 1 MiB。超过 1 MiB 的对象独占一个 chunk，
+ * 不退化到 malloc —— 落在 chunk 之外的指针 imp_alloc_owns() 认不出，
+ * GC 标记时会当野指针跳过，把活对象回收掉。 */
 #define IMP_ALLOC_NCLASS 24
 
 void imp_alloc_init(void);
