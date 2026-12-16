@@ -1,0 +1,83 @@
+# 05_原生运算.impor —— 运算到底是谁在算？
+#
+# 同一件事，两种写法，各跑 200 万次：
+#   A. 写进 asm 块 —— 汇编器把指令逐字节塞进 exe，CPU 拿到就执行
+#   B. 写成 Impor 语句 —— 编译成 C，再变成机器码，但变量存取要过运行时
+# 用 rdtsc 量出周期数，差多少一目了然。
+#
+# 结论先放这儿：加法本身就是 CPU 的一条 add 指令，没有解释器；
+# 差距全在"变量怎么取、怎么存"上。
+
+def ticks()
+    var a = 0
+    asm {
+        rdtsc
+        set a, rax
+    }
+    return a
+
+def cyc(t0, t1)
+    # rdtsc 只给低 32 位，跑久了会回绕，这里把负数补回来
+    var c = t1 - t0
+    if c < 0
+        set c = c + 4294967296
+    return c
+
+var N = 2000000
+
+print("========== 运算到底是谁在算 ==========")
+print("每段跑", N, "次，单位是 CPU 周期（rdtsc）")
+print("")
+
+# ---------- A. 纯机器码：循环也在 asm 里 ----------
+var sum_asm = 0
+var t0 = ticks()
+asm {
+    mov rcx, N
+    xor rax, rax
+lp:
+    add rax, rcx
+    dec rcx
+    jnz lp
+    set sum_asm, rax
+}
+var c_asm = cyc(t0, ticks())
+print("A. 全部手写机器码")
+print("   周期", c_asm, "   每轮", c_asm * 1000 / N, "/1000 周期   和", sum_asm)
+
+# ---------- B. 同样的和，写成 Impor 语句 ----------
+var sum_imp = 0
+var i = 0
+var t1 = ticks()
+while i < N
+    set sum_imp = sum_imp + (i + 1)
+    set i = i + 1
+var c_imp = cyc(t1, ticks())
+print("B. 同样的循环写成 Impor 语句")
+print("   周期", c_imp, "   每轮", c_imp * 1000 / N, "/1000 周期   和", sum_imp)
+
+print("")
+print("   两个和一样大？", sum_asm == sum_imp)
+print("   慢了几倍？", c_imp / c_asm, "倍（多出来的是运行时取变量/存变量的开销）")
+
+# ---------- C. 一条指令顶一大片：64 位乘法 ----------
+var lo = 0
+asm {
+    mov rax, 123456789
+    mov rbx, 987654321
+    imul rax, rbx
+    set lo, rax
+}
+print("")
+print("C. 一条 imul 算完 123456789 * 987654321 =", lo)
+
+var big = 0
+asm {
+    mov rax, 1
+    shl rax, 62
+    set big, rax
+}
+print("   一条 shl 算出 2 的 62 次方 =", big)
+
+print("")
+print("========== 完 ==========")

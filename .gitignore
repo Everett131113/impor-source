@@ -130,3 +130,6 @@ impor/imporc_*.exe
 /impor.lock
 /modbus_result.csv
 /Users*Temp*.txt
+# ── 示例里编译出来的中间 C 与 exe（示例本身入库，产物不入库）
+examples/底层/*.c
+examples/底层/*.exe
