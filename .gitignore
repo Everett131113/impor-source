@@ -106,3 +106,7 @@ imporc_core/src/ucd/ucd_tables.c
 
 bootstrap/imporc_prev.exe
 bootstrap/_rebuild.exe
+
+# 代码签名私钥，绝对不能进仓库（docs/签名指南.md）
+*.pfx
+*.p12
