@@ -1,0 +1,34 @@
+// T18 词频 Top3（次数降序，同次数按名字升序）
+var text = "the cat and the dog and the bird"
+var counts = {}
+for w in strsplit(text, " ") {
+    if w in counts {
+        counts[w] += 1
+    } else {
+        counts[w] = 1
+    }
+}
+var keys = []
+for k in counts { arrappend(keys, k) }
+var i = 0
+while i < len(keys) {
+    var j = 0
+    while j < len(keys) - 1 - i {
+        var a = keys[j]
+        var b = keys[j + 1]
+        var swap = false
+        if counts[b] > counts[a] { swap = true }
+        if counts[b] == counts[a] and b < a { swap = true }
+        if swap {
+            keys[j] = b
+            keys[j + 1] = a
+        }
+        j += 1
+    }
+    i += 1
+}
+var n = 0
+for k in keys {
+    if n < 3 { print(k, counts[k]) }
+    n += 1
+}

@@ -140,3 +140,7 @@ tools/*.bak
 apps/*/*.exe
 vscode-impor/bin/
 vscode-impor/*.vsix
+# ── AI 规格目录的临时备份与采集结果
+ai/*.bak*
+apps/*/*.csv
+/随包

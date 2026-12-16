@@ -1,0 +1,11 @@
+// 参考解：满 500 打 8 折，整数元
+var price = 199
+var qty = 3
+var total = price * qty
+print("总价:", total)
+var pay = total
+if total >= 500 {
+    pay = div(total * 8, 10)
+}
+print("折后:", pay)
+print("省下:", total - pay)

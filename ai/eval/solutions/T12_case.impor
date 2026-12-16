@@ -1,0 +1,6 @@
+// T12 大小写与出现次数统计
+var s = "Impor Makes Small Programs; impor keeps them small."
+print("大写:", upper(s))
+print("小写:", lower(s))
+print("impor 出现:", strcount(lower(s), "impor"))
+print("句号数:", strcount(s, "."))

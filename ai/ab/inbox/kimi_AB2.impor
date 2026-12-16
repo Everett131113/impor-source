@@ -1,0 +1,33 @@
+var lines = [
+    "水果,苹果,12",
+    "水果,香蕉,8",
+    "蔬菜,土豆,5",
+    "水果,橙子,9",
+    "蔬菜,白菜,3"
+]
+var cats = []
+var sums = []
+var total = 0
+for line in lines {
+    var parts = strsplit(line, ",")
+    var cat = parts[0]
+    var qty = to_num(parts[2])
+    var idx = -1
+    for i in range(len(cats)) {
+        if cats[i] == cat {
+            idx = i
+        }
+    }
+    if idx == -1 {
+        arrappend(cats, cat)
+        arrappend(sums, qty)
+    } else {
+        sums[idx] = sums[idx] + qty
+    }
+    total = total + qty
+}
+for i in range(len(cats)) {
+    var row = cats[i] + " " + str(sums[i])
+    print(row)
+}
+print("总计: {total}")

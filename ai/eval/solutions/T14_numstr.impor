@@ -1,0 +1,13 @@
+// T14 数字字符串解析
+var s = "3,14,15,92,65"
+var parts = strsplit(s, ",")
+var total = 0
+var mx = 0
+for p in parts {
+    var v = int(p)
+    total += v
+    if v > mx { mx = v }
+}
+print("个数:", len(parts))
+print("和:", total)
+print("最大:", mx)

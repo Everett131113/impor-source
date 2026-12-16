@@ -1,0 +1,9 @@
+// T27 二维列表转置
+var m = [[1, 2, 3], [4, 5, 6]]
+var t = []
+for j in range(0, 3) {
+    var row = []
+    for i in range(0, 2) { arrappend(row, m[i][j]) }
+    arrappend(t, row)
+}
+for row in t { print(row) }

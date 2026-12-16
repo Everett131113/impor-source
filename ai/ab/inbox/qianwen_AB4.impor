@@ -1,0 +1,40 @@
+class 余额不足(Exception) {
+    def __init__(self, msg) {
+        self.msg = msg
+    }
+}
+
+class 账户 {
+    def __init__(self, 余额) {
+        self.余额 = 余额
+    }
+
+    def 存(self, 金额) {
+        self.余额 = self.余额 + 金额
+        return self.余额
+    }
+
+    def 取(self, 金额) {
+        if 金额 > self.余额 {
+            throw new 余额不足("余额不足")
+        }
+        self.余额 = self.余额 - 金额
+        return self.余额
+    }
+}
+
+var acc = new 账户(100)
+
+acc.存(50)
+print("存入后: " + str(acc.余额))
+
+acc.取(100)
+print("取出后: " + str(acc.余额))
+
+try {
+    acc.取(100)
+} catch (e) {
+    print("拦截: " + str(e.msg))
+}
+
+print("余额: " + str(acc.余额))

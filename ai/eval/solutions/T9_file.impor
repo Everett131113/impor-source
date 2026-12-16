@@ -1,0 +1,8 @@
+// T9 读写文件并统计行数
+var f = "C:/Users/41482/AppData/Local/Temp/impor_ai/eval_note.txt"
+filewrite(f, "第一行\n第二行\n第三行")
+print("存在:", fileexists(f))
+var lines = filelines(f)
+print("行数:", len(lines))
+print("首行:", lines[0])
+print("末行:", lines[len(lines) - 1])

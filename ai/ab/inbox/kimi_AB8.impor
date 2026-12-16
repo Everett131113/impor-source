@@ -1,0 +1,13 @@
+var arr = json_decode("[{\"n\":\"a\",\"v\":3},{\"n\":\"b\",\"v\":7},{\"n\":\"c\",\"v\":5}]")
+var total = 0
+var best_v = -1
+var best_n = ""
+for item in arr {
+    total += item["v"]
+    if item["v"] > best_v {
+        best_v = item["v"]
+        best_n = item["n"]
+    }
+}
+print("合计: {total}")
+print("最高: {best_n}")

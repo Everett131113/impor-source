@@ -1,0 +1,25 @@
+// T8 余额不足异常
+exception 余额不足
+
+class Account {
+    def __init__(self, balance) {
+        self.balance = balance
+    }
+    def withdraw(self, amt) {
+        if amt > self.balance {
+            raise 余额不足("余额 " + str(self.balance) + "，要取 " + str(amt))
+        }
+        self.balance -= amt
+        return self.balance
+    }
+}
+
+var a = new Account(100)
+try {
+    print("取款后:", a.withdraw(30))
+    print("取款后:", a.withdraw(500))
+} catch 余额不足 e {
+    print("失败:", e.msg)
+} finally {
+    print("余额:", a.balance)
+}

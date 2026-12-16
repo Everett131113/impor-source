@@ -1,0 +1,17 @@
+// T13 字典遍历分组统计
+var data = {"小明": 92, "小红": 88, "小刚": 54, "小丽": 76, "小强": 41}
+var pass = 0
+var fail = 0
+var total = 0
+for name in data {
+    var s = data[name]
+    total += s
+    if s >= 60 {
+        pass += 1
+    } else {
+        fail += 1
+    }
+}
+print("总分:", total)
+print("平均:", total / len(data))
+print("及格:", pass, "不及格:", fail)

@@ -1,0 +1,444 @@
+
+
+Work
+
+Chat
+新建会话
+Ctrl
+K
+我的 Kimi
+插件
+任务中心
+灵感库
+PPT
+3D Make
+
+更多
+
+项目
+
+新建项目
+
+对话
+查找对话
+Impor 脚本求和
+
+升级新版本
+
+邀请有奖
+抢 K3.1 Pro 权益
+Impor 脚本求和
+3
+txt
+# Impor 写作手册 · 精简版
+
+TXT
+4.67 KB
+附件是我的 Impor 写作规格，请先读完。你是 Impor 程序员，按该规格写一个 .impor 脚本完成下面的需求，只输出一个代码块里的脚本内容，不要解释、不要省略。
+
+【需求】
+单价 199 元，买 3 件。总价满 500 元时按 8 折付款，折扣按整数元向下取整（用整除算，不要浮点）。
+
+依次输出三行：
+1. 总价: <原价>
+2. 折后: <实付>
+3. 省下: <原价减实付>
+编辑
+复制
+分享
+思考已完成
+impor
+var price = 199
+var count = 3
+var total = price * count
+var pay = total
+if total >= 500 {
+    pay = div(total * 8, 10)
+}
+var saved = total - pay
+print("总价: {total}")
+print("折后: {pay}")
+print("省下: {saved}")
+
+下一题，同样只输出一个代码块里的 .impor 脚本，不要解释。
+
+【需求】
+给定这段 CSV 文本（每行「类别,商品,数量」）：
+水果,苹果,12
+水果,香蕉,8
+蔬菜,土豆,5
+水果,橙子,9
+蔬菜,白菜,3
+
+按类别汇总数量，先按首次出现顺序每行输出「类别 数量」，最后输出「总计: <全部数量>」。
+编辑
+复制
+分享
+打印行数据并讨论字符串转数字函数
+impor
+var lines = [
+    "水果,苹果,12",
+    "水果,香蕉,8",
+    "蔬菜,土豆,5",
+    "水果,橙子,9",
+    "蔬菜,白菜,3"
+]
+var cats = []
+var sums = []
+var total = 0
+for line in lines {
+    var parts = strsplit(line, ",")
+    var cat = parts[0]
+    var qty = to_num(parts[2])
+    var idx = -1
+    for i in range(len(cats)) {
+        if cats[i] == cat {
+            idx = i
+        }
+    }
+    if idx == -1 {
+        arrappend(cats, cat)
+        arrappend(sums, qty)
+    } else {
+        sums[idx] = sums[idx] + qty
+    }
+    total = total + qty
+}
+for i in range(len(cats)) {
+    var row = cats[i] + " " + str(sums[i])
+    print(row)
+}
+print("总计: {total}")
+
+下一题，同样只输出一个代码块里的 .impor 脚本，不要解释。
+
+【需求】
+文本：red blue red green blue red
+
+统计每个词出现次数，把结果写入 C:/Users/41482/AppData/Local/Temp/impor_ai/ab3.txt，文件内容按词名字母升序，每行「词=次数」，行间用换行、末尾不留空行。
+
+然后把该文件内容读出来打印（一行一个「词=次数」），最后再输出「不同词数: <个数>」。
+编辑
+复制
+分享
+读取文件逐行打印统计不同词数排序并写入文件
+impor
+var text = "red blue red green blue red"
+var words = []
+var counts = []
+var parts = strsplit(text, " ")
+for word in parts {
+    var idx = -1
+    for i in range(len(words)) {
+        if words[i] == word {
+            idx = i
+        }
+    }
+    if idx == -1 {
+        arrappend(words, word)
+        arrappend(counts, 1)
+    } else {
+        counts[idx] = counts[idx] + 1
+    }
+}
+var asc = arrdup(words)
+arrsort(asc)
+var rows = []
+for word in asc {
+    var idx = -1
+    for i in range(len(words)) {
+        if words[i] == word {
+            idx = i
+        }
+    }
+    var row = word + "=" + str(counts[idx])
+    arrappend(rows, row)
+}
+var path = "C:/Users/41482/AppData/Local/Temp/impor_ai/ab3.txt"
+var content = strjoin(rows, chr(10))
+filewrite(path, content)
+var back = fileread(path)
+var lines = strlines(back)
+for line in lines {
+    print(line)
+}
+var n = len(words)
+print("不同词数: {n}")
+
+下一题，同样只输出一个代码块里的 .impor 脚本，不要解释。
+
+【需求】
+定义一个异常 余额不足，一个类 账户，构造时给初始余额，提供 存(金额) 与 取(金额) 两个方法，取款超过余额时抛 余额不足("余额不足")。
+
+初始余额 100，依次：存 50、取 100、再取 100（这一次必须被异常拦下）。输出四行：
+1. 存入后: 150
+2. 取出后: 50
+3. 拦截: 余额不足
+4. 余额: 50
+编辑
+复制
+分享
+实现账户类并处理余额操作与异常
+impor
+class 余额不足(Exception) {}
+
+class 账户 {
+    __init__(self, 初始余额) {
+        self.余额 = 初始余额
+    }
+    存(self, 金额) {
+        self.余额 = self.余额 + 金额
+    }
+    取(self, 金额) {
+        if 金额 > self.余额 {
+            throw new 余额不足("余额不足")
+        }
+        self.余额 = self.余额 - 金额
+    }
+}
+
+var a = new 账户(100)
+a.存(50)
+print("存入后: " + str(a.余额))
+a.取(100)
+print("取出后: " + str(a.余额))
+try {
+    a.取(100)
+} catch e {
+    print("拦截: 余额不足")
+}
+print("余额: " + str(a.余额))
+
+最后一题，同样只输出一个代码块里的 .impor 脚本，不要解释。
+
+【需求】
+求 30 到 60（含 60）之间的所有素数。输出三行：
+1. 素数列表（按容器默认打印格式）
+2. 个数: <个数>
+3. 和: <总和>
+编辑
+复制
+分享
+思考已完成
+impor
+var primes = []
+for n in range(30, 61) {
+    var is_prime = true
+    for d in range(2, n) {
+        if n % d == 0 {
+            is_prime = false
+        }
+    }
+    if is_prime {
+        arrappend(primes, n)
+    }
+}
+print(primes)
+var count = len(primes)
+print("个数: {count}")
+var total = sum_arr(primes)
+print("和: {total}")
+
+txt
+按这份【新规格】重做一次，这是第 2 版
+
+TXT
+6.19 KB
+编辑
+复制
+分享
+生成符合新规格的账户异常脚本
+impor
+exception 余额不足
+
+class 账户 {
+    def __init__(self, 初始余额) {
+        self.余额 = 初始余额
+    }
+    def 存(self, 金额) {
+        self.余额 = self.余额 + 金额
+    }
+    def 取(self, 金额) {
+        if 金额 > self.余额 {
+            raise 余额不足("余额不足")
+        }
+        self.余额 = self.余额 - 金额
+    }
+}
+
+var a = new 账户(100)
+a.存(50)
+print("存入后: " + str(a.余额))
+a.取(100)
+print("取出后: " + str(a.余额))
+try {
+    a.取(100)
+} catch 余额不足 e {
+    print("拦截: " + e.msg)
+}
+print("余额: " + str(a.余额))
+
+txt
+# Impor 写作手册 · 精简版(1)
+
+TXT
+8.91 KB
+按附件规格，完成附件里的 AB6–AB10 五道题：每题一个独立完整可运行脚本、各一个代码块，顺序 AB6→AB10，不要合并、不要解释。
+编辑
+复制
+分享
+生成并验证AB6-AB10代码示例
+impor
+var text = "{\"name\": \"李雷\", \"age\": 17, \"score\": 88.5, \"ok\": true}"
+var d = json_decode(text)
+print(d["name"])
+print(d["age"])
+print(d["score"])
+print(d["ok"])
+print(type(d))
+impor
+var item = {"id": 7, "name": "电池", "price": 12.5, "tags": ["新", "热"], "ok": true}
+var text = json_encode(item)
+var path = "C:/Users/41482/AppData/Local/Temp/impor_ai/ab7.json"
+filewrite(path, text)
+print(text)
+print(fileread(path))
+print(item)
+impor
+var arr = json_decode("[{\"n\":\"a\",\"v\":3},{\"n\":\"b\",\"v\":7},{\"n\":\"c\",\"v\":5}]")
+var total = 0
+var best_v = -1
+var best_n = ""
+for item in arr {
+    total += item["v"]
+    if item["v"] > best_v {
+        best_v = item["v"]
+        best_n = item["n"]
+    }
+}
+print("合计: {total}")
+print("最高: {best_n}")
+impor
+var people = json_decode("[{\"name\":\"甲\",\"score\":80},{\"name\":\"乙\"},{\"name\":\"丙\",\"score\":90}]")
+var total = 0
+for p in people {
+    var s = 0
+    for k in p {
+        if k == "score" {
+            s = p["score"]
+        }
+    }
+    print(p["name"] + ": " + str(s))
+    total += s
+}
+print("总分: {total}")
+impor
+var a = json_decode("{\"host\": \"localhost\", \"port\": 80, \"debug\": false}")
+var b = json_decode("{\"port\": 8080, \"debug\": true}")
+var ks = []
+var vs = []
+for k in a {
+    arrappend(ks, k)
+    arrappend(vs, a[k])
+}
+for k in b {
+    var idx = -1
+    for i in range(len(ks)) {
+        if ks[i] == k {
+            idx = i
+        }
+    }
+    if idx == -1 {
+        arrappend(ks, k)
+        arrappend(vs, b[k])
+    } else {
+        vs[idx] = b[k]
+    }
+}
+var sorted = arrdup(ks)
+arrsort(sorted)
+for k in sorted {
+    var idx = -1
+    for i in range(len(ks)) {
+        if ks[i] == k {
+            idx = i
+        }
+    }
+    print(k + "=" + str(vs[idx]))
+}
+
+AB8、AB9、AB10 的代码块我没复制到，请把这三题重新各给一个代码块（顺序 AB8→AB10，不要重复 AB6/AB7，不要解释）。
+编辑
+复制
+分享
+思考已完成
+impor
+var arr = json_decode("[{\"n\":\"a\",\"v\":3},{\"n\":\"b\",\"v\":7},{\"n\":\"c\",\"v\":5}]")
+var total = 0
+var best_v = -1
+var best_n = ""
+for item in arr {
+    total += item["v"]
+    if item["v"] > best_v {
+        best_v = item["v"]
+        best_n = item["n"]
+    }
+}
+print("合计: {total}")
+print("最高: {best_n}")
+impor
+var people = json_decode("[{\"name\":\"甲\",\"score\":80},{\"name\":\"乙\"},{\"name\":\"丙\",\"score\":90}]")
+var total = 0
+for p in people {
+    var s = 0
+    for k in p {
+        if k == "score" {
+            s = p["score"]
+        }
+    }
+    print(p["name"] + ": " + str(s))
+    total += s
+}
+print("总分: {total}")
+impor
+var a = json_decode("{\"host\": \"localhost\", \"port\": 80, \"debug\": false}")
+var b = json_decode("{\"port\": 8080, \"debug\": true}")
+var ks = []
+var vs = []
+for k in a {
+    arrappend(ks, k)
+    arrappend(vs, a[k])
+}
+for k in b {
+    var idx = -1
+    for i in range(len(ks)) {
+        if ks[i] == k {
+            idx = i
+        }
+    }
+    if idx == -1 {
+        arrappend(ks, k)
+        arrappend(vs, b[k])
+    } else {
+        vs[idx] = b[k]
+    }
+}
+var sorted = arrdup(ks)
+arrsort(sorted)
+for k in sorted {
+    var idx = -1
+    for i in range(len(ks)) {
+        if ks[i] == k {
+            idx = i
+        }
+    }
+    print(k + "=" + str(vs[idx]))
+}
+
+
+
+快速
+进阶
+
+内容由AI生成，请仔细甄别
+

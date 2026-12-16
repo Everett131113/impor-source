@@ -1,0 +1,19 @@
+// T20 50 以内素数
+def is_prime(n) {
+    if n < 2 { return false }
+    var i = 2
+    while i * i <= n {
+        if n % i == 0 { return false }
+        i += 1
+    }
+    return true
+}
+var primes = []
+var n = 1
+while n <= 50 {
+    if is_prime(n) { arrappend(primes, n) }
+    n += 1
+}
+print("个数:", len(primes))
+print(primes)
+print("和:", sum_arr(primes))

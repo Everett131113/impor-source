@@ -1,0 +1,13 @@
+var L = chr(123)
+var R = chr(125)
+
+var raw = L + "\"name\": \"李雷\", \"age\": 17, \"score\": 88.5, \"ok\": true" + R
+
+var d = json_decode(raw)
+
+print("姓名: " + str(d["name"]))
+print("年龄: " + str(d["age"]))
+print("分数: " + str(d["score"]))
+print("ok: ")
+print(d["ok"])
+print("类型: " + str(type(d)))

@@ -1,0 +1,10 @@
+// T26 break / continue 累加奇数
+var n = 0
+var s = 0
+while true {
+    n += 1
+    if n > 20 { break }
+    if n % 2 == 0 { continue }
+    s += n
+}
+print("奇数和:", s)

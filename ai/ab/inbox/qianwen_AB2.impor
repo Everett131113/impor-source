@@ -1,0 +1,40 @@
+var csv = "水果,苹果,12\n水果,香蕉,8\n蔬菜,土豆,5\n水果,橙子,9\n蔬菜,白菜,3"
+
+var cats = list()
+var counts = list()
+var total = 0
+
+var lines = strsplit(csv, "\n")
+
+for li in range(len(lines)) {
+    var line = lines[li]
+    if line == "" {
+        continue
+    }
+
+    var f = strsplit(line, ",")
+    var cat = f[0]
+    var qty = int(f[2])
+
+    var found = -1
+    for j in range(len(cats)) {
+        if cats[j] == cat {
+            found = j
+        }
+    }
+
+    if found >= 0 {
+        counts[found] = counts[found] + qty
+    } else {
+        arrappend(cats, cat)
+        arrappend(counts, qty)
+    }
+
+    total = total + qty
+}
+
+for k in range(len(cats)) {
+    print(cats[k] + " " + str(counts[k]))
+}
+
+print("总计: " + str(total))

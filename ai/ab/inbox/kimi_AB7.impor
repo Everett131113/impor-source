@@ -1,0 +1,7 @@
+var item = {"id": 7, "name": "电池", "price": 12.5, "tags": ["新", "热"], "ok": true}
+var text = json_encode(item)
+var path = "C:/Users/41482/AppData/Local/Temp/impor_ai/ab7.json"
+filewrite(path, text)
+print(text)
+print(fileread(path))
+print(item)

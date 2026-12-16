@@ -1,0 +1,18 @@
+// T11 写日志文件并按级别计数
+var f = "C:/Users/41482/AppData/Local/Temp/impor_ai/eval_log.txt"
+filewrite(f, "INFO 启动\nWARN 磁盘\nERROR 网络\nINFO 关闭\nWARN 内存")
+var lines = filelines(f)
+print("总行数:", len(lines))
+var info = 0
+var warn = 0
+var err = 0
+for line in lines {
+    var parts = strsplit(line, " ")
+    var level = parts[0]
+    if level == "INFO" { info += 1 }
+    if level == "WARN" { warn += 1 }
+    if level == "ERROR" { err += 1 }
+}
+print("INFO:", info)
+print("WARN:", warn)
+print("ERROR:", err)

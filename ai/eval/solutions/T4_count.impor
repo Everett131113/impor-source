@@ -1,0 +1,17 @@
+// T4 字符计数（自然写法：直接 for ch in 字符串）
+var text = "banana"
+var counts = {}
+for ch in text {
+    if ch in counts {
+        counts[ch] += 1
+    } else {
+        counts[ch] = 1
+    }
+}
+
+var keys = []
+for k in counts { arrappend(keys, k) }
+arrsort(keys)
+for k in keys {
+    print(k, counts[k])
+}

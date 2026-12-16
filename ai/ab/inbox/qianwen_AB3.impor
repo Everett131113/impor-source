@@ -1,0 +1,59 @@
+var path = "C:/Users/41482/AppData/Local/Temp/impor_ai/ab3.txt"
+var text = "red blue red green blue red"
+
+var words = strsplit(text, " ")
+
+var keys = list()
+var cnts = list()
+
+for i in range(len(words)) {
+    var w = words[i]
+    if w == "" {
+        continue
+    }
+
+    var pos = arrfind(keys, w)
+    if pos >= 0 {
+        cnts[pos] = cnts[pos] + 1
+    } else {
+        arrappend(keys, w)
+        arrappend(cnts, 1)
+    }
+}
+
+var n = len(keys)
+var si = 0
+while si < n - 1 {
+    var sj = si + 1
+    while sj < n {
+        if keys[sj] < keys[si] {
+            var tk = keys[si]
+            keys[si] = keys[sj]
+            keys[sj] = tk
+
+            var tc = cnts[si]
+            cnts[si] = cnts[sj]
+            cnts[sj] = tc
+        }
+        sj = sj + 1
+    }
+    si = si + 1
+}
+
+var rows = list()
+for k in range(n) {
+    arrappend(rows, keys[k] + "=" + str(cnts[k]))
+}
+
+filewrite(path, strjoin(rows, "\n"))
+
+var content = fileread(path)
+var out_lines = strsplit(content, "\n")
+
+for m in range(len(out_lines)) {
+    if out_lines[m] != "" {
+        print(out_lines[m])
+    }
+}
+
+print("不同词数: " + str(n))

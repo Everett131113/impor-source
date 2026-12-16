@@ -1,0 +1,6 @@
+// 最小组：打印、变量、插值、类型
+print("你好，Impor")
+var n = 5
+print("n + 1 =", n + 1)
+print("插值: {n * 2}")
+print("类型:", type(n), type(1.5), type("s"), type(true), type(none))

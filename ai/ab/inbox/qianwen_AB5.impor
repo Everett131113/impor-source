@@ -1,0 +1,36 @@
+var primes = list()
+
+var n = 30
+while n <= 60 {
+    var is_prime = true
+
+    if n < 2 {
+        is_prime = false
+    } else {
+        var d = 2
+        while d * d <= n {
+            if div(n, d) * d == n {
+                is_prime = false
+                d = n
+            }
+            d = d + 1
+        }
+    }
+
+    if is_prime {
+        arrappend(primes, n)
+    }
+
+    n = n + 1
+}
+
+print(primes)
+
+var count = len(primes)
+var total = 0
+for i in range(count) {
+    total = total + primes[i]
+}
+
+print("个数: " + str(count))
+print("和: " + str(total))

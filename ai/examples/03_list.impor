@@ -1,0 +1,29 @@
+// 列表：排序要自己写（arrsort 两个后端行为不一致）
+def sort_list(xs) {
+    var a = []
+    for x in xs { arrappend(a, x) }
+    var n = len(a)
+    var i = 1
+    while i < n {
+        var key = a[i]
+        var j = i - 1
+        while j >= 0 and a[j] > key {
+            a[j + 1] = a[j]
+            j -= 1
+        }
+        a[j + 1] = key
+        i += 1
+    }
+    return a
+}
+
+var xs = [5, 3, 9, 1]
+var sorted = sort_list(xs)
+print("原表:", xs)
+print("排序后:", sorted)
+print("长度:", len(xs), "求和:", sum_arr(xs))
+arrappend(xs, 7)
+print("追加后:", xs)
+print("切片:", xs[1:3])
+print("最大/最小:", max_arr(xs), min_arr(xs))
+print("查找 9 的下标:", arrfind(xs, 9))

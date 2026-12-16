@@ -1,0 +1,16 @@
+// T6 回文判断
+def is_pal(s) -> bool {
+    var i = 0
+    var j = len(s) - 1
+    while i < j {
+        if s[i] != s[j] { return false }
+        i += 1
+        j -= 1
+    }
+    return true
+}
+
+var words = ["level", "hello", "上海海上"]
+for w in words {
+    print(w, is_pal(w))
+}

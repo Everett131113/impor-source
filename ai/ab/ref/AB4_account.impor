@@ -1,0 +1,27 @@
+// 参考解：账户存取款 + 自定义异常
+exception 余额不足
+class 账户 {
+    def __init__(self, bal) {
+        self.bal = bal
+    }
+    def 存(self, amt) {
+        self.bal += amt
+        return self.bal
+    }
+    def 取(self, amt) {
+        if amt > self.bal {
+            raise 余额不足("余额不足")
+        }
+        self.bal -= amt
+        return self.bal
+    }
+}
+var a = new 账户(100)
+print("存入后:", a.存(50))
+print("取出后:", a.取(100))
+try {
+    a.取(100)
+} catch 余额不足 e {
+    print("拦截:", e.msg)
+}
+print("余额:", a.bal)

@@ -1,0 +1,42 @@
+// 文件 + 词频：路径用正斜杠，字符串按下标遍历（C 后端不支持 for ch in 字符串）
+def sort_list(xs) {
+    var a = []
+    for x in xs { arrappend(a, x) }
+    var n = len(a)
+    var i = 1
+    while i < n {
+        var key = a[i]
+        var j = i - 1
+        while j >= 0 and a[j] > key {
+            a[j + 1] = a[j]
+            j -= 1
+        }
+        a[j + 1] = key
+        i += 1
+    }
+    return a
+}
+
+var f = "C:/Users/41482/AppData/Local/Temp/impor_ai/demo.txt"
+filewrite(f, "apple banana apple\ncherry apple\nbanana")
+
+var lines = filelines(f)
+print("行数:", len(lines))
+
+var counts = {}
+for line in lines {
+    for w in strsplit(line, " ") {
+        if len(w) == 0 { continue }
+        if w in counts {
+            counts[w] += 1
+        } else {
+            counts[w] = 1
+        }
+    }
+}
+
+var words = []
+for k in counts { arrappend(words, k) }
+for k in sort_list(words) {
+    print(k, "=>", counts[k])
+}

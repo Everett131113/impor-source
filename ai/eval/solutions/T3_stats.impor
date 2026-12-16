@@ -1,0 +1,10 @@
+// T3 列表统计（自然写法：arrdup 复制 + arrsort 原地排序）
+var scores = [78, 92, 65, 88, 100, 54]
+print("原始:", scores)
+var asc = arrdup(scores)
+arrsort(asc)
+print("升序:", asc)
+var total = 0
+for s in scores { total += s }
+print("平均:", total / len(scores))
+print("最高:", max_arr(scores), "最低:", min_arr(scores))

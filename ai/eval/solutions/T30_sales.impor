@@ -1,0 +1,20 @@
+// T30 读销量 CSV 出摘要
+var f = "C:/Users/41482/AppData/Local/Temp/impor_ai/eval_sales.csv"
+filewrite(f, "一月,120\n二月,90\n三月,150\n四月,60")
+var lines = filelines(f)
+var total = 0
+var best_m = ""
+var best = -1
+for line in lines {
+    var p = strsplit(line, ",")
+    var v = int(p[1])
+    total += v
+    if v > best {
+        best = v
+        best_m = p[0]
+    }
+}
+print("月份数:", len(lines))
+print("总额:", total)
+print("平均:", total / len(lines))
+print("最佳月份:", best_m, best)

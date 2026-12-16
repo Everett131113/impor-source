@@ -1,0 +1,28 @@
+class 余额不足(Exception) {}
+
+class 账户 {
+    __init__(self, 初始余额) {
+        self.余额 = 初始余额
+    }
+    存(self, 金额) {
+        self.余额 = self.余额 + 金额
+    }
+    取(self, 金额) {
+        if 金额 > self.余额 {
+            throw new 余额不足("余额不足")
+        }
+        self.余额 = self.余额 - 金额
+    }
+}
+
+var a = new 账户(100)
+a.存(50)
+print("存入后: " + str(a.余额))
+a.取(100)
+print("取出后: " + str(a.余额))
+try {
+    a.取(100)
+} catch e {
+    print("拦截: 余额不足")
+}
+print("余额: " + str(a.余额))
