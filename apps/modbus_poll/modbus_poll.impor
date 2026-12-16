@@ -1,4 +1,4 @@
-// modbus_poll.impor —— Modbus TCP 采集器（1.1.0）
+// modbus_poll.impor —— Modbus TCP 采集器（1.2.0）
 // ---------------------------------------------------------------------------
 // 干什么：连一台支持 Modbus TCP 的设备（PLC / 仪表 / 变频器 / 电表），
 //         读一段寄存器，把原始值打印出来并存成 CSV。
@@ -28,12 +28,15 @@
 // ws2_32.dll 走 raw socket，产出的 exe 不依赖 Python、不依赖任何运行库。
 // 2026-12-16 实测：WSAStartup→socket→connect→send→recv 全链路通。
 // 2026-12-16 v1.1.0：加 SO_RCVTIMEO 接收超时 + 超时重连重试。
+// 2026-12-16 v1.2.0：建连也加超时。原来 connect 走系统默认，设备 IP 在但
+//          主机不开机要等 21 秒（实测同机系统 TcpClient 也是 21030 ms）。
+//          改成非阻塞 + select(writefds, exceptfds)，上限压到 2 秒。
 // ---------------------------------------------------------------------------
 
 const WS = "ws2_32.dll"
 const CRT = "msvcrt.dll"
 const K32 = "kernel32.dll"
-const VER = "1.1.0"
+const VER = "1.2.0"
 
 # ============ 配置区 ============
 var g_host = "127.0.0.1"
@@ -54,6 +57,47 @@ var g_wait_ms = 0        # recv_exact 最后一次失败前实际等了多久（
 # msvcrt.memset 一次写一个字节最省事，也最不容易错。
 def mem_set8(addr, v)
     ffi_call(CRT, "memset", [addr, v, 1], "addr", ["addr", "int", "int"], "cdecl")
+
+# 整段清零。select 的 fd_set 是 520 字节，局部残留会让计数看起来是 1。
+def mem_clear(addr, n)
+    ffi_call(CRT, "memset", [addr, 0, n], "addr", ["addr", "int", "int"], "cdecl")
+
+# 按小端写一个 32 位值。Impor 没有 ffi_write_i32，只能逐字节。
+def wr32(addr, v)
+    mem_set8(addr, v - div(v, 256) * 256)
+    mem_set8(addr + 1, div(v, 256) - div(v, 65536) * 256)
+    mem_set8(addr + 2, div(v, 65536) - div(v, 16777216) * 256)
+    mem_set8(addr + 3, div(v, 16777216) - div(v, 4294967296) * 256)
+
+# 64 位。fd_set 里的 SOCKET 成员在 64 位下是 8 字节（UINT_PTR）。
+def wr64(addr, v)
+    wr32(addr, v - div(v, 4294967296) * 4294967296)
+    wr32(addr + 4, div(v, 4294967296))
+
+# 读 socket 上的 SO_ERROR。连接失败的原因只有这个渠道可靠：
+# WSAGetLastError 经 ffi 恒返回 2（被包装层覆盖），拿不到真值。
+def mb_sock_err(s)
+    var err = ffi_alloc(8)
+    mem_clear(err, 8)
+    var elen = ffi_alloc(8)
+    mem_clear(elen, 8)
+    wr32(elen, 4)
+    ffi_call(WS, "getsockopt", [s, 65535, 4103, err, elen], "int",
+        ["int", "int", "int", "addr", "addr"], "stdcall")
+    return mem_get8(err) + mem_get8(err + 1) * 256 + mem_get8(err + 2) * 65536
+
+# 把 Winsock 错误码翻成现场看得懂的话。只翻 Modbus 现场真会遇到的几个，
+# 其余原样带出码值——猜错原因比不猜更耽误事。
+def mb_why(ec)
+    if ec == 10061
+        return "连接被拒绝（10061）：这个端口上没人监听。Modbus TCP 常见于端口写错（不是 502）、设备的 Modbus 服务没启用，或者对面直接回了 RST。"
+    if ec == 10065
+        return "主机不可达（10065）：IP 打不通。通常是网段不对、设备没上电、或者网线接错口。"
+    if ec == 10060
+        return "连接超时（10060）：SYN 发出去了，一直没有回应。"
+    if ec == 10051
+        return "网络不可达（10051）：本机没有通往这个网段的路由。"
+    return "连接失败，Winsock 错误码 " + str(ec) + "。"
 
 # 毫秒计时。GetTickCount 是 32 位、开机起算，跨 49 天会回绕——
 # 一次采集最多几秒，碰不到。用它只为了区分"等满了超时"和"立刻被打断"。
@@ -118,6 +162,7 @@ def mb_connect(host, port)
 
     # sockaddr_in（16 字节）：family(2) port(2,网络序) addr(4) zero(8)
     var sa = ffi_alloc(16)
+    mem_clear(sa, 16)
     mem_set8(sa + 0, 2)
     mem_set8(sa + 1, 0)
     mem_set8(sa + 2, div(port, 256))
@@ -127,12 +172,82 @@ def mb_connect(host, port)
     mem_set8(sa + 6, c)
     mem_set8(sa + 7, d)
 
+    # 连接超时。跟随接收超时，但最少给 1 秒——把 --timeout 设成 200 的人
+    # 本意是"别等回包"，不该顺带把建连也压到 200 毫秒。
+    var ct = g_timeout
+    if ct < 1000
+        set ct = 1000
+
+    # 切非阻塞。FIONBIO = 0x8004667E（2147772030，超过 int32 上限），
+    # 按有符号写 -2147195266，低 32 位一致，被调方读 32 位 cmd 参数拿到的是对的。
+    var one = ffi_alloc(8)
+    mem_clear(one, 8)
+    mem_set8(one, 1)
+    var io = ffi_call(WS, "ioctlsocket", [s, -2147195266, one], "int",
+        ["int", "int", "addr"], "stdcall")
+    if io != 0
+        # 拿不到非阻塞就退回阻塞连接：能连上，但没有超时上限。
+        print("  提示：无法切换到非阻塞（ioctlsocket 返回 ", io, "），本次建连没有超时上限")
+        var cr0 = ffi_call(WS, "connect", [s, sa, 16], "int", ["int", "addr", "int"], "stdcall")
+        if cr0 != 0
+            set g_failmsg = "连接 " + host + ":" + str(port) + " 失败（connect 返回 " + str(cr0) + "）"
+            ffi_call(WS, "closesocket", [s], "int", ["int"], "stdcall")
+            return -1
+        return s
+
+    var t0 = tick()
     var cr = ffi_call(WS, "connect", [s, sa, 16], "int", ["int", "addr", "int"], "stdcall")
     if cr != 0
-        print("  连接 ", host, ":", port, " 失败（connect 返回 ", cr, "）")
-        print("  常见原因：设备没开、IP/端口写错、和本机不在一个网段、防火墙拦了 502")
-        ffi_call(WS, "closesocket", [s], "int", ["int"], "stdcall")
-        return -1
+        # 非阻塞 connect 返回 -1 只是"还在进行"，真正结果要 select 等。
+        # fd_set 布局（64 位）：
+        #     typedef struct fd_set { u_int fd_count; SOCKET fd_array[64]; } fd_set;
+        # SOCKET 是 8 字节对齐成员，fd_array 从偏移 8 开始，sizeof = 520。
+        # 句柄写偏移 4 会落进 padding，select 看到空集直接返回 -1。
+        var wfds = ffi_alloc(520)
+        mem_clear(wfds, 520)
+        mem_set8(wfds + 0, 1)
+        wr64(wfds + 8, s)
+
+        # 连接被拒时 Windows 不标"可写"，而是塞进 exceptfds。
+        # 只等 writefds 的话，被拒绝要一路等到超时才报——实测 127.0.0.1:1 白等 3 秒。
+        var efds = ffi_alloc(520)
+        mem_clear(efds, 520)
+        mem_set8(efds + 0, 1)
+        wr64(efds + 8, s)
+
+        var tv = ffi_alloc(8)
+        mem_clear(tv, 8)
+        wr32(tv + 0, div(ct, 1000))
+        wr32(tv + 4, (ct - div(ct, 1000) * 1000) * 1000)
+
+        var sel = ffi_call(WS, "select", [0, 0, wfds, efds, tv], "int",
+            ["int", "addr", "addr", "addr", "addr"], "stdcall")
+        var el = tick() - t0
+        if sel <= 0
+            # 超时前再问一次内核。实测：连接被拒时 SO_ERROR 已经是 10061，
+            # 但 select 有可能没来得及报（Windows 上见过，等满超时才返回 0）。
+            # 不看这一眼就会把"端口没人"错报成"设备没上电"，排错方向全反。
+            var ecx = mb_sock_err(s)
+            if ecx != 0
+                set g_failmsg = mb_why(ecx) + " 耗时 " + str(el) + " 毫秒。"
+            else
+                set g_failmsg = "连接超时：等满 " + str(el) + " 毫秒连不上 " + host + ":" + str(port) + "（上限 " + str(ct) + " 毫秒）。设备没上电、网线没插、IP 不在同一网段，都会是这个结果。"
+            ffi_call(WS, "closesocket", [s], "int", ["int"], "stdcall")
+            return -1
+
+        # 有结果了：SO_ERROR 才是真答案。
+        var ec = mb_sock_err(s)
+        if ec != 0
+            set g_failmsg = mb_why(ec) + " 耗时 " + str(el) + " 毫秒。"
+            ffi_call(WS, "closesocket", [s], "int", ["int"], "stdcall")
+            return -1
+
+    # 连上了。必须切回阻塞：非阻塞 socket 上 recv 会立刻返回 WSAEWOULDBLOCK，
+    # SO_RCVTIMEO 也不会按预期生效——v1.1.0 的超时逻辑全都依赖阻塞模式。
+    mem_clear(one, 8)
+    mem_set8(one, 0)
+    ffi_call(WS, "ioctlsocket", [s, -2147195266, one], "int",
+        ["int", "int", "addr"], "stdcall")
     return s
 
 # ============ 请求帧 ============
@@ -322,7 +437,8 @@ def poll_round()
     var s = mb_connect(g_host, g_port)
     if s < 0
         set g_fail = 2
-        set g_failmsg = "连不上 " + g_host + ":" + str(g_port)
+        if len(g_failmsg) == 0
+            set g_failmsg = "连不上 " + g_host + ":" + str(g_port)
         return -1
 
     var so = mb_set_timeout(s, g_timeout)
