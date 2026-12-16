@@ -737,9 +737,33 @@ static void compile_postfix(Comp *C)
         }
         if (C->lx.tok.kind == TK_LB) {
             next(C);
-            compile_expr(C);
+            /* s[a:b] / s[:b] / s[a:] / s[:] / s[a:b:c]：冒号一出现就走切片。
+             * 以前这里只有单下标，同一份源码在 VM 上是"缺少 ']'"，在自举后端却能跑。 */
+            if (C->lx.tok.kind == TK_COLON) {
+                imp_emit(chunk_of(C), OP_NIL, line);        /* 起点缺省 */
+            } else {
+                compile_expr(C);
+                if (C->lx.tok.kind != TK_COLON) {           /* 普通下标 s[i] */
+                    expect(C, TK_RB, "缺少 ']'");
+                    imp_emit(chunk_of(C), OP_SUBSCR, line);
+                    continue;
+                }
+            }
+            next(C);                                        /* 吃掉第一个冒号 */
+            if (C->lx.tok.kind == TK_COLON || C->lx.tok.kind == TK_RB) {
+                imp_emit(chunk_of(C), OP_NIL, line);        /* 终点缺省 */
+            } else {
+                compile_expr(C);
+            }
+            if (C->lx.tok.kind == TK_COLON) {               /* 第二段冒号 = 步长 */
+                next(C);
+                if (C->lx.tok.kind == TK_RB) imp_emit(chunk_of(C), OP_NIL, line);
+                else compile_expr(C);
+            } else {
+                imp_emit(chunk_of(C), OP_NIL, line);        /* 步长缺省 */
+            }
             expect(C, TK_RB, "缺少 ']'");
-            imp_emit(chunk_of(C), OP_SUBSCR, line);
+            imp_emit(chunk_of(C), OP_SLICE, line);
             continue;
         }
         if (C->lx.tok.kind == TK_DOT) {          /* obj.attr / obj.method(...) */

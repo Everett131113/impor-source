@@ -2,7 +2,7 @@ body a
 close a
 enter
 42
-exit None
+exit nil
 1
 close a
 7

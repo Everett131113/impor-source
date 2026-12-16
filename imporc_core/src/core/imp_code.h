@@ -82,6 +82,10 @@ enum {
     OP_INSTANCE_OF,     /* 栈 [值, 类] → bool（沿父链比类指针） */
     OP_WITH_ENTER,      /* 栈 [对象] → [对象.__enter__()]（没有 __enter__ 就原样留下对象） */
     OP_WITH_EXIT,       /* 栈 [对象] → 调 __exit__(nil,nil,nil) 或 close()，返回值压栈（调用者 POP） */
+    OP_SLICE,           /* 切片：栈 [容器, 起点, 终点, 步长]（缺省位置压 nil）→ 新的串/列表。
+                         * 语义对齐自举后端的 rt_slice：负下标回绕、缺省端点按方向取边界、
+                         * step==0 抛 ValueError。以前 VM 没有这条指令，`s[1:3]` 直接编译不过，
+                         * 同一份源码在两套后端上一边能跑一边报错。 */
 
     OP_COUNT
 };

@@ -12,13 +12,13 @@
 static const int8_t g_op_size[OP_COUNT] = {
     0, 0, 4, 4, 0, 0, 0, 2, 2, 4, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 4, 4, 4, 2, 2, 4, 4, 2, 4, 4, 4, 4, 2, 0, 0, 0, 0, 2, 0, 4,
     2, 2, 8, 4, 0, 0, 0,
-    0, 0
+    0, 0, 0
 };
 
 static const char *g_op_names[OP_COUNT] = {
     "NOP", "HALT", "CONST", "INT", "NIL", "TRUE", "FALSE", "LOAD_LOCAL", "STORE_LOCAL", "LOAD_GLOBAL", "STORE_GLOBAL", "POP", "DUP", "SWAP", "ADD", "SUB", "MUL", "DIV", "MOD", "FLOORDIV", "POW", "NEG", "NOT", "BAND", "BOR", "BXOR", "BNOT", "SHL", "SHR", "EQ", "NE", "LT", "LE", "GT", "GE", "JUMP", "JUMP_IF_FALSE", "JUMP_IF_FALSE_KEEP", "JUMP_IF_TRUE_KEEP", "BUILD_LIST", "BUILD_DICT", "BUILD_CLASS", "BUILD_CLASS_EXT", "NEW", "GET_ATTR", "SET_ATTR", "CALL_METHOD", "CALL_SUPER", "BUILD_SET", "SUBSCR", "STORE_SUBSCR", "IN", "LEN", "CALL", "RET", "BUILD_FUNC",
     "LOAD_UPVAL", "STORE_UPVAL", "CLOSURE", "TRY", "END_TRY", "THROW", "INSTANCE_OF",
-    "WITH_ENTER", "WITH_EXIT"
+    "WITH_ENTER", "WITH_EXIT", "SLICE"
 };
 
 int imp_op_operand_size(uint8_t op) { return op < OP_COUNT ? g_op_size[op] : 0; }

@@ -119,6 +119,10 @@ enum { BI_PRINT = 0, BI_LEN, BI_STR, BI_INT, BI_FLOAT, BI_ABS, BI_TYPE, BI_RANGE
        BI_GC_DISABLE, BI_GC_ENABLE, BI_GC_PENDING,
        BI_HOST_CALL,
        BI_EXPECT,          /* expect(实际, 期望[, 标签])：表驱动断言，失败 E1007 */
+       BI_STRCUT,          /* strcut(s, a, b)：按码位切 [a, b)，lib/std 的扫描器全靠它 */
+       BI_STRBYTE,         /* strbyte(s, i)：第 i 个码位的首字节值，越界给 0 */
+       BI_TO_NUM,          /* to_num(x)：数字原样返回；字符串按「有没有小数点/e」进 int 或 float */
+       BI_NUM, BI_TO_FLOAT,/* 上面那条的同义名（两端都认，语义逐条相同） */
        BI_NOOP, BI_COUNT };
 
 static const char *g_bi_names[BI_COUNT] = {
@@ -138,6 +142,7 @@ static const char *g_bi_names[BI_COUNT] = {
     "gc_disable", "gc_enable", "gc_pending",
     "host_call",
     "expect",
+    "strcut", "strbyte", "to_num", "num", "to_float",
     "__init__"
 };
 
@@ -222,9 +227,16 @@ static int fmt_double_short(char *buf, size_t cap, double d)
     int prec;
     for (prec = 15; prec < 17; prec++) {
         snprintf(buf, cap, "%.*g", prec, d);
-        if (strtod(buf, NULL) == d) return (int)strlen(buf);
+        if (strtod(buf, NULL) == d) break;
     }
-    return snprintf(buf, cap, "%.17g", d);
+    if (prec >= 17) snprintf(buf, cap, "%.17g", d);
+    /* C 后端 rt_tostr 的口径：整数形态的浮点补 .0（1000 → 1000.0），
+     * 否则 1.0e3 在两条后端上打出两种样子。 */
+    if (!strpbrk(buf, ".eEnN")) {
+        size_t n = strlen(buf);
+        if (n + 3 <= cap) { buf[n] = '.'; buf[n + 1] = '0'; buf[n + 2] = 0; }
+    }
+    return (int)strlen(buf);
 }
 
 static ImpV to_str(ImpV v);
@@ -423,10 +435,10 @@ static ImpV to_str(ImpV v)
     }
     if (imp_v_is_double(v)) {
         double d = imp_v_as_double(v);
-        /* 整数值的 double 按整数打印，和 Python 的 str(3.0) → "3.0" 不同，
-         * 但 Impor 的 print 历来这么显示，保持一致 */
+        /* 整数值的 double 也带 .0（3.0 打 3.0，不打 3）—— 与 Python str() 同口径，
+         * 也是 conformance golden 的口径；以前这里打成 3，两条后端各说各话。 */
         if (d == (double)(long long)d && d < 1e15 && d > -1e15)
-            n = snprintf(tmp, sizeof(tmp), "%lld", (long long)d);
+            n = snprintf(tmp, sizeof(tmp), "%lld.0", (long long)d);
         else
             n = fmt_double_short(tmp, sizeof(tmp), d);
         return imp_str_new(tmp, (size_t)n);
@@ -781,6 +793,127 @@ static ImpV vm_subscr(ImpV obj, ImpV key)
     }
     set_err("不支持下标操作");
     return imp_v_nil();
+}
+
+/* ---------------- 切片 ---------------- */
+
+/* 下标按「码位」算，越界的负数先回绕（s[-1] 是最后一个字符），
+ * 再按方向夹到合法范围——与自举后端 rt_slice_start / rt_slice_end 逐条一致。
+ * 两套后端在这里分叉过一次：同一份 s[1:3] 一边能跑一边编译不过。 */
+static long long vm_slice_bound(long long n, ImpV v, long long step, int is_start)
+{
+    long long x;
+    if (imp_v_is_nil(v) || imp_v_tag(v) == (int)IMP_TAG_UNDEF) {
+        if (is_start) return step > 0 ? 0 : n - 1;
+        return step > 0 ? n : -1;
+    }
+    if (imp_v_is_double(v)) x = (long long)imp_v_as_double(v);
+    else if (imp_v_tag(v) == (int)IMP_TAG_BIG) {
+        int64_t out;
+        x = (imp_num_hooks.to_i64 && imp_num_hooks.to_i64(v, &out)) ? (long long)out : 0;
+    } else x = (long long)imp_v_as_int(v);
+    if (x < 0) x += n;
+    if (step > 0) { if (x < 0) x = 0; if (x > n) x = n; }
+    else { if (x < -1) x = -1; if (x > n - 1) x = n - 1; }
+    return x;
+}
+
+static long long vm_slice_step(ImpV v)
+{
+    if (imp_v_is_nil(v) || imp_v_tag(v) == (int)IMP_TAG_UNDEF) return 1;
+    if (imp_v_is_double(v)) return (long long)imp_v_as_double(v);
+    return (long long)imp_v_as_int(v);
+}
+
+static ImpV vm_slice(ImpV obj, ImpV startv, ImpV endv, ImpV stepv)
+{
+    ImpObj *o;
+    long long n, step, from, to, i;
+    if (!imp_v_is_ptr(obj)) {
+        set_rt_error(g_line, "TypeError", "E1002",
+                     "切片只能用在字符串和列表上；其他类型没有「一段区间」这个概念。",
+                     "先确认操作数是字符串或列表，需要取子串用 strcut(s, a, b)。",
+                     "切片需要字符串或列表，实际是 %s", vm_type_name(obj));
+        return imp_v_nil();
+    }
+    o = imp_obj_of(imp_v_as_ptr(obj));
+    if (o->type == IMP_OT_DICT) {
+        set_rt_error(g_line, "TypeError", "E1002",
+                     "字典没有顺序，切出来的「一段」没有定义。",
+                     "想按条件挑键用推导式，想拿前 n 个键先 list(d) 再切。",
+                     "字典不支持切片");
+        return imp_v_nil();
+    }
+    if (o->type != IMP_OT_STR && o->type != IMP_OT_LIST) {
+        set_rt_error(g_line, "TypeError", "E1002",
+                     "切片只能用在字符串和列表上。",
+                     "先确认操作数是字符串或列表。",
+                     "切片需要字符串或列表，实际是 %s", vm_type_name(obj));
+        return imp_v_nil();
+    }
+    step = vm_slice_step(stepv);
+    if (step == 0) {
+        set_rt_error(g_line, "ValueError", "E1005",
+                     "步长为 0 时切片既不会前进也不会后退，结果是无穷循环，语言层直接拒绝。",
+                     "步长写 1 或 -1；只想倒序用 s[::-1]。",
+                     "切片步长不能为 0");
+        return imp_v_nil();
+    }
+    n = (long long)(o->type == IMP_OT_STR ? imp_str_len_cp(obj) : imp_list_obj_len(obj));
+    from = vm_slice_bound(n, startv, step, 1);
+    to = vm_slice_bound(n, endv, step, 0);
+
+    if (o->type == IMP_OT_LIST) {
+        long long cnt = 0;
+        ImpV r;
+        if (step > 0) for (i = from; i < to; i += step) cnt++;
+        else for (i = from; i > to; i += step) cnt++;
+        r = imp_list_obj_new((size_t)(cnt > 0 ? cnt : 1));
+        if (step > 0) { for (i = from; i < to; i += step) imp_list_obj_push(r, imp_list_obj_get(obj, (size_t)i)); }
+        else { for (i = from; i > to; i += step) imp_list_obj_push(r, imp_list_obj_get(obj, (size_t)i)); }
+        return r;
+    } else {
+        char *buf;
+        size_t cap = 16, used = 0;
+        ImpV r;
+        buf = (char *)malloc(cap);
+        if (!buf) { set_err("内存不足：切片结果"); return imp_v_nil(); }
+        buf[0] = 0;
+        if (step > 0) {
+            for (i = from; i < to; i += step) {
+                ImpV ch = imp_str_slice_cp(obj, (long)i, (long)(i + 1));
+                size_t w = imp_str_bytes(ch);
+                const char *p = imp_str_data(ch);
+                if (w == 0) break;
+                if (used + w + 1 > cap) {
+                    while (used + w + 1 > cap) cap *= 2;
+                    buf = (char *)realloc(buf, cap);
+                    if (!buf) { set_err("内存不足：切片结果"); return imp_v_nil(); }
+                }
+                memcpy(buf + used, p, w);
+                used += w;
+                buf[used] = 0;
+            }
+        } else {
+            for (i = from; i > to; i += step) {
+                ImpV ch = imp_str_slice_cp(obj, (long)i, (long)(i + 1));
+                size_t w = imp_str_bytes(ch);
+                const char *p = imp_str_data(ch);
+                if (w == 0) break;
+                if (used + w + 1 > cap) {
+                    while (used + w + 1 > cap) cap *= 2;
+                    buf = (char *)realloc(buf, cap);
+                    if (!buf) { set_err("内存不足：切片结果"); return imp_v_nil(); }
+                }
+                memcpy(buf + used, p, w);
+                used += w;
+                buf[used] = 0;
+            }
+        }
+        r = imp_str_new(buf, used);
+        free(buf);
+        return r;
+    }
 }
 
 static int vm_store_subscr(ImpV obj, ImpV key, ImpV val)
@@ -1595,6 +1728,51 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
         }
         return actual;
     }
+    case BI_STRCUT: {
+        /* strcut(s, a, b)：按码位切 [a, b)。越界一律夹紧，a >= b 给空串——
+         * 与自举后端 rt_strcut 逐条一致（它是 lib/std 扫描器最热的调用）。 */
+        long a, b, n;
+        if (argc < 1) return imp_str_new("", 0);
+        a = argc > 1 ? (long)imp_v_as_int(args[1]) : 0;
+        n = (long)imp_str_len_cp(args[0]);
+        b = argc > 2 ? (long)imp_v_as_int(args[2]) : n;
+        if (a < 0) a = 0;
+        if (b > n) b = n;
+        if (a >= b) return imp_str_new("", 0);
+        return imp_str_slice_cp(args[0], a, b);
+    }
+    case BI_STRBYTE: {
+        /* strbyte(s, i)：第 i 个码位的首字节值（0..255），越界给 0。
+         * 按码位而不是按字节算，才不会把多字节字符的续字节当成一个字符。 */
+        long i, n;
+        ImpV ch;
+        if (argc < 2) return imp_v_int(0);
+        n = (long)imp_str_len_cp(args[0]);
+        i = (long)imp_v_as_int(args[1]);
+        if (i < 0 || i >= n) return imp_v_int(0);
+        ch = imp_str_slice_cp(args[0], i, i + 1);
+        return imp_v_int((int32_t)(unsigned char)imp_str_data(ch)[0]);
+    }
+    case BI_TO_NUM: case BI_NUM: case BI_TO_FLOAT: {
+        /* 三个名字同一套语义：数字原样返回；字符串跳前导空白后，
+         * 有 '.'/'e'/'E' 走 strtod 给浮点，否则给整数；空串给 0。
+         * 与自举后端 rt_to_num 一致，也与 docs/semantics.md 的 to_num 条目一致。 */
+        ImpV v = argc > 0 ? args[0] : imp_v_int(0);
+        const char *s;
+        if (imp_v_is_number(v)) return v;
+        if (!imp_v_is_ptr(v)) return imp_v_int(0);
+        if (imp_obj_type(v) != IMP_OT_STR) return imp_v_int(0);
+        s = imp_str_data(v);
+        if (!s) s = "";
+        while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r') s++;
+        if (!*s) return imp_v_int(0);
+        if (strchr(s, '.') || strchr(s, 'e') || strchr(s, 'E')) return imp_v_double(strtod(s, NULL));
+        {
+            long long ll = atoll(s);
+            if (ll >= INT32_MIN && ll <= INT32_MAX) return imp_v_int((int32_t)ll);
+            return imp_int_from_i64((int64_t)ll);
+        }
+    }
     case BI_LEN: {
         if (argc < 1) return imp_v_int(0);
         if (imp_v_is_ptr(args[0])) {
@@ -2318,6 +2496,7 @@ static ImpV vm_execute(ImpFunc *entry, ImpV *args, int argc)
         tab[OP_TRY] = &&L_TRY;                  tab[OP_END_TRY] = &&L_END_TRY;
         tab[OP_THROW] = &&L_THROW;              tab[OP_INSTANCE_OF] = &&L_INSTANCE_OF;
         tab[OP_WITH_ENTER] = &&L_WITH_ENTER;    tab[OP_WITH_EXIT] = &&L_WITH_EXIT;
+        tab[OP_SLICE] = &&L_SLICE;
         inited = 1;
     }
 #endif
@@ -2369,6 +2548,8 @@ dispatch:
     case OP_CLOSURE: goto L_CLOSURE;
     case OP_TRY: goto L_TRY;                case OP_END_TRY: goto L_END_TRY;
     case OP_THROW: goto L_THROW;            case OP_INSTANCE_OF: goto L_INSTANCE_OF;
+    case OP_WITH_ENTER: goto L_WITH_ENTER;  case OP_WITH_EXIT: goto L_WITH_EXIT;
+    case OP_SLICE: goto L_SLICE;
     default: goto L_unknown;
     }
 #endif
@@ -2562,6 +2743,15 @@ L_BUILD_LIST: {
 }
 
 L_SUBSCR: { ImpV key = POP(); ImpV obj = TOP(); g_line = VM_LINE(); TOP() = vm_subscr(obj, key); if (g_err[0]) goto vm_error; NEXT(); }
+
+L_SLICE: {
+    ImpV stepv = POP(), endv = POP(), startv = POP();
+    ImpV obj = TOP();
+    g_line = VM_LINE();
+    TOP() = vm_slice(obj, startv, endv, stepv);
+    if (g_err[0]) goto vm_error;
+    NEXT();
+}
 
 L_STORE_SUBSCR: {
     ImpV val = POP(), key = POP(), obj = POP();

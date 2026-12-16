@@ -1753,7 +1753,7 @@ static Val rt_repr(Val v);
 
 static Val rt_tostr(Val v) {
     char buf[80];    switch (v.t) {
-        case V_NULL: return v_str("None");
+        case V_NULL: return v_str("nil");
         case V_INT: snprintf(buf, sizeof(buf), "%lld", v.i); return v_str(buf);
         case V_FLOAT: rt_fmt_num(v, buf, sizeof(buf)); return v_str(buf);
         case V_STR: return v_str(v.s ? v.s : "");
@@ -4094,7 +4094,7 @@ static Val rt_to_int(Val v) {
 }
 static Val rt_type(Val v) {
     switch (v.t) {
-        case V_NULL: return v_str("none");
+        case V_NULL: return v_str("nil");
         case V_INT: return v_str("int");
         case V_FLOAT: return v_str("float");
         case V_STR: return v_str("str");
@@ -8692,7 +8692,9 @@ static Val rt_builtin_call(const char *name, Val *a, int n) {
     if (!strcmp(name, "thread_id")) return rt_thread_id();
     if (!strcmp(name, "thread_join")) return rt_thread_join(rt_ba(a, n, 0));
     if (!strcmp(name, "thread_spawn")) return rt_thread_spawn(rt_ba(a, n, 0));
+    if (!strcmp(name, "num")) return rt_to_num(rt_ba(a, n, 0));
     if (!strcmp(name, "to_num")) return rt_to_num(rt_ba(a, n, 0));
+    if (!strcmp(name, "to_float")) return rt_to_num(rt_ba(a, n, 0));
     if (!strcmp(name, "to_str")) return rt_tostr(rt_ba(a, n, 0));
     if (!strcmp(name, "trim")) return rt_trim(rt_ba(a, n, 0));
     if (!strcmp(name, "type")) return rt_type(rt_ba(a, n, 0));

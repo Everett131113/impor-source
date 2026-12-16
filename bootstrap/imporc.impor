@@ -12,6 +12,7 @@ var gsrcn = 0 # 5.18.6：gsrc 的字符数（len(gsrc) 是 O(n) 扫描，扫描�
 var gpos = 0
 var gname = "imporc.impor" # patch8b：诊断用的真实脚本名
 var gtok = ""
+var gfdflt = "|" # 5.19：形参默认值表，格式 |函数名#参数序号#C文本|
 var gtype = 0 # 1=标识符 2=数字 3=字符串 4=操作符 5=EOF 6=缩进增 7=缩进减
 var gvars = "" # 收集到的全局变量名（| 分隔）
 # 5.18.13：转译输出不再用 Impor 字符串，改成运行库里的两段「可截断缓冲」
@@ -217,6 +218,33 @@ def is_func(name)
         return true
     return false
 
+def mi_dsame(name, idx)
+    # 取函数 name 第 idx 个参数的默认值 C 文本；没有默认值返回 ""
+    # 表格式：|名字#序号#文本|名字#序号#文本|
+    var key = "|" + name + "#" + to_str(idx) + "#"
+    var kp = strfind(gfdflt, key)
+    if kp < 0
+        return ""
+    var st = kp + len(key)
+    var en = strfind(strcut(gfdflt, st, len(gfdflt)), "|")
+    if en < 0
+        return ""
+    return strcut(gfdflt, st, st + en)
+
+def mi_skip_default()
+    # 跳过形参默认值表达式，停在顶层的 , 或 ) 上（不消费）
+    var d0 = 0
+    while gtype != 5
+        if gtok == "(" or gtok == "[" or gtok == "{"
+            set d0 = d0 + 1
+        if gtok == ")" or gtok == "]" or gtok == "}"
+            if d0 == 0
+                return
+            set d0 = d0 - 1
+        if gtok == "," and d0 == 0
+            return
+        scan()
+
 def param_idx(t)
     # 在 gparams 中找参数 t 的序号（0 起），找不到返回 -1
     var s = gparams
@@ -352,6 +380,10 @@ def bo_seq(l, lc, r, rc, kind, extra)
         set core = "rt_bit_xor(" + sl + ", " + sr + ")"
     if kind == "shl"
         set core = "rt_bit_shl(" + sl + ", " + sr + ")"
+    if kind == "pow"
+        # 5.19：** 一直没接上——运行库里 rt_pow_impor 早就写好了，却没有任何一行调用它。
+        # 于是 lib/std/encode 为了绕开 ** 只能写 1 << bits，而同一份源码在 VM 上又算得对。
+        set core = "rt_pow_impor(" + sl + ", " + sr + ")"
     if kind == "shr"
         set core = "rt_bit_shr(" + sl + ", " + sr + ")"
     if kind == "cmp"
@@ -906,6 +938,26 @@ def scan()
                 set gpos = gpos + 1
             else
                 break
+        # 5.19：科学计数法 1.0e3 / 2E-4。以前只吃数字和小数点，于是 `1.0e3` 被切成
+        # 数字 1.0 加标识符 e3，编译报"期望 ) 实际 e3"——同一份源码在 VM 上能跑。
+        # 指数只在前瞻确实是「e 后面跟数字（或 +- 再跟数字）」时才吃，标识符 e 不会误伤。
+        if gpos < n
+            var e1 = strbyte(gsrc, gpos)
+            if e1 == 101 or e1 == 69
+                var p2 = gpos + 1
+                var eok = 0
+                if p2 < n and is_digit_b(strbyte(gsrc, p2))
+                    set eok = 1
+                else
+                    if p2 + 1 < n
+                        var s2 = strbyte(gsrc, p2)
+                        if (s2 == 43 or s2 == 45) and is_digit_b(strbyte(gsrc, p2 + 1))
+                            set eok = 1
+                            set p2 = p2 + 1
+                if eok == 1
+                    set gpos = p2 + 1
+                    while gpos < n and is_digit_b(strbyte(gsrc, gpos))
+                        set gpos = gpos + 1
         set gtok = strcut(gsrc, st, gpos)
         set gtype = 2
         return
@@ -950,6 +1002,13 @@ def scan()
         return
     if bb == 33 and nx < n and nb == 61
         set gtok = "!="
+        set gtype = 4
+        set gpos = gpos + 2
+        return
+    # 5.19：乘方 **。词法不认这个 token 的话，parse_pow 永远等不到它，
+    # `2 ** 10` 会在主表达式那里报"表达式错误 token= *"（把两个星号拆开）。
+    if bb == 42 and nx < n and nb == 42
+        set gtok = "**"
         set gtype = 4
         set gpos = gpos + 2
         return
@@ -1263,7 +1322,13 @@ def parse_primary0()
         return "rt_arr_of(0)"
     if gtype == 2
         scan()
+        # 5.19：0x/0b 是整数字面量，里面的 e 不是指数（0xdead 不能变成 57005.0）
+        var tp2 = strcut(t, 0, 2)
+        if tp2 == "0x" or tp2 == "0X" or tp2 == "0b" or tp2 == "0B"
+            return "v_int(" + t + ")"
         if strfind(t, ".") >= 0
+            return "v_float(" + t + ")"
+        if strfind(t, "e") >= 0 or strfind(t, "E") >= 0
             return "v_float(" + t + ")"
         return "v_int(" + t + ")"
     if gtype == 3
@@ -1394,7 +1459,18 @@ def parse_primary0()
                                         if t == "to_str" or t == "str" or t == "to_int" or t == "str_builtin" or t == "to_int_builtin"
                                             if is_func(t)
                                                 # 用户自己定义了这个名字，让给用户（5.18.16）
-                                                set base = "({ rt_trace_push(\"" + t + "\", " + to_str(mi_line_at(gpos)) + "); Val _tr = c_" + t + "(" + args + "); rt_trace_pop(); _tr; })"
+                                                var dbargs = args
+                                                var dbn = narg
+                                                while 1
+                                                    var dvv = mi_dsame(t, dbn)
+                                                    if dvv == ""
+                                                        break
+                                                    if dbn == 0
+                                                        set dbargs = dvv
+                                                    else
+                                                        set dbargs = dbargs + ", " + dvv
+                                                    set dbn = dbn + 1
+                                                set base = "({ rt_trace_push(\"" + t + "\", " + to_str(mi_line_at(gpos)) + "); Val _tr = c_" + t + "(" + dbargs + "); rt_trace_pop(); _tr; })"
                                             else
                                                 if t == "to_int" or t == "to_int_builtin"
                                                     set base = "rt_to_int(rt_to_num(" + args + "))"
@@ -1475,7 +1551,18 @@ def parse_primary0()
                                                                                                                                     set base = call_expr("(*c_" + t + ")", args, narg)
                                                                                                                                 else
                                                                                                                                     if is_func(t)
-                                                                                                                                        set base = "({ rt_trace_push(\"" + t + "\", " + to_str(mi_line_at(gpos)) + "); Val _tr = c_" + t + "(" + args + "); rt_trace_pop(); _tr; })"
+                                                                                                                                        var dbargs = args
+                                                                                                                                        var dbn = narg
+                                                                                                                                        while 1
+                                                                                                                                            var dvv = mi_dsame(t, dbn)
+                                                                                                                                            if dvv == ""
+                                                                                                                                                break
+                                                                                                                                            if dbn == 0
+                                                                                                                                                set dbargs = dvv
+                                                                                                                                            else
+                                                                                                                                                set dbargs = dbargs + ", " + dvv
+                                                                                                                                            set dbn = dbn + 1
+                                                                                                                                        set base = "({ rt_trace_push(\"" + t + "\", " + to_str(mi_line_at(gpos)) + "); Val _tr = c_" + t + "(" + dbargs + "); rt_trace_pop(); _tr; })"
                                                                                                                                     else
                                                                                                                                         if t == "expect"
                                                                                                                                             if narg == 2
@@ -1661,6 +1748,39 @@ def parse_primary()
         else
             expect_op("]")
             set base = "rt_index(" + ibase + ", " + istart + ")"
+    # 5.19：`.方法(...)` / `.属性` 后缀对任意表达式生效。
+    # 以前点号只认在名字后面（parse_primary0 的标识符分支），于是 `"AB".lower()`
+    # 报"期望 ) 实际 ."，而同一句在 VM 上跑得好好的——parity 表第 14 条。
+    while gtok == "."
+        scan()
+        mi_skip_layout()
+        var dname = gtok
+        scan()
+        if gtok == "("
+            scan()
+            mi_skip_layout()
+            var dargs = ""
+            var dn = 0
+            if gtok != ")"
+                while 1
+                    if dn > 0
+                        set dargs = dargs + ", "
+                    set dargs = dargs + parse_expr()
+                    set dn = dn + 1
+                    if gtok == ","
+                        scan()
+                        mi_skip_layout()
+                    else
+                        break
+            mi_skip_layout()
+            expect_op(")")
+            if dn > 0
+                set gargseq = gargseq + 1
+                set base = "({ Val _ia" + to_str(gargseq) + "[" + to_str(dn) + "] = {" + dargs + "}; rt_method(" + base + ", \"" + dname + "\", _ia" + to_str(gargseq) + ", " + to_str(dn) + "); })"
+            else
+                set base = "rt_method(" + base + ", \"" + dname + "\", 0, 0)"
+        else
+            set base = "rt_getattr(" + base + ", \"" + dname + "\")"
     return base
 
 def parse_unary()
@@ -1676,29 +1796,44 @@ def parse_unary()
         return "rt_bit_not(" + parse_unary() + ")"
     return parse_primary()
 
-def parse_mul()
+def parse_pow()
+    # 5.19：乘方 ** 右结合（2**3**2 = 2**(3**2) = 512），优先级高于 * / %。
+    # 放在 parse_mul 下面是错的（会把 2**3*4 算反），所以单独一层夹在
+    # parse_mul 与 parse_unary 之间。
     var c0 = gcalln
     var a = parse_unary()
+    var la = gcalln > c0
+    while gtok == "**"
+        scan()
+        set c0 = gcalln
+        var rbp = parse_pow()
+        set a = bo_seq(a, la, rbp, gcalln > c0, "pow", "")
+        set la = la or (gcalln > c0)
+    return a
+
+def parse_mul()
+    var c0 = gcalln
+    var a = parse_pow()
     var la = gcalln > c0
     while 1
         if gtok == "*"
             scan()
             set c0 = gcalln
-            var rbm = parse_unary()
+            var rbm = parse_pow()
             set a = bo_seq(a, la, rbm, gcalln > c0, "mul", "")
             set la = la or (gcalln > c0)
         else
             if gtok == "/"
                 scan()
                 set c0 = gcalln
-                var rbd = parse_unary()
+                var rbd = parse_pow()
                 set a = bo_seq(a, la, rbd, gcalln > c0, "div", "")
                 set la = la or (gcalln > c0)
             else
                 if gtok == "%"
                     scan()
                     set c0 = gcalln
-                    var rbr = parse_unary()
+                    var rbr = parse_pow()
                     set a = bo_seq(a, la, rbr, gcalln > c0, "mod", "")
                     set la = la or (gcalln > c0)
                 else
@@ -5674,6 +5809,12 @@ def gen_stmt()
                 set nparam = nparam + 1
                 scan()
                 mi_skip_annot()
+                # 5.19：形参默认值。登记到 gfdflt，签名不变（C 没有可选形参），
+                # 由调用点在实参不足时补齐。只能写常量表达式。
+                if gtok == "="
+                    scan()
+                    var dflt = parse_expr()
+                    set gfdflt = gfdflt + "|" + fname + "#" + to_str(nparam - 1) + "#" + dflt + "|"
                 if gtok == ","
                     scan()
                 else
@@ -7597,6 +7738,12 @@ def find_res(sub, second)
     return ""
 
 var g_rtpath = find_res("c_runtime.c", "impor")
+# 5.19：增量跳过（.impsrc 侧车）只看目标源码和运行库，改编译器本身不会让旧产物失效。
+# 这个戳进侧车：改了编译器语义就 bump 一下，旧产物会重编。
+var gselfver = "b5.19-3"
+# 5.19：形参默认值表。格式 |函数名#参数序号#C文本|，只记带默认值的尾部参数。
+# 调用点在实参不足时按这张表补齐（默认值按调用点求值，只能是常量表达式）。
+var gfdflt = "|"
 var g_tcc    = find_res("tcc\\win32\\x86_64-win32-tcc.exe", "impor")
 var g_ccbat  = find_res("bootstrap\\cc64.bat", "")
 
@@ -7636,7 +7783,7 @@ if gmode == "build" and glib == 0
     if fileexists(goutname)
         var sidef = goutname + ".impsrc"
         if fileexists(sidef)
-            var stamp = graw + "\n@@rt:" + to_str(filesize(g_rtpath)) + mi_deps_stamp(graw, gscript)
+            var stamp = graw + "\n@@rt:" + to_str(filesize(g_rtpath)) + "@@self:" + gselfver + mi_deps_stamp(graw, gscript)
             if fileread(sidef) == stamp
                 print(gname, ": 已是最新（源码未变，跳过编译） ", goutname)
                 exit(0)
@@ -7718,6 +7865,11 @@ while gtype != 5
                             # 否则 `def g(a: int, b: int)` 会被数成 1 个参数，
                             # 前向声明与定义签名不一致 → C 报 redefinition of 'c_g'
                             mi_skip_annot()
+                            # 5.19：形参可能有默认值（b=3），计数时一起跳过，
+                            # 否则前向声明写 1 个形参、定义写 2 个，C 报 redefinition
+                            if gtok == "="
+                                scan()
+                                mi_skip_default()
                             if gtok == ","
                                 scan()
                             else
