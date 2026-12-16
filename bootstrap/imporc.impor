@@ -1173,10 +1173,20 @@ def mi_lambda()
 
 def parse_primary0()
     var t = gtok
+    # 5.18.16：str/int 只是内建别名，真名叫 to_str/to_int。
+    # 用户在脚本里自己定义 to_int(s, fallback) 时，别名不能把它截胡——
+    # 否则 to_int("7", 0) 会被当成内建 int(...) 发成 rt_to_num(x, fb)，
+    # C 侧报 "too many arguments"。撞名时给内建另起名字，两边都能用。
     if t == "str"
-        set t = "to_str"
+        if is_func("to_str")
+            set t = "str_builtin"
+        else
+            set t = "to_str"
     if t == "int"
-        set t = "to_int"
+        if is_func("to_int")
+            set t = "to_int_builtin"
+        else
+            set t = "to_int"
     if gtok == "{"
         # 字典字面量 {k: v, ...} → rt_dict_of(n, k, v, ...)；{} 为空字典
         scan()
@@ -1359,11 +1369,15 @@ def parse_primary0()
                                     if t == "to_num"
                                         set base = "rt_to_num(" + args + ")"
                                     else
-                                        if t == "to_str" or t == "str" or t == "to_int"
-                                            if t == "to_int"
-                                                set base = "rt_to_int(rt_to_num(" + args + "))"
+                                        if t == "to_str" or t == "str" or t == "to_int" or t == "str_builtin" or t == "to_int_builtin"
+                                            if is_func(t)
+                                                # 用户自己定义了这个名字，让给用户（5.18.16）
+                                                set base = "({ rt_trace_push(\"" + t + "\", " + to_str(mi_line_at(gpos)) + "); Val _tr = c_" + t + "(" + args + "); rt_trace_pop(); _tr; })"
                                             else
-                                                set base = "rt_tostr(" + args + ")"
+                                                if t == "to_int" or t == "to_int_builtin"
+                                                    set base = "rt_to_int(rt_to_num(" + args + "))"
+                                                else
+                                                    set base = "rt_tostr(" + args + ")"
                                         else
                                             if t == "upper"
                                                 set base = "rt_upper(" + args + ")"

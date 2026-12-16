@@ -1,6 +1,8 @@
 # std/lexer —— 通用词法分析器 + Pratt 表达式解析器 + 求值器
 # 用途：写配置 DSL、公式引擎、迷你语言，不必自己重写分词逻辑。
 
+exception LexError
+
 class Token
     def __init__(self, kind: str, text: str, line: int, col: int)
         self.kind = kind
@@ -268,7 +270,7 @@ class Parser
     def expect(self, tx: str) -> dict
         var d = self.take()
         if not (d.get("text") == tx)
-            raise "期望 " + tx + " 但得到 " + d.get("text")
+            raise LexError("期望 " + tx + " 但得到 " + d["text"])
         return d
 
     def parse(self)
@@ -308,7 +310,7 @@ class Parser
         elif k == "eof"
             return {"t": "nil"}
         else
-            raise "无法解析的记号 " + tx
+            raise LexError("无法解析的记号 " + tx)
         while true
             var ct = self.cur_text()
             var p = prec_of(ct)

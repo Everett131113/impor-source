@@ -16,7 +16,12 @@ def hex_encode(s: str) -> str
         else
             var j = 0
             while j < 2
-                var b = 128 + int(c / (64 ** (2 - j))) % 64
+                # 5.18.16：Impor 没有 ** 幂运算。UTF-8 续字节的高位除数只有两档，
+                # 直接分情况，不引入 pow 调用。
+                var d0 = 64
+                if j == 0
+                    d0 = 4096
+                var b = 128 + int(c / d0) % 64
                 out += hex_digit(int(b / 16)) + hex_digit(b % 16)
                 j += 1
         i += 1

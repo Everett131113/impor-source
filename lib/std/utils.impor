@@ -67,7 +67,11 @@ def join_path(a: str, b: str) -> str
 def hex_of(n: int, width: int) -> str
     var digits = "0123456789abcdef"
     if n == 0
-        return "0".zfill(width)
+        # 5.18.16：原来写 `"0".zfill(width)`——字面量调方法在 Impor 里是语法错误。
+        var zs = "0"
+        while len(zs) < width
+            zs = "0" + zs
+        return zs
     var neg = false
     if n < 0
         neg = true
@@ -83,7 +87,11 @@ def hex_of(n: int, width: int) -> str
 
 def bin_of(n: int, width: int) -> str
     if n == 0
-        return "0".zfill(width)
+        # 5.18.16：原来写 `"0".zfill(width)`——字面量调方法在 Impor 里是语法错误。
+        var zs = "0"
+        while len(zs) < width
+            zs = "0" + zs
+        return zs
     var neg = false
     if n < 0
         neg = true
