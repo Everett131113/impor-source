@@ -1,0 +1,356 @@
+# std/vmsim —— 教学级栈式虚拟机：汇编器 + 反汇编器 + 执行器
+# 指令全是三元组：{op, a, b}。适合演示「编译到字节码 → 栈机执行」的完整链路，
+# 也能当作脚本沙箱、公式引擎的后端。
+
+def ops() -> list
+    return ["PUSH", "LOAD", "STORE", "ADD", "SUB", "MUL", "DIV", "MOD",
+            "NEG", "DUP", "SWAP", "DROP", "JMP", "JZ", "JNZ", "LT", "GT",
+            "EQ", "LE", "GE", "CALL", "RET", "PRINT", "HALT", "ALLOC",
+            "LOADA", "STOREA", "LEN", "NOT"]
+
+def op_index(name: str) -> int
+    var i = 0
+    for o in ops()
+        if o == name
+            return i
+        i += 1
+    return -1
+
+def ins(op: str, a, b)
+    return {"op": op, "a": a, "b": b}
+
+def split_words(line: str) -> list
+    var out = []
+    var cur = ""
+    for ch in chars_of(line)
+        if ch == " " or ch == "\t" or ch == ","
+            if len(cur) > 0
+                out.append(cur)
+                cur = ""
+        else
+            cur = cur + ch
+    if len(cur) > 0
+        out.append(cur)
+    return out
+
+def chars_of(s: str) -> list
+    var out = []
+    var i = 0
+    while i < len(s)
+        out.append(s[i:i + 1])
+        i += 1
+    return out
+
+def strip_comment(line: str) -> str
+    var i = 0
+    while i < len(line)
+        if line[i:i + 1] == ";"
+            return line[0:i]
+        i += 1
+    return line
+
+def parse_int(tok: str) -> int
+    var neg = false
+    var s = tok
+    if len(s) > 0 and s[0:1] == "-"
+        neg = true
+        s = s[1:len(s)]
+    var v = 0
+    for c in chars_of(s)
+        var o = ord(c)
+        if o >= 48 and o <= 57
+            v = v * 10 + (o - 48)
+    if neg
+        return -v
+    return v
+
+def is_label_tok(tok: str) -> bool
+    if tok == ":"
+        return true
+    if len(tok) > 1 and tok[0:1] == ":"
+        return true
+    if len(tok) > 1 and tok[len(tok) - 1:len(tok)] == ":"
+        return true
+    return false
+
+def label_name(tok: str) -> str
+    if tok == ":"
+        return ""
+    if tok[0:1] == ":"
+        return tok[1:len(tok)]
+    return tok[0:len(tok) - 1]
+
+def assemble(src: str) -> dict
+    var lines = src.split("\n")
+    var labels = {}
+    var names = []
+    var a1 = []
+    var a2 = []
+    var ln = 0
+    var i = 0
+    while i < len(lines)
+        var w = split_words(strip_comment(lines.get(i)))
+        if len(w) > 0
+            var f = w.get(0)
+            if is_label_tok(f)
+                labels.set(label_name(f), ln)
+            else
+                names.append(f)
+                var va = nil
+                var vb = nil
+                if len(w) > 1
+                    va = w.get(1)
+                if len(w) > 2
+                    vb = w.get(2)
+                a1.append(va)
+                a2.append(vb)
+                ln += 1
+        i += 1
+    var prog = []
+    var k = 0
+    while k < len(names)
+        prog.append(ins(names.get(k), operand(a1.get(k), labels), operand(a2.get(k), labels)))
+        k += 1
+    return {"code": prog, "labels": labels}
+
+def operand(tok, labels)
+    if tok == nil
+        return nil
+    if len(tok) > 0 and tok[0:1] == "@"
+        var nm = tok[1:len(tok)]
+        if labels.has(nm)
+            return labels.get(nm)
+        return nil
+    if len(tok) > 0 and tok[0:1] == ":"
+        nm = tok[1:len(tok)]
+        if labels.has(nm)
+            return labels.get(nm)
+        return nil
+    if labels.has(tok)
+        return labels.get(tok)
+    return parse_int(tok)
+
+def disasm(prog: dict) -> str
+    var out = ""
+    var code = prog.get("code")
+    var i = 0
+    while i < len(code)
+        var d = code.get(i)
+        out = out + pad4(i) + "  " + pad8(d.get("op"))
+        if d.get("a") != nil
+            out = out + " " + to_str(d.get("a"))
+        if d.get("b") != nil
+            out = out + " " + to_str(d.get("b"))
+        out = out + "\n"
+        i += 1
+    return out
+
+def pad4(n) -> str
+    var s = to_str(n)
+    while len(s) < 4
+        s = " " + s
+    return s
+
+def pad8(s: str) -> str
+    while len(s) < 8
+        s = s + " "
+    return s
+
+class VM
+    def __init__(self, prog: dict)
+        self.code = prog.get("code")
+        self.stack = []
+        self.vars = {}
+        self.ret = []
+        self.pc = 0
+        self.steps = 0
+        self.limit = 2000000
+        self.out = []
+        self.halted = false
+        self.err = ""
+
+    def push(self, v)
+        self.stack.append(v)
+
+    def pop(self)
+        if len(self.stack) == 0
+            self.err = "栈下溢"
+            self.halted = true
+            return nil
+        return self.stack.pop()
+
+    def run(self) -> list
+        while not self.halted
+            if self.steps > self.limit
+                self.err = "步数超限"
+                break
+            if self.pc < 0 or self.pc >= len(self.code)
+                self.err = "PC 越界"
+                break
+            var d = self.code.get(self.pc)
+            self.pc += 1
+            self.steps += 1
+            var op = d.get("op")
+            if op == "HALT"
+                break
+            elif op == "PUSH"
+                self.push(d.get("a"))
+            elif op == "LOAD"
+                var key = to_str(d.get("a"))
+                if self.vars.has(key)
+                    self.push(self.vars.get(key))
+                else
+                    self.push(0)
+            elif op == "STORE"
+                self.vars.set(to_str(d.get("a")), self.pop())
+            elif op == "ADD"
+                var b = self.pop()
+                var a = self.pop()
+                self.push(a + b)
+            elif op == "SUB"
+                b = self.pop()
+                a = self.pop()
+                self.push(a - b)
+            elif op == "MUL"
+                b = self.pop()
+                a = self.pop()
+                self.push(a * b)
+            elif op == "DIV"
+                b = self.pop()
+                a = self.pop()
+                self.push(a / b)
+            elif op == "MOD"
+                b = self.pop()
+                a = self.pop()
+                self.push(a % b)
+            elif op == "NEG"
+                a = self.pop()
+                self.push(-a)
+            elif op == "NOT"
+                a = self.pop()
+                if a
+                    self.push(0)
+                else
+                    self.push(1)
+            elif op == "DUP"
+                a = self.pop()
+                self.push(a)
+                self.push(a)
+            elif op == "SWAP"
+                b = self.pop()
+                a = self.pop()
+                self.push(b)
+                self.push(a)
+            elif op == "DROP"
+                self.pop()
+            elif op == "JMP"
+                self.pc = d.get("a")
+            elif op == "JZ"
+                a = self.pop()
+                if not a
+                    self.pc = d.get("a")
+            elif op == "JNZ"
+                a = self.pop()
+                if a
+                    self.pc = d.get("a")
+            elif op == "LT"
+                b = self.pop()
+                a = self.pop()
+                if a < b
+                    self.push(1)
+                else
+                    self.push(0)
+            elif op == "GT"
+                b = self.pop()
+                a = self.pop()
+                if a > b
+                    self.push(1)
+                else
+                    self.push(0)
+            elif op == "LE"
+                b = self.pop()
+                a = self.pop()
+                if a <= b
+                    self.push(1)
+                else
+                    self.push(0)
+            elif op == "GE"
+                b = self.pop()
+                a = self.pop()
+                if a >= b
+                    self.push(1)
+                else
+                    self.push(0)
+            elif op == "EQ"
+                b = self.pop()
+                a = self.pop()
+                if a == b
+                    self.push(1)
+                else
+                    self.push(0)
+            elif op == "CALL"
+                self.ret.append(self.pc)
+                self.pc = d.get("a")
+            elif op == "RET"
+                if len(self.ret) == 0
+                    break
+                self.pc = self.ret.pop()
+            elif op == "PRINT"
+                a = self.pop()
+                self.out.append(a)
+            elif op == "ALLOC"
+                var cnt = self.pop()
+                var arr = []
+                var k = 0
+                while k < cnt
+                    arr.append(0)
+                    k += 1
+                self.push(arr)
+            elif op == "LOADA"
+                var idx = self.pop()
+                arr = self.pop()
+                if arr.get(idx) == nil
+                    self.push(0)
+                else
+                    self.push(arr.get(idx))
+            elif op == "STOREA"
+                var v = self.pop()
+                idx = self.pop()
+                arr = self.pop()
+                arr.set(idx, v)
+            elif op == "LEN"
+                arr = self.pop()
+                self.push(len(arr))
+            else
+                self.err = "未知指令 " + to_str(op)
+                break
+        self.halted = true
+        return self.out
+
+def run_src(src: str) -> list
+    var prog = assemble(src)
+    var vm = VM(prog)
+    return vm.run()
+
+def exec_debug(src: str) -> dict
+    var prog = assemble(src)
+    var vm = VM(prog)
+    var out = vm.run()
+    return {"out": out, "steps": vm.steps, "err": vm.err, "stack": vm.stack}
+
+def demo_fib() -> list
+    var src = "PUSH 0\nSTORE 0\nPUSH 1\nSTORE 1\nPUSH 12\nSTORE 2\n:loop\nLOAD 2\nJZ :done\nLOAD 0\nLOAD 1\nADD\nSTORE 3\nLOAD 1\nSTORE 0\nLOAD 3\nSTORE 1\nLOAD 2\nPUSH 1\nSUB\nSTORE 2\nJMP :loop\n:done\nLOAD 0\nPRINT\nHALT"
+    return run_src(src)
+
+def demo_sum() -> list
+    var src = "PUSH 0\nSTORE 0\nPUSH 1\nSTORE 1\n:loop\nLOAD 1\nPUSH 101\nLT\nJZ :done\nLOAD 0\nLOAD 1\nADD\nSTORE 0\nLOAD 1\nPUSH 1\nADD\nSTORE 1\nJMP :loop\n:done\nLOAD 0\nPRINT\nHALT"
+    return run_src(src)
+
+def demo_fact() -> list
+    var src = "PUSH 1\nSTORE 0\nPUSH 10\nSTORE 1\n:loop\nLOAD 1\nPUSH 1\nGT\nJZ :done\nLOAD 0\nLOAD 1\nMUL\nSTORE 0\nLOAD 1\nPUSH 1\nSUB\nSTORE 1\nJMP :loop\n:done\nLOAD 0\nPRINT\nHALT"
+    return run_src(src)
+
+def demo_arr() -> list
+    var src = "PUSH 5\nALLOC\nSTORE 0\nPUSH 0\nSTORE 1\n:fill\nLOAD 1\nPUSH 5\nLT\nJZ :show\nLOAD 0\nLOAD 1\nLOAD 1\nLOAD 1\nMUL\nSTOREA\nLOAD 1\nPUSH 1\nADD\nSTORE 1\nJMP :fill\n:show\nLOAD 0\nLEN\nPRINT\nLOAD 0\nPUSH 4\nLOADA\nPRINT\nHALT"
+    return run_src(src)
+

@@ -6748,6 +6748,14 @@ def mi_read_module(modname, script)
         if fileexists(mpath)
             set msrc = fileread(mpath)
     if len(msrc) == 0
+        # 5.17.x：lib\std 是原生标准库（41 个纯 Impor 模块），此前完全不在
+        # 搜索路径里，import std.hashx 之类的 29 个模块永远读不到，只能被
+        # 当成"纯内建"吞掉那一行，然后在 g_hashx 上报 C 编译错误。
+        # 放在 impor/ 之后：重名的 12 个模块仍走旧实现，行为不变。
+        set mpath = ghome + "/lib/" + rel
+        if fileexists(mpath)
+            set msrc = fileread(mpath)
+    if len(msrc) == 0
         set mpath = ghome + "/" + rel
         if fileexists(mpath)
             set msrc = fileread(mpath)

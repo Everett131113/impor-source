@@ -1,0 +1,294 @@
+# lib/std/encode.impor —— 文本编码与转义
+# hex / base32 / 百分号 URL / HTML 实体 / ROT13 / 凯撒 / 摩尔斯。
+# 字节层面只用 UTF-8，中文会逐字节编码，不依赖任何外部库。
+
+def hex_digit(n: int) -> str
+    var chars = "0123456789abcdef"
+    return chars[n:n + 1]
+
+def hex_encode(s: str) -> str
+    var out = ""
+    var i = 0
+    while i < len(s)
+        var c = ord(s[i:i + 1])
+        if c < 128
+            out += hex_digit(int(c / 16)) + hex_digit(c % 16)
+        else
+            var j = 0
+            while j < 2
+                var b = 128 + int(c / (64 ** (2 - j))) % 64
+                out += hex_digit(int(b / 16)) + hex_digit(b % 16)
+                j += 1
+        i += 1
+    return out
+
+def hex_val(ch: str) -> int
+    var c = ord(ch)
+    if c >= 48 and c <= 57
+        return c - 48
+    if c >= 97 and c <= 102
+        return c - 87
+    if c >= 65 and c <= 70
+        return c - 55
+    return -1
+
+def hex_decode(s: str) -> str
+    var out = ""
+    var i = 0
+    while i + 1 < len(s)
+        var a = hex_val(s[i:i + 1])
+        var b = hex_val(s[i + 1:i + 2])
+        if a < 0 or b < 0
+            break
+        out += chr(a * 16 + b)
+        i += 2
+    return out
+
+def is_safe_url(ch: str) -> bool
+    var c = ord(ch)
+    if c >= 48 and c <= 57
+        return true
+    if c >= 97 and c <= 122
+        return true
+    if c >= 65 and c <= 90
+        return true
+    if ch == "-" or ch == "_" or ch == "." or ch == "~"
+        return true
+    return false
+
+def url_encode(s: str) -> str
+    var out = ""
+    var i = 0
+    while i < len(s)
+        var ch = s[i:i + 1]
+        if is_safe_url(ch)
+            out += ch
+        else
+            var c = ord(ch)
+            if c < 128
+                out += "%" + hex_digit(int(c / 16)) + hex_digit(c % 16)
+            else
+                if c < 2048
+                    var b1 = 192 + int(c / 64)
+                    var b2 = 128 + c % 64
+                    out += "%" + hex_digit(int(b1 / 16)) + hex_digit(b1 % 16)
+                    out += "%" + hex_digit(int(b2 / 16)) + hex_digit(b2 % 16)
+                else
+                    b1 = 224 + int(c / 4096)
+                    b2 = 128 + int(c / 64) % 64
+                    var b3 = 128 + c % 64
+                    out += "%" + hex_digit(int(b1 / 16)) + hex_digit(b1 % 16)
+                    out += "%" + hex_digit(int(b2 / 16)) + hex_digit(b2 % 16)
+                    out += "%" + hex_digit(int(b3 / 16)) + hex_digit(b3 % 16)
+        i += 1
+    return out
+
+def url_decode(s: str) -> str
+    var out = ""
+    var i = 0
+    while i < len(s)
+        var ch = s[i:i + 1]
+        if ch == "%" and i + 2 < len(s) + 1
+            var a = hex_val(s[i + 1:i + 2])
+            var b = hex_val(s[i + 2:i + 3])
+            if a >= 0 and b >= 0
+                out += chr(a * 16 + b)
+                i += 3
+            else
+                out += ch
+                i += 1
+        elif ch == "+"
+            out += " "
+            i += 1
+        else
+            out += ch
+            i += 1
+    return out
+
+var B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+
+def b32_val(ch: str) -> int
+    var c = ord(ch)
+    if c >= 65 and c <= 90
+        return c - 65
+    if c >= 50 and c <= 55
+        return c - 24
+    return -1
+
+def b32_encode(s: str) -> str
+    var out = ""
+    var buf = 0
+    var bits = 0
+    var i = 0
+    while i < len(s)
+        var c = ord(s[i:i + 1])
+        buf = buf * 256 + c
+        bits += 8
+        while bits >= 5
+            bits -= 5
+            var v = int(buf / (2 ** bits) % 32)
+            out += B32[v:v + 1]
+        i += 1
+    if bits > 0
+        v = int(buf * (2 ** (5 - bits)) % 32)
+        out += B32[v:v + 1]
+    while len(out) % 8 != 0
+        out += "="
+    return out
+
+def b32_decode(s: str) -> str
+    var out = ""
+    var buf = 0
+    var bits = 0
+    var i = 0
+    while i < len(s)
+        var ch = s[i:i + 1]
+        if ch == "="
+            break
+        var v = b32_val(ch)
+        if v < 0
+            i += 1
+            continue
+        buf = buf * 32 + v
+        bits += 5
+        if bits >= 8
+            bits -= 8
+            out += chr(buf / (2 ** bits) % 256)
+        i += 1
+    return out
+
+def html_escape(s: str) -> str
+    var out = ""
+    var i = 0
+    while i < len(s)
+        var ch = s[i:i + 1]
+        if ch == "&"
+            out += "&amp;"
+        elif ch == "<"
+            out += "&lt;"
+        elif ch == ">"
+            out += "&gt;"
+        elif ch == chr(34)
+            out += "&quot;"
+        elif ch == "'"
+            out += "&#39;"
+        else
+            out += ch
+        i += 1
+    return out
+
+def html_unescape(s: str) -> str
+    var out = ""
+    var i = 0
+    while i < len(s)
+        if s[i:i + 1] == "&"
+            if s[i:i + 5] == "&amp;"
+                out += "&"
+                i += 5
+            elif s[i:i + 4] == "&lt;"
+                out += "<"
+                i += 4
+            elif s[i:i + 4] == "&gt;"
+                out += ">"
+                i += 4
+            elif s[i:i + 6] == "&quot;"
+                out += chr(34)
+                i += 6
+            elif s[i:i + 5] == "&#39;"
+                out += "'"
+                i += 5
+            else
+                out += "&"
+                i += 1
+        else
+            out += s[i:i + 1]
+            i += 1
+    return out
+
+def rot13(s: str) -> str
+    var out = ""
+    var i = 0
+    while i < len(s)
+        var c = ord(s[i:i + 1])
+        if c >= 97 and c <= 122
+            out += chr(97 + (c - 97 + 13) % 26)
+        elif c >= 65 and c <= 90
+            out += chr(65 + (c - 65 + 13) % 26)
+        else
+            out += chr(c)
+        i += 1
+    return out
+
+def caesar(s: str, k: int) -> str
+    var shift = k % 26
+    var out = ""
+    var i = 0
+    while i < len(s)
+        var c = ord(s[i:i + 1])
+        if c >= 97 and c <= 122
+            out += chr(97 + (c - 97 + shift) % 26)
+        elif c >= 65 and c <= 90
+            out += chr(65 + (c - 65 + shift) % 26)
+        else
+            out += chr(c)
+        i += 1
+    return out
+
+var MORSE = {"a": ".-", "b": "-...", "c": "-.-.", "d": "-..", "e": ".", "f": "..-.",
+         "g": "--.", "h": "....", "i": "..", "j": ".---", "k": "-.-", "l": ".-..",
+         "m": "--", "n": "-.", "o": "---", "p": ".--.", "q": "--.-", "r": ".-.",
+         "s": "...", "t": "-", "u": "..-", "v": "...-", "w": ".--", "x": "-..-",
+         "y": "-.--", "z": "--..", "0": "-----", "1": ".----", "2": "..---",
+         "3": "...--", "4": "....-", "5": ".....", "6": "-....", "7": "--...",
+         "8": "---..", "9": "----."}
+
+def morse_encode(s: str) -> str
+    var out = []
+    var i = 0
+    while i < len(s)
+        var ch = s[i:i + 1].lower()
+        if ch == " "
+            out.append("/")
+        else
+            var m = MORSE.get(ch)
+            if m != nil
+                out.append(m)
+        i += 1
+    return " ".join(out)
+
+def morse_decode(s: str) -> str
+    var rev = {}
+    var ks = MORSE.keys()
+    var i = 0
+    while i < len(ks)
+        rev.set(MORSE.get(ks[i]), ks[i])
+        i += 1
+    var parts = s.split(" ")
+    var out = ""
+    i = 0
+    while i < len(parts)
+        var p = parts[i]
+        if p == "/"
+            out += " "
+        else
+            var v = rev.get(p)
+            if v != nil
+                out += v
+        i += 1
+    return out
+
+def demo() -> list
+    var r = []
+    r.append(hex_encode("hi"))
+    r.append(hex_decode("6869"))
+    r.append(url_encode("a b&c"))
+    r.append(url_decode("a%20b%26c"))
+    r.append(b32_encode("abc"))
+    r.append(b32_decode("MFRGG==="))
+    r.append(html_escape("<a href='x'>&"))
+    r.append(html_unescape("&lt;b&gt;"))
+    r.append(rot13("hello"))
+    r.append(caesar("abc", 3))
+    r.append(morse_encode("sos"))
+    r.append(morse_decode("... --- ..."))
+    return r

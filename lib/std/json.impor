@@ -1,0 +1,293 @@
+# std/json —— JSON 解析与生成（自带词法，不依赖正则；数字用 strtod 走内建 float）
+# 对象映射到 dict，数组映射到 list，true/false/nil 直接映射到语言值。
+
+class JsonError
+    def __init__(self, msg: str)
+        self.msg = msg
+
+class Parser
+    def __init__(self, src: str)
+        self.s = src
+        self.i = 0
+        self.n = len(src)
+
+    def at_end(self) -> bool
+        return self.i >= self.n
+
+    def peek(self) -> str
+        if self.at_end()
+            return ""
+        return self.s[self.i:self.i + 1]
+
+    def skip_ws(self)
+        while not self.at_end()
+            var c = self.s[self.i:self.i + 1]
+            if c == " " or c == "\t" or c == "\n" or c == "\r"
+                self.i += 1
+            else
+                return
+
+    def parse(self)
+        self.skip_ws()
+        var v = self.value()
+        self.skip_ws()
+        return v
+
+    def value(self)
+        self.skip_ws()
+        if self.at_end()
+            raise JsonError("意外结束")
+        var c = self.peek()
+        if c == "{"
+            return self.object()
+        if c == "["
+            return self.array()
+        if c == '"'
+            return self.string()
+        if c == "t"
+            return self.literal("true", true)
+        if c == "f"
+            return self.literal("false", false)
+        if c == "n"
+            return self.literal("null", nil)
+        return self.number()
+
+    def literal(self, word: str, val)
+        if self.s[self.i:self.i + len(word)] != word
+            raise JsonError("非法字面量")
+        self.i += len(word)
+        return val
+
+    def object(self) -> dict
+        var d = {}
+        self.i += 1
+        self.skip_ws()
+        if self.peek() == "}"
+            self.i += 1
+            return d
+        while true
+            self.skip_ws()
+            var k = self.string()
+            self.skip_ws()
+            if self.peek() != ":"
+                raise JsonError("缺少冒号")
+            self.i += 1
+            var v = self.value()
+            d.set(k, v)
+            self.skip_ws()
+            var c = self.peek()
+            if c == ","
+                self.i += 1
+                continue
+            if c == "}"
+                self.i += 1
+                return d
+            raise JsonError("对象里遇到意外字符")
+
+    def array(self) -> list
+        var out = []
+        self.i += 1
+        self.skip_ws()
+        if self.peek() == "]"
+            self.i += 1
+            return out
+        while true
+            out.append(self.value())
+            self.skip_ws()
+            var c = self.peek()
+            if c == ","
+                self.i += 1
+                continue
+            if c == "]"
+                self.i += 1
+                return out
+            raise JsonError("数组里遇到意外字符")
+
+    def string(self) -> str
+        if self.peek() != '"'
+            raise JsonError("期望字符串")
+        self.i += 1
+        var out = ""
+        while not self.at_end()
+            var c = self.s[self.i:self.i + 1]
+            self.i += 1
+            if c == '"'
+                return out
+            if c == "\\"
+                var e = self.s[self.i:self.i + 1]
+                self.i += 1
+                if e == "n"
+                    out = out + "\n"
+                elif e == "t"
+                    out = out + "\t"
+                elif e == "r"
+                    out = out + "\r"
+                elif e == "b"
+                    out = out + "\b"
+                elif e == "f"
+                    out = out + "\f"
+                elif e == "/"
+                    out = out + "/"
+                elif e == "\\"
+                    out = out + "\\"
+                elif e == '"'
+                    out = out + '"'
+                elif e == "u"
+                    var hex4 = self.s[self.i:self.i + 4]
+                    self.i += 4
+                    out = out + chr_of_hex(hex4)
+                else
+                    out = out + e
+            else
+                out = out + c
+        raise JsonError("字符串没有闭合")
+
+    def number(self)
+        var start = self.i
+        if self.peek() == "-"
+            self.i += 1
+        while not self.at_end()
+            var c = self.s[self.i:self.i + 1]
+            if (c >= "0" and c <= "9") or c == "." or c == "e" or c == "E" or c == "+" or c == "-"
+                self.i += 1
+            else
+                break
+        var text = self.s[start:self.i]
+        if text == ""
+            raise JsonError("非法数字")
+        var f = float(text)
+        if f == float(to_str(int(f)))
+            return int(f)
+        return f
+
+def chr_of_hex(h: str) -> str
+    var v = 0
+    var i = 0
+    while i < len(h)
+        var c = h[i:i + 1]
+        var d = 0
+        if c >= "0" and c <= "9"
+            d = int(c)
+        elif c >= "a" and c <= "f"
+            d = int(c) - 87
+        elif c >= "A" and c <= "F"
+            d = int(c) - 55
+        v = v * 16 + d
+        i += 1
+    return slice_chr(v)
+
+def slice_chr(code: int) -> str
+    if code <= 0
+        return ""
+    return chr(code)
+
+def parse(text: str)
+    # 快路径：C 里的线性扫描器，1 MB 文档比脚本快两个数量级
+    var fast = json_parse(text)
+    if fast != nil
+        return fast
+    var p = Parser(text)
+    return p.parse()
+
+def quote(s: str) -> str
+    var out = "\""
+    var i = 0
+    while i < len(s)
+        var c = s[i:i + 1]
+        if c == "\""
+            out = out + "\\\""
+        elif c == "\\"
+            out = out + "\\\\"
+        elif c == "\n"
+            out = out + "\\n"
+        elif c == "\t"
+            out = out + "\\t"
+        elif c == "\r"
+            out = out + "\\r"
+        else
+            out = out + c
+        i += 1
+    return out + "\""
+
+def dump(v, indent: int) -> str
+    var pad = ""
+    var i = 0
+    while i < indent
+        pad = pad + "  "
+        i += 1
+    var t = type(v)
+    if t == "nil"
+        return "null"
+    if t == "bool"
+        if v
+            return "true"
+        return "false"
+    if t == "int" or t == "float"
+        return to_str(v)
+    if t == "str"
+        return quote(v)
+    if t == "list"
+        if len(v) == 0
+            return "[]"
+        var out = "[\n"
+        var k = 0
+        while k < len(v)
+            out = out + pad + "  " + dump(v.get(k), indent + 1)
+            if k < len(v) - 1
+                out = out + ","
+            out = out + "\n"
+            k += 1
+        return out + pad + "]"
+    if t == "dict"
+        var keys = v.keys()
+        if len(keys) == 0
+            return "{}"
+        out = "{\n"
+        k = 0
+        while k < len(keys)
+            out = out + pad + "  " + quote(keys.get(k)) + ": " + dump(v.get(keys.get(k)), indent + 1)
+            if k < len(keys) - 1
+                out = out + ","
+            out = out + "\n"
+            k += 1
+        return out + pad + "}"
+    return quote(to_str(v))
+
+def dumps(v) -> str
+    return json_dump(v)
+
+def compact(v) -> str
+    return json_dump(v)
+
+def compact_slow(v) -> str
+    var t = type(v)
+    if t == "nil"
+        return "null"
+    if t == "bool"
+        if v
+            return "true"
+        return "false"
+    if t == "int" or t == "float"
+        return to_str(v)
+    if t == "str"
+        return quote(v)
+    if t == "list"
+        var out = "["
+        var k = 0
+        while k < len(v)
+            if k > 0
+                out = out + ","
+            out = out + compact(v.get(k))
+            k += 1
+        return out + "]"
+    if t == "dict"
+        var keys = v.keys()
+        out = "{"
+        k = 0
+        while k < len(keys)
+            if k > 0
+                out = out + ","
+            out = out + quote(keys.get(k)) + ":" + compact(v.get(keys.get(k)))
+            k += 1
+        return out + "}"
+    return quote(to_str(v))

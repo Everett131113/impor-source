@@ -1,0 +1,234 @@
+# lib/std/seg.impor —— 区间结构
+# 迭代式线段树（区间和 / 区间最值）、树状数组（前缀和 + 区间更新）、稀疏表（静态 RMQ）。
+
+class SegSum
+    def __init__(self, xs: list)
+        var n = len(xs)
+        self.n = n
+        var size = 1
+        while size < n
+            size = size * 2
+        self.size = size
+        var t = []
+        var i = 0
+        while i < 2 * size
+            t.append(0)
+            i += 1
+        i = 0
+        while i < n
+            t.set(size + i, xs[i])
+            i += 1
+        i = size - 1
+        while i >= 1
+            t.set(i, t.get(2 * i) + t.get(2 * i + 1))
+            i -= 1
+        self.t = t
+
+    def update(self, i: int, v)
+        var k = self.size + i
+        self.t.set(k, v)
+        k = int(k / 2)
+        while k >= 1
+            self.t.set(k, self.t.get(2 * k) + self.t.get(2 * k + 1))
+            k = int(k / 2)
+
+    def query(self, l: int, r: int) -> int
+        var a = self.size + l
+        var b = self.size + r
+        var out = 0
+        while a < b
+            if a % 2 == 1
+                out += self.t.get(a)
+                a += 1
+            if b % 2 == 1
+                b -= 1
+                out += self.t.get(b)
+            a = int(a / 2)
+            b = int(b / 2)
+        return out
+
+    def all_sum(self) -> int
+        return self.t.get(1)
+
+class SegMin
+    def __init__(self, xs: list)
+        var n = len(xs)
+        self.n = n
+        var size = 1
+        while size < n
+            size = size * 2
+        self.size = size
+        var inf = 1.0e18
+        var t = []
+        var i = 0
+        while i < 2 * size
+            t.append(inf)
+            i += 1
+        i = 0
+        while i < n
+            t.set(size + i, xs[i])
+            i += 1
+        i = size - 1
+        while i >= 1
+            var a = t.get(2 * i)
+            var b = t.get(2 * i + 1)
+            if a < b
+                t.set(i, a)
+            else
+                t.set(i, b)
+            i -= 1
+        self.t = t
+
+    def update(self, i: int, v)
+        var k = self.size + i
+        self.t.set(k, v)
+        k = int(k / 2)
+        while k >= 1
+            var a = self.t.get(2 * k)
+            var b = self.t.get(2 * k + 1)
+            if a < b
+                self.t.set(k, a)
+            else
+                self.t.set(k, b)
+            k = int(k / 2)
+
+    def query(self, l: int, r: int)
+        var a = self.size + l
+        var b = self.size + r
+        var out = 1.0e18
+        while a < b
+            if a % 2 == 1
+                if self.t.get(a) < out
+                    out = self.t.get(a)
+                a += 1
+            if b % 2 == 1
+                b -= 1
+                if self.t.get(b) < out
+                    out = self.t.get(b)
+            a = int(a / 2)
+            b = int(b / 2)
+        return out
+
+class BIT
+    def __init__(self, n: int)
+        self.n = n
+        var t = []
+        var i = 0
+        while i <= n
+            t.append(0)
+            i += 1
+        self.t = t
+
+    def add(self, i: int, v)
+        var k = i
+        while k <= self.n
+            self.t.set(k, self.t.get(k) + v)
+            k += k & -k
+
+    def prefix(self, i: int) -> int
+        var k = i
+        var out = 0
+        while k > 0
+            out += self.t.get(k)
+            k -= k & -k
+        return out
+
+    def range_sum(self, l: int, r: int) -> int
+        return self.prefix(r) - self.prefix(l)
+
+    def build_from(self, xs: list)
+        var i = 0
+        while i < len(xs) and i < self.n
+            self.add(i + 1, xs[i])
+            i += 1
+
+def sparse_table(xs: list) -> list
+    var n = len(xs)
+    if n == 0
+        return []
+    var rows = 1
+    var k = 1
+    while k <= n
+        rows += 1
+        k = k * 2
+    var table = []
+    var r = 0
+    while r < rows
+        var row = []
+        var i = 0
+        while i < n
+            row.append(0)
+            i += 1
+        table.append(row)
+        r += 1
+    i = 0
+    while i < n
+        table.get(0).set(i, xs[i])
+        i += 1
+    var lvl = 1
+    while lvl < rows
+        var span = 1
+        var c = 0
+        while c < lvl
+            span = span * 2
+            c += 1
+        var half = int(span / 2)
+        i = 0
+        while i + span <= n
+            var a = table.get(lvl - 1).get(i)
+            var b = table.get(lvl - 1).get(i + half)
+            if a < b
+                table.get(lvl).set(i, a)
+            else
+                table.get(lvl).set(i, b)
+            i += 1
+        lvl += 1
+    return table
+
+def rmq(table: list, l: int, r: int)
+    var ln = r - l
+    var lvl = 0
+    var span = 1
+    while span * 2 <= ln
+        span = span * 2
+        lvl += 1
+    var a = table.get(lvl).get(l)
+    var b = table.get(lvl).get(r - span)
+    if a < b
+        return a
+    return b
+
+def prefix_sums(xs: list) -> list
+    var out = [0]
+    var s = 0
+    var i = 0
+    while i < len(xs)
+        s += xs[i]
+        out.append(s)
+        i += 1
+    return out
+
+def range_sum_fast(ps: list, l: int, r: int) -> int
+    return ps.get(r) - ps.get(l)
+
+def demo() -> list
+    var xs = [5, 3, 8, 1, 9, 2]
+    var st = SegSum(xs)
+    var r = []
+    r.append(st.query(0, 3))
+    r.append(st.all_sum())
+    st.update(1, 10)
+    r.append(st.query(0, 3))
+    var mn = SegMin(xs)
+    r.append(mn.query(0, 4))
+    mn.update(3, 100)
+    r.append(mn.query(0, 4))
+    var b = BIT(6)
+    b.build_from(xs)
+    r.append(b.range_sum(1, 4))
+    var tb = sparse_table(xs)
+    r.append(rmq(tb, 0, 6))
+    r.append(rmq(tb, 2, 4))
+    var ps = prefix_sums(xs)
+    r.append(range_sum_fast(ps, 1, 4))
+    return r

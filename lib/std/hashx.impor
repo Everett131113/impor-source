@@ -1,0 +1,117 @@
+# std/hashx —— 32 位校验和：FNV-1a、CRC32、Adler-32、DJB2、xorshift 混合
+# 全部走 C 内建位运算（band/bor/bxor/shl/shr），一次调用一条机器指令，
+# 比在脚本层拆 16 位快一个量级。值域是 int32 的补码，打印统一用 u32hex()。
+
+def bytes_of(s: str) -> list
+    var out = []
+    var i = 0
+    while i < len(s)
+        out.append(ord(s[i:i + 1]) % 256)
+        i += 1
+    return out
+
+def fnv1a(s: str) -> int
+    var h = -2128831035                       # 2166136261 的 int32 补码
+    for b in bytes_of(s)
+        h = bxor(h, b)
+        h = h * 16777619
+        h = shl(h, 0)                     # 截到 32 位
+    return h
+
+def fnv1a_hex(s: str) -> str
+    return u32hex(fnv1a(s))
+
+def djb2(s: str) -> int
+    var h = 5381
+    for b in bytes_of(s)
+        h = h * 33 + b
+        h = shl(h, 0)
+    return h
+
+def djb2_hex(s: str) -> str
+    return u32hex(djb2(s))
+
+def sdbm(s: str) -> int
+    var h = 0
+    for b in bytes_of(s)
+        h = b + shl(h, 6) + shl(h, 16) - h
+        h = shl(h, 0)
+    return h
+
+def adler32(s: str) -> int
+    var a = 1
+    var b = 0
+    for x in bytes_of(s)
+        a = (a + x) % 65521
+        b = (b + a) % 65521
+    return bor(shl(b, 16), a)
+
+def crc_table() -> list
+    var tab = []
+    var i = 0
+    while i < 256
+        var c = i
+        var k = 0
+        while k < 8
+            if band(c, 1) == 1
+                c = bxor(shr(c, 1), -306674912)
+            else
+                c = shr(c, 1)
+            k += 1
+        tab.append(c)
+        i += 1
+    return tab
+
+def crc32(s: str) -> int
+    var tab = crc_table()
+    var crc = -1
+    for b in bytes_of(s)
+        var idx = band(bxor(crc, b), 255)
+        crc = bxor(shr(crc, 8), tab.get(idx))
+    return bnot(crc)
+
+def crc32_hex(s: str) -> str
+    return u32hex(crc32(s))
+
+def xorshift(s: str, seed: int) -> int
+    var h = seed
+    if h == 0
+        h = -1831433054
+    for b in bytes_of(s)
+        h = bxor(h, b)
+        h = bxor(h, shl(h, 13))
+        h = bxor(h, shr(h, 17))
+        h = bxor(h, shl(h, 5))
+    return h
+
+def sum_bytes(s: str) -> int
+    var h = 0
+    for b in bytes_of(s)
+        h = h + b
+    return h
+
+def bucket_of(s: str, buckets: int) -> int
+    if buckets <= 0
+        return 0
+    var h = fnv1a(s)
+    if h < 0
+        h = -h
+    return h % buckets
+
+def hamming_str(a: str, b: str) -> int
+    var n = len(a)
+    if len(b) < n
+        n = len(b)
+    var c = 0
+    var i = 0
+    while i < n
+        if a[i:i + 1] != b[i:i + 1]
+            c += 1
+        i += 1
+    return c
+
+def checksum_line(line: str) -> str
+    return u32hex(crc32(line))
+
+def verify_line(line: str, sum_hex: str) -> bool
+    return u32hex(crc32(line)) == sum_hex
