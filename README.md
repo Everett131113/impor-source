@@ -130,6 +130,38 @@ Three limits stay on the record: artifacts dynamically link the system CRT (not
 statically self-contained); `std` means the 60 modules inside the package; the
 bundled tcc is 0.9.27 from 2013, so C support stops partway into C99.
 
+### It compiles itself to the same bytes (measured, one command)
+
+"Written in Impor" is easy to say. Here is the check, runnable on any clone:
+
+```powershell
+pwsh -File tools\verify_bootstrap.ps1            # or add -CleanPath to hide python entirely
+```
+
+The compiler source is `bootstrap\imporc.impor`: **7,587 lines, 203 functions,
+zero `import`** — lexer, parser, semantic checks, C code generation and runtime
+injection, all in Impor. Feed it to the shipped `imporc.exe` and you get an
+executable; feed that executable the same source and you get **the same bytes**:
+
+| Generation | Built by | Size | SHA-256 |
+|---|---|---|---|
+| G0 (seed) | shipped in `impor\imporc.exe` | 2,803,712 | `B0738723…CA28` |
+| G1 | G0 compiles `imporc.impor` (1.7 s) | 2,803,712 | `B0738723…CA28` |
+| G2 | **G1** compiles `imporc.impor` (1.7 s) | 2,803,712 | `B0738723…CA28` |
+
+`G1 == G2` means the source and the compiler are self-consistent (a fixpoint).
+`G0 == G1` is the stronger statement: **the seed already sits on that fixpoint**,
+so there is no "old bootstrapper" hidden upstream. Byte equality alone would not
+prove the compiler works — two broken compilers can also reproduce each other —
+so the script finishes by compiling a real script with G2, running it, and
+comparing the output.
+
+Two honest bounds: the backend still calls **tcc** to turn generated C into an
+exe (the front end is 100% Impor; replacing tcc is the next step), and
+self-hosting cannot prove the absence of a deliberately planted backdoor — only
+reading the source can. Details and the trust argument:
+[`docs/自举.md`](docs/自举.md).
+
 > On size: the **language artifact** is the single-file exe that `impor bench-spec` builds and prints; the **portable build** `ImporPortable.exe` bundles a Python runtime and a built-in tcc so you can `run` and `build` on Windows machines without Python or a compiler. They are not the same thing, and this README hard-codes neither number — measure with the tool after building.
 
 > **Minimal C ABI acceptance**: `impor build --lib examples/c_abi/lib.impor -o lib.dll` produces `lib.dll + lib.h + lib.def`;
