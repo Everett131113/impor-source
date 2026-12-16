@@ -8,22 +8,64 @@ Impor (I++) 的版本变更记录。每条只列**用户可感知的变化**；�
 
 ## [未发布]
 
-### 5.17.7：底层层——机器码、直进内核、原始磁盘
+### 5.17.8：asm 里编不出来的指令，编译器不再当没看见
 
-新增 `std/lowlevel.impor`，让 Impor 不借 C、不借 Python 直接驱动硬件：
+以前 `asm { }` 里写汇编器不认识的指令、或者操作数形态不对（`mul rbx`、`push rax`、`lea`），
+编码器返回长度 0，两遍扫描就这么跳过去：**一个字节都不生成，编译照样输出"已生成"**，
+程序跑出来是旧值。5.17.7 之前 `cpuid` / `rdtsc` 被吞，这一版之前 `mul rbx` 被吞，都是同一个洞。
 
-- **机器码**：`VirtualAlloc(PAGE_EXECUTE_READWRITE)` 要一页可执行内存，`memset` 逐字节写 x64 指令，
-  `CreateThread` 把它当函数入口跑，结果从退出码或约定内存读回。入口是 `run_code()` / `code_page()`。
-- **8 参调用器**：`call_win32()` 用机器码搭桥（4 个寄存器 + 4 个栈参数），补上 ffi_call 动态模式
-  最多 6 个参数的限制，`CreateFileA` 这类 7 参函数也能调（实测 `GetFileAttributesA` / `CreateFileA` 正确返回）。
-- **CPU**：`cpuid()` / `cpu_vendor()` / `cpu_brand()` / `cpu_features()` / `rdtsc()`。
-- **内核**：`ssn("NtXxx")` 从 ntdll 函数桩里抠系统调用号（找 `0F 05` 再往回找 `B8`），
-  `raw_syscall()` 直接发 `syscall` 进 ring0（实测 `NtYieldExecution` 拿回 `STATUS_NO_YIELD_PERFORMED`），
-  `nt()` 走 ntdll 调内核函数，另有 `kernel_time()` / `perf_counter()` / `status_text()`。
-- **设备**：`open_drive()` / `read_sectors()` / `hexdump()`，读 `\\.\PhysicalDriveN` 原始扇区（需管理员）。
+现在在编码阶段直接报错，`gfail` 置位、不生成产物，还给出改法：
 
-演示在 `examples/底层/`（底层总览 / 机器码实验室 / 物理磁盘），说明见 `docs/底层能力.md`。
-边界也写在文档里：端口 I/O、MSR、中断、DMA 仍然必须要 Ring0 驱动，不是语言层能绕过的。
+```
+bad_asm.impor: asm 里这条指令编不出来，一个字节都没生成 [ mul rbx ]
+    单操作数的 mul/imul 没实现（rdx:rax 那种），写成 imul rax, rbx
+bad_asm.impor : 第 12 行: 编译失败，不生成产物
+```
+
+`push` / `pop` / `lea` 也各有针对性提示。含 asm 的示例（`examples/asm_demo`、
+`examples/底层/01`–`05`、`examples/驱动/02`–`03`）全部照旧可编译——没有一个示例真在依赖静默丢弃。
+
+注意：`impor check` 只跑到前端，不跑汇编编码，所以"检查通过"不代表 asm 没问题，以 `build` 为准。
+
+### 5.17.7：底层层——长在语言本体里，不用 use 任何东西
+
+写了 Impor 代码就能直接驱动硬件，和 C 的 `__asm` / `malloc` 一样是语言自带的。
+
+**① `asm { }` 块补上底层指令。** 以前 `cpuid` / `rdtsc` / `syscall` 写进去会被**静默跳过**
+（不报错，变量拿回垃圾值）。
+
+- 新增指令：`cpuid` `rdtsc` `syscall` `xor` `and` `or` `shl` `shr`（立即数位数）。
+- 新增内存寻址：`mov rax, [rbx]` / `mov [rbx], rax` / `mov [rbx], 立即数`——寄存器里的地址当内存。
+- 新增寄存器：`rsp` `rbp` `r8`–`r15`，`mi_aregnum` 改成完整 0–15 映射（以前未知寄存器默认当 `rdi`，会静默编错）。
+- `syscall` 由编译器自动包 `push r10` / `mov r10, rcx` / `pop r10`：
+  内核从 `r10` 取第一个参数，而 `r10` 正好是变量槽基址；漏任一步都是"返回值对、参数写飞"或直接崩。
+
+**② 运行期内建：任何脚本直接调，不需要 `use`。**
+
+- 内存：`mem_alloc` / `mem_exec` / `mem_free` / `mem_get8·16·32·64` / `mem_set8·16·32·64` /
+  `mem_bytes` / `mem_set_bytes`。
+- 执行机器码：`machine_run(字节数组, 参数)`——参数进 `rcx`，返回 `eax`。
+- 设备：`phys_read(盘号, 起始扇区, 扇区数)` 读 `\\.\PhysicalDriveN` 原始扇区（需管理员）、`is_admin()`。
+- 系统调用号：`sys_ssn("NtXxx")` 现场去 ntdll 的桩里读（`4C 8B D1 B8 xx…0F 05`），会自动跟 `E9` 转发器；
+  不是系统调用的返回 `-1`。写死号的程序换 Windows 版本就会调到别的函数上。
+
+**③ 实测**（Windows 11 x64 / Ryzen 5 7520U）：`cpuid` 认出 AuthenticAMD 与型号；
+`rdtsc` 两次读数差 7.1e7；`sys_ssn` 抠出 70 / 49 / 52 全对，而 `NtQuerySystemTime` 返回 -1
+（它的桩现在是 `mov rax,[0x7FFE0014]`，早就不是系统调用了）；`syscall(49)` 拿回 frequency=10000000；
+`syscall(52)` 要 20ms 实际睡 31ms（定时器精度 15.6ms）；`machine_run([184,57,48,0,0,195],0)` → 12345；
+`phys_read` 非管理员返回 null。conformance 144/144 通过。
+
+演示在 `examples/底层/`（`01_CPU` / `02_机器码` / `03_内核` / `04_磁盘`，双击 `底层演示.bat`），
+说明见 `docs/底层能力.md`。边界写在文档里：端口 I/O、MSR、中断、DMA 仍必须 Ring0 驱动，
+不是语言层能绕过的——但那是 CPU 保护模式的规定，C 也一样做不到。
+
+**④ 顺便把 Ring0 这条路走到门口**：`examples/驱动/` 用纯 Impor 拼出 PE32+ 内核映像
+（自写 PE 头 / 节表 / 重定位表，1536 字节，Subsystem=1），再用
+`NtOpenProcessToken` + `NtAdjustPrivilegesToken` + `NtCreateKey` + `NtSetValueKey` +
+`NtLoadDriver` 把它装进去——全程 syscall，不调 advapi32、不用 sc.exe、不用 WDK。
+内核的映像映射器（`NtCreateSection` + `SEC_IMAGE`）对这个文件返回 0，证明 PE 结构合法；
+`NtLoadDriver` 在非管理员下返回 `0xC0000061`，参数被正常接受。剩下只差驱动强制签名
+这一道 Windows 策略关（启动设置里 F7 可临时关掉）。
 
 ### 5.17.6：补上语言本体的两处缺口——`in` 与匿名函数
 

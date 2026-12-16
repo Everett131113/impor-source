@@ -1,11 +1,11 @@
 // apps/impor_supervise/supervisor.impor — 进程守护（纯 .impor，v5.13.0）
 //
 // 做四件事：
-//   1. 起子进程（python Impor.py run <app>），子进程阻塞在 system() 里，跑在一个 Impor 线程里
+//   1. 起子进程（impor_native.exe run <app>），子进程阻塞在 system() 里，跑在一个 Impor 线程里
 //   2. 健康检查：每秒探一次 GET /healthz，决定「活着 / 卡死 / 已退出」
 //   3. 挂了自动重拉：连续 N 次探活失败或线程结束就重启，退避从 1s 起翻倍到 15s
 //   4. 优雅停机：本进程收到 stopfile 后，先写子进程的 stopfile（让它把手上的响应写完），
-//      等 graceful_timeout_ms；还不退就用 PowerShell 按命令行精确匹配 kill，绝不误杀别的 python
+//      等 graceful_timeout_ms；还不退就用 PowerShell 按命令行精确匹配 kill，绝不误杀别的 impor 进程
 //
 // 为什么不用 CreateProcess：Impor 的 ffi 只能「把值写进内存」，读不回来，
 // 拿不到 PROCESS_INFORMATION 里的 pid/句柄，所以改走 system() + 线程存活判断。
@@ -15,11 +15,7 @@ import std.mem as mem
 import std.json as json
 
 var CFG_FILE = "apps/impor_supervise/supervisor.json"
-var CFG = { "app": "apps/impor_httpbin/server.impor", "python": "python", "cli": "Impor.py",
-    "port": 18101, "health_path": "/healthz", "health_every_ms": 1500, "max_restarts": 20,
-    "backoff_ms": 1000, "max_backoff_ms": 15000, "graceful_timeout_ms": 10000,
-    "hard_kill_after_ms": 12000, "child_stopfile": "apps/impor_httpbin/_live/stop.flag",
-    "logfile": "apps/impor_httpbin/_live/supervisor.log" }
+var CFG = { "app": "apps/impor_httpbin/server.impor", "launcher": "impor_native.exe", "port": 18101, "health_path": "/healthz", "health_every_ms": 1500, "max_restarts": 20, "backoff_ms": 1000, "max_backoff_ms": 15000, "graceful_timeout_ms": 10000, "hard_kill_after_ms": 12000, "child_stopfile": "apps/impor_httpbin/_live/stop.flag", "logfile": "apps/impor_httpbin/_live/supervisor.log" }
 
 var STOP_FILE = "apps/impor_supervise/stop.flag"
 var BUF = mem.alloc(4096)
@@ -48,7 +44,7 @@ def load_cfg() {
 
 // 这一段在 Impor 线程里跑：system() 阻塞到子进程退出，返回值就是它的退出码
 def child_body() {
-    var cmd = to_str(CFG["python"]) + " -u " + to_str(CFG["cli"]) + " run " + to_str(CFG["app"])
+    var cmd = to_str(CFG["launcher"]) + " run " + to_str(CFG["app"])
     log("启动子进程：" + cmd)
     var code = system(cmd)
     log("子进程退出，退出码 " + to_str(code))
@@ -97,7 +93,7 @@ def health_ok() {
 
 // ---------- 收尾 ----------
 
-// 最后手段：按命令行精确匹配结束子进程（只匹配我们自己的 server.impor，不碰别的 python）
+// 最后手段：按命令行精确匹配结束子进程（只匹配我们自己的 server.impor，不碰别的 impor 进程）
 def hard_kill() {
     var pat = to_str(CFG["app"])
     var ps = "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*" + pat

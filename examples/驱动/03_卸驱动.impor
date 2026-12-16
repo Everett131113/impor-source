@@ -1,0 +1,92 @@
+# 03_卸驱动.impor —— 把驱动从内核卸掉，并删掉服务键
+#
+# 需要管理员。顺序：NtUnloadDriver → NtOpenKey → NtDeleteKey。
+# 注意：DriverEntry 里没设 DriverUnload 的驱动，NtUnloadDriver 会返回
+# 0xC000010E / 0xC000026C 之类，这时只能重启来清掉。
+
+def nt(ssn, a1, a2, a3, a4, a5, a6, a7)
+    var ret = 0
+    asm {
+        sub rsp, 64
+        mov rbx, rsp
+        add rbx, 32
+        mov rax, a5
+        mov [rbx], rax
+        add rbx, 8
+        mov rax, a6
+        mov [rbx], rax
+        add rbx, 8
+        mov rax, a7
+        mov [rbx], rax
+        mov rax, ssn
+        mov rcx, a1
+        mov rdx, a2
+        mov r8, a3
+        mov r9, a4
+        syscall
+        add rsp, 64
+        shl rax, 32
+        shr rax, 32
+        set ret, rax
+    }
+    return ret
+
+def put_u16(addr, s)
+    var i = 0
+    while i < len(s)
+        mem_set16(addr + i * 2, ord(strcut(s, i, i + 1)))
+        set i = i + 1
+    mem_set16(addr + i * 2, 0)
+    return (i + 1) * 2
+
+def mk_ustr(addr, bufaddr, nbytes)
+    mem_set16(addr, nbytes)
+    mem_set16(addr + 2, nbytes + 2)
+    mem_set32(addr + 4, 0)
+    mem_set64(addr + 8, bufaddr)
+    return addr
+
+def mk_objattr(addr, ustr_addr)
+    mem_set32(addr, 48)
+    mem_set32(addr + 4, 0)
+    mem_set64(addr + 8, 0)
+    mem_set64(addr + 16, ustr_addr)
+    mem_set32(addr + 24, 64)
+    mem_set64(addr + 32, 0)
+    mem_set64(addr + 40, 0)
+    return addr
+
+print("========== 卸驱动 ==========")
+print("管理员:", is_admin(), "（1 = 是）")
+
+var svc = "\\Registry\\Machine\\System\\CurrentControlSet\\Services\\ImporTest"
+
+# 1. 卸载
+var ustr = mem_alloc(16)
+var strbuf = mem_alloc(512)
+var nb = put_u16(strbuf, svc)
+mk_ustr(ustr, strbuf, nb)
+var ul = nt(sys_ssn("NtUnloadDriver"), ustr, 0, 0, 0, 0, 0, 0)
+print("[1] NtUnloadDriver ->", ul, "（0 = 卸掉了）")
+
+# 2. 删服务键
+var ustr2 = mem_alloc(16)
+var strbuf2 = mem_alloc(512)
+var oa = mem_alloc(48)
+var hkey = mem_alloc(8)
+mem_set64(hkey, 0)
+var nb2 = put_u16(strbuf2, svc)
+mk_ustr(ustr2, strbuf2, nb2)
+mk_objattr(oa, ustr2)
+
+var ok = nt(sys_ssn("NtOpenKey"), hkey, 983103, oa, 0, 0, 0, 0)
+print("[2] NtOpenKey ->", ok)
+var kh = mem_get64(hkey)
+if kh != 0
+    var dk = nt(sys_ssn("NtDeleteKey"), kh, 0, 0, 0, 0, 0, 0)
+    print("[2] NtDeleteKey ->", dk, "（0 = 删掉了）")
+    nt(sys_ssn("NtClose"), kh, 0, 0, 0, 0, 0, 0)
+else
+    print("    键打不开，可能本来就没有")
+
+print("========== 完 ==========")

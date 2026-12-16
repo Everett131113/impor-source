@@ -1,3 +1,5 @@
+# NOTE(5.18): 原生 `impor build <src> --lib -o out.dll` 已能产出本机 DLL + .h（x64 Windows，随包 tcc64 链接）。
+# 本文件仍在用的 --c-source / --target 交叉编译开关，只存在于 _archive_python 的 Python 参考实现里。
 # Impor C ABI：macOS 两格（手动触发，可选）
 #
 # 为什么不在 push 门禁里：当前账号的 macOS runner 分钟数不可用，
@@ -68,3 +70,4 @@ jobs:
             nm -gU out/libci_lib.dylib | grep -Eq " _${s}$"
           done
           echo "导出符号齐全：impor_add / impor_sub / impor_mul / impor_greet"
+

@@ -12,16 +12,16 @@ assignees: ''
 ## 你在哪一步停下
 
 - [ ] 解压后双击 `开始这里.bat` 没反应 / 报错
-- [ ] 从仓库跑：`python Impor.py ...` 报错
+- [ ] 从仓库跑：`impor ...` 报错
 - [ ] `impor build` / `impor run` 不给结果
 - [ ] 语法不知道怎么写
 - [ ] 其它
 
 ## 环境
 
-- `Impor.py version`（或 `ImporPortable.exe version`）的输出：
+- `impor version` 的输出：
 - 系统（例如 Windows 11 24H2）：
-- 有没有装 Python、gcc / tcc（`gcc --version`）：
+- 随包 tcc 是否可用（`impor doctor`）：
 
 ## 你想做的事 + 你写的代码
 

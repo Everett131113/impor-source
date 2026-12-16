@@ -1,0 +1,10 @@
+name = "demo_lib"
+version = "1.0.0"
+entry = "main.impor"
+sandbox_default = false
+
+[module_search_paths]
+paths = ["./lib"]
+
+[dependencies]
+

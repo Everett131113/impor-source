@@ -13,7 +13,7 @@ $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $imcc = Join-Path $root "build\imcc.exe"
 $tcc  = Join-Path $root "impor\tcc\win32\tcc.exe"
 
-if (-not (Test-Path $imcc)) { throw "找不到 $imcc，请先构建：Impor.py build selfhost\imcc\imcc.impor -o build\imcc.exe --cc tcc -O2" }
+if (-not (Test-Path $imcc)) { throw "找不到 $imcc，请先构建：impor build selfhost\imcc\imcc.impor -o build\imcc.exe --cc tcc -O2" }
 
 if ($OnlyC) {
     & $imcc $Target -c

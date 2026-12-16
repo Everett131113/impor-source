@@ -15,7 +15,7 @@ var TTEACH = ["print 会把参数按空格连接后输出；字符串用双引�
 var TSTARTER = ["# 目标：输出 你好，Impor\n# TODO: 把下面替换成正确的 print\nprint(\"TODO\")\n", "var a = 7\nvar b = 5\n# TODO: 输出 和/差/积\n", "var score = 85\n# TODO: 90 分以上输出“优秀”，否则输出“继续加油”\n", "var total = 0\n# TODO: 累加 1..10 并输出\n", "var data = [3, 1, 4, 1, 5]\n# TODO: 输出长度、总和、最大值\n", "# TODO: 定义 square(x)，返回 x*x，并输出 square(7)\n", "var s = \"impor\"\n# TODO: 输出大写、长度、前三个字符\n", "var stock = {\"apple\": 3, \"pear\": 5}\n# TODO: 输出苹果数量、香蕉数量（默认 0）\n", "class Counter\n    def __init__()\n        set self.n = 0\n# TODO: 增加 add 方法并输出 count\n", "enum Color { RED, GREEN, BLUE }\nvar c = Color.GREEN\n# TODO: 用 match 输出 红/绿/蓝\n", "exception ScoreError\n# TODO: 抛出并捕获，输出 捕获异常\n", "def make_counter()\n    var n = 0\n    # TODO: 返回一个每次 +1 的函数\n"]
 var TANSWER = ["print(\"你好，Impor\")\n", "var a = 7\nvar b = 5\nprint(\"和:\", a + b)\nprint(\"差:\", a - b)\nprint(\"积:\", a * b)\n", "var score = 85\nif score >= 90\n    print(\"优秀\")\nif score < 90\n    print(\"继续加油\")\n", "var total = 0\nfor i in range(1, 11)\n    total = total + i\nprint(\"总和:\", total)\n", "var data = [3, 1, 4, 1, 5]\nprint(\"长度:\", len(data))\nprint(\"总和:\", sum_arr(data))\nprint(\"最大值:\", max_arr(data))\n", "def square(x)\n    return x * x\nprint(\"平方:\", square(7))\n", "var s = \"impor\"\nprint(\"大写:\", upper(s))\nprint(\"长度:\", len(s))\nprint(\"前三:\", s[0:3])\n", "var stock = {\"apple\": 3, \"pear\": 5}\nprint(\"苹果:\", stock.get(\"apple\", 0))\nprint(\"香蕉:\", stock.get(\"banana\", 0))\n", "class Counter\n    def __init__()\n        set self.n = 0\n    def add(x)\n        set self.n = self.n + x\n    def value()\n        return self.n\n\nvar c = new Counter()\nc.add(3)\nc.add(4)\nprint(\"计数:\", c.value())\n", "enum Color { RED, GREEN, BLUE }\nvar c = Color.GREEN\nmatch c\n    case Color.RED:\n        print(\"红\")\n    case Color.GREEN:\n        print(\"绿\")\n    case Color.BLUE:\n        print(\"蓝\")\n", "exception ScoreError\ndef check(score)\n    if score > 100\n        raise ScoreError(\"非法成绩\")\n    return score\n\ntry\n    check(120)\ncatch ScoreError e\n    print(\"捕获异常:\", e.msg)\nfinally\n    print(\"检查结束\")\n", "def make_counter()\n    var n = 0\n    def next()\n        set n = n + 1\n        return n\n    return next\n\nvar c = make_counter()\nprint(c())\nprint(c())\n"]
 var TEXPECT = ["你好，Impor", "和: 12\n差: 2\n积: 35", "继续加油", "总和: 55", "长度: 5\n总和: 14\n最大值: 5", "平方: 49", "大写: IMPOR\n长度: 5\n前三: imp", "苹果: 3\n香蕉: 0", "计数: 7", "绿", "捕获异常: 非法成绩\n检查结束", "1\n2"]
-var BENCHSRC = "important<<DAY<<english(\"English\"):\nvar i = 0\nvar s = 0\nwhile i < 1000000\n    s = s + i\n    i = i + 1\nprint(\"sum =\", s)\n"
+var BENCHSRC = "important<<DAY<<english(\"English\"):\nvar i = 0\nvar s = 0\nvar bt0 = monotonic()\nwhile i < 1000000\n    s = s + i\n    i = i + 1\nvar bt1 = monotonic()\nprint(\"sum =\", s)\nprint(\"loop_ms =\", floor((bt1 - bt0) * 100000.0) / 100.0)\n"
 var PKGTOML = "[project]\nname = \"@NAME@\"\nversion = \"0.1.0\"\nentry = \"main.impor\"\nsandbox_default = false\n\n# 模块搜索路径（相对项目根）\n[module_search_paths]\npaths = [\"./lib\"]\n\n# 依赖声明（impor-pkg 包管理器使用）\n[dependencies]\n\n# 私有源（可选）；令牌只从环境变量读取，不写进仓库\n# [registry]\n# url = \"https://registry.example.com/impor\"\n# token_env = \"IMPOR_TOKEN\"\n"
 var PKGMAIN = "important<<DAY<<english(\"English\"):\n// @NAME@ 项目入口\nimport @NAME_LIB@\nprint(@NAME_LIB@.greet())\n"
 var PKGLIB = "important<<DAY<<english(\"English\"):\n// @NAME@ 库模块\ndef greet()\n    return \"你好，@NAME@！\"\nexport greet\n"
@@ -108,8 +108,120 @@ def keep_c(out)
     filemv("out2.c", t)
     return 0
 
+# ---------- 5.18：--sealed 交付清理 ----------
+# 目的：sealed 构建后，产物目录只剩一个 exe，不留任何明文源码。
+# 只做「搬到 TEMP」，不新增内建、不改语义（语法与内建面自 v3.5 冻结）。
+# 搬走的两类东西：
+#   1) <产物>.impsrc —— imporc 的增量编译侧车，内容就是脚本全文（P0 泄露源）
+#   2) keep_c 留在 cwd 的同名 .c 与 out2.c —— 转译出的 C 源码同样含全部逻辑
+def sealed_trash_dir()
+    var t = getenv("TEMP", "")
+    if len(t) == 0
+        set t = getenv("LOCALAPPDATA", "")
+    if len(t) == 0
+        return ""
+    var d = t + "\\impor-sealed"
+    filemkdir(d)
+    return d
+
+def sealed_move_one(p, tag)
+    if not fileexists(p)
+        return 0
+    var d = sealed_trash_dir()
+    if len(d) == 0
+        return 0
+    filemv(p, d + "\\" + tag + "__" + basename(p))
+    return 1
+
+def sealed_cleanup(out)
+    var n = 0
+    set n = n + sealed_move_one(out + ".impsrc", "src")
+    # keep_c 把 cwd 的 out2.c 改名成「与产物同名的 .c」；两种写法都试一遍。
+    var c1 = stem_of(basename(out)) + ".c"
+    var c2 = stem_of(out) + ".c"
+    set n = n + sealed_move_one(c1, "cfile")
+    if c2 != c1
+        set n = n + sealed_move_one(c2, "cfile2")
+    # 只有 keep_c 没能改名（目标已存在）时，out2.c 才是本次产物留下的。
+    # 判断依据：两个同名 .c 都不在，说明这次没改名，裸 out2.c 就是本次的。
+    # 这不是完美判据，所以只搬不删——搬错也能从 TEMP 捞回来。
+    if not fileexists(c1)
+        if not fileexists(c2)
+            set n = n + sealed_move_one("out2.c", "out2c")
+    return n
+
+# 打印产物 SHA-256。
+# 三个坑都踩过，记在这里：
+#   1) 不能把 certutil 的输出直接透传到控制台：Impor 自己吐 UTF-8，certutil 走系统
+#      代码页，混在同一个控制台里必有一方乱码（实测「SHA256 的哈希:」整行问号）。
+#   2) 不能指望 PowerShell：有些机器上 powershell 是 2.0，没有 Get-FileHash。
+#   3) 不能只取固定行号：不同系统语言下 certutil 的行数与措辞不一样。
+# 做法：重定向到文件，从文件里挑「前 64 位是十六进制」的那一行，只回显这 64 个字符。
+def is_sha256_line(s)
+    if len(s) < 64
+        return 0
+    var t = strcut(s, 0, 64)
+    var i = 0
+    var okchars = "0123456789abcdefABCDEF"
+    while i < 64
+        var c = strcut(t, i, i + 1)
+        if strfind(okchars, c) < 0
+            return 0
+        set i = i + 1
+    return 1
+
+def sealed_hash(out)
+    var d = sealed_trash_dir()
+    if len(d) == 0
+        say("(TEMP 不可用，跳过 SHA-256；请手动 certutil -hashfile <产物> SHA256)")
+        return 1
+    var f = d + "\\sealed-hash.txt"
+    system("certutil -hashfile \"" + out + "\" SHA256 > \"" + f + "\" 2>&1")
+    if not fileexists(f)
+        return 1
+    var ls = filelines(f)
+    var i = 0
+    var got = ""
+    while i < len(ls)
+        if is_sha256_line(ls[i])
+            set got = strcut(ls[i], 0, 64)
+        set i = i + 1
+    if len(got) == 0
+        say("(SHA-256 解析失败，原始输出见 " + f + ")")
+        return 1
+    say_en(got)
+    return 0
+
 # 5.17.12：build 的额外开关（目前只有 --lib），原样透传给 imporc
 var gb_extra = ""
+# 5.18：sealed 标记。为 1 时不走「已是最新」捷径，否则清理会被跳过。
+var gb_sealed = 0
+# 5.18：静默标记。为 1 时把编译器的输出（「已生成 …」）丢进 nul。
+# 嵌入场景（impor_embed）必须有这个：宿主读的是脚本的 stdout，
+# 编译器提示混进去会污染返回值。
+var gb_quiet = 0
+# 5.18：只压子进程噪声、不压自己的结果行。英文模式用它：
+# imporc 的中文「已生成 …」不该出现在英文输出里，但 wrote 行要留着。
+var gb_hide_child = 0
+
+# 5.18：所有面向人看的中文提示都走 say()。
+# --quiet（宿主/CI）或 IMPOR_LANG=en（英文用户）时自动闭嘴，
+# 脚本自己的输出不受影响——那是子进程直接写终端的，不经过这里。
+def say(s)
+    if gb_quiet == 1
+        return 0
+    if lang_is_en() == 1
+        return 0
+    print(s)
+    return 0
+
+# 关键结果行（文案本身已是英文）走 say_en()：只受 --quiet 影响。
+def say_en(s)
+    if gb_quiet == 1
+        return 0
+    print(s)
+    return 0
+
 
 # 跑一个命令并等它结束，返回退出码。
 # 注意：Impor 的 system() 是阻塞的、直接返回子进程退出码（不是句柄）；
@@ -117,18 +229,75 @@ var gb_extra = ""
 def run_wait(cmd)
     return system(cmd)
 
+# ---------- 5.18：run 的构建缓存 ----------
+# 现状：impor run 每次都重新走 imporc + tcc（本机 0.8-1.3 s，大头是 tcc 把
+# 35 万行运行库再编一遍）。这里按「脚本全文逐字比对」做缓存：命中就直接跑
+# 缓存里的 exe，一个编译器都不叫；未命中才真编一次，产物落到缓存目录。
+# 带 import/from 的脚本一律不走缓存（依赖文件的改动看不出来，宁慢不错）。
+def bc_dir()
+    var base = getenv("LOCALAPPDATA", "")
+    if len(base) == 0
+        set base = getenv("TEMP", "")
+    if len(base) == 0
+        return ""
+    var d = base + "\\Impor\\build-cache"
+    filemkdir(d)
+    return d
+
+def bc_key(s)
+    var r = ""
+    var i = 0
+    var n = len(s)
+    var ok = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    while i < n
+        var c = strcut(s, i, i + 1)
+        if strfind(ok, c) >= 0
+            set r = r + c
+        else
+            set r = r + "_"
+        set i = i + 1
+    if len(r) == 0
+        set r = "script"
+    return r
+
+# 5.18：产物是否已经是最新的。
+# imporc 自己会看侧车 <产物>.impsrc 并跳过编译，但那要先把 imporc 叫起来
+# （进程启动 + 前端读运行时 ≈ 80 ms）。这里在 CLI 内部先比一遍，命中就
+# 连 imporc 都不 spawn，直接打印同一句提示返回 0。
+# 判定口径与 imporc 完全一致：<产物> 存在 + 侧车内容 == 源码全文 + 运行时长度。
+# 带额外开关（--lib 等）时不走这条捷径，交给 imporc 自己判。
+def up_to_date(src, out)
+    if len(gb_extra) > 0
+        return 0
+    if gb_sealed == 1
+        return 0
+    if not fileexists(out)
+        return 0
+    var sidef = out + ".impsrc"
+    if not fileexists(sidef)
+        return 0
+    var raw = fileread(src)
+    var rt = home_dir() + "/impor/c_runtime.c"
+    var stamp = raw + "\n@@rt:" + to_str(filesize(rt))
+    return fileread(sidef) == stamp
+
 def build_one(src, out)
     if len(src) == 0
-        print("impor: 缺少脚本文件")
+        say("impor: 缺少脚本文件")
         return 2
     if not fileexists(src)
-        print("impor: 找不到脚本 " + src)
+        say("impor: 找不到脚本 " + src)
         return 2
+    if up_to_date(src, out)
+        say(": 已是最新（源码未变，跳过编译） " + basename(out))
+        return 0
     var oc = imporc_path()
     if oc == ""
-        print("impor: 找不到 imporc.exe —— 应位于 impor/imporc.exe 或与 impor.exe 同目录")
+        say("impor: 找不到 imporc.exe —— 应位于 impor/imporc.exe 或与 impor.exe 同目录")
         return 2
     var cmd = q(oc) + " build " + q(src) + " -o " + q(out) + gb_extra
+    if gb_quiet == 1 or gb_hide_child == 1
+        set cmd = cmd + " >nul 2>&1"
     var rc = run_wait(cmd)
     if rc == 0
         keep_c(out)
@@ -136,14 +305,14 @@ def build_one(src, out)
 
 def build_one_old(src, out)
     if len(src) == 0
-        print("impor: 缺少脚本文件")
+        say("impor: 缺少脚本文件")
         return 2
     if not fileexists(src)
-        print("impor: 找不到脚本 " + src)
+        say("impor: 找不到脚本 " + src)
         return 2
     var oc = imporc_path()
     if oc == ""
-        print("impor: 找不到 imporc.exe —— 应位于 impor/imporc.exe 或与 impor.exe 同目录")
+        say("impor: 找不到 imporc.exe —— 应位于 impor/imporc.exe 或与 impor.exe 同目录")
         return 2
     var cmd = q(oc) + " build " + q(src) + " -o " + q(out)
     var rc = run_wait(cmd)
@@ -950,20 +1119,20 @@ def padsp(s, w)
 # 静默编译：成功不打印，失败把编译器输出透出来
 def build_quiet(src, out)
     if len(src) == 0
-        print("impor: 缺少脚本文件")
+        say("impor: 缺少脚本文件")
         return 2
     if not fileexists(src)
-        print("impor: 找不到脚本 " + src)
+        say("impor: 找不到脚本 " + src)
         return 2
     var oc = imporc_path()
     if oc == ""
-        print("impor: 找不到 imporc.exe")
+        say("impor: 找不到 imporc.exe")
         return 2
     var r = cap_run(q(oc) + " build " + q(src) + " -o " + q(out))
     if r[0] == 0
         keep_c(out)
         return 0
-    print(f_strip(r[1]))
+    say(f_strip(r[1]))
     return r[0]
 # ========== teach ==========
 def th_idx(n)
@@ -975,46 +1144,46 @@ def th_idx(n)
     return -1
 
 def th_list()
-    print("Impor 12 课：从第一行输出到闭包")
-    print("----------------------------------------------------------------")
+    say("Impor 12 课：从第一行输出到闭包")
+    say("----------------------------------------------------------------")
     var i = 0
     while i < len(TID)
         var num = TID[i]
         if len(num) < 2
             set num = " " + num
-        print("  " + num + "  " + padsp(TTITLE[i], 12) + "  " + TGOAL[i])
+        say("  " + num + "  " + padsp(TTITLE[i], 12) + "  " + TGOAL[i])
         set i = i + 1
-    print("----------------------------------------------------------------")
-    print("用法：impor teach 3    impor teach 3 --write    impor teach grade 3 FILE")
+    say("----------------------------------------------------------------")
+    say("用法：impor teach 3    impor teach 3 --write    impor teach grade 3 FILE")
 
 def th_show(n)
     var k = th_idx(n)
     if k < 0
-        print("没有第 " + n + " 课（共 12 课）")
+        say("没有第 " + n + " 课（共 12 课）")
         return 2
-    print("第 " + TID[k] + " 课 · " + TTITLE[k])
-    print("目标：" + TGOAL[k])
-    print("讲解：" + TTEACH[k])
-    print("")
-    print("练习：")
-    print(f_rstrip(TSTARTER[k]))
-    print("")
-    print("提示：先让程序能运行，再用 impor teach grade " + TID[k] + " 你的文件.impor 判题。")
+    say("第 " + TID[k] + " 课 · " + TTITLE[k])
+    say("目标：" + TGOAL[k])
+    say("讲解：" + TTEACH[k])
+    say("")
+    say("练习：")
+    say(f_rstrip(TSTARTER[k]))
+    say("")
+    say("提示：先让程序能运行，再用 impor teach grade " + TID[k] + " 你的文件.impor 判题。")
     return 0
 
 def th_write(n, which)
     var k = th_idx(n)
     if k < 0
-        print("没有第 " + n + " 课")
+        say("没有第 " + n + " 课")
         return 2
     if which == "exercise" or which == "both"
         var p = "lesson" + pad2(TID[k]) + "_exercise.impor"
         filewrite(p, TSTARTER[k])
-        print("已写出：" + p)
+        say("已写出：" + p)
     if which == "answer" or which == "both"
         var p2 = "lesson" + pad2(TID[k]) + "_answer.impor"
         filewrite(p2, TANSWER[k])
-        print("已写出：" + p2)
+        say("已写出：" + p2)
     return 0
 
 def th_trim(s)
@@ -1029,39 +1198,39 @@ def th_trim(s)
 def th_grade(n, path)
     var k = th_idx(n)
     if k < 0
-        print("没有第 " + n + " 课")
+        say("没有第 " + n + " 课")
         return 2
     if not fileexists(path)
-        print("找不到文件：" + path)
+        say("找不到文件：" + path)
         return 2
     var exe = cap_tmp() + "\\impor_teach_grade.exe"
     var rc0 = build_quiet(path, exe)
     if rc0 != 0
-        print("运行失败：编译没通过")
-        print("判题结果：未通过（程序没有正常结束）")
+        say("运行失败：编译没通过")
+        say("判题结果：未通过（程序没有正常结束）")
         return 1
     var r = cap_run(q(exe))
     if fileexists(exe)
         remove(exe)
     if r[0] != 0
-        print("运行失败：" + f_strip(r[1]))
-        print("判题结果：未通过（程序没有正常结束）")
+        say("运行失败：" + f_strip(r[1]))
+        say("判题结果：未通过（程序没有正常结束）")
         return 1
     var got = th_trim(r[1])
     var want = th_trim(TEXPECT[k])
     if got == want
-        print("第 " + TID[k] + " 课判题通过 ✓")
-        print("期望输出：")
-        print(want)
+        say("第 " + TID[k] + " 课判题通过 ✓")
+        say("期望输出：")
+        say(want)
         return 0
-    print("第 " + TID[k] + " 课判题未通过 ✗")
-    print("期望输出：")
-    print(want)
-    print("实际输出：")
+    say("第 " + TID[k] + " 课判题未通过 ✗")
+    say("期望输出：")
+    say(want)
+    say("实际输出：")
     if len(got) == 0
-        print("（无输出）")
+        say("（无输出）")
     else
-        print(got)
+        say(got)
     return 1
 
 # ========== bench ==========
@@ -1073,7 +1242,7 @@ def bn_run(args)
     var rc = build_quiet(f, exe)
     var t1 = monotonic()
     if rc != 0
-        print("基准：C 后端编译失败")
+        say("基准：C 后端编译失败")
         remove(f)
         return 1
     var r = cap_run(q(exe))
@@ -1081,15 +1250,19 @@ def bn_run(args)
     remove(exe)
     remove(f)
     if r[0] != 0
-        print("基准：exe 运行失败 rc=" + to_str(r[0]))
-        print(r[1])
+        say("基准：exe 运行失败 rc=" + to_str(r[0]))
+        say(r[1])
         return 1
-    print("")
-    print("Impor (I++) " + read_version() + " 性能基准（原生）")
-    print("  负载：算术循环 100 万次累加（while + 加法）")
-    print("  编译（imporc + tcc）  ：" + to_str(floor((t1 - t0) * 1000.0 + 0.5)) + " ms")
-    print("  C 后端（原生 exe）    ：" + to_str(floor((t2 - t1) * 1000.0 + 0.5)) + " ms")
-    print("  （树遍历解释器 / 快速后端在 CPython 侧，原生版不测）")
+    say("")
+    say("Impor (I++) " + read_version() + " 性能基准（原生）")
+    say("  负载：算术循环 100 万次累加（while + 加法）")
+    say("  编译（imporc + tcc）  ：" + to_str(floor((t1 - t0) * 1000.0 + 0.5)) + " ms")
+    # 5.18：以前这里报的是「t2 - t1」，也就是 cap_run 的抓输出+进程启动开销
+    # （本机约 200 ms 的常数），循环本身多快根本看不出来。现在改成让负载脚本
+    # 自己用 monotonic() 掐表并打印 loop_ms，这里只负责转述。
+    say("  端到端（含进程启动+抓输出）：" + to_str(floor((t2 - t1) * 1000.0 + 0.5)) + " ms")
+    say("  循环 100 万次（exe 内自测）：" + trim(r[1]))
+    say("  （树遍历解释器 / 快速后端在 CPython 侧，原生版不测）")
     var g = 0
     var i = 0
     while i < len(args)
@@ -1097,7 +1270,7 @@ def bn_run(args)
             set g = 1
         set i = i + 1
     if g == 1
-        print("  性能门槛             ：跳过节门——benchmarks/gate.json 只定义了解释器上限，原生 exe 无对应门槛")
+        say("  性能门槛             ：跳过节门——benchmarks/gate.json 只定义了解释器上限，原生 exe 无对应门槛")
     return 0
 # ========== lint（文本级） ==========
 var LN_KW = "if|else|elif|elseif|while|for|in|def|class|return|break|continue|var|const|set|import|from|as|export|match|case|try|catch|finally|raise|exception|enum|new|self|and|or|not|true|false|null|nil|let|loop|with|yield|pub|static|struct|impl|trait|type|switch|do|pass|global|then|end|async|await|func|fn|defer|del|is|of|when|unless|until|repeat"
@@ -1186,7 +1359,7 @@ def ln_col(line, name)
 
 def lint_file(path)
     if not fileexists(path)
-        print("impor lint: 找不到文件 " + path)
+        say("impor lint: 找不到文件 " + path)
         return 2
     var src = fileread(path)
     var lines = f_split(f_normnl(src), "\n")
@@ -1290,7 +1463,7 @@ def lint_file(path)
             arrappend(em, "未使用导入: " + dn[k])
         set k = k + 1
     if len(el) == 0
-        print(path + ": 未发现问题")
+        say(path + ": 未发现问题")
         return 0
     var a = 0
     while a < len(el)
@@ -1315,7 +1488,7 @@ def lint_file(path)
             set sev = "错误"
         else
             set sev = "提示"
-        print(path + ":" + to_str(el[i2]) + ":" + to_str(ec[i2]) + " [" + sev + "] " + em[i2])
+        say(path + ":" + to_str(el[i2]) + ":" + to_str(ec[i2]) + " [" + sev + "] " + em[i2])
         set i2 = i2 + 1
     var i3 = 0
     while i3 < len(el)
@@ -1354,22 +1527,22 @@ def rp_vars(sess)
                     arrappend(names, toks[1])
         set i = i + 1
     if len(names) == 0
-        print("(空)")
+        say("(空)")
         return 0
     var j = 0
     while j < len(names)
-        print(names[j])
+        say(names[j])
         set j = j + 1
     return 0
 
 def rp_help()
-    print("Impor REPL 帮助（原生）")
-    print("  exit / quit      退出")
-    print("  clear            清屏")
-    print("  vars             列出会话里声明过的变量名")
-    print("  help             本帮助")
-    print("多行语句：块头（if / while / def / class / try / match …）后自动续行，空行结束。")
-    print("模式：整段重跑——每次输入都把会话重新编译执行，状态能留住，重复输出会被过滤。")
+    say("Impor REPL 帮助（原生）")
+    say("  exit / quit      退出")
+    say("  clear            清屏")
+    say("  vars             列出会话里声明过的变量名")
+    say("  help             本帮助")
+    say("多行语句：块头（if / while / def / class / try / match …）后自动续行，空行结束。")
+    say("模式：整段重跑——每次输入都把会话重新编译执行，状态能留住，重复输出会被过滤。")
 
 def rp_exec(sess, buf, prev)
     var cand = sess + buf + "\n"
@@ -1378,7 +1551,7 @@ def rp_exec(sess, buf, prev)
     filewrite(f, cand)
     var rc0 = build_quiet(f, exe)
     if rc0 != 0
-        print("（编译没通过，这段没进会话）")
+        say("（编译没通过，这段没进会话）")
         return [sess, prev]
     var r = cap_run(q(exe))
     if fileexists(exe)
@@ -1392,14 +1565,14 @@ def rp_exec(sess, buf, prev)
     if prev >= 0
         set i = prev
     while i < cnt
-        print(ls[i])
+        say(ls[i])
         set i = i + 1
     if r[0] != 0
-        print("（运行错误 rc=" + to_str(r[0]) + "）")
+        say("（运行错误 rc=" + to_str(r[0]) + "）")
     return [cand, cnt]
 
 def rp_main()
-    print("Impor (I++) " + read_version() + " REPL — 原生（编译执行模式）· help 帮助，exit 退出")
+    say("Impor (I++) " + read_version() + " REPL — 原生（编译执行模式）· help 帮助，exit 退出")
     var sess = ""
     var prev = -1
     var buf = ""
@@ -1491,50 +1664,403 @@ def pk_init(a)
     filewrite(base + "\\impor.toml", t1)
     filewrite(base + "\\main.impor", m2)
     filewrite(base + "\\lib\\" + safe + "_lib.impor", l1)
-    print("已生成项目骨架: " + base)
-    print("  入口: " + base + "\\main.impor")
-    print("  配置: " + base + "\\impor.toml")
-    print("  运行: impor run " + base + "\\main.impor")
+    say("已生成项目骨架: " + base)
+    say("  入口: " + base + "\\main.impor")
+    say("  配置: " + base + "\\impor.toml")
+    say("  运行: impor run " + base + "\\main.impor")
+    return 0
+
+
+# ========== pkg install / remove / list / check / lock / search / upgrade / registry ==========
+# 全部走系统自带工具：curl 下载、tar 解 zip、robocopy 落地。不碰 CPython，也不内联 std.http。
+
+def pk_lib()
+    return home_dir() + "\\lib"
+
+def pk_state()
+    var d = home_dir() + "\\.impor"
+    mkdir(d)
+    return d
+
+def pk_reg_file()
+    return pk_state() + "\\registry.txt"
+
+def pk_registry()
+    var f = pk_reg_file()
+    if fileexists(f)
+        var r = f_strip(fileread(f))
+        if len(r) > 0
+            return r
+    return "https://registry.impor.dev"
+
+def pk_set_registry(u)
+    filewrite(pk_reg_file(), u)
+    return 0
+
+def pk_ls_dirs(d)
+    var out = []
+    if not fileexists(d)
+        return out
+    var t = pk_state() + "\\_ls.txt"
+    if fileexists(t)
+        system("del /q " + q(t) + " > nul 2>&1")
+    system("dir /b /ad " + q(d) + " > " + q(t) + " 2>nul")
+    if not fileexists(t)
+        return out
+    var lines = f_split(fileread(t), "\n")
+    for ln in lines
+        var s = f_strip(ln)
+        if len(s) > 0
+            set out = out + [s]
+    return out
+
+def pk_toml_get(dir, key)
+    var p = dir + "\\impor.toml"
+    if not fileexists(p)
+        return ""
+    var lines = f_split(fileread(p), "\n")
+    for ln in lines
+        var s = f_strip(ln)
+        if f_startswith(s, key + " =") or f_startswith(s, key + "=")
+            var eq = strfind(s, "=")
+            if eq >= 0
+                var rest = f_strip(strcut(s, eq + 1, len(s)))
+                if len(rest) > 0
+                    if strcut(rest, 0, 1) == "\""
+                        var e = strfind(strcut(rest, 1, len(rest)), "\"")
+                        if e >= 0
+                            return strcut(rest, 1, e + 1)
+                    return rest
+    return ""
+
+def pk_ver(nm)
+    return pk_toml_get(pk_lib() + "\\" + nm, "version")
+
+def pk_lock_text()
+    var names = pk_ls_dirs(pk_lib())
+    var out = "# 由 impor pkg lock 生成，勿手改。\n"
+    for nm in names
+        var v = pk_ver(nm)
+        set out = out + "\n[package.\"" + nm + "\"]\nversion = \"" + v + "\"\n"
+    return out
+
+def pk_lock_quiet()
+    var lib = pk_lib()
+    if not fileexists(lib)
+        return 0
+    filewrite(home_dir() + "\\impor.lock", pk_lock_text())
+    return 0
+
+def pk_install(a)
+    if len(a) == 0
+        say("用法：impor pkg install <包名 | 本地.zip | http(s)://…zip>")
+        return 2
+    var arg = a[0]
+    var lib = pk_lib()
+    mkdir(lib)
+    var st = pk_state()
+    var tmp = st + "\\unpack"
+    if fileexists(tmp)
+        system("rmdir /s /q " + q(tmp) + " > nul 2>&1")
+    mkdir(tmp)
+
+    var zip = ""
+    if f_startswith(arg, "http://") or f_startswith(arg, "https://")
+        set zip = st + "\\_download.zip"
+        if fileexists(zip)
+            system("del /q " + q(zip) + " > nul 2>&1")
+        say("下载 " + arg)
+        var rc = system("curl -L -s -S -o " + q(zip) + " " + q(arg))
+        if rc != 0
+            say("[失败] curl 退出码 " + to_str(rc))
+            return 1
+        if not fileexists(zip)
+            say("[失败] 下载没有产物")
+            return 1
+    else
+        if f_endswith(arg, ".zip") and fileexists(arg)
+            set zip = arg
+        else
+            var reg = pk_registry()
+            set zip = st + "\\_download.zip"
+            var url = reg + "/" + arg + "/" + arg + ".zip"
+            say("从 registry 取 " + arg + " …")
+            var r2 = system("curl -L -s -S -o " + q(zip) + " " + q(url))
+            if r2 != 0 or not fileexists(zip)
+                say("[失败] 取不到 " + url)
+                say("       先 impor pkg registry <地址>，或直接 install 一个本地 .zip")
+                return 1
+
+    var trc = system("tar -xf " + q(zip) + " -C " + q(tmp) + " > nul 2>&1")
+    if trc != 0
+        say("[失败] tar 解包失败，退出码 " + to_str(trc))
+        return 1
+
+    var root = tmp
+    if not fileexists(tmp + "\\impor.toml")
+        var subs = pk_ls_dirs(tmp)
+        if len(subs) == 1
+            set root = tmp + "\\" + subs[0]
+    if not fileexists(root + "\\impor.toml")
+        say("[失败] 包根目录没有 impor.toml")
+        return 1
+
+    var nm = pk_toml_get(root, "name")
+    if len(nm) == 0
+        set nm = arg
+    var ver = pk_toml_get(root, "version")
+    var dst = lib + "\\" + nm
+    if fileexists(dst)
+        say("覆盖已装的 " + nm)
+        system("rmdir /s /q " + q(dst) + " > nul 2>&1")
+    var cp = system("robocopy " + q(root) + " " + q(dst) + " /E /NFL /NDL /NJH /NJS /NC /NS > nul 2>&1")
+    if cp >= 8
+        say("[失败] 复制到 lib 失败，退出码 " + to_str(cp))
+        return 1
+    say("已安装 " + nm + " " + ver + "  ->  lib\\" + nm)
+    pk_lock_quiet()
+    return 0
+
+def pk_remove(a)
+    if len(a) == 0
+        say("用法：impor pkg remove <包名>")
+        return 2
+    var nm = a[0]
+    var dst = pk_lib() + "\\" + nm
+    if not fileexists(dst)
+        say("[失败] lib 里没有 " + nm)
+        return 1
+    system("rmdir /s /q " + q(dst) + " > nul 2>&1")
+    if fileexists(dst)
+        say("[失败] 删除失败（文件可能被占用）")
+        return 1
+    say("已移除 " + nm)
+    pk_lock_quiet()
+    return 0
+
+def pk_list()
+    var names = pk_ls_dirs(pk_lib())
+    if len(names) == 0
+        say("lib 里没有已安装的包（" + pk_lib() + "）")
+        return 0
+    say("已安装 " + to_str(len(names)) + " 个包：" + pk_lib())
+    say("")
+    for nm in names
+        var v = pk_ver(nm)
+        say("  " + padsp(nm, 26) + v)
+    return 0
+
+def pk_check()
+    var toml = home_dir() + "\\impor.toml"
+    if not fileexists(toml)
+        say("[跳过] 当前目录没有 impor.toml")
+        return 0
+    var lines = f_split(fileread(toml), "\n")
+    var in_dep = 0
+    var total = 0
+    var miss = 0
+    for ln in lines
+        var s = f_strip(ln)
+        if f_startswith(s, "[")
+            if f_startswith(s, "[dependencies]")
+                set in_dep = 1
+            else
+                set in_dep = 0
+        if in_dep == 1 and strfind(s, "=") > 0 and strcut(s, 0, 1) != "#"
+            var eq = strfind(s, "=")
+            var k = f_strip(strcut(s, 0, eq))
+            set total = total + 1
+            if not fileexists(pk_lib() + "\\" + k)
+                say("  缺 " + k)
+                set miss = miss + 1
+    if total == 0
+        say("impor.toml 没有声明依赖。")
+        return 0
+    if miss == 0
+        say("依赖齐了（" + to_str(total) + " 个）。")
+        return 0
+    say("[失败] 缺 " + to_str(miss) + " 个依赖")
+    return 1
+
+def pk_json_names(t)
+    var out = []
+    var rest = t
+    while len(rest) > 0
+        var p = strfind(rest, "\"name\"")
+        if p < 0
+            set rest = ""
+        else
+            var r2 = strcut(rest, p + 6, len(rest))
+            var c1 = strfind(r2, ":")
+            var r3 = strcut(r2, c1 + 1, len(r2))
+            var a1 = strfind(r3, "\"")
+            var r4 = strcut(r3, a1 + 1, len(r3))
+            var a2 = strfind(r4, "\"")
+            if a2 >= 0
+                set out = out + [strcut(r4, 0, a2)]
+                set rest = strcut(r4, a2 + 1, len(r4))
+            else
+                set rest = ""
+    return out
+
+def pk_search(a)
+    var kw = ""
+    if len(a) > 0
+        set kw = a[0]
+    var reg = pk_registry()
+    var idx = pk_state() + "\\_index.json"
+    say("索引：" + reg + "/index.json")
+    var rc = system("curl -L -s -S -o " + q(idx) + " " + q(reg + "/index.json"))
+    var got = 0
+    if rc == 0 and fileexists(idx)
+        var t = fileread(idx)
+        var names = pk_json_names(t)
+        if len(names) > 0
+            set got = 1
+            say("")
+            say("远程 " + to_str(len(names)) + " 个包：")
+            for nm in names
+                if len(kw) == 0 or strfind(nm, kw) >= 0
+                    say("  " + nm)
+    if got == 0
+        say("[提示] 取不到索引（registry 可能还没起，或不是 JSON 索引）")
+    var local = pk_ls_dirs(pk_lib())
+    if len(local) > 0
+        say("")
+        say("本地已装：")
+        for nm in local
+            if len(kw) == 0 or strfind(nm, kw) >= 0
+                say("  " + nm)
+    return 0
+
+def pk_upgrade(a)
+    var names = []
+    if len(a) > 0
+        set names = [a[0]]
+    else
+        set names = pk_ls_dirs(pk_lib())
+    if len(names) == 0
+        say("没有可升级的包。")
+        return 0
+    var bad = 0
+    for nm in names
+        var one = [nm]
+        var rc = pk_install(one)
+        if rc != 0
+            set bad = bad + 1
+    if bad == 0
+        say("升级完成。")
+        return 0
+    say("[注意] " + to_str(bad) + " 个包没升级成功")
+    return 1
+
+def pk_registry_cmd(a)
+    if len(a) == 0
+        say("registry: " + pk_registry())
+        return 0
+    pk_set_registry(a[0])
+    say("registry 已设为 " + a[0])
     return 0
 
 
 # ---------- 帮助 ----------
 
+# 5.18：语言开关。只影响 CLI 自己的提示语，不影响脚本语义、错误码编号与产物字节。
+# 默认中文，老用户零变化；IMPOR_LANG=en（或 EN / en-US）时关键输出转英文。
+# 判据只看首字母，不引入大小写转换内建（内建面自 v3.5 冻结）。
+def lang_is_en()
+    var v = getenv("IMPOR_LANG", "")
+    if len(v) < 1
+        return 0
+    var c = strcut(v, 0, 1)
+    if c == "e"
+        return 1
+    if c == "E"
+        return 1
+    return 0
+
 def show_help()
-    print("Impor " + read_version() + " · 原生 CLI（Impor 自写，不需要 CPython）")
-    print("")
-    print("用法：impor <子命令> [参数]")
-    print("")
-    print("写代码：")
-    print("  new   <文件名> [--template script|lib]   新建脚本/库模板")
-    print("  fmt   <文件> [--check] [-o 输出] [--indent N] [--max-line N]   格式化")
-    print("  lint <文件...>                     静态检查（文本级：未定义 set / 未使用变量 / 未使用导入）")
-    print("  check-imports <文件...>            导入路径检查（文本级）")
-    print("  check <脚本.impor>                 编译可行性检查（前端）")
-    print("")
-    print("跑代码：")
-    print("  run   <脚本.impor> [-- 参数...]    编译后立即运行（跑完清理产物）")
-    print("  build <脚本.impor> [-o 输出.exe]   编译成独立 exe")
-    print("  compile <脚本.impor> [--c] [-o 输出]   编译；--c 保留中间 C 并打印路径")
-    print("  ir    <脚本.impor> [--head N]      打印生成的 C（中间表示）")
-    print("  repl                               交互式会话（编译执行模式）")
-    print("  editor [文件]                      打开纯 Impor 文本编辑器")
-    print("")
-    print("验收与查询：")
-    print("  test [过滤] [--list] [--keep]      跑 conformance 一致性用例（原生；conformance 同义）")
-    print("  bench [--gate]                     性能基准（C 后端原生 exe）")
-    print("  teach [课号|grade 课号 文件]        12 课讲义 / 练习 / 答案 / 自动判题")
-    print("  doc [关键词]                       文档索引 / 全文检索")
-    print("  explain <E1001|关键词>             解释错误码")
-    print("")
-    print("工程：")
-    print("  pkg init [目录]                    生成项目骨架")
-    print("  native build <脚本> [-o 输出]       同 build（原生后端就是 imporc）")
-    print("  doctor                             自检：编译器 / 运行库 / tcc")
-    print("  version                            版本信息")
-    print("  help                               本帮助")
-    print("")
-    print("整条链不需要 Python：impor.exe（Impor 自写）→ imporc.exe（Impor 自写）→ 随包 tcc → 产物 exe。")
+    say("Impor " + read_version() + " · 原生 CLI（Impor 自写，不需要 CPython）")
+    say("")
+    say("用法：impor <子命令> [参数]")
+    say("")
+    say("写代码：")
+    say("  new   <文件名> [--template script|lib]   新建脚本/库模板")
+    say("  fmt   <文件> [--check] [-o 输出] [--indent N] [--max-line N]   格式化")
+    say("  lint <文件...>                     静态检查（文本级：未定义 set / 未使用变量 / 未使用导入）")
+    say("  check-imports <文件...>            导入路径检查（文本级）")
+    say("  check <脚本.impor>                 编译可行性检查（前端）")
+    say("")
+    say("跑代码：")
+    say("  run   <脚本.impor> [-- 参数...]    编译后立即运行（跑完清理产物）")
+    say("        --quiet                      静默编译输出（宿主/CI 读脚本 stdout 时必须加）")
+    say("  build <脚本.impor> [-o 输出.exe]   编译成独立 exe")
+    say("  compile <脚本.impor> [--c] [-o 输出]   编译；--c 保留中间 C 并打印路径")
+    say("  ir    <脚本.impor> [--head N]      打印生成的 C（中间表示）")
+    say("  repl                               交互式会话（编译执行模式）")
+    say("  editor [文件]                      打开纯 Impor 文本编辑器")
+    say("")
+    say("验收与查询：")
+    say("  test [过滤] [--list] [--keep]      跑 conformance 一致性用例（原生；conformance 同义）")
+    say("  bench [--gate]                     性能基准（C 后端原生 exe）")
+    say("  teach [课号|grade 课号 文件]        12 课讲义 / 练习 / 答案 / 自动判题")
+    say("  doc [关键词]                       文档索引 / 全文检索")
+    say("  explain <E1001|关键词>             解释错误码")
+    say("  ast <脚本.impor>                   打印语法树 JSON（原生前端，不经 Python）")
+    say("  tokens <脚本.impor>                打印 token 流 JSON（原生前端，不经 Python）")
+    say("")
+    say("工程：")
+    say("  pkg init [目录]                    生成项目骨架")
+    say("  native build <脚本> [-o 输出]       同 build（原生后端就是 imporc）")
+    say("  doctor                             自检：编译器 / 运行库 / tcc")
+    say("  version                            版本信息")
+    say("  help                               本帮助")
+    say("")
+    say("整条链不需要 Python：impor.exe（Impor 自写）→ imporc.exe（Impor 自写）→ 随包 tcc → 产物 exe。")
+    return 0
+
+# 5.18：英文帮助。给的是同一套子命令，不新增也不减少，避免两种语言各说一套。
+def show_help_en()
+    say_en("Impor " + read_version() + " - native CLI (written in Impor, no CPython needed)")
+    say_en("")
+    say_en("usage: impor <command> [options]")
+    say_en("")
+    say_en("write code:")
+    say_en("  new   <file> [--template script|lib]   scaffold a script or a library")
+    say_en("  fmt   <file> [--check] [-o OUT] [--indent N] [--max-line N]   format")
+    say_en("  lint <file...>                     static checks: undefined set / unused var / unused import")
+    say_en("  check-imports <file...>            import path check")
+    say_en("  check <script.impor>               front-end compile check")
+    say_en("")
+    say_en("run code:")
+    say_en("  run   <script.impor> [-- args...]  build then run (artifact cleaned up)")
+    say_en("        --quiet                        silence compiler output (needed when a host reads stdout)")
+    say_en("  build <script.impor> [-o OUT.exe]  build a standalone exe")
+    say_en("        --sealed                       delivery mode: no .impsrc, no .c, prints SHA-256")
+    say_en("        --lib                          build a DLL plus header and def file")
+    say_en("  compile <script.impor> [--c] [-o OUT]   compile; --c keeps the generated C")
+    say_en("  ir    <script.impor> [--head N]    print the generated C")
+    say_en("  repl                               interactive session")
+    say_en("  editor [file]                      open the Impor text editor")
+    say_en("")
+    say_en("verify and query:")
+    say_en("  test [filter] [--list] [--keep]    run conformance cases")
+    say_en("  bench [--gate]                     performance benchmark")
+    say_en("  teach [n|grade n file]             lessons / exercises / auto-grading")
+    say_en("  doc [keyword]                      documentation index and full-text search")
+    say_en("  explain <E1001|keyword>            explain an error code")
+    say_en("  ast <script.impor>                 print the AST as JSON (native front end)")
+    say_en("  tokens <script.impor>              print the token stream as JSON (native front end)")
+    say_en("")
+    say_en("engineering:")
+    say_en("  pkg init [dir]                     scaffold a project")
+    say_en("  native build <script> [-o OUT]     same as build (the native backend is imporc)")
+    say_en("  doctor                             self-check: compiler / runtime / tcc")
+    say_en("  version                            version info")
+    say_en("  help                               this help (help en for English)")
+    say_en("")
+    say_en("Nothing in this chain needs Python: impor.exe (Impor) -> imporc.exe (Impor) -> bundled tcc -> artifact.")
+    say_en("Set IMPOR_LANG=en to get English messages from build and version.")
     return 0
 
 # ---------- 主流程 ----------
@@ -1545,36 +2071,52 @@ var gcmd = ""
 if gn > 0
     set gcmd = gargs[0]
 
-if gcmd == "" or gcmd == "help" or gcmd == "-h" or gcmd == "--help"
+if gcmd == "" or gcmd == "help" or gcmd == "-h" or gcmd == "--help" or gcmd == "--help-en"
+    if gcmd == "--help-en"
+        show_help_en()
+        exit(0)
+    if gcmd == "help"
+        if gn > 1
+            if gargs[1] == "en"
+                show_help_en()
+                exit(0)
+    if lang_is_en() == 1
+        show_help_en()
+        exit(0)
     show_help()
     exit(0)
 
 if gcmd == "version" or gcmd == "-V" or gcmd == "--version"
-    print("Impor " + read_version() + " · 原生 CLI（Impor 自写，不需要 CPython）")
+    if lang_is_en() == 1
+        say_en("Impor " + read_version() + " - native CLI (written in Impor, no CPython needed)")
+    else
+        say("Impor " + read_version() + " · 原生 CLI（Impor 自写，不需要 CPython）")
     var ocv = imporc_path()
     if ocv != ""
-        run_wait(q(ocv) + " version")
+        # imporc 自己的版本行是中文，英文模式下不掺进来。
+        if lang_is_en() == 0
+            run_wait(q(ocv) + " version")
     exit(0)
 
 if gcmd == "doctor"
-    print("impor 原生 CLI 自检")
-    print("  可执行文件 : " + exedir())
-    print("  仓库根     : " + home_dir())
+    say("impor 原生 CLI 自检")
+    say("  可执行文件 : " + exedir())
+    say("  仓库根     : " + home_dir())
     var oc = imporc_path()
     if oc == ""
-        print("  imporc     : 缺失（应为 impor/imporc.exe）")
+        say("  imporc     : 缺失（应为 impor/imporc.exe）")
     else
-        print("  imporc     : " + oc + "  " + to_str(filesize(oc)) + " 字节")
+        say("  imporc     : " + oc + "  " + to_str(filesize(oc)) + " 字节")
     var ct = check_tool()
     if ct == ""
-        print("  check      : 未装 parse-only 编译器（check 会退化成真编一次，约 1.8 s）")
+        say("  check      : 未装 parse-only 编译器（check 会退化成真编一次，约 1.8 s）")
     else
-        print("  check      : " + ct + "  " + to_str(filesize(ct)) + " 字节")
+        say("  check      : " + ct + "  " + to_str(filesize(ct)) + " 字节")
     var rt = home_dir() + "/impor/c_runtime.c"
     if fileexists(rt)
-        print("  运行库     : " + rt + "  " + to_str(filesize(rt)) + " 字节")
+        say("  运行库     : " + rt + "  " + to_str(filesize(rt)) + " 字节")
     else
-        print("  运行库     : 缺失（应为 impor/c_runtime.c）")
+        say("  运行库     : 缺失（应为 impor/c_runtime.c）")
     var tc = ""
     var t1 = home_dir() + "/impor/tcc/win32/x86_64-windows-tcc.exe"
     var t2 = home_dir() + "/impor/tcc/win32/x86_64-win32-tcc.exe"
@@ -1586,13 +2128,13 @@ if gcmd == "doctor"
     if tc == "" and fileexists(t3)
         set tc = t3
     if tc == ""
-        print("  tcc        : 缺失（应为 impor/tcc/win32/）")
+        say("  tcc        : 缺失（应为 impor/tcc/win32/）")
     else
-        print("  tcc        : " + tc)
+        say("  tcc        : " + tc)
     if fileexists(home_dir() + "/VERSION")
-        print("  版本文件   : " + home_dir() + "/VERSION = " + read_version())
+        say("  版本文件   : " + home_dir() + "/VERSION = " + read_version())
     else
-        print("  版本文件   : 缺失")
+        say("  版本文件   : 缺失")
     exit(0)
 
 if gcmd == "build"
@@ -1606,7 +2148,9 @@ if gcmd == "build"
         set bout = stem_of(basename(bsrc)) + ".exe"
     var bquiet = 0
     var blib = 0
+    var bsealed = 0
     set gb_extra = ""
+    set gb_sealed = 0
     while bi < gn
         var ba = gargs[bi]
         if ba == "-o"
@@ -1615,6 +2159,10 @@ if gcmd == "build"
                 set bout = gargs[bi]
         if ba == "--quiet"
             set bquiet = 1
+            set gb_quiet = 1
+        if ba == "--sealed"
+            # 5.18：交付模式。产物目录只留一个 exe，没有任何明文源码。
+            set bsealed = 1
         if ba == "--lib"
             # 5.17.12：产出 DLL + 头文件
             set blib = 1
@@ -1623,10 +2171,38 @@ if gcmd == "build"
         set gb_extra = " --lib"
         if strfind(bout, ".dll") < 0
             set bout = stem_of(bout) + ".dll"
+    if bsealed == 1
+        set gb_sealed = 1
+    if lang_is_en() == 1
+        # 英文模式：imporc 的中文提示不出现，但 wrote/sha256 这些结果行要留。
+        set gb_hide_child = 1
     var brc = build_one(bsrc, bout)
+    if brc != 0 and gb_hide_child == 1
+        # 失败时把编译器原文放出来——错误细节比"界面干净"重要。
+        say_en("build FAILED: rerunning to show the compiler output")
+        var ocf = imporc_path()
+        if ocf != ""
+            run_wait(q(ocf) + " build " + q(bsrc) + " -o " + q(bout) + gb_extra)
     set gb_extra = ""
+    set gb_sealed = 0
+    set gb_quiet = 0
+    set gb_hide_child = 0
+    if brc == 0 and bsealed == 1
+        var bsn = sealed_cleanup(bout)
+        if bquiet == 0
+            if lang_is_en() == 1
+                say_en("sealed   : moved " + to_str(bsn) + " intermediate file(s) out of the output directory")
+                say_en("sealed   : only the artifact ships; no plaintext source travels with it")
+            else
+                say_en("sealed   : 已移出 " + to_str(bsn) + " 个中间文件（.impsrc / 生成的 .c）")
+                say_en("sealed   : 产物目录应只剩一个文件，任何明文源码都不随产物分发")
+            say_en("sha256   :")
+            sealed_hash(bout)
     if brc == 0 and bquiet == 0
-        print("已生成 " + bout)
+        if lang_is_en() == 1
+            say_en("wrote    : " + bout)
+        else
+            say_en("已生成 " + bout)
     exit(brc)
 
 if gcmd == "run"
@@ -1634,7 +2210,7 @@ if gcmd == "run"
     if gn > 1
         set rsrc = gargs[1]
     if len(rsrc) == 0
-        print("用法：impor run <脚本.impor> [-- 参数...]")
+        say("用法：impor run <脚本.impor> [-- 参数...]")
         exit(2)
     var rextra = ""
     var ri = 2
@@ -1644,9 +2220,54 @@ if gcmd == "run"
         if ra == "--"
             set rdash = 1
         else
-            set rextra = rextra + " " + q(ra)
+            if ra == "--quiet"
+                set gb_quiet = 1
+            else
+                set rextra = rextra + " " + q(ra)
         set ri = ri + 1
     var rout = stem_of(basename(rsrc)) + "__run.exe"
+    # 5.18：先看缓存。命中条件 = 缓存里有同名产物、且记录下来的源码全文与现在逐字相同。
+    if not fileexists(rsrc)
+        say("impor: 找不到脚本 " + rsrc)
+        exit(2)
+    var rsrcbody = fileread(rsrc)
+    var bcache_ok = 1
+    # 注意：Impor 脚本第一行的 important<<...>> 头部里也有 "import" 这四个字母，
+    # 所以不能裸搜 "import"，只认「行首 import / from」和「 import 」这种真语句形状。
+    var rprobe = "\n" + rsrcbody
+    if strfind(rprobe, "\nimport ") >= 0
+        set bcache_ok = 0
+    if strfind(rprobe, "\nfrom ") >= 0
+        set bcache_ok = 0
+    if strfind(rsrcbody, " import ") >= 0
+        set bcache_ok = 0
+    var bcd = ""
+    if bcache_ok == 1
+        set bcd = bc_dir()
+        if len(bcd) == 0
+            set bcache_ok = 0
+    if bcache_ok == 1
+        var bk = bcd + "\\" + bc_key(rsrc)
+        var bexe = bk + ".exe"
+        var bstamp = bk + ".src"
+        if fileexists(bexe) and fileexists(bstamp)
+            if fileread(bstamp) == rsrcbody
+                exit(run_wait(q(bexe) + rextra))
+        var ocp2 = imporc_path()
+        if ocp2 == ""
+            set bcache_ok = 0
+        if bcache_ok == 1
+            var cbrc_cmd = q(ocp2) + " build " + q(rsrc) + " -o " + q(bexe)
+            if gb_quiet == 1 or gb_hide_child == 1
+                set cbrc_cmd = cbrc_cmd + " >nul 2>&1"
+            var cbrc = run_wait(cbrc_cmd)
+            if cbrc == 0 and fileexists(bexe)
+                if fileexists("out2.c")
+                    remove("out2.c")
+                filewrite(bstamp, rsrcbody)
+                exit(run_wait(q(bexe) + rextra))
+            if cbrc != 0
+                exit(cbrc)
     var rrc = build_one(rsrc, rout)
     if rrc != 0
         exit(rrc)
@@ -1666,10 +2287,10 @@ if gcmd == "check"
     if gn > 1
         set csrc = gargs[1]
     if len(csrc) == 0
-        print("用法：impor check <脚本.impor>")
+        say("用法：impor check <脚本.impor>")
         exit(2)
     if not fileexists(csrc)
-        print("impor: 找不到脚本 " + csrc)
+        say("impor: 找不到脚本 " + csrc)
         exit(2)
     var clog = "_impor_check_" + stem_of(basename(csrc)) + ".log"
     var ctool = check_tool()
@@ -1680,14 +2301,14 @@ if gcmd == "check"
             set ctxt0 = trim(fileread(clog))
             remove(clog)
         if len(ctxt0) > 0
-            print(ctxt0)
+            say(ctxt0)
         if crc0 == 0
             exit(0)
-        print("check 失败：" + csrc + "（前端检查不通过，原因见上一行）")
+        say("check 失败：" + csrc + "（前端检查不通过，原因见上一行）")
         exit(1)
     var cocc = imporc_path()
     if cocc == ""
-        print("impor: 找不到 imporc.exe —— 应位于 impor/imporc.exe 或与 impor.exe 同目录")
+        say("impor: 找不到 imporc.exe —— 应位于 impor/imporc.exe 或与 impor.exe 同目录")
         exit(2)
     # imporc 的"已生成"（stdout）和错误（stderr）都用 system() 抓进日志：
     # 成功时日志只有那行废话，直接删；失败时原样回显。
@@ -1707,11 +2328,17 @@ if gcmd == "check"
         var ctxt = fileread(clog)
         remove(clog)
         if crc != 0
-            print(trim(ctxt))
+            say(trim(ctxt))
     if crc == 0
-        print("check 通过：" + csrc + "（编译可行性；不含类型/lint/导入检查）")
+        if lang_is_en() == 1
+            say_en("check ok : " + csrc + " (frontend only: no type/lint/import checks)")
+        else
+            say_en("check 通过：" + csrc + "（编译可行性；不含类型/lint/导入检查）")
         exit(0)
-    print("check 失败：" + csrc + " 编译不通过（上面的编译器输出就是原因）")
+    if lang_is_en() == 1
+        say_en("check FAILED : " + csrc + " (see the compiler output above)")
+    else
+        say_en("check 失败：" + csrc + " 编译不通过（上面的编译器输出就是原因）")
     exit(1)
 
 if gcmd == "new"
@@ -1729,11 +2356,11 @@ if gcmd == "new"
                 set nname = na
         set ni = ni + 1
     if len(nname) == 0
-        print("用法：impor new <文件名> [--template script|lib]")
+        say("用法：impor new <文件名> [--template script|lib]")
         exit(2)
     if ntpl != "script" and ntpl != "lib"
-        print("impor: 模板 " + ntpl + " 仍在 Python 侧（原生只支持 script / lib）")
-        print("       请用：py -3.11 -m impor new " + nname + " --template " + ntpl)
+        say("impor: 模板 " + ntpl + " 仍在 Python 侧（原生只支持 script / lib）")
+        say("       请用：py -3.11 -m impor new " + nname + " --template " + ntpl)
         exit(3)
     var nadd = 1
     var npos = strfind(nname, ".impor")
@@ -1743,7 +2370,7 @@ if gcmd == "new"
     if nadd == 1
         set nname = nname + ".impor"
     if fileexists(nname)
-        print("impor: 文件已存在 " + nname)
+        say("impor: 文件已存在 " + nname)
         exit(2)
     var nbody = ""
     if ntpl == "lib"
@@ -1751,7 +2378,7 @@ if gcmd == "new"
     else
         set nbody = '// Impor (I++) 脚本\r\nvar name = "世界"\r\nprint("你好,", name)\r\n'
     filewrite(nname, nbody)
-    print("已创建 " + nname + "（模板: " + ntpl + "）")
+    say("已创建 " + nname + "（模板: " + ntpl + "）")
     exit(0)
 
 if gcmd == "fmt"
@@ -1788,7 +2415,7 @@ if gcmd == "fmt"
                         arrappend(fargs, fa0)
         set fi = fi + 1
     if len(fargs) == 0
-        print("用法: impor fmt FILE [-o OUT] [--indent N] [--max-line N] / impor fmt --check FILE")
+        say("用法: impor fmt FILE [-o OUT] [--indent N] [--max-line N] / impor fmt --check FILE")
         exit(3)
     var cfgp = f_find_toml(dirname(fargs[0]))
     if cfgp != ""
@@ -1807,7 +2434,7 @@ if gcmd == "fmt"
     while fj < len(fargs)
         var ff = fargs[fj]
         if not fileexists(ff)
-            print("impor fmt: 找不到文件 " + ff)
+            say("impor fmt: 找不到文件 " + ff)
             exit(2)
         var src0 = fileread(ff)
         var fdone = f_fmt(src0, fiw, fmx)
@@ -1826,25 +2453,66 @@ if gcmd == "fmt"
                         set lng = lng + 1
                     set li2 = li2 + 1
             if len(probs) > 0
-                print(ff + ": " + probs)
+                say(ff + ": " + probs)
                 set fok = 0
             else
-                print(ff + ": 已格式化")
+                say(ff + ": 已格式化")
             if lng > 0
-                print("提示: " + to_str(lng) + " 行超过 " + to_str(fmx) + " 列（注释/长字符串换不了行，不算失败）")
+                say("提示: " + to_str(lng) + " 行超过 " + to_str(fmx) + " 列（注释/长字符串换不了行，不算失败）")
         else
             var tgt = ff
             if len(fout) > 0
                 set tgt = fout
             filewrite(tgt, fdone)
             if len(fout) > 0
-                print("已格式化输出到: " + fout)
+                say("已格式化输出到: " + fout)
             else
-                print("已格式化: " + ff)
+                say("已格式化: " + ff)
         set fj = fj + 1
     if fok == 0
         exit(1)
     exit(0)
+# 原生前端：impor ast / impor tokens（不经过 Python，也不需要 imporc 展开 import）
+if gcmd == "ast"
+    var aft1 = ""
+    var ai1 = 1
+    while ai1 < gn
+        var aa1 = gargs[ai1]
+        if aa1 != "--ast"
+            set aft1 = aa1
+        set ai1 = ai1 + 1
+    if len(aft1) == 0
+        say("用法: impor ast FILE")
+        exit(3)
+    if not fileexists(aft1)
+        say("impor ast: 找不到文件 " + aft1)
+        exit(2)
+    var afe1 = home_dir() + "/tools/impor_front.exe"
+    if not fileexists(afe1)
+        say("impor: 缺少原生前端 tools/impor_front.exe")
+        say("  重新生成：impor\\tcc\\win32\\x86_64-win32-tcc.exe -o tools\\impor_front.exe tools\\impor_front.c")
+        exit(2)
+    exit(system(q(afe1) + " --ast " + q(aft1)))
+if gcmd == "tokens"
+    var aft2 = ""
+    var ai2 = 1
+    while ai2 < gn
+        var aa2 = gargs[ai2]
+        if aa2 != "--tokens"
+            set aft2 = aa2
+        set ai2 = ai2 + 1
+    if len(aft2) == 0
+        say("用法: impor tokens FILE")
+        exit(3)
+    if not fileexists(aft2)
+        say("impor tokens: 找不到文件 " + aft2)
+        exit(2)
+    var afe2 = home_dir() + "/tools/impor_front.exe"
+    if not fileexists(afe2)
+        say("impor: 缺少原生前端 tools/impor_front.exe")
+        say("  重新生成：impor\\tcc\\win32\\x86_64-win32-tcc.exe -o tools\\impor_front.exe tools\\impor_front.c")
+        exit(2)
+    exit(system(q(afe2) + " --tokens " + q(aft2)))
 if gcmd == "teach"
     var ta = []
     var ti = 1
@@ -1856,7 +2524,7 @@ if gcmd == "teach"
         exit(0)
     if ta[0] == "grade"
         if len(ta) < 3
-            print("用法：impor teach grade 3 FILE.impor")
+            say("用法：impor teach grade 3 FILE.impor")
             exit(3)
         var tg = th_grade(ta[1], ta[2])
         exit(tg)
@@ -1910,10 +2578,10 @@ if gcmd == "lint"
                     arrappend(lfiles, la)
         set li = li + 1
     if len(lfiles) == 0
-        print("lint 需要脚本文件：impor lint FILE [FILE...]")
+        say("lint 需要脚本文件：impor lint FILE [FILE...]")
         exit(3)
     if lsty == 1 or lfix == 1
-        print("（原生 lint 是文本级检查，不支持 --style / --fix）")
+        say("（原生 lint 是文本级检查，不支持 --style / --fix）")
     var lrc2 = 0
     var lj = 0
     while lj < len(lfiles)
@@ -2002,10 +2670,10 @@ if gcmd == "native"
             set nj = nj + 1
         var nrc = build_one(nsrc, nout)
         if nrc == 0
-            print("已生成 " + nout)
+            say("已生成 " + nout)
         exit(nrc)
-    print("impor: native 只保留 build 形式：impor native build 脚本.impor [-o 输出.exe]")
-    print("       native64 那条旧后端（native64.py）属于 CPython 工具链，原生管线用 imporc 顶替。")
+    say("impor: native 只保留 build 形式：impor native build 脚本.impor [-o 输出.exe]")
+    say("       native64 那条旧后端（native64.py）属于 CPython 工具链，原生管线用 imporc 顶替。")
     exit(3)
 
 if gcmd == "repl"
@@ -2019,18 +2687,39 @@ if gcmd == "pkg"
         arrappend(pa, gargs[pj])
         set pj = pj + 1
     if len(pa) == 0
-        print("pkg 需要子命令：impor pkg init|install|remove|list|search|lock|check|upgrade|registry")
+        say("pkg 子命令：init | install | remove | list | search | lock | check | upgrade | registry")
+        say("  例：impor pkg install ./mylib.zip")
+        say("      impor pkg install https://…/mylib.zip")
+        say("      impor pkg list")
         exit(3)
-    if pa[0] == "init"
-        var pa2 = []
-        var pk2 = 1
-        while pk2 < len(pa)
-            arrappend(pa2, pa[pk2])
-            set pk2 = pk2 + 1
-        var prc2 = pk_init(pa2)
-        exit(prc2)
-    print("impor: pkg " + pa[0] + " 没有原生实现（原生只做了 init）")
-    print("       原生管线不联网、不读私有源；依赖直接放 lib/，用 from lib.x import y 引用。")
+    var psub = pa[0]
+    var pargs = []
+    var pk3 = 1
+    while pk3 < len(pa)
+        arrappend(pargs, pa[pk3])
+        set pk3 = pk3 + 1
+    if psub == "init"
+        exit(pk_init(pargs))
+    if psub == "install"
+        exit(pk_install(pargs))
+    if psub == "remove"
+        exit(pk_remove(pargs))
+    if psub == "list"
+        exit(pk_list())
+    if psub == "check"
+        exit(pk_check())
+    if psub == "lock"
+        pk_lock_quiet()
+        say("已写 impor.lock（" + to_str(len(pk_ls_dirs(pk_lib()))) + " 个包）")
+        exit(0)
+    if psub == "search"
+        exit(pk_search(pargs))
+    if psub == "upgrade"
+        exit(pk_upgrade(pargs))
+    if psub == "registry"
+        exit(pk_registry_cmd(pargs))
+    say("impor: 不认识的 pkg 子命令 " + psub)
+    say("       可用：init install remove list search lock check upgrade registry")
     exit(3)
 # 旧 CPython 工具链的子命令名（照 cli.py 的 cmd_* 抄的清单）。
 # 5.17.11：这里不再把用户往 py -3.11 上引——原生 CLI 自己给出替代方案。
@@ -2039,9 +2728,14 @@ var gpyset = "|lsp|dap|env|demo|mem|" + "bench-spec|check-types|check-int|" + "s
 if strfind(gpyset, "|" + gcmd + "|") >= 0
     exit(nc_report(gcmd))
 
-print("impor: 未知子命令 " + gcmd)
-print(" 原生实现：build run test check compile ir explain doc new fmt lint check-imports teach bench repl pkg-init editor native version doctor help")
-print(" 看看全部：impor help")
+if lang_is_en() == 1
+    say_en("impor: unknown command '" + gcmd + "'")
+    say_en(" native: build run test check compile ir explain doc new fmt lint check-imports teach bench repl pkg-init editor native version doctor help")
+    say_en(" see all: impor --help-en")
+    exit(3)
+say("impor: 未知子命令 " + gcmd)
+say(" 原生实现：build run test check compile ir explain doc new fmt lint check-imports teach bench repl pkg-init editor native version doctor help")
+say(" 看看全部：impor help")
 exit(3)
 # ---------- impor.toml [fmt] 段（只认两个键） ----------
 
@@ -2198,11 +2892,11 @@ def pc_main(a)
     var gdir = h + "/conformance/golden"
     var files = pc_ls(cdir, ".impor")
     if len(files) == 0
-        print("impor test: 用例目录为空或不存在 " + cdir)
+        say("impor test: 用例目录为空或不存在 " + cdir)
         return 2
     var oc0 = imporc_path()
     if oc0 == ""
-        print("impor test: 找不到 imporc.exe")
+        say("impor test: 找不到 imporc.exe")
         return 2
     var work = h + "/_run_conformance"
     filemkdir(work)
@@ -2227,7 +2921,7 @@ def pc_main(a)
         if take == 1
             var gold = gdir + "\\" + stem_of(nm) + ".txt"
             if listonly == 1
-                print("  " + nm)
+                say("  " + nm)
                 set total = total + 1
             else
                 var r = pc_one(cdir + "\\" + nm, gold, work)
@@ -2248,24 +2942,24 @@ def pc_main(a)
                             set ngold = ngold + 1
                         else
                             set nfail = nfail + 1
-                    print("[" + to_str(total) + "] " + nm + "  " + st)
+                    say("[" + to_str(total) + "] " + nm + "  " + st)
                     if len(why) > 0
-                        print(why)
+                        say(why)
                     arrappend(fails, nm + " : " + st + " " + why)
                 if total % 20 == 0
-                    print("  ... 已跑 " + to_str(total) + " 个")
+                    say("  ... 已跑 " + to_str(total) + " 个")
         set k = k + 1
     if listonly == 1
         return 0
     var dt = clock() - t0
-    print("")
-    print("用例 " + to_str(total) + " 个：通过 " + to_str(npass) + "，输出不一致 " + to_str(nfail) + "，编译失败 " + to_str(nbuild) + "，缺基准 " + to_str(ngold))
-    print("耗时 " + to_str(floor(dt * 1000.0 + 0.5)) + " ms，工作目录 " + work)
+    say("")
+    say("用例 " + to_str(total) + " 个：通过 " + to_str(npass) + "，输出不一致 " + to_str(nfail) + "，编译失败 " + to_str(nbuild) + "，缺基准 " + to_str(ngold))
+    say("耗时 " + to_str(floor(dt * 1000.0 + 0.5)) + " ms，工作目录 " + work)
     if len(fails) > 0
-        print("失败清单：")
+        say("失败清单：")
         var fi = 0
         while fi < len(fails)
-            print("  " + fails[fi])
+            say("  " + fails[fi])
             set fi = fi + 1
         return 1
     return 0
@@ -2288,20 +2982,20 @@ def cp_main(a)
                     set src = t
         set i = i + 1
     if len(src) == 0
-        print("用法：impor compile 脚本.impor [-o 输出.exe] [--c]")
+        say("用法：impor compile 脚本.impor [-o 输出.exe] [--c]")
         return 2
     if len(out) == 0
         set out = stem_of(basename(src)) + ".exe"
     var rc = build_one(src, out)
     if rc != 0
         return rc
-    print("已生成 " + out)
+    say("已生成 " + out)
     if keepc == 1
         var cf = stem_of(basename(out)) + ".c"
         if fileexists(cf)
-            print("中间 C：" + cf + "（" + to_str(filesize(cf)) + " 字节）")
+            say("中间 C：" + cf + "（" + to_str(filesize(cf)) + " 字节）")
         else
-            print("中间 C：未保留（没有找到 out2.c）")
+            say("中间 C：未保留（没有找到 out2.c）")
     return 0
 
 def ir_main(a)
@@ -2318,7 +3012,7 @@ def ir_main(a)
                 set src = t
         set i = i + 1
     if len(src) == 0
-        print("用法：impor ir 脚本.impor [--head N]")
+        say("用法：impor ir 脚本.impor [--head N]")
         return 2
     var out = "_ir_" + stem_of(basename(src)) + ".exe"
     var rc = build_one(src, out)
@@ -2326,43 +3020,43 @@ def ir_main(a)
         return rc
     var cf = stem_of(basename(out)) + ".c"
     if not fileexists(cf)
-        print("impor ir: 没有拿到中间 C（out2.c 缺失）")
+        say("impor ir: 没有拿到中间 C（out2.c 缺失）")
         return 1
-    print("# " + cf + "（" + to_str(filesize(cf)) + " 字节，只显示前 " + to_str(head) + " 行）")
+    say("# " + cf + "（" + to_str(filesize(cf)) + " 字节，只显示前 " + to_str(head) + " 行）")
     var ls = f_split(pc_norm(fileread(cf)), "\n")
     var k = 0
     while k < len(ls) and k < head
-        print(ls[k])
+        say(ls[k])
         set k = k + 1
     if len(ls) > head
-        print("… 剩余 " + to_str(len(ls) - head) + " 行，直接打开 " + cf + " 看全部")
+        say("… 剩余 " + to_str(len(ls) - head) + " 行，直接打开 " + cf + " 看全部")
     if fileexists(out)
         remove(out)
     return 0
 
 def ex_main(a)
     if len(a) == 0
-        print("用法：impor explain E1001 / impor explain 除零")
-        print("      错误码手册：docs/errors.md")
+        say("用法：impor explain E1001 / impor explain 除零")
+        say("      错误码手册：docs/errors.md")
         return 2
     var tok = a[0]
     var p = home_dir() + "/docs/errors.md"
     if not fileexists(p)
-        print("impor explain: 找不到 " + p)
+        say("impor explain: 找不到 " + p)
         return 2
     var ls = f_split(pc_norm(fileread(p)), "\n")
     var hits = 0
     var i = 0
     while i < len(ls)
         if strfind(ls[i], tok) >= 0
-            print(ls[i])
+            say(ls[i])
             set hits = hits + 1
             if hits >= 12
-                print("…（只列前 12 条，完整表见 docs/errors.md）")
+                say("…（只列前 12 条，完整表见 docs/errors.md）")
                 break
         set i = i + 1
     if hits == 0
-        print("impor explain: docs/errors.md 里没有包含「" + tok + "」的条目")
+        say("impor explain: docs/errors.md 里没有包含「" + tok + "」的条目")
         return 1
     return 0
 
@@ -2370,17 +3064,17 @@ def dc_main(a)
     var h = home_dir()
     var docs = pc_ls(h + "/docs", ".md")
     if len(a) == 0
-        print("Impor 文档索引（docs/ 下共 " + to_str(len(docs)) + " 篇 Markdown）")
-        print("  README.md                 总说明与能力表")
-        print("  docs/快速上手.md           三分钟上手")
-        print("  docs/语言规范.md           语言规范全文")
-        print("  docs/spec-5.17.md          5.17 规范")
-        print("  docs/原生CLI.md            本 CLI 的子命令说明")
-        print("  docs/errors.md             错误码手册（配 impor explain）")
-        print("  docs/新手教程.md           逐章教程")
-        print("  docs/写法规范.md           fmt 的格式化规则")
-        print("")
-        print("查具体内容：impor doc 关键词")
+        say("Impor 文档索引（docs/ 下共 " + to_str(len(docs)) + " 篇 Markdown）")
+        say("  README.md                 总说明与能力表")
+        say("  docs/快速上手.md           三分钟上手")
+        say("  docs/语言规范.md           语言规范全文")
+        say("  docs/spec-5.17.md          5.17 规范")
+        say("  docs/原生CLI.md            本 CLI 的子命令说明")
+        say("  docs/errors.md             错误码手册（配 impor explain）")
+        say("  docs/新手教程.md           逐章教程")
+        say("  docs/写法规范.md           fmt 的格式化规则")
+        say("")
+        say("查具体内容：impor doc 关键词")
         return 0
     var kw = a[0]
     var targets = []
@@ -2401,15 +3095,15 @@ def dc_main(a)
                     var rel = basename(f)
                     if f != h + "/README.md"
                         set rel = "docs/" + rel
-                    print(rel + ":" + to_str(li + 1) + ": " + f_strip(ls[li]))
+                    say(rel + ":" + to_str(li + 1) + ": " + f_strip(ls[li]))
                     set hits = hits + 1
                     if hits >= 30
-                        print("…（命中超过 30 条，缩小关键词再试）")
+                        say("…（命中超过 30 条，缩小关键词再试）")
                         return 0
                 set li = li + 1
         set ti = ti + 1
     if hits == 0
-        print("impor doc: 没有找到包含「" + kw + "」的段落")
+        say("impor doc: 没有找到包含「" + kw + "」的段落")
         return 1
     return 0
 
@@ -2433,7 +3127,7 @@ def ci_check_file(path)
             if fileexists(p1)
                 set ok1 = 1
             if ok1 == 0
-                print("  " + path + ":" + to_str(i + 1) + "  找不到 " + p1)
+                say("  " + path + ":" + to_str(i + 1) + "  找不到 " + p1)
                 set bad = bad + 1
         else
             if f_startswith(t, "from ") == 1
@@ -2452,7 +3146,7 @@ def ci_check_file(path)
                     if fileexists(d + "\\" + mod + ".impor")
                         set ok2 = 1
                     if ok2 == 0
-                        print("  " + path + ":" + to_str(i + 1) + "  找不到模块 " + mod + "（试过 " + rel + ".impor / lib\\" + rel + ".impor）")
+                        say("  " + path + ":" + to_str(i + 1) + "  找不到模块 " + mod + "（试过 " + rel + ".impor / lib\\" + rel + ".impor）")
                         set bad = bad + 1
         set i = i + 1
     return bad
@@ -2465,19 +3159,19 @@ def ci_main(a)
             arrappend(files, a[i])
         set i = i + 1
     if len(files) == 0
-        print("用法：impor check-imports 文件.impor [文件...]")
+        say("用法：impor check-imports 文件.impor [文件...]")
         return 2
     var bad = 0
     var k = 0
     while k < len(files)
         if not fileexists(files[k])
-            print("impor check-imports: 找不到 " + files[k])
+            say("impor check-imports: 找不到 " + files[k])
             set bad = bad + 1
         else
             var one = ci_check_file(files[k])
             set bad = bad + one
             if one == 0
-                print(files[k] + ": 导入路径正常")
+                say(files[k] + ": 导入路径正常")
         set k = k + 1
     if bad > 0
         return 1
@@ -2500,15 +3194,15 @@ def ed_main(a)
         if len(target) > 0
             set cmd2 = cmd2 + " \"" + target + "\""
         return run_wait(cmd2)
-    print("impor editor: 没找到纯 Impor 编辑器（build\\tui_editor.exe）")
-    print("  重新生成：impor build selfhost\\imcc\\tui_editor.impor -o build\\tui_editor.exe")
+    say("impor editor: 没找到纯 Impor 编辑器（build\\tui_editor.exe）")
+    say("  重新生成：impor build selfhost\\imcc\\tui_editor.impor -o build\\tui_editor.exe")
     return 2
 
 def nc_map()
-    return "|env:impor doctor|demo:impor run examples\\quickstart 里的示例|mem:impor bench|bench-spec:impor bench|check-types:impor check|lsp:|dap:|serve:|wasm:|vm:|opt:|syntax:|stability:|release:|list-modules:|migrate-cn:|run-dbg:|syscheck:|reload-mod:|memory:|ast:|doc-gen:|"
+    return "|env:impor doctor|demo:impor run examples\\quickstart 里的示例|mem:impor bench|bench-spec:impor bench|check-types:impor check|lsp:|dap:|serve:|wasm:|vm:|opt:|syntax:|stability:|release:|list-modules:|migrate-cn:|run-dbg:|syscheck:|reload-mod:|memory:|doc-gen:|"
 
 def nc_report(cmd)
-    print("impor: " + cmd + " 没有原生实现")
+    say("impor: " + cmd + " 没有原生实现")
     var m = nc_map()
     var key = "|" + cmd + ":"
     var at = strfind(m, key)
@@ -2519,9 +3213,9 @@ def nc_report(cmd)
         if en >= 0
             set hint = strcut(m, st, st + en)
     if len(hint) > 0
-        print("  原生替代：" + hint)
-        print("  （这个子命令原来的功能已被上面的原生命令覆盖）")
+        say("  原生替代：" + hint)
+        say("  （这个子命令原来的功能已被上面的原生命令覆盖）")
     else
-        print("  原生管线不提供这个子命令；它属于旧的 CPython 工具链，不再随包。")
-    print("  现在整条链是 impor.exe（Impor 自写）→ imporc.exe（Impor 自写）→ 随包 tcc → exe")
+        say("  原生管线不提供这个子命令；它属于旧的 CPython 工具链，不再随包。")
+    say("  现在整条链是 impor.exe（Impor 自写）→ imporc.exe（Impor 自写）→ 随包 tcc → exe")
     return 3

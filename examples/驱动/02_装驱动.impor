@@ -1,0 +1,171 @@
+# 02_装驱动.impor —— 用 Impor 把 ImporTest.sys 装进内核
+#
+# 全程 syscall，不调 advapi32、不调 ntdll 的导出函数、不用 sc.exe：
+#   1. NtOpenProcessToken + NtAdjustPrivilegesToken → 开 SeLoadDriverPrivilege
+#   2. NtCreateKey + NtSetValueKey → 建服务键（ImagePath / Type / Start / ErrorControl）
+#   3. NtLoadDriver → 交给内核去装载
+#
+# 必须以管理员身份运行（否则第 1、2 步就会返回"拒绝访问"）。
+
+# ================= 工具 =================
+
+def nt(ssn, a1, a2, a3, a4, a5, a6, a7)
+    # 前 4 个参数进 rcx/rdx/r8/r9，第 5 个起写到自己压出来的栈上
+    var ret = 0
+    asm {
+        sub rsp, 64
+        mov rbx, rsp
+        add rbx, 32
+        mov rax, a5
+        mov [rbx], rax
+        add rbx, 8
+        mov rax, a6
+        mov [rbx], rax
+        add rbx, 8
+        mov rax, a7
+        mov [rbx], rax
+        mov rax, ssn
+        mov rcx, a1
+        mov rdx, a2
+        mov r8, a3
+        mov r9, a4
+        syscall
+        add rsp, 64
+        shl rax, 32
+        shr rax, 32
+        set ret, rax
+    }
+    return ret
+
+def put_u16(addr, s)
+    # ASCII → UTF-16LE，末尾补 0，返回字节数（含结尾 0）
+    var i = 0
+    while i < len(s)
+        mem_set16(addr + i * 2, ord(strcut(s, i, i + 1)))
+        set i = i + 1
+    mem_set16(addr + i * 2, 0)
+    return (i + 1) * 2
+
+def mk_ustr(addr, bufaddr, nbytes)
+    # UNICODE_STRING: Length(2) MaximumLength(2) 填充(4) Buffer(8)
+    mem_set16(addr, nbytes)
+    mem_set16(addr + 2, nbytes + 2)
+    mem_set32(addr + 4, 0)
+    mem_set64(addr + 8, bufaddr)
+    return addr
+
+def mk_objattr(addr, ustr_addr)
+    # OBJECT_ATTRIBUTES（48 字节）
+    mem_set32(addr, 48)
+    mem_set32(addr + 4, 0)
+    mem_set64(addr + 8, 0)
+    mem_set64(addr + 16, ustr_addr)
+    mem_set32(addr + 24, 64)      # OBJ_CASE_INSENSITIVE
+    mem_set64(addr + 32, 0)
+    mem_set64(addr + 40, 0)
+    return addr
+
+def set_str_value(h, vname, vtext)
+    var nb = mem_alloc(64)
+    var nu = mem_alloc(16)
+    var vb = mem_alloc(1024)
+    var n = put_u16(nb, vname)
+    mk_ustr(nu, nb, n)
+    var vn = put_u16(vb, vtext)
+    return nt(sys_ssn("NtSetValueKey"), h, nu, 0, 2, vb, vn, 0)   # REG_EXPAND_SZ = 2
+
+def set_dword_value(h, vname, vnum)
+    var nb = mem_alloc(64)
+    var nu = mem_alloc(16)
+    var db = mem_alloc(8)
+    var n = put_u16(nb, vname)
+    mk_ustr(nu, nb, n)
+    mem_set32(db, vnum)
+    return nt(sys_ssn("NtSetValueKey"), h, nu, 0, 4, db, 4, 0)    # REG_DWORD = 4
+
+def status_text(st)
+    if st == 0
+        return "成功：驱动已经在内核里了"
+    if st == 3221226536
+        return "签名没过（0xC0000428）。这台机器开着驱动强制签名，见说明第 3 节"
+    if st == 3221225569
+        return "权限不够（0xC0000061）。要用管理员的窗口"
+    if st == 3221225506
+        return "拒绝访问（0xC0000022）。要用管理员的窗口"
+    if st == 262
+        return "特权没拿到（0x106 = 不是全部分配到）。要用管理员的窗口"
+    if st == 3221225524
+        return "找不到服务键或驱动文件（0xC0000034）"
+    if st == 3221225742
+        return "这个映像已经装载过了（0xC000010E）"
+    if st == 3221226092
+        return "驱动装载失败（0xC000026C）"
+    if st == 3221226347
+        return "被代码完整性策略挡下（0xC000036B）"
+    return "其他状态码"
+
+# ================= 0. 环境 =================
+
+print("========== 装驱动 ==========")
+print("管理员:", is_admin(), "（1 = 是）")
+
+var syspath = "C:\\Users\\Public\\ImporTest.sys"
+print("驱动文件:", syspath)
+
+var svc = "\\Registry\\Machine\\System\\CurrentControlSet\\Services\\ImporTest"
+var svc_nt = "\\??\\" + syspath
+
+# ================= 1. 开 SeLoadDriverPrivilege =================
+
+var htok = mem_alloc(8)
+mem_set64(htok, 0)
+var st1 = nt(sys_ssn("NtOpenProcessToken"), 0 - 1, 40, htok, 0, 0, 0, 0)
+print("[1] NtOpenProcessToken       ->", st1)
+
+var tp = mem_alloc(32)
+mem_set32(tp, 1)          # PrivilegeCount
+mem_set32(tp + 4, 10)     # LUID.LowPart = 10 = SE_LOAD_DRIVER_PRIVILEGE
+mem_set32(tp + 8, 0)      # LUID.HighPart
+mem_set32(tp + 12, 2)     # SE_PRIVILEGE_ENABLED
+
+var st2 = nt(sys_ssn("NtAdjustPrivilegesToken"), mem_get64(htok), 0, tp, 0, 0, 0, 0)
+print("[1] NtAdjustPrivilegesToken  ->", st2, "（0 = 提权成功）")
+nt(sys_ssn("NtClose"), mem_get64(htok), 0, 0, 0, 0, 0, 0)
+
+# ================= 2. 建服务键 =================
+
+var ustr = mem_alloc(16)
+var oa = mem_alloc(48)
+var strbuf = mem_alloc(512)
+var hkey = mem_alloc(8)
+var disp = mem_alloc(8)
+mem_set64(hkey, 0)
+
+var nb = put_u16(strbuf, svc)
+mk_ustr(ustr, strbuf, nb)
+mk_objattr(oa, ustr)
+
+var st3 = nt(sys_ssn("NtCreateKey"), hkey, 983103, oa, 0, 0, 0, disp)
+print("[2] NtCreateKey              ->", st3, " 处置 =", mem_get64(disp), "（1 = 新建，2 = 已存在）")
+
+var kh = mem_get64(hkey)
+if kh != 0
+    print("[2] ImagePath                ->", set_str_value(kh, "ImagePath", svc_nt))
+    print("[2] Type = 1                 ->", set_dword_value(kh, "Type", 1))
+    print("[2] Start = 3                ->", set_dword_value(kh, "Start", 3))
+    print("[2] ErrorControl = 1         ->", set_dword_value(kh, "ErrorControl", 1))
+    nt(sys_ssn("NtClose"), kh, 0, 0, 0, 0, 0, 0)
+else
+    print("没拿到服务键句柄——多半不是管理员。后面这步肯定会失败，但照样走一遍。")
+
+# ================= 3. 交给内核 =================
+var ustr2 = mem_alloc(16)
+var strbuf2 = mem_alloc(512)
+var nb4 = put_u16(strbuf2, svc)
+mk_ustr(ustr2, strbuf2, nb4)
+
+var ld = nt(sys_ssn("NtLoadDriver"), ustr2, 0, 0, 0, 0, 0, 0)
+print("[3] NtLoadDriver             ->", ld)
+print("    ", status_text(ld))
+
+print("========== 完 ==========")

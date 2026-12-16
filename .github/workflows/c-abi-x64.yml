@@ -1,3 +1,5 @@
+# NOTE(5.18): 原生 `impor build <src> --lib -o out.dll` 已能产出本机 DLL + .h（x64 Windows，随包 tcc64 链接）。
+# 本文件仍在用的 --c-source / --target 交叉编译开关，只存在于 _archive_python 的 Python 参考实现里。
 # Impor C ABI 六格矩阵门禁
 #
 # 目的：把 --c-source 的“未实测”变成可复现的 CI 证据。
@@ -201,5 +203,6 @@ jobs:
             aarch64-linux-gnu-nm -D --defined-only out/libci_lib.so | grep -Eq " T $s$"
           done
           echo "导出符号齐全：impor_add / impor_sub / impor_mul / impor_greet"
+
 
 

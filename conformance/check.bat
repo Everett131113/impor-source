@@ -4,7 +4,7 @@ rem  conformance: golden check, no Python involved
 rem
 rem  usage:  check.bat                check all cases
 rem          check.bat -Only 05       only cases containing "05"
-rem          check.bat -UpdateGolden  regenerate golden (needs Python once)
+rem          check.bat -UpdateGolden  regenerate golden (native, two-compiler agreement)
 rem
 rem  each case is compiled by impor\imporc.exe and the produced exe
 rem  is compared byte by byte with conformance\golden\<case>.txt

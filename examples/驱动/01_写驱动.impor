@@ -1,0 +1,168 @@
+# 01_写驱动.impor —— 用 Impor 亲手写一个 Windows 内核驱动（.sys）
+#
+# 不经过 C 编译器、不经过链接器、不经过 WDK：
+# 自己把 PE32+ 头、节表、机器码摆到磁盘上。全程只有 Impor。
+#
+# 产物：ImporTest.sys —— 一个"最小但合法"的内核驱动。
+#   DriverEntry 就三条字节 51 192 195（xor eax,eax ; ret）→ 返回 STATUS_SUCCESS
+#   没有导入表（不调用任何内核函数），所以它什么也不做，纯粹证明"这条链能通"。
+#
+# 跟普通 exe 的两个差别：
+#   Subsystem = 1（NATIVE；exe 是 3 控制台 / 2 图形）
+#   带 .reloc 节（内核按自己的地址装载镜像，必须能重定位）
+#
+# 注意：自举编译器 imporc 不认 0x 十六进制字面量，下面一律写十进制。
+
+def b16(buf, v) -> list
+    var r = buf
+    set r = r + [v % 256]
+    set r = r + [int(v / 256) % 256]
+    return r
+
+def b32(buf, v) -> list
+    var r = b16(buf, v)
+    set r = b16(r, int(v / 65536))
+    return r
+
+def b64(buf, v) -> list
+    var r = b32(buf, v)
+    set r = b32(r, int(v / 4294967296))
+    return r
+
+def pad_to(buf, n) -> list
+    var r = buf
+    while len(r) < n
+        set r = r + [0]
+    return r
+
+def bytes_of(s) -> list
+    var r = []
+    var i = 0
+    while i < len(s)
+        set r = r + [ord(strcut(s, i, i + 1))]
+        set i = i + 1
+    return r
+
+var imgbase = 5368709120     # 0x140000000
+var rva_text = 4096          # 0x1000
+var rva_data = 8192          # 0x2000
+var off_text = 512           # 0x200
+var off_data = 1024          # 0x400
+
+# ---------------- 第 1 节 .text：DriverEntry ----------------
+# NTSTATUS DriverEntry(PDRIVER_OBJECT 驱动对象, PUNICODE_STRING 注册表路径)
+#   rcx = 驱动对象，rdx = 注册表路径
+# 这里不碰它们，直接返回 0（STATUS_SUCCESS）。
+# 想验证"我的代码真的在内核里跑了"，把 0 换成别的 NTSTATUS 再装一次即可。
+var text = []
+set text = text + [51, 192, 195]        # xor eax,eax ; ret
+set text = pad_to(text, 512)
+
+# ---------------- 第 2 节 .rdata：重定位表 ----------------
+# 结构：页起始 RVA(4) + 块长度(4) + 若干 16 位项
+# 只放一个 IMAGE_REL_BASED_ABSOLUTE(0) 项凑 4 字节对齐，等于"没有需要修的地址"。
+var rdata = []
+set rdata = b32(rdata, 4096)
+set rdata = b32(rdata, 12)
+set rdata = b16(rdata, 0)
+set rdata = b16(rdata, 0)
+set rdata = pad_to(rdata, 512)
+
+# ---------------- PE 头 ----------------
+var h = []
+# DOS 头：MZ + e_lfanew = 64
+set h = h + [77, 90]
+set h = pad_to(h, 60)
+set h = b32(h, 64)
+
+# PE 签名 "PE\0\0"
+set h = h + [80, 69, 0, 0]
+
+# COFF 头
+set h = b16(h, 34404)       # Machine = 0x8664 = x86-64
+set h = b16(h, 2)           # NumberOfSections
+set h = b32(h, 0)           # TimeDateStamp
+set h = b32(h, 0)           # PointerToSymbolTable
+set h = b32(h, 0)           # NumberOfSymbols
+set h = b16(h, 240)         # SizeOfOptionalHeader
+set h = b16(h, 34)          # EXECUTABLE_IMAGE(2) | LARGE_ADDRESS_AWARE(32)
+
+# 可选头（PE32+，240 字节）
+set h = b16(h, 523)         # Magic = 0x20B = PE32+
+set h = h + [0, 0]          # LinkerVersion
+set h = b32(h, 512)         # SizeOfCode
+set h = b32(h, 512)         # SizeOfInitializedData
+set h = b32(h, 0)           # SizeOfUninitializedData
+set h = b32(h, rva_text)    # AddressOfEntryPoint ← 内核从这里开始执行
+set h = b32(h, rva_text)    # BaseOfCode
+set h = b64(h, imgbase)     # ImageBase
+set h = b32(h, 4096)        # SectionAlignment
+set h = b32(h, 512)         # FileAlignment
+set h = b16(h, 6)           # MajorOperatingSystemVersion
+set h = b16(h, 0)           # MinorOperatingSystemVersion
+set h = b16(h, 0)           # MajorImageVersion
+set h = b16(h, 0)           # MinorImageVersion
+set h = b16(h, 6)           # MajorSubsystemVersion
+set h = b16(h, 0)           # MinorSubsystemVersion
+set h = b32(h, 0)           # Win32VersionValue
+set h = b32(h, 12288)       # SizeOfImage（3 页：头 + 2 节）
+set h = b32(h, 512)         # SizeOfHeaders
+set h = b32(h, 0)           # CheckSum（内核不校验这一项）
+set h = b16(h, 1)           # Subsystem = 1 = NATIVE ← 这一行就是"驱动"和"exe"的分水岭
+set h = b16(h, 0)           # DllCharacteristics
+set h = b64(h, 1048576)     # SizeOfStackReserve
+set h = b64(h, 4096)        # SizeOfStackCommit
+set h = b64(h, 1048576)     # SizeOfHeapReserve
+set h = b64(h, 4096)        # SizeOfHeapCommit
+set h = b32(h, 0)           # LoaderFlags
+set h = b32(h, 16)          # NumberOfRvaAndSizes
+
+# 数据目录 16 项：只有第 6 项（下标 5，重定位）有内容
+var d = 0
+while d < 16
+    if d == 5
+        set h = b32(h, rva_data)
+        set h = b32(h, 12)
+    else
+        set h = b32(h, 0)
+        set h = b32(h, 0)
+    set d = d + 1
+
+# 节表 1：.text（代码，可执行）
+set h = h + bytes_of(".text")
+set h = h + [0, 0, 0]
+set h = b32(h, 256)         # VirtualSize
+set h = b32(h, rva_text)    # VirtualAddress
+set h = b32(h, 512)         # SizeOfRawData
+set h = b32(h, off_text)    # PointerToRawData
+set h = b32(h, 0)
+set h = b32(h, 0)
+set h = b16(h, 0)
+set h = b16(h, 0)
+set h = b32(h, 1610612768)  # 0x60000020 = CODE | EXECUTE | READ
+
+# 节表 2：.rdata（只读数据，装重定位表）
+set h = h + bytes_of(".rdata")
+set h = h + [0, 0]
+set h = b32(h, 512)
+set h = b32(h, rva_data)
+set h = b32(h, 512)
+set h = b32(h, off_data)
+set h = b32(h, 0)
+set h = b32(h, 0)
+set h = b16(h, 0)
+set h = b16(h, 0)
+set h = b32(h, 1073741888)  # 0x40000040 = INITIALIZED_DATA | READ
+
+set h = pad_to(h, 512)
+var img = h + text + rdata
+
+# 故意写到全 ASCII 的公共目录：注册表里的 ImagePath 是宽字符串，
+# 路径里带中文会在编码上踩坑，所以离开中文目录再装。
+var outpath = "C:\\Users\\Public\\ImporTest.sys"
+filewritebytes(outpath, img)
+print("写出", outpath)
+print("  文件大小 :", len(img), "字节")
+print("  入口 RVA :", rva_text, "（.text 开头：51 192 195 = xor eax,eax ; ret）")
+print("  子系统   : 1 = NATIVE（内核映像）")
+print("  导入表   : 无（不调任何内核函数，最不容易出错）")

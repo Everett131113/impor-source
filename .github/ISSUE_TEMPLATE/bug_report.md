@@ -8,7 +8,7 @@ assignees: ''
 
 ## 版本与系统
 
-- 版本（`Impor.py version` 或 `ImporPortable.exe version` 的输出）：
+- 版本（`impor version` 的输出）：
 - 系统（例如 Windows 11 24H2 / Windows 10 22H2）：
 
 ## 最小复现

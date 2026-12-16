@@ -1,7 +1,6 @@
 {
   "app": "apps/impor_httpbin/server.impor",
-  "python": "python",
-  "cli": "Impor.py",
+  "launcher": "impor_native.exe",
   "port": 18101,
   "health_path": "/healthz",
   "health_every_ms": 1500,

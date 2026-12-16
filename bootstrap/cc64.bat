@@ -27,11 +27,36 @@ rem Use this to prove the chain does not need a system gcc at all:
 rem the bundled x86_64 tcc is enough. Kept opt-in because gcc -O0 is the
 rem path the seed compile was tuned against near the 2 GB peak.
 if /i "%IMPOR_CC%"=="tcc" goto fallback
+if /i "%IMPOR_CC%"=="gcc" goto trygcc
 
-rem ---- prefer 64-bit gcc from PATH ----------------------------------------
+rem ---- 5.18: cache the gcc probe -------------------------------------------
+rem `where gcc` walks the whole PATH. On a machine with a long / partly
+rem offline PATH that measured 274 ms per compile, which dwarfed the actual
+rem C compile (~160 ms). The answer almost never changes, so record it once
+rem in %LOCALAPPDATA%\Impor\cc_probe.txt and read it back afterwards.
+rem impor\imporc.exe reads the same file and, when it says tcc, calls the
+rem bundled tcc directly -- no cmd.exe, no bat, no probe.
+set "PROBE_DIR=%LOCALAPPDATA%\Impor"
+set "PROBE=%PROBE_DIR%\cc_probe.txt"
+if "%PROBE_DIR%"=="" goto probe_now
+if exist "%PROBE%" goto probe_cached
+
+:probe_now
+if not "%PROBE_DIR%"=="" if not exist "%PROBE_DIR%" md "%PROBE_DIR%" >nul 2>nul
 where gcc >nul 2>nul
-if errorlevel 1 goto fallback
+if errorlevel 1 (
+    if not "%PROBE%"=="" >"%PROBE%" echo tcc
+) else (
+    if not "%PROBE%"=="" >"%PROBE%" echo gcc
+)
 
+:probe_cached
+set "CACHED="
+if not "%PROBE%"=="" if exist "%PROBE%" set /p CACHED=<"%PROBE%"
+if /i "%CACHED%"=="gcc" goto trygcc
+goto fallback
+
+:trygcc
 rem -O0 is deliberate: the seed compile already peaks near 2 GB.
 rem NOTE: do NOT add -Wl,--no-insert-timestamp here. The bundled MinGW gcc is
 rem TDM 4.8.1 and its ld rejects that option (link fails with rc=1). Byte-level
@@ -39,6 +64,8 @@ rem reproducibility of B/C/D is measured with the bundled x86_64 tcc instead.
 gcc -std=c99 -O0 -o "%OUT%" "%SRC%"
 if errorlevel 1 (
     echo [cc64] gcc failed
+    rem ?????????gcc ??? / ?? PATH?????????????
+    if not "%PROBE%"=="" del /q "%PROBE%" >nul 2>nul
     exit /b 1
 )
 exit /b 0

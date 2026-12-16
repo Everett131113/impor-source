@@ -1,8 +1,8 @@
 {
   "name": "vscode-impor",
   "displayName": "Impor (I++) Language",
-  "description": "Impor (I++) 语言支持：语法高亮 + LSP（语法诊断/跳转定义/悬停提示/文档符号/格式化）",
-  "version": "5.17",
+  "description": "Impor (I++) 语言支持：语法高亮 + LSP（语法诊断/跳转定义/悬停提示/文档符号/格式化）+ 原生 DAP 调试（断点/单步/变量/异常）",
+  "version": "5.17.5",
   "publisher": "impor-lang",
   "license": "MIT",
   "icon": "icon.png",
@@ -51,6 +51,16 @@
         "language": "impor",
         "scopeName": "source.impor",
         "path": "./syntaxes/impor.tmLanguage.json"
+      },
+      {
+        "scopeName": "markdown.impor.codeblock",
+        "path": "./syntaxes/impor.markdown.json",
+        "injectTo": [
+          "text.html.markdown"
+        ],
+        "embeddedLanguages": {
+          "meta.embedded.block.impor": "impor"
+        }
       }
     ],
     "debuggers": [
@@ -115,10 +125,25 @@
     "configuration": {
       "title": "Impor",
       "properties": {
+        "impor.serverPath": {
+          "type": "string",
+          "default": "",
+          "description": "原生语言服务器 tools/impor_lsp.exe 的路径。留空则自动在扩展目录旁查找，找不到再回退到 Python"
+        },
+        "impor.dapPath": {
+          "type": "string",
+          "default": "",
+          "description": "原生调试适配器 tools/impor_dap.exe 的路径。留空则自动查找，找不到再回退到 python -m impor dap"
+        },
+        "impor.cliPath": {
+          "type": "string",
+          "default": "impor",
+          "description": "运行脚本用的 impor 启动器（原生 CLI，不再需要 Python）"
+        },
         "impor.pythonPath": {
           "type": "string",
           "default": "python",
-          "description": "启动 impor 命令所用的 Python 解释器（impor lsp 服务器）"
+          "description": "仅作回退：原生服务器不可用时，用该 Python 解释器启动 impor lsp"
         }
       }
     }
