@@ -1009,7 +1009,14 @@ def esc_str(s)
         if c == "\\"
             if i + 1 < len(inner)
                 var nxt = strcut(inner, i + 1, i + 2)
-                set out = out + "\\" + nxt
+                if nxt == "n" or nxt == "t" or nxt == "r" or nxt == "\\" or nxt == "\"" or nxt == "'"
+                    set out = out + "\\" + nxt
+                else
+                    # 5.17.x：\{ \} 这类在 Impor 层面只是 { 和 } 两个字面字符，
+                    # C 语言并不认识 \{ 这个转义，原样搬到 C 字面量里会让
+                    # tcc/gcc 报 unknown escape sequence（结果对但满屏警告）。
+                    # 保留语义、丢掉反斜杠。
+                    set out = out + nxt
                 set i = i + 2
             else
                 set out = out + "\\\\"

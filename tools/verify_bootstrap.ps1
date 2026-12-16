@@ -42,7 +42,7 @@ $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $seed = Join-Path $repo "impor\imporc.exe"
 $src  = Join-Path $repo "bootstrap\imporc.impor"
-$expectedFixedPoint = "B0738723D40602D0F2E8D249EC5FDA705C36B86443D80851AC120D563495CA28"
+$expectedFixedPoint = "F3DAED68303C10F08FB7D8C28D2C5C651D30B1D3B00D68E72F64AEF5368B84D4"
 
 function Line($k, $v) { Write-Host ("  {0,-22}{1}" -f $k, $v) }
 function Rule($t) { Write-Host ""; Write-Host "== $t " -NoNewline; Write-Host ("=" * [Math]::Max(0, 70 - $t.Length)) }
@@ -112,9 +112,9 @@ try {
     }
     Line "种子" $(if ($seedAtFixedPoint) { "G0 == G1，种子本身就在固定点上" } else { "G0 != G1（种子是旧版源码编的，不影响自举成立）" })
     if ($h1 -eq $expectedFixedPoint) {
-        Line "已知固定点" "与仓库记录的 B0738723...CA28 一致"
+        Line "已知固定点" "与脚本记录的 $($expectedFixedPoint.Substring(0,12))… 一致"
     } else {
-        Line "已知固定点" "变了（当前 $($h1.Substring(0,12))...，记录的是 B0738723D406...）"
+        Line "已知固定点" "变了（当前 $($h1.Substring(0,12))…，记录的是 $($expectedFixedPoint.Substring(0,12))…）"
         Write-Host "  改了编译器源码之后固定点本来就会变，记得同步更新本脚本里的 expectedFixedPoint。"
     }
 
