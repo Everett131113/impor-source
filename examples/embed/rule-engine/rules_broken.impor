@@ -1,0 +1,11 @@
+# rules_broken.impor —— 客户改规则时打错了一个词
+#
+# 用来证明"规则写错"这件事的失败形态是可交付的：
+#   宿主拿到的是带文件、行号、原因的一句话，不是一个崩溃或一个空字符串。
+#   客户运维不需要看 C 代码，也不需要开发者到场。
+
+def judge(t, v, a)
+    var temp = float(t)
+    if temp >=
+        return "TRIP"
+    return "OK"

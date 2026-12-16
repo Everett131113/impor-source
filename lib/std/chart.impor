@@ -1,4 +1,8 @@
-import strfmt
+# 5.18.18：原来这里写着 `import strfmt`，然后 `strfmt.fixed(v, 2)`。
+# 自举编译器有个未修缺陷：模块文件内部的 `import X` / `use X` 不会递归展开，
+# `X.成员` 的前缀也不绑定，于是生成 C 里冒出 `g_strfmt` 未声明，整个模块编不过。
+# 这个缺陷已在 docs/标准库-真实状态-20261216.md §3.9 记成第 13 条。
+# 在此之前，模块一律自包含：把用到的那一点点格式化就地写一份。
 
 # std/chart —— 终端图表：柱状、横条、折线、散点、饼图、热力、直方、蜡烛
 # 全部返回字符串，可直接 print。中文标签靠 _ch_dw/_ch_pad 对齐。
@@ -12,6 +16,33 @@ def _ch_join(xs: list) -> str
     while i < n
         s = s + xs[i]
         i += 1
+    return s
+
+# 定点小数的私有实现（替代 strfmt.fixed，理由见文件头）。
+# 只做两位：取绝对值四舍五入到百分位，再拼回去。够图表坐标轴用。
+def _ch_fixed(v, digits) -> str
+    var neg = false
+    var x = v
+    if x < 0
+        neg = true
+        x = 0 - x
+    var scale = 1
+    var k = 0
+    while k < digits
+        scale = scale * 10
+        k += 1
+    var n = int(x * float(scale) + 0.5)
+    var ip = int(n / scale)
+    var fp = n - ip * scale
+    var s = to_str(ip) + "."
+    var fs = to_str(fp)
+    var pad = digits - len(fs)
+    while pad > 0
+        s = s + "0"
+        pad -= 1
+    s = s + fs
+    if neg
+        s = "-" + s
     return s
 
 # 5.18.17：模块原来调 dwidth()/dpad() 对齐中文标签，但这两个名字
@@ -74,7 +105,7 @@ def fmt_num(v) -> str
     var r = round(v)
     if abs(v - r) < 0.0001
         return to_str(int(r))
-    return strfmt.fixed(v, 2)
+    return _ch_fixed(v, 2)
 
 def bar_chart(labels: list, values: list, width: int) -> str
     if len(values) == 0

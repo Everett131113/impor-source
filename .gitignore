@@ -144,3 +144,5 @@ vscode-impor/*.vsix
 ai/*.bak*
 apps/*/*.csv
 /随包
+# examples 下的可执行产物：由 build.ps1 / tcc 现场生成，不入库
+examples/**/*.exe
