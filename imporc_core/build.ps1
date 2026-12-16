@@ -29,7 +29,33 @@ $inc     = @('-I', 'src/ucd', '-I', 'src/core')
 $outDir  = 'build'
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
-if (-not (Test-Path -LiteralPath $srcUcd)) { throw "缺少 $srcUcd，先跑 .\build.ps1 -Gen" }
+# ucd_tables.c 是生成文件（约 16.6 MB，被 .gitignore 排除），clone 之后并不存在。
+# 它只能由 tools\gen_ucd.py 读 CPython 的 unicodedata 导出——这是整个仓库唯一
+# 一处"构建期需要 Python、运行期完全不需要"的地方。以前这里只有一句
+# "先跑 -Gen"，而 -Gen 的文档语气像可选步骤，于是新人 clone 完直接撞墙。
+if (-not (Test-Path -LiteralPath $srcUcd)) {
+    Write-Host "[!] $srcUcd 不存在。" -ForegroundColor Yellow
+    Write-Host "    它是生成文件（约 16.6 MB，被 .gitignore 排除），clone 后本来就没有。"
+    Write-Host "    生成它需要 Python 3.10+，脚本读 CPython 的 unicodedata 拿 Unicode 15.1.0 的表。"
+    $py = Get-Command python -ErrorAction SilentlyContinue
+    if (-not $py) {
+        throw @"
+没有找到 python，$srcUcd 无法生成。
+
+两条路，任选其一：
+  1. 装 Python 3.10+ 后重跑 .\build.ps1 —— 会自动生成，约 20 秒，只需一次。
+  2. 在一台有 Python 的机器上跑 python -X utf8 tools\gen_ucd.py，
+     把生成的 src\ucd\ucd_tables.c 与 ucd_tables.h 拷到本目录同名位置。
+
+（Python 只在生成这张表时需要；编出来的 imp.exe 不依赖它。）
+"@
+    }
+    Write-Host "    找到 $($py.Source)，自动生成 ..."
+    & python -X utf8 tools/gen_ucd.py
+    if ($LASTEXITCODE -ne 0) { throw "gen_ucd.py 失败（退出码 $LASTEXITCODE）" }
+    if (-not (Test-Path -LiteralPath $srcUcd)) { throw "gen_ucd.py 跑完但没产出 $srcUcd" }
+    Write-Host "    已生成。" -ForegroundColor Green
+}
 if (-not (Test-Path -LiteralPath $Tcc)) {
     $alt = Get-Command tcc.exe -ErrorAction SilentlyContinue
     if ($alt) { $Tcc = $alt.Source } else { throw '找不到 tcc.exe，用 -Tcc 指定路径' }

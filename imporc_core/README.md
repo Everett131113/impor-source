@@ -172,6 +172,22 @@ python -X utf8 tools\loc_audit.py "C:\Users\41482\Desktop\总Impor文件\关于I
 编译器默认用 Impor 自带的 `impor\tcc\win32\tcc.exe`，没有就 `-Tcc` 指定。
 **必须用 `pwsh`（PowerShell 7）跑**：Windows PowerShell 5.1 会把无 BOM 的 UTF-8 脚本里的中文读成乱码。
 
+### 首次构建：UCD 表不存在是正常的
+
+`src\ucd\ucd_tables.c` 是**生成文件**，16.6 MB，被 `.gitignore` 排除，所以 clone 之后它本来就不在。以前这里只会在构建时报一句「先跑 -Gen」，而 `-Gen` 的说明写着「换 Unicode 版本时」，读起来像可选步骤——照做的人会以为表已经在了。
+
+现在 `build.ps1` 自己处理这件事：
+
+| 情况 | 行为 |
+|---|---|
+| 表在 | 直接编译 |
+| 表不在、有 `python` | 打印为什么、自动跑 `tools\gen_ucd.py`（约 20 秒），再继续编译 |
+| 表不在、没有 `python` | 停下来说明两条路：装 Python 后重跑，或在别的机器上生成后拷 `ucd_tables.c` + `ucd_tables.h` 过来 |
+
+实测（移走文件后跑 `.\build.ps1 -Lib`）：自动生成 235,771 行、16,617,126 字节，与生成前**SHA-256 完全一致**——生成器是确定性的，同一份 Unicode 版本跑几次都一样，不会造成"表内容随机漂移"的假 diff。
+
+这是**整个仓库唯一一处构建期需要 Python、运行期完全不需要**的地方。编出来的 `imp.exe` 不链接 Python，也不读任何 Python 文件；Python 只在这里充当"从 CPython 的 `unicodedata` 模块导出 Unicode 15.1.0 数据"的搬运工。后续计划是把这张表也固化成随仓库发布的压缩产物（或改由 C 侧直接解析 UCD 文本文件），届时连这一步都能去掉。
+
 ---
 
 ## 四条硬规矩
