@@ -1,0 +1,11 @@
+# dict 的读取口：d[k] / get(k) / get(k, fb) / has(k) / len。
+# 注意 d.get(k) 未命中给 nil，d[k] 未命中是键错误——两条路要分得清。
+var d = {"a": 1, "b": 2}
+print(len(d))
+print(d["a"], d["b"])
+print(d.get("a"))
+print(d.get("b", -1), d.get("zz", -1))
+print(d.has("b"), d.has("zz"))
+d["c"] = 3
+print(len(d), d["c"])
+print(d)

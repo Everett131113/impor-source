@@ -6458,8 +6458,21 @@ def mi_strip_export(src)
             # 报「意外的缩进开始」。现在只剥掉 export 前缀，行本身留着。
             var se_t = mi_trim(line)
             var se_b = strcut(se_t, 7, len(se_t))
-            if strfind(se_b, " ") < 0
-                # 纯名单行：`export save_buf`，只是标记导出，不产生语句
+            # 5.18.18：判据改成「export 后面跟的是不是一条定义」。
+            # 以前判的是「这行有没有空格」，于是 `export add, base`（纯名单，
+            # 多个名字用逗号）被原样当成语句输出，编译到 add 后面的逗号就报
+            # 「无法识别的语句 [ , ]」——conformance 的 131、132 两个模块用例
+            # 一直编不过，golden 摆在那儿从没被真跑过。
+            var se_isdef = 0
+            if strfind(se_b, "def ") == 0 or strfind(se_b, "class ") == 0
+                set se_isdef = 1
+            if strfind(se_b, "var ") == 0 or strfind(se_b, "const ") == 0
+                set se_isdef = 1
+            if strfind(se_b, "fn ") == 0 or strfind(se_b, "exception ") == 0
+                set se_isdef = 1
+            if se_isdef == 0
+                # 纯名单行：`export save_buf` / `export add, base`，
+                # 只标记导出，本身不产生语句
                 set out = out
             else
                 set out = out + mi_indent_of(line) + se_b

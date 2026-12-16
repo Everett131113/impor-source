@@ -316,7 +316,19 @@ static ImpV to_str_dict(ImpV v)
         if (!first) { sb_add(&b, ", ", 2); }
         first = 0;
         if (count >= 8) { sb_add(&b, "...", 3); break; }
-        sb_add(&b, k, klen < 64 ? klen : 64);
+        /* 5.18.18: 键写成 'k' 带引号。以前这里是裸键名，于是同一份字典
+           自举编译器打印 {'a': 1}、原生核心打印 {a: 1}，两套后端两个样子。
+           取带引号的那种：它才是能粘回源码的 repr，也和自举侧 rt_repr 一致。 */
+        {
+            size_t ki, kn = klen < 64 ? klen : 64;
+            sb_ch(&b, '\'');
+            for (ki = 0; ki < kn; ki++) {
+                char ch = k[ki];
+                if (ch == '\'' || ch == '\\') sb_ch(&b, '\\');
+                sb_ch(&b, ch);
+            }
+            sb_ch(&b, '\'');
+        }
         sb_add(&b, ": ", 2);
         sb_str(&b, to_str(kv));
         count++;
@@ -1427,8 +1439,12 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
     case BI_BNOT: return imp_v_int((int32_t)(~(uint32_t)imp_v_as_int(argc > 0 ? args[0] : imp_v_int(0))));
     case BI_SHL:  return imp_v_int((int32_t)((uint32_t)imp_v_as_int(argc > 0 ? args[0] : imp_v_int(0)) <<
                                              (uint32_t)(imp_v_as_int(argc > 1 ? args[1] : imp_v_int(0)) & 31)));
-    case BI_SHR:  return imp_v_int((int32_t)((uint32_t)imp_v_as_int(argc > 0 ? args[0] : imp_v_int(0)) >>
-                                             (uint32_t)(imp_v_as_int(argc > 1 ? args[1] : imp_v_int(0)) & 31)));
+    /* 5.18.18: 右移改为算术右移（保号）。以前这里写的是 (uint32_t) 逻辑右移，
+       于是 -1 >> 1 得到 2147483647，而自举编译器 rt_bit_operand 给的是 -1。
+       一台机器两个行为，用户把 x >> 1 当「除以 2」写就撞上。Impor 的整数是有符号
+       的，与 Python/Java/Rust/C# 一致取算术右移；要看无符号位模式用 u32hex()。 */
+    case BI_SHR:  return imp_v_int((int32_t)imp_v_as_int(argc > 0 ? args[0] : imp_v_int(0)) >>
+                                   (uint32_t)(imp_v_as_int(argc > 1 ? args[1] : imp_v_int(0)) & 31));
     case BI_U32HEX: {
         static const char *hx = "0123456789abcdef";
         uint32_t v = (uint32_t)imp_v_as_int(argc > 0 ? args[0] : imp_v_int(0));
@@ -2219,7 +2235,7 @@ L_BAND: BIN(imp_v_int((int32_t)((uint32_t)imp_v_as_int(a) & (uint32_t)imp_v_as_i
 L_BOR:  BIN(imp_v_int((int32_t)((uint32_t)imp_v_as_int(a) | (uint32_t)imp_v_as_int(b))));
 L_BXOR: BIN(imp_v_int((int32_t)((uint32_t)imp_v_as_int(a) ^ (uint32_t)imp_v_as_int(b))));
 L_SHL:  BIN(imp_v_int((int32_t)((uint32_t)imp_v_as_int(a) << (uint32_t)imp_v_as_int(b))));
-L_SHR:  BIN(imp_v_int((int32_t)((uint32_t)imp_v_as_int(a) >> (uint32_t)imp_v_as_int(b))));
+L_SHR:  BIN(imp_v_int((int32_t)imp_v_as_int(a) >> (uint32_t)imp_v_as_int(b)));   /* 算术右移，见 BI_SHR 处的说明 */
 L_BNOT: TOP() = imp_v_int(~imp_v_as_int(TOP())); NEXT();
 
 L_EQ: BIN(a == b ? imp_v_bool(1) : imp_v_bool(vm_eq(a, b)));   /* 同一份比特必然相等：整数和同对象直接命中 */

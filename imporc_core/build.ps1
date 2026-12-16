@@ -81,6 +81,16 @@ if (-not $Lib) {
         $objs += $o
     }
 
+    # imp.exe（命令行入口 src/cli/imp.c）以前完全不在这个脚本里 —— 只能手工链，
+    # 于是 build\imp.exe 常年停在上一个版本：改了 C 核心，跑 conformance 却还在
+    # 用旧 exe，得到的"通过"是假的。这里一并编出来，顺手把 obj 里历史遗留的
+    # imp.o（同一份 main）剔掉，否则会撞 'main' defined twice。
+    $linkObjs = @($objs | Where-Object { [IO.Path]::GetFileNameWithoutExtension($_) -ne 'imp' })
+    $cliExe = "$outDir/imp.exe"
+    & $cc @inc 'src/cli/imp.c' $linkObjs -o $cliExe
+    if ($LASTEXITCODE) { throw '链接 build\imp.exe 失败' }
+    Write-Host "  已生成 $cliExe"
+
     Write-Host '[4/4] 链接并运行全部测试 ...'
     $tests = Get-ChildItem -LiteralPath 'tests' -Filter '*.c' | Sort-Object Name
     $failed = @()
