@@ -2052,6 +2052,25 @@ static Val rt_dict_get(Val d, Val k) {
     rt_throw("KeyError", "字典键不存在");
     return v_null();
 }
+/* 5.18.18：补 dict.remove。lib/std/lru 与 lib/std/state 都在用它，
+   以前落到「字典无此方法」，两个模块的 demo 一跑就死。
+   删不存在的键静默返回。这里只做截断、不逐个 free —— 被摘掉的槽可能仍被某个
+   C 局部变量持有（var t = d.get(k); d.remove(k)），就地 free 会变成悬垂指针；
+   那些值随字典整体回收，或进程退出回收。 */
+static Val rt_dict_remove(Val d, Val k) {
+    long long i, j = 0;
+    if (d.t != V_DICT || !d.a) rt_throw("TypeError", "dict.remove 需要字典");
+    for (i = 0; i + 1 < d.a->n; i += 2) {
+        if (rt_key_eq(d.a->items[i], k)) continue;
+        if (j != i) {
+            d.a->items[j] = d.a->items[i];
+            d.a->items[j + 1] = d.a->items[i + 1];
+        }
+        j += 2;
+    }
+    d.a->n = j;
+    return d;
+}
 static Val rt_dict_of(long long n, ...) {
     va_list ap;
     Val r = rt_dict_new();
@@ -3288,6 +3307,12 @@ static Val rt_method(Val self, const char *name, Val *args, int n) {
             if (n < 2) rt_throw("TypeError", "dict.set 需要 2 个参数");
             rt_dict_set(self, args[0], args[1]);
             return self;
+        }
+        /* 5.18.18：lib/std/lru、lib/std/state 全用 d.remove(k)，以前报
+           「字典无此方法」。原生核心本来就有 M_D_REMOVE，这里补齐。 */
+        if (strcmp(m, "remove") == 0 || strcmp(m, "pop") == 0) {
+            if (n < 1) rt_throw("TypeError", "dict.remove 需要 1 个参数");
+            return rt_dict_remove(self, args[0]);
         }
         rt_throw("AttributeError", "字典无此方法");
         return v_null();
