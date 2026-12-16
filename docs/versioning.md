@@ -17,7 +17,7 @@
 | 打包 | `tools/pack_release.py` 的 `VER`、`site/update.json`（重打包时生成） |
 | 自举编译器 | `bootstrap/imporc.impor` 的版本行与横幅 |
 | 基线 | `tools/api_baseline.json`、`tools/ir_coverage_baseline.json`、`tools/verify_ir_coverage.py` |
-| 文档 | `README.md`、`README.en.md`、`docs/claims.md`、`RELEASE_NOTES.txt` 首行 |
+| 文档 | `README.md`（英文默认）、`README.zh-CN.md`、`docs/claims.md`、`RELEASE_NOTES.txt` 首行 |
 | 规范 | `docs/spec-<版本>.md` 的文件名，以及指向它的链接（README、快速上手、`tools/readme_firstscreen.py`） |
 
 用法：
