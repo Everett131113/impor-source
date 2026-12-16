@@ -25,6 +25,7 @@ double    imp_now_seconds(void);
 double    imp_wall_seconds(void);
 void      imp_sleep_ms(int ms);
 #include "imp_set.h"
+#include "imp_int.h"   /* imp_int_to_str：大整数按十进制原样打印，不许借道 double */
 
 #define VM_STACK_VALUES (1u << 20)     /* 8 MB 值栈：一次 malloc，永不搬家 */
 #define VM_MAX_FRAMES   2048
@@ -39,7 +40,8 @@ static ImpV       *g_stack = NULL;
 static Frame      *g_frames = NULL;
 static ImpV        g_globals = 0;
 static ImpVmStats  g_stats;
-static char        g_err[256];
+static char        g_err[1024];   /* 六段式错误要装「原因+为什么+修复+文档」四段，256 字节不够 */
+static int         g_line = 0;    /* 当前指令所在行：给下标的越界/缺键/缺属性报错定位 */
 
 /* ---------------- 5.18 嵌入钩子 ----------------
  * 四个静态量，默认全关。不注册时主循环只多一条 `if (g_watch)`，
@@ -116,6 +118,7 @@ enum { BI_PRINT = 0, BI_LEN, BI_STR, BI_INT, BI_FLOAT, BI_ABS, BI_TYPE, BI_RANGE
        BI_GC_COLLECT, BI_GC_LIVE_OBJECTS, BI_GC_LIVE_BYTES, BI_GC_CHECK,
        BI_GC_DISABLE, BI_GC_ENABLE, BI_GC_PENDING,
        BI_HOST_CALL,
+       BI_EXPECT,          /* expect(实际, 期望[, 标签])：表驱动断言，失败 E1007 */
        BI_NOOP, BI_COUNT };
 
 static const char *g_bi_names[BI_COUNT] = {
@@ -134,6 +137,7 @@ static const char *g_bi_names[BI_COUNT] = {
     "gc_collect", "gc_live_objects", "gc_live_bytes", "gc_check",
     "gc_disable", "gc_enable", "gc_pending",
     "host_call",
+    "expect",
     "__init__"
 };
 
@@ -158,6 +162,26 @@ static void set_err(const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(g_err, sizeof(g_err), fmt, ap);
     va_end(ap);
+}
+
+/* 六段式运行期错误：阶段 · 行号 · 异常名 · 一句话原因 · E 码 · 为什么 · 修复 · 文档锚点。
+ * 字段清单来自 docs/错误码契约-20261216.md §3 结论一，一个都不能少：
+ * 少了「为什么/修复」，用户只知道错了，不知道该改哪里；少了 E 码，文档锚点就断了。 */
+static void set_rt_error(int line, const char *exc, const char *code,
+                         const char *why, const char *fix, const char *fmt, ...)
+{
+    char what[240];
+    va_list ap;
+    if (g_err[0]) return;
+    va_start(ap, fmt);
+    vsnprintf(what, sizeof(what), fmt, ap);
+    va_end(ap);
+    snprintf(g_err, sizeof(g_err),
+             "运行错误: 第%d行: %s: %s [%s]\n"
+             "  为什么： %s\n"
+             "  修复： %s\n"
+             "  文档： docs/errors.md#%s",
+             line, exc, what, code, why, fix, code);
 }
 
 ImpV imp_vm_globals(void) { return g_globals; }
@@ -417,8 +441,12 @@ static ImpV to_str(ImpV v)
     }
     if (imp_v_is_nil(v) || imp_v_tag(v) == (int)IMP_TAG_UNDEF) return imp_str_new("nil", 3);
     if (imp_v_is_big(v)) {
-        n = fmt_double_short(tmp, sizeof(tmp), imp_v_as_double(v));
-        return imp_str_new(tmp, (size_t)n);
+        /* 大整数必须按十进制原样打出来。以前这里走 fmt_double_short，
+         * 于是 2147483647 * 2147483647 显示成 4.6116860141324206e+018 ——
+         * 值是准的，打印是错的，而用户只看得到打印。 */
+        char big[1024];
+        size_t nb = imp_int_to_str(v, big, sizeof(big));
+        return imp_str_new(big, nb);
     }
     return imp_str_new("?", 1);
 }
@@ -467,6 +495,174 @@ static int vm_eq(ImpV a, ImpV b)
         if (oa->type == IMP_OT_STR && ob->type == IMP_OT_STR) return imp_str_equal(a, b);
     }
     return 0;
+}
+
+/* ---------------- 被检查的算术 ----------------
+ * 值层（imp_value.h / imp_int.c）对不认识的组合统一返回 nil 或 double，
+ * 这是「值层在任何初始化顺序下都能工作」的代价。到了 VM 这一层不能再兜底：
+ * 兜底值会直接流进用户的计算，最后表现为「程序跑完了、答案是错的、退出码 0」。
+ * 这里把三种情况拦下来，转成带 E 码的六段式：
+ *   除/模 0            → E1001 ZeroDivisionError
+ *   字符串与数字直接加  → E1002 TypeError
+ *   结果超出 int64     → E1012 OverflowError（不许静默降级成浮点） */
+
+static int vm_is_numlike(ImpV v) { return imp_v_is_number(v) || imp_v_is_bool(v); }
+
+static int vm_is_str(ImpV v) { return imp_v_is_ptr(v) && imp_obj_type(v) == IMP_OT_STR; }
+static int vm_is_list(ImpV v) { return imp_v_is_ptr(v) && imp_obj_type(v) == IMP_OT_LIST; }
+
+static const char *vm_type_name(ImpV v)
+{
+    if (imp_v_is_nil(v)) return "nil";
+    if (imp_v_is_bool(v)) return "bool";
+    if (imp_v_is_int(v)) return "int";
+    if (imp_v_is_double(v)) return "float";
+    if (imp_v_is_big(v)) return "int";
+    if (imp_v_is_ptr(v)) {
+        int t = imp_obj_type(v);
+        if (t == IMP_OT_STR) return "str";
+        if (t == IMP_OT_LIST) return "list";
+        if (t == IMP_OT_DICT) return "dict";
+        if (t == IMP_OT_SET) return "set";
+        if (t == IMP_OT_FUNC) return "func";
+        if (t == IMP_OT_CLASS) return "class";
+        if (t == IMP_OT_INST) return "object";
+    }
+    return "?";
+}
+
+static int vm_is_zero_num(ImpV v)
+{
+    if (imp_v_is_int(v) || imp_v_is_bool(v)) return imp_v_as_int(v) == 0;
+    if (imp_v_is_double(v)) return imp_v_as_double(v) == 0.0;
+    if (imp_v_is_big(v)) return imp_num_hooks.is_zero ? imp_num_hooks.is_zero(v) : 0;
+    return 0;
+}
+
+/* 大整数装不进 int64 就是契约里的 E1012：参考实现到这里也是报错，不是给近似值 */
+static int vm_over_i64(ImpV v)
+{
+    int64_t t;
+    if (!imp_v_is_big(v)) return 0;
+    if (imp_num_hooks.to_i64 && imp_num_hooks.to_i64(v, &t)) return 0;
+    return 1;
+}
+
+static void vm_fail_overflow(int line, const char *op)
+{
+    set_rt_error(line, "OverflowError", "E1012",
+                 "结果超出 64 位有符号整数的范围，再往下算只能给近似值，而近似值会悄悄污染后面的比较与判定。",
+                 "确需超出范围时用 float() 显式转成浮点（接受精度损失），或把大数拆成几段分别累加。",
+                 "整数溢出：超出 64 位有符号整数范围（%s）", op);
+}
+
+static void vm_fail_zero(int line, const char *opname, const char *what)
+{
+    set_rt_error(line, "ZeroDivisionError", "E1001",
+                 "除数是 0，数学上没有定义，运行无法给出任何值；继续跑下去只会把无穷大当正常数字带进后续计算。",
+                 "在除法/取模前判断除数（if b != 0 { ... }），或先检查数据来源是否可能为 0。",
+                 "%s：%s", opname, what);
+}
+
+/* 递归/调用栈超限：契约要求两侧同一个码，而且上限必须是同一个数字 */
+static void vm_fail_recursion(int depth)
+{
+    set_rt_error(g_line, "RecursionError", "E1011",
+                 "调用层数超过了 VM 的帧上限；再往上没有栈空间可用了，继续跑只会踩坏内存。",
+                 "给递归加上终止条件，或把递归改成显式循环 + 自己维护的栈。",
+                 "调用栈过深（%d 层，上限 %d）", depth, (int)VM_MAX_FRAMES);
+}
+
+/* 列表拼接：参考实现 [1] + [2] 给 [1, 2]，而值层的 imp_v_add 不认列表，
+ * 以前在 VM 里会悄悄变成 0（把列表当数字用了）。 */
+static ImpV vm_list_concat(ImpV a, ImpV b)
+{
+    size_t i, n;
+    ImpV r = imp_list_obj_new(imp_list_obj_len(a) + imp_list_obj_len(b));
+    if (!r) return imp_v_nil();
+    imp_gc_push_temp(r);
+    for (i = 0, n = imp_list_obj_len(a); i < n; i++) imp_list_obj_push(r, imp_list_obj_get(a, i));
+    for (i = 0, n = imp_list_obj_len(b); i < n; i++) imp_list_obj_push(r, imp_list_obj_get(b, i));
+    imp_gc_pop_temps(1);
+    return r;
+}
+
+/* 字符串重复："a" * 3 → aaa（参考实现如此；以前 VM 把它当数字乘，得 0） */
+static ImpV vm_str_repeat(ImpV s, ImpV n, int line)
+{
+    int64_t k = 0;
+    size_t lb = imp_str_bytes(s), i;
+    SBuf b;
+    if (imp_num_hooks.to_i64) imp_num_hooks.to_i64(n, &k);
+    else k = (int64_t)imp_v_as_double(n);
+    if (k <= 0) return imp_str_new("", 0);
+    if (k > 0 && lb && (uint64_t)lb * (uint64_t)k > (uint64_t)(64u * 1024u * 1024u)) {
+        set_rt_error(line, "MemoryError", "E1013",
+                     "重复后的字符串超过 64 MB，这一句会把内存吃光。",
+                     "减小重复次数，或改用循环逐段输出。",
+                     "字符串重复结果过大：%s × %lld", "str", (long long)k);
+        return imp_v_nil();
+    }
+    sb_init(&b);
+    for (i = 0; i < (size_t)k; i++) sb_str(&b, s);
+    {
+        ImpV r = b.p ? imp_str_new(b.p, b.len) : imp_str_new("", 0);
+        free(b.p);
+        return r;
+    }
+}
+
+static ImpV vm_add_checked(ImpV a, ImpV b, int line)
+{
+    ImpV r;
+    if ((vm_is_str(a) && vm_is_numlike(b)) || (vm_is_numlike(a) && vm_is_str(b))) {
+        set_rt_error(line, "TypeError", "E1002",
+                     "字符串和数字没有共同的「相加」含义：一边要拼接、一边要算术，运行无法替你选。",
+                     "想拼接就写成 to_str(数字) + 文本；想算术就写成 int(文本) + 数字。",
+                     "不能将字符串与数字相加（左边 %s，右边 %s）", vm_type_name(a), vm_type_name(b));
+        return imp_v_nil();
+    }
+    if (vm_is_list(a) && vm_is_list(b)) return vm_list_concat(a, b);
+    r = vm_add(a, b);
+    if (vm_over_i64(r)) { vm_fail_overflow(line, "加法"); return imp_v_nil(); }
+    return r;
+}
+
+static ImpV vm_mul_checked(ImpV a, ImpV b, int line)
+{
+    ImpV r;
+    if (vm_is_str(a) && vm_is_numlike(b)) return vm_str_repeat(a, b, line);
+    if (vm_is_numlike(a) && vm_is_str(b)) return vm_str_repeat(b, a, line);
+    r = imp_v_mul(a, b);
+    if (vm_over_i64(r)) { vm_fail_overflow(line, "乘法"); return imp_v_nil(); }
+    return r;
+}
+
+static ImpV vm_div_checked(ImpV a, ImpV b, int line)
+{
+    if (vm_is_zero_num(b)) {
+        vm_fail_zero(line, "division by zero", "除数是 0");
+        return imp_v_nil();
+    }
+    return imp_v_div(a, b);
+}
+
+static ImpV vm_mod_checked(ImpV a, ImpV b, int line)
+{
+    if (vm_is_zero_num(b)) {
+        vm_fail_zero(line, "integer modulo by zero", "取模的除数是 0");
+        return imp_v_nil();
+    }
+    return imp_v_mod(a, b);
+}
+
+static ImpV vm_floordiv_checked(ImpV a, ImpV b, int line)
+{
+    if (vm_is_zero_num(b)) {
+        vm_fail_zero(line, "integer division or modulo by zero", "整除的除数是 0");
+        return imp_v_nil();
+    }
+    return imp_v_floordiv(a, b);
 }
 
 /* 成员判断 `x in 容器`。
@@ -531,6 +727,12 @@ static int vm_cmp(ImpV a, ImpV b, int *ok)
         }
     }
     *ok = 0;
+    /* 不可比不是 false：`1 < "a"` 在参考实现里是 RuntimeError [E1099]，
+     * 以前这里给 false，等于把类型错误当成「确实不成立」，判定逻辑会照着假结论走。 */
+    set_rt_error(g_line, "RuntimeError", "E1099",
+                 "Impor 只定义了数字之间、字符串之间的比较；跨类型比大小时没有任何合理答案。",
+                 "先把两边转成同一类型再比较，例如 str(a) < str(b) 或 int(a) < b。",
+                 "类型不可比较：%s 与 %s", vm_type_name(a), vm_type_name(b));
     return 0;
 }
 
@@ -542,20 +744,38 @@ static ImpV vm_subscr(ImpV obj, ImpV key)
             long i = (long)imp_v_as_int(key);
             size_t n = imp_list_obj_len(obj);
             if (i < 0) i += (long)n;
-            if (i < 0 || (size_t)i >= n) { set_err("列表下标越界：%ld", i); return imp_v_nil(); }
+            if (i < 0 || (size_t)i >= n) {
+                set_rt_error(g_line, "IndexError", "E1003",
+                             "下标落在列表范围之外；Impor 不会用 nil 或 0 顶替一个不存在的元素，那样错误会一路传到结果里。",
+                             "取值前先用 len() 检查下标，或改用 for x in 列表 遍历。",
+                             "列表下标越界：%ld（长度 %u）", i, (unsigned)n);
+                return imp_v_nil();
+            }
             return imp_list_obj_get(obj, (size_t)i);
         }
         if (o->type == IMP_OT_STR) {
             long i = (long)imp_v_as_int(key);
             size_t n = imp_str_len_cp(obj);
             if (i < 0) i += (long)n;
-            if (i < 0 || (size_t)i >= n) { set_err("字符串下标越界：%ld", i); return imp_v_nil(); }
+            if (i < 0 || (size_t)i >= n) {
+                set_rt_error(g_line, "IndexError", "E1003",
+                             "下标落在字符串长度之外（按码位计，一个汉字算一个）。",
+                             "先用 len(s) 检查下标，或改用 for c in s 遍历。",
+                             "字符串下标越界：%ld（长度 %u）", i, (unsigned)n);
+                return imp_v_nil();
+            }
             return imp_str_slice_cp(obj, i, i + 1);
         }
         if (o->type == IMP_OT_DICT) {
             ImpV out = 0;
             if (!imp_v_is_ptr(key)) return imp_v_nil();
             if (imp_dict_obj_get(obj, imp_str_data(key), imp_str_bytes(key), &out)) return out;
+            /* d[k] 与 d.get(k) 必须分开：前者是「我确信有」，取不到就是 bug；
+             * 以前这里给 nil，于是拼错的键名会安静地变成一个 nil 值。 */
+            set_rt_error(g_line, "KeyError", "E1004",
+                         "字典里没有这个键。d[k] 的语义是「我确信它存在」，不存在就是程序的问题，不能悄悄给 nil。",
+                         "不确定键是否存在时用 d.get(k, 默认值) 或先 if k in d 判断。",
+                         "字典里没有键：'%s'", imp_v_is_ptr(key) ? imp_str_data(key) : "?");
             return imp_v_nil();
         }
     }
@@ -571,7 +791,13 @@ static int vm_store_subscr(ImpV obj, ImpV key, ImpV val)
             long i = (long)imp_v_as_int(key);
             size_t n = imp_list_obj_len(obj);
             if (i < 0) i += (long)n;
-            if (i < 0 || (size_t)i >= n) { set_err("列表赋值下标越界：%ld", i); return -1; }
+            if (i < 0 || (size_t)i >= n) {
+                set_rt_error(g_line, "IndexError", "E1003",
+                             "赋值目标的下标落在列表范围之外；Impor 不会自动扩容，写进去也没人读得到。",
+                             "用 append() 追加，或先用 len() 确认下标在范围内。",
+                             "列表赋值下标越界：%ld（长度 %u）", i, (unsigned)n);
+                return -1;
+            }
             return imp_list_obj_set(obj, (size_t)i, val);
         }
         if (o->type == IMP_OT_DICT && imp_v_is_ptr(key))
@@ -1353,6 +1579,22 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
         fputc('\n', stdout);
         return imp_v_nil();
     }
+    case BI_EXPECT: {
+        /* expect(实际, 期望[, 标签])：与参考实现同一份语义（相等则回显实际值） */
+        ImpV actual = argc > 0 ? args[0] : imp_v_nil();
+        ImpV want   = argc > 1 ? args[1] : imp_v_nil();
+        if (!vm_eq(actual, want)) {
+            ImpV lab = (argc > 2 && !imp_v_is_nil(args[2])) ? to_str(args[2]) : imp_str_new("expect", 6);
+            ImpV ws  = to_str(want);
+            ImpV as_ = to_str(actual);
+            set_rt_error(g_line, "AssertionError", "E1007",
+                         "断言的实际值与期望值不相等：这是测试当场判定的失败，不是运行环境的问题。",
+                         "从实际值往回追一步：先确认被测函数的入参，再看它是在哪一步开始偏的。",
+                         "%s：期望 %s，实际 %s", imp_str_data(lab), imp_str_data(ws), imp_str_data(as_));
+            return imp_v_nil();
+        }
+        return actual;
+    }
     case BI_LEN: {
         if (argc < 1) return imp_v_int(0);
         if (imp_v_is_ptr(args[0])) {
@@ -1960,6 +2202,10 @@ static ImpV vm_execute(ImpFunc *entry, ImpV *args, int argc)
         op = code[ip++]; DISPATCH(); } while (0)
 #define BIN(expr) do { ImpV b = POP(); ImpV a = TOP(); TOP() = (expr); NEXT(); } while (0)
 
+/* 当前指令的行号：chunk.lines 是「每字节一项」，ip 已越过操作码，所以取 ip-1。
+ * 只在可能报错的指令里取，不进 NEXT()：NEXT() 每条指令都走，多一次加载就是全局降速。 */
+#define VM_LINE() ((fn->chunk.lines && ip > 0 && (size_t)(ip - 1) < fn->chunk.len) ? (int)fn->chunk.lines[ip - 1] : 0)
+
 /* ---- 整数特化快路径 ----
  * 这几个宏直接掰位运算，不经过 imp_v_tag()/imp_v_int() 的函数调用：
  * 解释器里 90% 的算术都是「两个小整数」，把它们从函数调用里救出来是最高性价比的一步。 */
@@ -1989,7 +2235,33 @@ static ImpV vm_execute(ImpFunc *entry, ImpV *args, int argc)
             TOP() = imp_v_bool(VM_IVAL(a) CMPOP VM_IVAL(b));       \
             NEXT();                                                \
         }                                                          \
+        g_line = VM_LINE();                                        \
         TOP() = (expr);                                            \
+        if (g_err[0]) goto vm_error;   /* 不可比的类型在这里就断掉 */ \
+        NEXT();                                                    \
+    } while (0)
+
+/* 被检查的算术：返回 nil 且 g_err 非空就是「这个计算不该有结果」，立刻停在这一行。
+ * 不这么做的话，错误值会继续参与后续运算，最后给用户一个「跑完了但答案错」的结果。 */
+#define ARITH(expr) do {                                           \
+        ImpV b = POP();                                            \
+        ImpV a = TOP();                                            \
+        g_line = VM_LINE();                                        \
+        TOP() = (expr);                                            \
+        if (g_err[0]) goto vm_error;                               \
+        NEXT();                                                    \
+    } while (0)
+
+#define ARITH_FAST(OP, expr) do {                                  \
+        ImpV b = POP();                                            \
+        ImpV a = TOP();                                            \
+        if (VM_IS_INT(a) && VM_IS_INT(b)) {                        \
+            int64_t r = (int64_t)VM_IVAL(a) OP (int64_t)VM_IVAL(b);\
+            if (VM_INT_FIT(r)) { TOP() = VM_MKINT((int32_t)r); NEXT(); } \
+        }                                                          \
+        g_line = VM_LINE();                                        \
+        TOP() = (expr);                                            \
+        if (g_err[0]) goto vm_error;                               \
         NEXT();                                                    \
     } while (0)
 
@@ -2180,22 +2452,32 @@ L_CLOSURE: {
 L_LOAD_GLOBAL: {
     ImpV name = fn->chunk.consts[rd32(code + ip)];
     ImpV tbl = fn->mod;
-    ImpV out;
+    ImpV out = imp_v_nil();
+    int found = 0;
     ip += 4;
-    if (!imp_v_is_nil(tbl) && imp_v_is_ptr(tbl) &&
-        imp_dict_obj_get(tbl, imp_str_data(name), imp_str_bytes(name), &out)) {
-        PUSH(out);
-        NEXT();
-    }
-    if (!imp_v_is_nil(tbl) && imp_v_is_ptr(tbl) &&
-        imp_obj_type(tbl) == IMP_OT_DICT) {
+    if (imp_v_is_ptr(tbl) && imp_dict_obj_get(tbl, imp_str_data(name), imp_str_bytes(name), &out)) {
+        found = 1;
+    } else if (imp_v_is_ptr(tbl) && imp_obj_type(tbl) == IMP_OT_DICT) {
         /* 模块自己的表里没有就是真的没有：别掉进主程序的同名变量，
-         * 否则模块里一个笔误就会悄悄读到用户脚本的变量。
-         * 内建（print/len/str…）在 import 时就已预填进模块表，这里不必兜底。 */
-        PUSH(imp_v_nil());
-        NEXT();
+         * 否则模块里一个笔误就会悄悄读到用户脚本的变量。 */
+        found = 0;
+    } else if (g_globals && imp_dict_obj_get(g_globals, imp_str_data(name), imp_str_bytes(name), &out)) {
+        found = 1;
+    } else {
+        ImpV bi = imp_builtin_lookup(imp_str_data(name), imp_str_bytes(name));
+        if (!imp_v_is_nil(bi)) { out = bi; found = 1; }
     }
-    PUSH(imp_vm_get_global(imp_str_data(name), imp_str_bytes(name)));
+    if (!found) {
+        /* 读未定义的名字给 nil，是「拼错了也照样跑」的根源：之后的比较、判断
+         * 都会把 nil 当成"没有"继续走，错误点离真正的笔误可能隔几十行。 */
+        g_line = VM_LINE();
+        set_rt_error(g_line, "NameError", "E1008",
+                     "这个名字在当前位置没有任何定义（不是全局、不是内建、不是模块成员）。",
+                     "检查拼写，并确认赋值语句在读取之前已经执行过（顶层赋值要写在用它的代码上面）。",
+                     "名字未定义：%s", imp_str_data(name));
+        goto vm_error;
+    }
+    PUSH(out);
     NEXT();
 }
 
@@ -2215,12 +2497,12 @@ L_POP:  sp--; NEXT();
 L_DUP:  { ImpV t = TOP(); PUSH(t); NEXT(); }   /* 不能写 PUSH(TOP())：tcc 会先自增 sp 再取值 */
 L_SWAP: { ImpV t = TOP(); TOP() = sp[-2]; sp[-2] = t; } NEXT();
 
-L_ADD: BIN_FAST(+, vm_add(a, b));
+L_ADD: ARITH_FAST(+, vm_add_checked(a, b, g_line));
 L_SUB: BIN_FAST(-, imp_v_sub(a, b));
-L_MUL: BIN_FAST(*, imp_v_mul(a, b));
-L_DIV: BIN(imp_v_div(a, b));
-L_MOD: BIN(imp_v_mod(a, b));
-L_FLOORDIV: BIN(imp_v_floordiv(a, b));
+L_MUL: ARITH_FAST(*, vm_mul_checked(a, b, g_line));
+L_DIV: ARITH(vm_div_checked(a, b, g_line));
+L_MOD: ARITH(vm_mod_checked(a, b, g_line));
+L_FLOORDIV: ARITH(vm_floordiv_checked(a, b, g_line));
 L_POW: BIN(imp_v_pow(a, b));
 
 L_NEG: {
@@ -2279,11 +2561,13 @@ L_BUILD_LIST: {
     NEXT();
 }
 
-L_SUBSCR: { ImpV key = POP(); ImpV obj = TOP(); TOP() = vm_subscr(obj, key); NEXT(); }
+L_SUBSCR: { ImpV key = POP(); ImpV obj = TOP(); g_line = VM_LINE(); TOP() = vm_subscr(obj, key); if (g_err[0]) goto vm_error; NEXT(); }
 
 L_STORE_SUBSCR: {
     ImpV val = POP(), key = POP(), obj = POP();
+    g_line = VM_LINE();
     vm_store_subscr(obj, key, val);
+    if (g_err[0]) goto vm_error;
     NEXT();
 }
 
@@ -2398,6 +2682,16 @@ L_GET_ATTR: {
         found = imp_dict_obj_get(objv, imp_str_data(namev), imp_str_bytes(namev), &out);
     }
     PUSH(found ? out : imp_v_nil());
+    if (!found) {
+        /* x.nope 给 nil 是「属性可以不存在」的错语义：拼错字段名以后，nil 会一路传到
+         * 判定逻辑里当假值用，报错点离 bug 点可能隔几十行。 */
+        g_line = VM_LINE();
+        set_rt_error(g_line, "AttributeError", "E1006",
+                     "访问了对象上不存在的属性或方法；Impor 不会为不存在的成员造一个 nil。",
+                     "检查拼写，或在访问前用 if x has 属性 之类的判断（或先 print(type(x)) 看清对象）。",
+                     "%s 没有属性 '%s'", vm_type_name(objv), imp_str_data(namev));
+        if (g_err[0]) goto vm_error;
+    }
     NEXT();
 }
 
@@ -2481,11 +2775,12 @@ L_CALL_METHOD: {
             PUSH(r);
             NEXT();
         }
-        set_err("对象没有方法 %s", imp_str_data(namev));
-        report_err(g_err);
-        sp -= (int)nargs + 1;
-        PUSH(imp_v_nil());
-        NEXT();
+        g_line = VM_LINE();
+        set_rt_error(g_line, "AttributeError", "E1006",
+                     "在这个对象上找不到所调用的方法；继续往下走只能拿 nil 当返回值糊过去。",
+                     "检查方法名拼写，或查一下对象类型支持哪些方法（print(type(x))）。",
+                     "%s 没有方法 '%s'", vm_type_name(objv), imp_str_data(namev));
+        goto vm_error;
     }
     if (cf->bi >= 0) {
         ImpV r;
@@ -2493,6 +2788,7 @@ L_CALL_METHOD: {
         g_frame_top = fr + fi + 1;
         r = call_builtin(cf->bi, sp - nargs, (int)nargs);
         sp -= (int)nargs + 1;
+        if (g_err[0]) goto vm_error;         /* expect() 这类"会判定"的内建会在这里报错 */
         PUSH(r);
         NEXT();
     }
@@ -2501,7 +2797,7 @@ L_CALL_METHOD: {
          * 直接把「对象」那一格换成函数，实参原地不动当普通调用跑 */
         ImpV *ob = sp - nargs;
         int j;
-        if (fi + 2 >= VM_MAX_FRAMES) { set_err("调用栈过深（%u 层）", fi); goto vm_error; }
+        if (fi + 2 >= VM_MAX_FRAMES) { vm_fail_recursion((int)fi); goto vm_error; }
         ob[-1] = imp_func_value(cf);
         fr[fi].ip = ip;
         NEED(cf->nlocals - (int)nargs + 8);
@@ -2524,7 +2820,7 @@ L_CALL_METHOD: {
         ImpV *ob = sp - nargs;
         ImpV *nb;
         int j;
-        if (fi + 2 >= VM_MAX_FRAMES) { set_err("调用栈过深（%u 层）", fi); goto vm_error; }
+        if (fi + 2 >= VM_MAX_FRAMES) { vm_fail_recursion((int)fi); goto vm_error; }
         NEED(16);
         memmove(ob + 1, ob, sizeof(ImpV) * nargs);
         ob[-1] = imp_func_value(cf);     /* callee 位 */
@@ -2561,7 +2857,7 @@ L_WITH_ENTER: {
     {
         ImpV *ob = sp - 1;                     /* ob[-1] 就是对象那一格 */
         int j;
-        if (fi + 2 >= VM_MAX_FRAMES) { set_err("调用栈过深（%u 层）", fi); goto vm_error; }
+        if (fi + 2 >= VM_MAX_FRAMES) { vm_fail_recursion((int)fi); goto vm_error; }
         NEED(16);
         ob[0] = objv;                          /* self 位（对象本来就在这儿，写一遍更省心） */
         ob[-1] = imp_func_value(cf);           /* callee 位 */
@@ -2600,7 +2896,7 @@ L_WITH_EXIT: {
     }
     {
         int j;
-        if (fi + 2 >= VM_MAX_FRAMES) { set_err("调用栈过深（%u 层）", fi); goto vm_error; }
+        if (fi + 2 >= VM_MAX_FRAMES) { vm_fail_recursion((int)fi); goto vm_error; }
         NEED(16);
         PUSH(imp_func_value(cf));              /* callee */
         PUSH(objv);                            /* self */
@@ -2717,7 +3013,7 @@ L_CALL: {
     } else {
         ImpV *nb = sp - nargs;      /* 形参原位当局部变量，一次拷贝都没有 */
         int j;
-        if (fi + 2 >= VM_MAX_FRAMES) { set_err("调用栈过深（%u 层）", fi); goto vm_error; }
+        if (fi + 2 >= VM_MAX_FRAMES) { vm_fail_recursion((int)fi); goto vm_error; }
         fr[fi].ip = ip;
         NEED(cf->nlocals - nargs + 8);
         for (j = nargs; j < cf->nlocals; j++) nb[j] = imp_v_nil();

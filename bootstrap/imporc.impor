@@ -284,7 +284,13 @@ def mi_decls_of(names)
             # 同一函数里可能多次 `var c`（比如两段循环各写一遍），
             # 序言只能声明一次，这里去重。
             if len(cur) > 0 and list_has(seen, cur) == 0
-                set res = res + "Val *l_" + cur + " = NULL;\n"
+                # 第 15 条：这里原来是 `= NULL;`。函数入口给 NULL，而 `var x = ...`
+                # 走的是「现造盒子」`l_x = rt_box_new(值)`——盒子只在 var 那条语句
+                # 真的执行时才存在。于是 `var` 写在没走到的分支里、块外再给它赋值，
+                # 就是往 NULL 盒子里写值，直接 0xC0000005。
+                # 入口统一先造一个空盒子：盒子的存在与「语句有没有执行」解耦，
+                # 之后 var 重新绑盒子不影响闭包已捕获的旧盒子，值语义保持原样。
+                set res = res + "Val *l_" + cur + " = rt_box_new(v_null());\n"
                 set seen = seen + cur + "|"
             set cur = ""
         else
@@ -7449,7 +7455,8 @@ set gp2 = 0
 next_arg()
 var gmode = "build"
 var gscript = "arg_script.impor"
-var goutname = "out2.exe"
+# 空串 = 还没定；解析完参数后按源文件名推导默认产物名（第 14 条）
+var goutname = ""
 var gextra = ""
 # 参数来源：args() 或 imporc_args.txt（imporc.cmd 封装写入；自举验证也写此文件）
 if len(gt2) > 0
@@ -7507,6 +7514,38 @@ if len(gt2) > 0
 # 而 cc64.bat 会把探测结果写进 %LOCALAPPDATA%\Impor\cc_probe.txt。这里先读它：
 # 明确写着 tcc，就直接调随包的 64 位 tcc.exe，一个 shell 都不经过。
 # 写着 gcc、或文件不存在（首次）→ 照旧走 cc64.bat，行为与以前完全一致。
+def mi_ascii_stem(path)
+    # 第 14 条缺陷：中间产物不能再用写死的 out2.c / out2_tcc.exe。
+    # 写死名落在当前工作目录，于是同一目录下两个 build 并发就互相覆盖 C 源，
+    # 编出来的 exe 是别人的程序；还可能被对方删掉，报 file 'out2.c' not found。
+    # 这里从输出名派生一个只含 [A-Za-z0-9_] 的 stem：各目标各用各的中间文件，
+    # 同一目标重编时路径稳定（增量侧车 .impsrc 照旧命中）。
+    # 只留 ASCII 是有意的：C 编译器多是 ANSI 程序，路径里带中文会写成 ??。
+    var n = len(path)
+    var i = n - 1
+    var base = path
+    while i >= 0
+        var c = strcut(path, i, i + 1)
+        if c == "\\" or c == "/"
+            set base = strcut(path, i + 1, n)
+            break
+        set i = i - 1
+    var ok = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    var res = ""
+    var j = 0
+    var bn = len(base)
+    while j < bn
+        var c2 = strcut(base, j, j + 1)
+        if len(c2) == 1 and strfind(ok, c2) >= 0
+            set res = res + c2
+        else
+            set res = res + "_"
+        set j = j + 1
+    if len(res) == 0
+        set res = "out"
+    # 尾巴带长度：a-b.exe 与 a_b.exe 会洗成同一个 stem，靠长度分开
+    return res + "_" + str(bn)
+
 def cc_cmd(src, out, home)
     # 5.19：改用 find_res 解析好的 g_tcc / g_ccbat，支持独立分发布局。
     # 另外：独立包里没有 cc64.bat、新机器上也没有 cc_probe.txt 这个探测缓存，
@@ -7568,8 +7607,28 @@ var graw = src
 # 5.17.12：--lib 模式得在剥掉 export 之前把签名抓下来
 if glib == 1
     set gexpdefs = mi_export_defs(src)
-    if goutname == "out2.exe"
-        set goutname = "out2.dll"
+# 第 14 条：默认产物名不再写死 out2.exe。写死名落在当前目录，两次 build 会互相覆盖，
+# 后编的把先编的顶掉，用户拿到的 exe 是另一个程序。改成跟源文件名走：
+#   imporc build hello.impor        → ./hello.exe
+#   imporc build hello.impor --lib  → ./hello.dll + ./hello.h
+if len(goutname) == 0
+    var gsb = gscript
+    var gsi = len(gsb) - 1
+    while gsi >= 0
+        var gsc = strcut(gsb, gsi, gsi + 1)
+        if gsc == "\\" or gsc == "/"
+            set gsb = strcut(gsb, gsi + 1, len(gsb))
+            break
+        set gsi = gsi - 1
+    if len(gsb) > 6
+        if strcut(gsb, len(gsb) - 6, len(gsb)) == ".impor"
+            set gsb = strcut(gsb, 0, len(gsb) - 6)
+    if len(gsb) == 0
+        set gsb = "out"
+    if glib == 1
+        set goutname = gsb + ".dll"
+    else
+        set goutname = gsb + ".exe"
 # 5.18：增量跳过 —— 产物已存在，且侧车（.impsrc）记的源码全文与这次完全一致，
 # 就直接收工，不再把 35 万行运行库丢给 tcc 重编一遍（本机每次约 590 ms）。
 # 侧车 = 源码全文 + 运行库大小，源码或运行库任一变化都会真的重编。
@@ -7787,13 +7846,16 @@ else
         # 已经包含代码生成器的全部决定：编译器实现一变，同一份源码生成的 C 就变，
         # 缓存自动失效，不用再维护一个版本号常量。戳就用 run.c 本身，不另存副本。
         filemkdir("_run_tmp")
-        var rsrc = "_run_tmp\\run.c"
-        var rexe = "_run_tmp\\run.exe"
+        # 第 14 条同一类问题：这里原来固定叫 run.c / run.exe / run.seal，
+        # 两个 imporc run 并发同样互相踩。按脚本名派生 stem，各脚本各用各的。
+        var rstem = mi_ascii_stem(gscript)
+        var rsrc = "_run_tmp\\" + rstem + ".c"
+        var rexe = "_run_tmp\\" + rstem + ".exe"
         # 5.17.10：戳从 run.c 里搬出来单独放。以前拿 run.c 本身当戳，于是
         # 「写 run.c → C 编译失败 → 退出」会留下 run.c(新) + run.exe(旧)，
         # 再跑同一份源码时戳命中，直接执行那个旧 exe——输出的是别的程序的结果。
         # 现在 run.c 只管当编译输入，run.seal 记"上次成功编译的是哪份 C"。
-        var rst = "_run_tmp\\run.seal"
+        var rst = "_run_tmp\\" + rstem + ".seal"
         var rhit = false
         if fileexists(rst) and fileexists(rexe)
             if fileread(rst) == ccode
@@ -7814,22 +7876,26 @@ else
         var rrun = system(rexe + gextra)
         exit(rrun)
 
-    filewrite("out2.c", ccode)
+    filemkdir("_build_tmp")
+    var mstem = mi_ascii_stem(goutname)
+    var msrc = "_build_tmp\\" + mstem + ".c"
+    filewrite(msrc, ccode)
     # v3.8.3 中文路径修复：C 编译器多半是 ANSI 程序，直接接收中文绝对输出路径会写成 ??。
     # 先输出到当前目录的 ASCII 相对文件名，再用 Unicode 文件 API 重命名到目标。
     # v4.6：改走 bootstrap/cc64.bat —— 优先 64 位 gcc（32 位 tcc 产物只有 2GB 地址空间，
     #       编译本种子自身时峰值约 2.0GB，会撞上限报 MemoryError[E1013]），无 gcc 时回退内置 tcc。
-    var gtccout = "out2_tcc.exe"
+    var gtccout = "_build_tmp\\" + mstem + ".exe"
     # 5.17.12：DLL 模式走 tcc -shared，产物是同名 .dll + .h
     if glib == 1
         var htxt = "/* 由 Impor imporc --lib 生成，勿手改。 */\n#ifndef IMPOR_LIB_H\n#define IMPOR_LIB_H\n\n#include <stddef.h>\n\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n#ifndef IMPOR_API\n#  define IMPOR_API __declspec(dllexport)\n#endif\n\n"
         set htxt = htxt + glibhdr
         set htxt = htxt + "\nIMPOR_API void impor_free_str(const char *s);\nIMPOR_API void impor_runtime_shutdown(void);\n\n#ifdef __cplusplus\n}\n#endif\n\n#endif\n"
-        filewrite("out2_lib.h", htxt)
-        var dllout = "out2_tcc.dll"
+        var mhdr = "_build_tmp\\" + mstem + ".h"
+        filewrite(mhdr, htxt)
+        var dllout = "_build_tmp\\" + mstem + ".dll"
         if fileexists(dllout)
             system("del /q \"" + dllout + "\"")
-        var lrc = system("\"" + g_tcc + "\" -shared -rdynamic -DIMPOR_BUILD_DLL out2.c -o " + dllout)
+        var lrc = system("\"" + g_tcc + "\" -shared -rdynamic -DIMPOR_BUILD_DLL " + msrc + " -o " + dllout)
         if not fileexists(dllout)
             print(gname, ": 第", mi_line_at(gpos), "行: DLL 链接失败 rc=", lrc)
             exit(2)
@@ -7838,12 +7904,12 @@ else
             set hname = strcut(hname, 0, len(hname) - 4) + ".h"
         if goutname != dllout
             filemv(dllout, goutname)
-        filemv("out2_lib.h", hname)
+        filemv(mhdr, hname)
         print(gname, ": 已生成 ", goutname, " 和 ", hname)
         exit(0)
     if fileexists(gtccout)
         system("del /q \"" + gtccout + "\"")
-    var rc = system(cc_cmd("out2.c", gtccout, ghome))
+    var rc = system(cc_cmd(msrc, gtccout, ghome))
     # 5.17.10：同样不信 rc，看产物。以前 tcc 的失败码被吞成 0 时会走 else 分支，
     # 对不存在的产物做 filemv，然后打印"已生成"——撒谎。
     if not fileexists(gtccout)

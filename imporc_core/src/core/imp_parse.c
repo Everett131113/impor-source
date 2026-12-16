@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "imp_obj.h"
+#include "imp_int.h"   /* imp_int_from_i64：大整数字面量要在常量池里精确保存 */
 
 /* ================= 记号 ================= */
 
@@ -35,6 +36,11 @@ typedef struct {
     int32_t     ival;
     double      fval;
     uint32_t    line;
+    /* 超过 int32 但仍在 int64 里的整数字面量：以前这里直接转成 double，
+     * 于是 9223372036854775807 在源头就已经不是精确值了，后面再怎么算都对不回来。
+     * i64big=1 时用 i64val 建大整数常量，ival 不用。 */
+    int64_t     i64val;
+    int         i64big;
 } Token;
 
 typedef struct {
@@ -235,6 +241,8 @@ static void lex_next(Lexer *lx)
     t->start = s + lx->pos;
     t->ival = 0;
     t->fval = 0.0;
+    t->i64val = 0;
+    t->i64big = 0;
     t->len = 0;
 
     if (lx->pos >= n) {
@@ -257,7 +265,8 @@ static void lex_next(Lexer *lx)
         size_t st = lx->pos;
         int isfloat = 0;
         if (s[lx->pos] == '0' && lx->pos + 1 < n && (s[lx->pos + 1] == 'x' || s[lx->pos + 1] == 'X')) {
-            long v = 0;
+            int64_t v = 0;
+            int overflow = 0;
             lx->pos += 2;
             while (lx->pos < n) {
                 unsigned char c = (unsigned char)s[lx->pos];
@@ -266,12 +275,14 @@ static void lex_next(Lexer *lx)
                 else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
                 else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;
                 else break;
+                if (v > (int64_t)0x07FFFFFFFFFFFFFFLL) overflow = 1;
                 v = v * 16 + d;
                 lx->pos++;
             }
-            t->kind = TK_INT;
-            t->ival = (int32_t)v;
             t->len = lx->pos - st;
+            if (overflow) { t->kind = TK_FLOAT; t->fval = strtod(s + st, NULL); return; }
+            if (v <= 2147483647LL) { t->kind = TK_INT; t->ival = (int32_t)v; }
+            else { t->kind = TK_INT; t->i64big = 1; t->i64val = v; }
             return;
         }
         while (lx->pos < n && is_digit((unsigned char)s[lx->pos])) lx->pos++;
@@ -294,15 +305,20 @@ static void lex_next(Lexer *lx)
             t->kind = TK_FLOAT;
             t->fval = strtod(s + st, NULL);
         } else {
-            long long v = 0;
+            /* 整数按十进制逐位攒进 int64：只要还在 64 位里就保持精确，
+             * 超出 int32 的存成「大整数常量」而不是 double。
+             * 以前 v > 2147483647 就整段转 strtod，2147483648 这种常用边界值
+             * 在源码里就已经是 2147483648.0 了，比较和整除全跟着漂。 */
+            int64_t v = 0;
             size_t q;
-            int big = 0;
+            int overflow = 0;
             for (q = st; q < lx->pos; q++) {
+                if (v > (int64_t)922337203685477580LL) { overflow = 1; break; }
                 v = v * 10 + (s[q] - '0');
-                if (v > 4294967296LL) { big = 1; break; }
             }
-            if (big || v > 2147483647LL) { t->kind = TK_FLOAT; t->fval = strtod(s + st, NULL); }
-            else { t->kind = TK_INT; t->ival = (int32_t)v; }
+            if (overflow) { t->kind = TK_FLOAT; t->fval = strtod(s + st, NULL); }
+            else if (v <= 2147483647LL) { t->kind = TK_INT; t->ival = (int32_t)v; }
+            else { t->kind = TK_INT; t->i64big = 1; t->i64val = v; }
         }
         return;
     }
@@ -775,6 +791,13 @@ static void compile_primary(Comp *C)
     uint32_t line = C->lx.tok.line;
     switch (C->lx.tok.kind) {
     case TK_INT:
+        if (C->lx.tok.i64big) {
+            /* 超出 int32 的整数字面量：走常量池，建精确的大整数 */
+            imp_emit(chunk_of(C), OP_CONST, line);
+            imp_emit_u32(chunk_of(C), add_const(C, imp_int_from_i64(C->lx.tok.i64val)), line);
+            next(C);
+            return;
+        }
         imp_emit(chunk_of(C), OP_INT, line);
         imp_emit_i32(chunk_of(C), C->lx.tok.ival, line);
         next(C);
@@ -2046,7 +2069,7 @@ static void compile_enum(Comp *C)
         imp_emit_u32(chunk_of(C), add_const(C, name_const(C, C->lx.tok.start, C->lx.tok.len)), line);
         next(C);
         if (accept(C, TK_ASSIGN)) {
-            if (C->lx.tok.kind == TK_INT) { nextv = C->lx.tok.ival; next(C); }
+            if (C->lx.tok.kind == TK_INT && !C->lx.tok.i64big) { nextv = C->lx.tok.ival; next(C); }
             else { fail(C, "enum 成员的值只支持整数字面量"); break; }
         }
         imp_emit(chunk_of(C), OP_INT, line);
