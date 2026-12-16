@@ -1,6 +1,5 @@
 # std/graph —— 邻接表图：BFS/DFS、连通分量、最短路、拓扑排序、并查集、最小生成树
 
-import std.heapx
 
 class Graph
     def __init__(self, directed: bool)
@@ -104,27 +103,31 @@ def bfs_dist(g: Graph, start) -> dict
     return d
 
 def dijkstra(g: Graph, start) -> dict
+    # 5.18.18：这里原来用 heapx.MinHeap 做优先队列。但 `use std.heapx` 写在模块内部
+    # 不会被递归展开，dijkstra 一跑到 MinHeap() 就报「不认识内建函数」。
+    # 图规模本来就小，改成「取当前未访问的最短点」的线性扫描，模块自包含。
     var dist = {}
     for n in g.nodes()
         dist.set(to_str(n), 1000000000.0)
     dist.set(to_str(start), 0.0)
-    var h = heapx.MinHeap()
-    h.push(0.0, to_str(start))
     var done = {}
-    while not h.empty()
-        var top = h.pop()
-        var cur = top.get(1)
-        var dv = top.get(0)
-        if done.has(cur)
-            continue
-        done.set(cur, 1)
-        if dv > dist.get(cur)
-            continue
-        for e in g.weights_of(cur)
+    var names = g.nodes()
+    while len(done) < len(names)
+        var pick = nil
+        var best = 1000000000.0
+        for n in names
+            var k = to_str(n)
+            if not done.has(k) and dist.get(k) <= best
+                set best = dist.get(k)
+                set pick = k
+        if pick == nil
+            break
+        done.set(pick, 1)
+        var dv = dist.get(pick)
+        for e in g.weights_of(pick)
             var nd = dv + e.get(1)
             if nd < dist.get(e.get(0))
                 dist.set(e.get(0), nd)
-                h.push(nd, e.get(0))
     return dist
 
 def components(g: Graph) -> list

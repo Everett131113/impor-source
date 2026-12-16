@@ -5383,6 +5383,19 @@ def gen_stmt()
                     continue
                 set glocals = mplocals
                 gf_add(gf_take() + "static Val m_" + clsname + "_" + mname + "(Obj *self, Val *args) {\n")
+                # 5.18.18：方法形参也要有盒子。以前方法体内只认 self，读或调用形参名
+                # 会生成 (*l_f)，而 l_f 从没声明 —— C 报 'l_f' undeclared。
+                # lib/std/game 的 Grid.show(map_fn) 就卡在这一行。
+                var mrest = gparams
+                var mpi = 0
+                while len(mrest) > 0
+                    var msp = strfind(mrest, ";")
+                    if msp < 0
+                        break
+                    var mnm = strcut(mrest, 0, msp)
+                    set mrest = strcut(mrest, msp + 1, len(mrest))
+                    gf_add(gf_take() + "Val *l_" + mnm + " = rt_box_new(args[" + to_str(mpi) + "]);\n")
+                    set mpi = mpi + 1
                 set gmethod = true
                 set ginfunc = true
                 # 方法体同样需要局部提升与隐式返回（`var v = ...` 只赋盒子不声明）

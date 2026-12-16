@@ -58,7 +58,7 @@ class SegMin
         while size < n
             size = size * 2
         self.size = size
-        var inf = 1.0e18
+        var inf = 1000000000000000000.0
         var t = []
         var i = 0
         while i < 2 * size
@@ -95,7 +95,7 @@ class SegMin
     def query(self, l: int, r: int)
         var a = self.size + l
         var b = self.size + r
-        var out = 1.0e18
+        var out = 1000000000000000000.0
         while a < b
             if a % 2 == 1
                 if self.t.get(a) < out

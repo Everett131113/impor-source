@@ -3281,6 +3281,14 @@ static Val rt_method(Val self, const char *name, Val *args, int n) {
                 if (rt_key_eq(self.a->items[i], args[0])) return v_bool(1);
             return v_bool(0);
         }
+        /* 5.18.18：补 set。lib/std 里 graph / game / table 全写成 d.set(k, v)，
+           以前这里直接落到「字典无此方法」，模块一跑就死；而 d[k] = v 一直是好的。
+           两种写法等价，补上这一个就不必把几个模块的几十处都改掉。 */
+        if (strcmp(m, "set") == 0) {
+            if (n < 2) rt_throw("TypeError", "dict.set 需要 2 个参数");
+            rt_dict_set(self, args[0], args[1]);
+            return self;
+        }
         rt_throw("AttributeError", "字典无此方法");
         return v_null();
     }
