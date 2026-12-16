@@ -1,7 +1,40 @@
 import strfmt
 
 # std/chart —— 终端图表：柱状、横条、折线、散点、饼图、热力、直方、蜡烛
-# 全部返回字符串，可直接 print。中文标签靠 dwidth/dpad 对齐。
+# 全部返回字符串，可直接 print。中文标签靠 _ch_dw/_ch_pad 对齐。
+
+# 5.18.17：`"".join(row)` 是语法错误（字面量不能直接调方法，join 也不是内建）。
+# 图表每一行都要拼，这里给模块一份私有的无分隔拼接。
+def _ch_join(xs: list) -> str
+    var s = ""
+    var i = 0
+    var n = len(xs)
+    while i < n
+        s = s + xs[i]
+        i += 1
+    return s
+
+# 5.18.17：模块原来调 dwidth()/dpad() 对齐中文标签，但这两个名字
+# 全库没有定义、运行时也没有内建，一跑到就报 E1099「C 后端不认识这个内建函数」。
+# 改为本地实现：ASCII 记 1 列、非 ASCII（中文等）记 2 列。
+# 取字符用 s[i]、取码点用 ord()——这两个在自举后端和原生核心上行为一致
+# （strbyte/strcut 只在自举侧有，切片语法只在自举侧有，都不能用在这里）。
+def _ch_dw(s: str) -> int
+    var w = 0
+    var i = 0
+    while i < len(s)
+        if ord(s[i]) > 127
+            w = w + 2
+        else
+            w = w + 1
+        i += 1
+    return w
+
+def _ch_pad(s: str, w: int) -> str
+    var cur = _ch_dw(s)
+    if cur >= w
+        return s
+    return s + rpt(" ", w - cur)
 
 def rpt(s: str, n: int) -> str
     if n <= 0
@@ -53,7 +86,7 @@ def bar_chart(labels: list, values: list, width: int) -> str
     var i = 0
     var lab_w = 0
     for l in labels
-        var w = dwidth(l)
+        var w = _ch_dw(l)
         if w > lab_w
             lab_w = w
     while i < len(values)
@@ -64,7 +97,7 @@ def bar_chart(labels: list, values: list, width: int) -> str
         var lab = ""
         if i < len(labels)
             lab = labels.get(i)
-        out = out + dpad(lab, lab_w) + " | " + rpt("█", n) + " " + fmt_num(v) + "\n"
+        out = out + _ch_pad(lab, lab_w) + " | " + rpt("█", n) + " " + fmt_num(v) + "\n"
         i += 1
     return out
 
@@ -123,7 +156,7 @@ def line_chart(values: list, height: int, width_mark: str) -> str
     r = 0
     while r < height
         var val = hi - r * span / (height - 1)
-        out = out + pad_left(fmt_num(val), 8) + " │" + "".join(grid.get(r)) + "\n"
+        out = out + pad_left(fmt_num(val), 8) + " │" + _ch_join(grid.get(r)) + "\n"
         r += 1
     out = out + "         └" + rpt("─", n) + "\n"
     return out
@@ -159,7 +192,7 @@ def area_chart(values: list, height: int) -> str
     var out = ""
     r = 0
     while r < height
-        out = out + "".join(grid.get(r)) + "\n"
+        out = out + _ch_join(grid.get(r)) + "\n"
         r += 1
     return out
 
@@ -203,7 +236,7 @@ def scatter(xs: list, ys: list, w: int, h: int) -> str
     var out = ""
     r = 0
     while r < h
-        out = out + "".join(grid.get(r)) + "\n"
+        out = out + _ch_join(grid.get(r)) + "\n"
         r += 1
     return out
 
@@ -270,7 +303,7 @@ def heatmap(rows: list, cols: list, matrix: list) -> str
         var lab = ""
         if i < len(rows)
             lab = rows.get(i)
-        var line = dpad(lab, 6) + " "
+        var line = _ch_pad(lab, 6) + " "
         for v in matrix.get(i)
             var k = int((v - lo) * 4 / span)
             if k < 0
@@ -363,12 +396,12 @@ def candle(opens: list, highs: list, lows: list, closes: list, height: int) -> s
     var out = ""
     r = 0
     while r < height
-        out = out + "".join(grid.get(r)) + "\n"
+        out = out + _ch_join(grid.get(r)) + "\n"
         r += 1
     return out
 
 def pad_left(s: str, w: int) -> str
-    var cur = dwidth(s)
+    var cur = _ch_dw(s)
     if cur >= w
         return s
     return rpt(" ", w - cur) + s
@@ -380,7 +413,7 @@ def gauge(label: str, value, total: int) -> str
     if pct > 1
         pct = 1
     var n = int(pct * 20)
-    return dpad(label, 12) + " [" + rpt("█", n) + rpt("░", 20 - n) + "] " + to_str(int(pct * 100)) + "%"
+    return _ch_pad(label, 12) + " [" + rpt("█", n) + rpt("░", 20 - n) + "] " + to_str(int(pct * 100)) + "%"
 
 def align_series(series: list, fill)
     var n = 0
@@ -443,7 +476,7 @@ def multi_line(series: list, names: list, height: int) -> str
     var out = ""
     r = 0
     while r < height
-        out = out + "".join(grid.get(r)) + "\n"
+        out = out + _ch_join(grid.get(r)) + "\n"
         r += 1
     var leg = ""
     si = 0

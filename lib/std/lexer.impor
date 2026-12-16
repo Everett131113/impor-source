@@ -1,6 +1,19 @@
 # std/lexer —— 通用词法分析器 + Pratt 表达式解析器 + 求值器
 # 用途：写配置 DSL、公式引擎、迷你语言，不必自己重写分词逻辑。
 
+# 5.18.17：`", ".join(xs)` 在 Impor 里是语法错误——字面量不能直接调方法，
+# join 也不是内建。这里给模块一份私有的拼接实现。
+def _lx_join(xs: list, sep: str) -> str
+    var s = ""
+    var i = 0
+    var n = len(xs)
+    while i < n
+        if i > 0
+            s = s + sep
+        s = s + xs[i]
+        i += 1
+    return s
+
 exception LexError
 
 class Token
@@ -9,12 +22,11 @@ class Token
         self.text = text
         self.line = line
         self.col = col
-
-    def __init__(self, kind: str)
-        self.kind = kind
-        self.text = ""
-        self.line = 1
-        self.col = 1
+    # 5.18.17：这里原来还有第二个 `def __init__(self, kind)`，想做"只给 kind 的
+    # 简写构造"。Impor 不支持方法重载（C 后端按名字直出 m_Token___init__），
+    # 两个同名函数在 C 层就是 redefinition。而自举编译器目前也不支持默认参数，
+    # 所以不能合成一个带默认值的版本。这个类在本模块内没有实例化点，直接去掉
+    # 一参版本，保留信息完整的那一个。
 
 def is_digit(c: str) -> bool
     if len(c) == 0
@@ -348,7 +360,7 @@ def hex_to_int(s: str) -> int
         i += 1
     return v
 
-def parse(src: str)
+def parse_src(src: str)
     var lx = Lexer(src)
     var toks = lx.tokens()
     var ps = Parser(toks)
@@ -426,9 +438,23 @@ def call_fn(n: str, args: list)
     if n == "round"
         return round(args.get(0))
     if n == "min"
-        return min(args)
+        # 5.18.17：Impor 的 min 是两参内建（rt_min2），不收列表。
+        # 原来写 min(args) 会被发成 rt_min2(args) → C 层 too few arguments。
+        var mn = args.get(0)
+        var mi = 1
+        while mi < len(args)
+            if args.get(mi) < mn
+                mn = args.get(mi)
+            mi += 1
+        return mn
     if n == "max"
-        return max(args)
+        var mx = args.get(0)
+        var mi2 = 1
+        while mi2 < len(args)
+            if args.get(mi2) > mx
+                mx = args.get(mi2)
+            mi2 += 1
+        return mx
     if n == "sin"
         return sin(args.get(0))
     if n == "cos"
@@ -443,7 +469,7 @@ def evaluate(src: str)
     return evaluate_env(src, {})
 
 def evaluate_env(src: str, env: dict)
-    var node = parse(src)
+    var node = parse_src(src)
     return eval_node(node, env)
 
 def define(env: dict, name: str, val)
@@ -469,5 +495,5 @@ def ast_text(node: dict) -> str
         var parts = []
         for a in node.get("args")
             parts.append(ast_text(a))
-        return node.get("name") + "(" + ", ".join(parts) + ")"
+        return node.get("name") + "(" + _lx_join(parts, ", ") + ")"
     return "?"

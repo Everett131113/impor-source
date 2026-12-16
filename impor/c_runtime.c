@@ -763,7 +763,7 @@ static const char *rt_diag_why(const char *t) {
 
 static const char *rt_diag_fix(const char *t) {
     if (strcmp(t, "ZeroDivisionError") == 0) return "在除法前判断除数（if b != 0 { ... }），或先检查数据来源是否可能为 0。";
-    if (strcmp(t, "TypeError") == 0) return "用 str() / num() / int() / float() 显式转换后再运算，或修正其中一个操作数。";
+    if (strcmp(t, "TypeError") == 0) return "用 str() / int() / to_num() 显式转换后再运算，或修正其中一个操作数。";
     if (strcmp(t, "IndexError") == 0) return "先用 len(容器) 检查边界，或改用 for x in 容器 / range(len(容器)) 遍历。";
     if (strcmp(t, "KeyError") == 0) return "先用 if key in dict 判断，或改用 dict.get(key, 默认值)。";
     if (strcmp(t, "ValueError") == 0) return "检查输入内容与格式，必要时先打印原始值再解析。";
@@ -862,8 +862,17 @@ static const char *rt_abort_type(const char *m) {
 static void rt_report_abort(const char *msg) {
     const char *t = rt_abort_type(msg);
     const char *c = rt_err_code(t);
+    const char *m = msg ? msg : "";
+    /* 5.18.17：调用点有的会手写「TypeError: xxx」这样带类型前缀的消息，因为
+       rt_abort_type 正是靠这个串判类型的；但打印时又会在前面加一次类型名，
+       于是输出成了「TypeError: TypeError: xxx」。类型判定继续吃原串，只在
+       打印前把与 t 相同的前缀剥掉。 */
+    {
+        size_t tl = strlen(t);
+        if (strncmp(m, t, tl) == 0 && m[tl] == ':' && m[tl + 1] == ' ') m += tl + 2;
+    }
     if (g_cur_line < 1 && g_trace_n > 0) g_cur_line = g_trace_line[g_trace_n - 1];
-    fprintf(stderr, "运行错误: 第%d行: %s: %s [%s]\n", g_cur_line, t, msg ? msg : "", c);
+    fprintf(stderr, "运行错误: 第%d行: %s: %s [%s]\n", g_cur_line, t, m, c);
     rt_print_snippet();
     fprintf(stderr, "  为什么： %s\n", rt_diag_why(t));
     fprintf(stderr, "  修复： %s\n", rt_diag_fix(t));
@@ -3459,6 +3468,27 @@ static Val rt_method(Val self, const char *name, Val *args, int n) {
             r2.a = arr_new(self.a->n > 0 ? self.a->n : 4);
             for (k = 0; k < self.a->n; k++) arr_push(r2.a, rt_val_dup(self.a->items[k]));
             return r2;
+        }
+        /* v5.18.17：补 get / set。原生核心（imp.exe）早就有这两个方法，
+           自举后端一直没有，导致 lib/std 里 77 处 list.get() 在自举侧
+           一跑到就抛 "数组无此方法"。语义严格对齐原生核心：
+           负索引从尾部数；get 越界返回 nil；set 越界静默忽略。 */
+        if (strcmp(m, "get") == 0) {
+            long long i3;
+            if (n < 1) rt_throw("TypeError", "get 需要 1 个参数");
+            i3 = rt_int(args[0]);
+            if (i3 < 0) i3 += self.a->n;
+            if (i3 < 0 || i3 >= self.a->n) return v_null();
+            return rt_val_dup(self.a->items[i3]);
+        }
+        if (strcmp(m, "set") == 0) {
+            long long i3;
+            if (n < 2) rt_throw("TypeError", "set 需要 2 个参数");
+            i3 = rt_int(args[0]);
+            if (i3 < 0) i3 += self.a->n;
+            if (i3 < 0 || i3 >= self.a->n) return v_null();
+            self.a->items[i3] = rt_val_dup(args[1]);
+            return v_null();
         }
         rt_throw("AttributeError", "数组无此方法");
         return v_null();

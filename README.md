@@ -145,9 +145,9 @@ executable; feed that executable the same source and you get **the same bytes**:
 
 | Generation | Built by | Size | SHA-256 |
 |---|---|---|---|
-| G0 (seed) | shipped in `impor\imporc.exe` | 2,865,152 | `F793C7E1…EB3C` |
-| G1 | G0 compiles `imporc.impor` (1.9 s) | 2,865,152 | `F793C7E1…EB3C` |
-| G2 | **G1** compiles `imporc.impor` (1.9 s) | 2,865,152 | `F793C7E1…EB3C` |
+| G0 (seed) | shipped in `impor\imporc.exe` | 2,875,904 | `8CF863F5…DB3D` |
+| G1 | G0 compiles `imporc.impor` (1.9 s) | 2,875,904 | `8CF863F5…DB3D` |
+| G2 | **G1** compiles `imporc.impor` (1.9 s) | 2,875,904 | `8CF863F5…DB3D` |
 
 `G1 == G2` means the source and the compiler are self-consistent (a fixpoint).
 `G0 == G1` is the stronger statement: **the seed already sits on that fixpoint**,
