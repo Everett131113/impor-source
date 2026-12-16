@@ -469,7 +469,7 @@
  " 错误 / ": " Error / ",
  "AI 失败：": "AI failure:",
  "Git 面板": "Git Panel",
- "⌘ 命令面板": "⌘ Command Panel",
+ "⌘ 命令面板": "⌘ Command Palette",
  "✓ 已生成 ": "✓ Generated ",
  "✓ 运行结束": "✓ Run completed",
  "❌ 构建失败": "❌ Build failed",

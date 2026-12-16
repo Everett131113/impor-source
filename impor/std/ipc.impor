@@ -29,12 +29,13 @@ var __why = ""
 
 def _try(path) {
     var lib = nil
-    try {
+    # 5.17.12：imporc 的 try 目前只认缩进写法（`try` 换行缩进块，`catch e` 换行缩进块），
+    # 写成 `try { } catch e { }` 会报「无法识别的语句 [ } ]」，这里改成缩进式。
+    try
         set lib = ffi_open(path)
-    } catch e {
+    catch e
         set __why = to_str(e.msg)
         return false
-    }
     if lib == nil {
         return false
     }
