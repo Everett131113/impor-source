@@ -1364,7 +1364,14 @@ def parse_primary0()
                                                                                             set base = "rt_system(" + args + ")"
                                                                                         else
                                                                                             if t == "exit"
-                                                                                                set base = "rt_exit(" + args + ")"
+                                                                                                # 5.17.x：exit() 不带参数要等价于 exit(0)。
+                                                                                                # 以前一律发 rt_exit()，而 rt_exit 必须收一个 Val，
+                                                                                                # 于是 "too few arguments to function" 直接编译失败。
+                                                                                                # 运行时有 rt_exit_script(void)，专门给这条路。
+                                                                                                if narg == 0
+                                                                                                    set base = "rt_exit_script()"
+                                                                                                else
+                                                                                                    set base = "rt_exit(" + args + ")"
                                                                                             else
                                                                                                 if t == "mem"
                                                                                                     set base = "rt_mem()"
