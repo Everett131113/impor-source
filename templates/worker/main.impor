@@ -1,0 +1,11 @@
+# templates/worker —— 常驻任务骨架：心跳 + 计数 + 到达上限干净退出
+# 真调度（cron、间隔、并发）用 std.sched；这份只演示"进程活着、可观察、能停"。
+def main()
+    var limit = 3
+    var n = 0
+    var t0 = clock()
+    while n < limit
+        set n = n + 1
+        print("[worker] tick", n, "t+", (clock() - t0) * 1000, "ms")
+    print("[worker] done", n)
+main()
