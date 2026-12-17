@@ -5,7 +5,7 @@ def read(path) {
     return fileread(path)
 }
 
-def write(path, text) {
+def write_text(path, text) {
     filewrite(path, text)
     return text
 }
@@ -41,7 +41,7 @@ def write_json(path, value) {
 }
 
 export read
-export write
+export write_text
 export exists
 export list
 export mkdir

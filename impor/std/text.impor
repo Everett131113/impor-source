@@ -92,7 +92,7 @@ def substring(s, start, end) {
     return s[start : end]
 }
 
-def repeat(s, n) {
+def repeat_str(s, n) {
     var out = ""
     var i = 0
     while i < n {
@@ -111,7 +111,7 @@ def pad_right(s, width, ch) {
     if len(s) >= width {
         return s
     }
-    return s + repeat(ch, width - len(s))
+    return s + repeat_str(ch, width - len(s))
 }
 
 def index_of(s, sub) {
@@ -175,7 +175,7 @@ export starts_with
 export ends_with
 export char_at
 export substring
-export repeat
+export repeat_str
 export pad_left
 export pad_right
 export index_of

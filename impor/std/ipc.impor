@@ -121,7 +121,7 @@ export def open(name, timeout_ms) {
     return ffi_call(__lib, "impor_ipc_open",[to_str(name), int(timeout_ms)], "int",["cstr", "int"])
 }
 
-export def write(conn, text) {
+export def write_text(conn, text) {
     if !_ensure() {
         return - 1
     }
@@ -184,7 +184,7 @@ export last_error
 export serve
 export accept
 export open
-export write
+export write_text
 export write_line
 export poll
 export line
