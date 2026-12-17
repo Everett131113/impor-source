@@ -1,0 +1,31 @@
+# 方法 / 闭包 / 函数值的形参默认值（5.21）
+class Box
+    def __init__(self, w = 2, h = 3)
+        set self.w = w
+        set self.h = h
+    def area(self, k = 1)
+        return self.w * self.h * k
+
+class Sub(Box)
+    def __init__(self, w = 4)
+        super.__init__(w, 5)
+    def area(self, k = 2)
+        return super.area(k) + 1
+
+var b = Box()
+print(b.w, b.h, b.area(), b.area(10))
+var s = Sub()
+print(s.w, s.h, s.area(), s.area(3))
+
+def outer(n)
+    def pick(a = 1, b = 100)
+        return a + b + n
+    return pick
+var f = outer(5)
+print(f(), f(2), f(2, 3))
+
+def mul(a, b = 5)
+    return a * b
+var h = mul
+print(h(2), h(2, 3))
+print(copy([1, 2]))

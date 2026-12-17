@@ -253,7 +253,7 @@ typedef char val_size_must_be_16[(sizeof(Val) == 16) ? 1 : -1];
 struct Arr { Val *items; long long n, cap; int mark; struct Arr *rp_prev, *rp_next; };
 /* v4.2：一等函数 / 闭包。code 统一为 (env, args)，env 是捕获变量指针数组 */
 typedef Val (*FnCode)(void *env, Val *args);
-struct Fn { FnCode code; void *env; int ncap; int arity; const char *name;
+struct Fn { FnCode code; void *env; int ncap; int arity; int min_arity; const char *name;
             int gc_mark; struct Fn *gc_prev, *gc_next; };
 /* v4.2：模块对象（导出名 -> 值），o 字段按指针复用 */
 typedef struct Mod { const char *name; Val attrs;
@@ -1468,7 +1468,7 @@ static Fn *rt_fn_alloc(FnCode code, void *env, int ncap, const char *name, int a
     Fn *f = (Fn *)malloc(sizeof(Fn));
     if (!f) rt_abort("内存不足");
     f->code = code; f->env = env; f->ncap = ncap;
-    f->name = name ? name : "<函数>"; f->arity = arity;
+    f->name = name ? name : "<函数>"; f->arity = arity; f->min_arity = arity;
     rt_fn_reg(f);
     return f;
 }
@@ -1498,6 +1498,16 @@ static Val rt_fn_mk(FnCode code, int arity, const char *name, int ncap, ...) {
     return rt_fn_new(code, env, ncap, name, arity);
 }
 static Val rt_new(const char *clsname, Val *args, int n);
+/* 5.21：可选形参（默认值）的运行时支撑。
+   rt_argc   = 本次调用真实传了几个实参，被调函数序言据它决定补哪些默认值；
+   rt_fn_min = 把函数值的最低实参数降到 m（只有带默认值的函数才降）。
+   默认值本身落在各函数序言里：if (rt_argc <= k) args[k] = <字面量>;
+   于是调用点不必知道被调者是谁——方法、super、回调、函数值一律覆盖。 */
+static int rt_argc = 0;
+static Val rt_fn_min(Val v, int m) {
+    if (v.t == V_FUNC && v.fn && m >= 0 && m < v.fn->arity) v.fn->min_arity = m;
+    return v;
+}
 static Val rt_call(Val fv, Val *args, int n) {
     if (fv.t == V_MODULE) {
         /* v5.18.17：类引用（rt_cls_ref 造的值带 "@cls:" 前缀）被调用 = 构造实例。 */
@@ -1509,8 +1519,19 @@ static Val rt_call(Val fv, Val *args, int n) {
     }
     if (fv.t != V_FUNC || !fv.fn)
         rt_throw("TypeError", "这个值不是函数，不能调用");
-    if (n != fv.fn->arity)
+    if (n < fv.fn->min_arity || n > fv.fn->arity)
         rt_throw("TypeError", "函数参数个数不匹配");
+    if (n < fv.fn->arity) {
+        /* 5.21：缺的尾参先补 nil 占位，实参数照实记进 rt_argc，
+           序言据此填默认值。形参上限 16 个。 */
+        Val buf[16];
+        int i, need = fv.fn->arity;
+        if (need > 16) rt_throw("TypeError", "函数参数个数不匹配");
+        for (i = 0; i < need; i++) buf[i] = (i < n) ? args[i] : v_null();
+        rt_argc = n;
+        return fv.fn->code(fv.fn->env, buf);
+    }
+    rt_argc = n;
     return fv.fn->code(fv.fn->env, args);
 }
 
@@ -2590,7 +2611,6 @@ static void rt_rethrow(int level) {
     exit(1);
 }
 static Val obj_call(Obj *o, const char *name, Val *args, int n) {
-    (void)n;
     if (!o) rt_abort("空对象调用方法");
     int cid = o->cls_id;
     while (cid >= 0) {
@@ -2599,7 +2619,18 @@ static Val obj_call(Obj *o, const char *name, Val *args, int n) {
             if (strcmp(m->name, name) == 0) {
                 Val r;
                 rt_trace_push(m->name, 0);
-                r = m->fn(o, args);
+                /* 5.21：实参先补齐到 16 槽再进方法体。方法拿不到实参数，序言里要按
+                   rt_argc 填默认值；顺带把「读缺省尾参 = 越界读栈」这个老问题一起消掉。 */
+                if (n <= 16) {
+                    Val mab[16];
+                    int mi;
+                    for (mi = 0; mi < 16; mi++) mab[mi] = (mi < n) ? args[mi] : v_null();
+                    rt_argc = n;
+                    r = m->fn(o, mab);
+                } else {
+                    rt_argc = n;
+                    r = m->fn(o, args);
+                }
                 rt_trace_pop();
                 return r;
             }
@@ -3737,7 +3768,6 @@ static Val rt_method(Val self, const char *name, Val *args, int n) {
     return v_null();
 }
 static Val rt_supercall(Obj *o, const char *from_cls, const char *name, Val *args, int n) {
-    (void)n;
     if (!o) rt_abort("空对象 super");
     int cid = from_cls ? cls_id_of(from_cls) : -1;
     if (cid >= 0 && g_cls_tab[cid]->base)
@@ -3747,7 +3777,19 @@ static Val rt_supercall(Obj *o, const char *from_cls, const char *name, Val *arg
     while (cid >= 0) {
         const Method *ms = cls_methods(cid);
         for (const Method *m = ms; m && m->name; m++)
-            if (strcmp(m->name, name) == 0) return m->fn(o, args);
+            if (strcmp(m->name, name) == 0) {
+                /* 5.21：super 调用也必须补齐实参并刷新 rt_argc，否则父类方法
+                   序言读到的是外层的旧实参数，会把调用方显式传的值盖成默认值。 */
+                if (n <= 16) {
+                    Val sab[16];
+                    int si;
+                    for (si = 0; si < 16; si++) sab[si] = (si < n) ? args[si] : v_null();
+                    rt_argc = n;
+                    return m->fn(o, sab);
+                }
+                rt_argc = n;
+                return m->fn(o, args);
+            }
         cid = g_cls_tab[cid]->base ? cls_id_of(g_cls_tab[cid]->base) : -1;
     }
     rt_abort("super 未找到方法");
@@ -3779,7 +3821,19 @@ static Val rt_new(const char *clsname, Val *args, int n) {
             if (strcmp(m->name, "__init__") == 0) { found = m; break; }
         ic = g_cls_tab[ic]->base ? cls_id_of(g_cls_tab[ic]->base) : -1;
     }
-    if (found) found->fn(o, args);
+    if (found) {
+        /* 5.21：__init__ 的默认值同样靠序言 + rt_argc 落地 */
+        if (n <= 16) {
+            Val iab[16];
+            int ii;
+            for (ii = 0; ii < 16; ii++) iab[ii] = (ii < n) ? args[ii] : v_null();
+            rt_argc = n;
+            found->fn(o, iab);
+        } else {
+            rt_argc = n;
+            found->fn(o, args);
+        }
+    }
     return v_obj(o);
 }
 
