@@ -460,7 +460,14 @@ typedef struct {
     char   *consts[256];       /* const 声明的名字：赋值时编译期拒绝（E1009） */
     int     nconsts;
     uint16_t class_slot;       /* 类体成员字典所在的临时槽位 */
-    struct {
+    /* 契约层（E1014）：interface 方法表、abstract 类名单、类方法表（含父类链）。
+     * 这一层只做静态检查，不生成任何代码——所以表都放在编译期结构里。 */
+    struct { char *name; char *methods; } ifs[32];
+    int     nifs;
+    struct { char *name; char *methods; char *parent; } cls[64];
+    int     ncls;
+    char   *cur_clsm;          /* 正在编译的类已声明的方法名（空格分隔） */
+    int     cur_abs;           /* abstract class：接口方法允许只声明不实现 */    struct {
         uint32_t start;
         uint32_t cont;          /* continue 的落点：while 是条件处，for 是自增处 */
         int     *breaks; int nbreaks, cbreaks;
@@ -481,15 +488,29 @@ static void fail(Comp *C, const char *msg)
 
 /* 5.19：六段式编译期错误（行号/异常名/原因/码/为什么/修复/文档）。
  * 与自举侧 mi_err_code、运行期 set_rt_error 同形态，前缀是「编译错误」。 */
-static void fail6(Comp *C, const char *code, const char *exc, const char *what,
-                  const char *why, const char *fix)
+static void fail6_at(Comp *C, uint32_t line, const char *code, const char *exc, const char *what,
+                     const char *why, const char *fix)
 {
     if (C->failed) return;
     C->failed = 1;
     snprintf(C->err, sizeof(C->err),
              "第%u行: %s: %s [%s]\n  为什么： %s\n  修复： %s\n  文档： docs/errors.md#%s",
-             C->lx.tok.line, exc, what, code, why, fix, code);
+             line, exc, what, code, why, fix, code);
 }
+static void fail6(Comp *C, const char *code, const char *exc, const char *what,
+                  const char *why, const char *fix)
+{
+    /* 忘了传行号的地方都走这里：取当前 token 的行。
+     * 契约校验（implements 缺方法）发生在类体扫完之后，当前 token 已经跑到下一个语句，
+     * 那种场合必须用 fail6_at 把 class 声明行带进来，不然行号会报到类后面几行。 */
+    fail6_at(C, C->lx.tok.line, code, exc, what, why, fix);
+}
+
+/* 契约层辅助的前置声明：方法体解析（def）比这些函数的定义出现得早，
+ * 类体里每遇到一个 def 就要往名单里追加名字，所以先把签名放这里。 */
+static void cstr_app(char **acc, const char *s, size_t n);
+static int  cstr_has(const char *list, const char *s, size_t n);
+static int  find_if_idx(Comp *C, const char *n, size_t len);
 
 static int is_const_name(Comp *C, const char *nm, size_t l)
 {
@@ -1292,6 +1313,7 @@ static void compile_fn_def(Comp *C)
         memcpy(nbuf, name, cn);
         nbuf[cn] = 0;
     }
+    if (is_method) cstr_app(&C->cur_clsm, nbuf, strlen(nbuf));   /* 契约层：类体里每个 def 都记名字 */
     next(C);
 
     child = imp_func_new(nbuf, 0);
@@ -1665,6 +1687,16 @@ static void compile_exception(Comp *C)
     imp_emit(chunk_of(C), OP_CONST, line);
     imp_emit_u32(chunk_of(C), add_const(C, imp_str_new("", 0)), line);
     imp_emit(chunk_of(C), OP_STORE_SUBSCR, line);
+    /* members["__exc__"] = true
+     * 运行期靠这个标记把「异常实例」和普通实例分开：str(e) 要打成
+     * 「类型: 消息」，普通实例仍然是 <obj>。自举侧 rt_err_obj 就是这个口径，
+     * 以前 VM 只会打 <obj>，catch e 之后一 print 就对不上。 */
+    imp_emit(chunk_of(C), OP_LOAD_LOCAL, line);
+    imp_emit_u16(chunk_of(C), mslot, line);
+    imp_emit(chunk_of(C), OP_CONST, line);
+    imp_emit_u32(chunk_of(C), add_const(C, name_const(C, "__exc__", 7)), line);
+    imp_emit(chunk_of(C), OP_TRUE, line);
+    imp_emit(chunk_of(C), OP_STORE_SUBSCR, line);
 
     if (has_parent) load_name(C, pname, plen);
     imp_emit(chunk_of(C), OP_LOAD_LOCAL, line);
@@ -1750,52 +1782,66 @@ static void compile_try(Comp *C)
         if (C->failed) break;
         if (!(C->lx.tok.kind == TK_KW && C->lx.tok.ival == KW_CATCH)) break;
         next(C);
-        /* 无类型 catch：catch { … } 或 catch (e) { … }，通吃所有异常 */
-        if (C->lx.tok.kind != TK_ID) {
+        /* catch 的四种写法，逐条对齐自举侧（bootstrap\imporc.impor 的
+         * 「catch [类型] 变量 块」）：
+         *   catch (e) { }    → 通配，绑到 e
+         *   catch { }        → 通配，不绑
+         *   catch Type e     → 只接 Type，绑到 e
+         *   catch e { }      → 通配，绑到 e
+         * 最后一条以前被当成「按类型过滤」，于是 catch e 的块里一用 e 就
+         * NameError：自举侧一直把单个标识符当变量名，两边对不上，这里改齐。 */
+        if (C->lx.tok.kind == TK_LP) {
             int wslot = -1;
-            if (C->lx.tok.kind == TK_LP) {
-                next(C);
-                if (C->lx.tok.kind == TK_ID) { wslot = local_declare(C, C->lx.tok.start, C->lx.tok.len); next(C); }
-                expect(C, TK_RP, "catch 缺少 ')'");
-            }
+            next(C);
+            if (C->lx.tok.kind == TK_ID) { wslot = local_declare(C, C->lx.tok.start, C->lx.tok.len); next(C); }
+            expect(C, TK_RP, "catch 缺少 ')'");
             if (wslot >= 0) {
                 imp_emit(chunk_of(C), OP_STORE_LOCAL, line);
                 imp_emit_u16(chunk_of(C), (uint16_t)wslot, line);
             } else {
-                imp_emit(chunk_of(C), OP_POP, line);      /* 不要这个异常值 */
+                imp_emit(chunk_of(C), OP_POP, line);
             }
             compile_block(C);
             if (!C->failed && nj < 32) jends[nj++] = imp_emit_jump(chunk_of(C), OP_JUMP, line);
-            break;                                        /* 通配之后不可能再匹配别的类型 */
+            break;
+        }
+        if (C->lx.tok.kind != TK_ID) {                 /* catch { }：通配，不绑 */
+            imp_emit(chunk_of(C), OP_POP, line);
+            compile_block(C);
+            if (!C->failed && nj < 32) jends[nj++] = imp_emit_jump(chunk_of(C), OP_JUMP, line);
+            break;
         }
         {
             char *cn;
             size_t cl = C->lx.tok.len;
-            int slot = -1;
-            uint32_t jnomatch;
             cn = (char *)malloc(cl + 1);
             if (!cn) { fail(C, "内存不足"); break; }
             memcpy(cn, C->lx.tok.start, cl);
             cn[cl] = 0;
             next(C);
-            if (C->lx.tok.kind == TK_ID) {       /* catch A e：把异常绑到 e */
-                slot = local_declare(C, C->lx.tok.start, C->lx.tok.len);
+            if (C->lx.tok.kind == TK_ID) {             /* catch Type e */
+                int slot = local_declare(C, C->lx.tok.start, C->lx.tok.len);
+                uint32_t jnomatch;
                 next(C);
-            }
-            imp_emit(chunk_of(C), OP_DUP, line);
-            load_name(C, cn, cl);
-            imp_emit(chunk_of(C), OP_INSTANCE_OF, line);
-            jnomatch = imp_emit_jump(chunk_of(C), OP_JUMP_IF_FALSE, line);
-            if (slot >= 0) {
+                imp_emit(chunk_of(C), OP_DUP, line);
+                load_name(C, cn, cl);
+                imp_emit(chunk_of(C), OP_INSTANCE_OF, line);
+                jnomatch = imp_emit_jump(chunk_of(C), OP_JUMP_IF_FALSE, line);
                 imp_emit(chunk_of(C), OP_STORE_LOCAL, line);
                 imp_emit_u16(chunk_of(C), (uint16_t)slot, line);
-            } else {
-                imp_emit(chunk_of(C), OP_POP, line);
+                free(cn);
+                compile_block(C);
+                if (!C->failed && nj < 32) jends[nj++] = imp_emit_jump(chunk_of(C), OP_JUMP, line);
+                imp_patch_jump(chunk_of(C), jnomatch);
+            } else {                                    /* catch e：通配，绑到 e */
+                int wslot = local_declare(C, cn, cl);
+                free(cn);
+                imp_emit(chunk_of(C), OP_STORE_LOCAL, line);
+                imp_emit_u16(chunk_of(C), (uint16_t)wslot, line);
+                compile_block(C);
+                if (!C->failed && nj < 32) jends[nj++] = imp_emit_jump(chunk_of(C), OP_JUMP, line);
+                break;                                  /* 通配之后不可能再匹配别的类型 */
             }
-            free(cn);
-            compile_block(C);
-            if (!C->failed && nj < 32) jends[nj++] = imp_emit_jump(chunk_of(C), OP_JUMP, line);
-            imp_patch_jump(chunk_of(C), jnomatch);
         }
     }
 
@@ -2041,6 +2087,100 @@ static void skip_block(Comp *C)
            C->lx.tok.kind != TK_RBRACE) next(C);
 }
 
+/* ---- 契约层辅助（E1014）----
+ * 方法名单统一存成「名字 + 空格」的串：类体解析时就地追加，检查时线性扫一遍。
+ * 名字都在几十个量级，不引入哈希表，省下的复杂度留给报错文本。 */
+static void cstr_app(char **acc, const char *s, size_t n)
+{
+    size_t old = *acc ? strlen(*acc) : 0;
+    char *q = (char *)realloc(*acc, old + n + 2);
+    if (!q) return;
+    memcpy(q + old, s, n);
+    q[old + n] = ' ';
+    q[old + n + 1] = 0;
+    *acc = q;
+}
+
+static int cstr_has(const char *list, const char *s, size_t n)
+{
+    const char *p = list;
+    if (!list) return 0;
+    while (*p) {
+        const char *q = p;
+        while (*q && *q != ' ') q++;
+        if ((size_t)(q - p) == n && memcmp(p, s, n) == 0) return 1;
+        p = *q ? q + 1 : q;
+    }
+    return 0;
+}
+
+static int find_if_idx(Comp *C, const char *n, size_t len)
+{
+    int i;
+    for (i = 0; i < C->nifs; i++)
+        if (strlen(C->ifs[i].name) == len && memcmp(C->ifs[i].name, n, len) == 0) return i;
+    return -1;
+}
+
+static int find_cls_idx(Comp *C, const char *n, size_t len)
+{
+    int i;
+    for (i = 0; i < C->ncls; i++)
+        if (strlen(C->cls[i].name) == len && memcmp(C->cls[i].name, n, len) == 0) return i;
+    return -1;
+}
+
+/* 类或它的祖先链里有没有这个方法。父类方法算实现（自举侧同口径）。 */
+static int cls_has_method(Comp *C, int ci, const char *n, size_t len)
+{
+    int guard = 0;
+    while (ci >= 0 && guard++ < 64) {
+        if (cstr_has(C->cls[ci].methods, n, len)) return 1;
+        if (!C->cls[ci].parent) return 0;
+        ci = find_cls_idx(C, C->cls[ci].parent, strlen(C->cls[ci].parent));
+    }
+    return 0;
+}
+
+/* 扫一个块体，只记 def 的名字（interface 的签名体不生成代码）。
+ * 返回 1 = 扫完，0 = 不是块（语法错由调用方兜底）。 */
+static int scan_defs(Comp *C, char **acc)
+{
+    int kind = C->lx.tok.kind;
+    int depth = 0;
+    /* 进 scan_defs 时扫描位置停在声明那一行的行尾（NEWLINE），
+     * 块起点 INDENT 在它后面，必须先把行尾吃掉，否则会被当成「单行声明」
+     * 直接返回，def 行就漏给语句解析器去报「表达式不完整」。 */
+    while (!C->failed && kind == TK_NEWLINE) { next(C); kind = C->lx.tok.kind; }
+    if (kind == TK_COLON) {
+        next(C);
+        while (!C->failed && C->lx.tok.kind == TK_NEWLINE) next(C);
+        kind = C->lx.tok.kind;
+    }
+    if (kind == TK_LBRACE || kind == TK_INDENT) {
+        int close = (kind == TK_LBRACE) ? TK_RBRACE : TK_DEDENT;
+        int open = (kind == TK_LBRACE) ? TK_LBRACE : TK_INDENT;
+        next(C);
+        while (!C->failed && C->lx.tok.kind != TK_EOF) {
+            int k = C->lx.tok.kind;
+            if (k == open) { depth++; next(C); continue; }
+            if (k == close) {
+                if (depth == 0) { next(C); return 1; }
+                depth--; next(C); continue;
+            }
+            if (depth == 0 && k == TK_KW && C->lx.tok.ival == KW_DEF) {
+                next(C);
+                if (C->lx.tok.kind == TK_ID) { cstr_app(acc, C->lx.tok.start, C->lx.tok.len); next(C); }
+                continue;
+            }
+            next(C);
+        }
+        return 0;
+    }
+    while (!C->failed && C->lx.tok.kind != TK_EOF &&
+           C->lx.tok.kind != TK_NEWLINE && C->lx.tok.kind != TK_DEDENT) next(C);
+    return 1;
+}
 /* interface Shape / interface B(A)：纯契约，运行期只是个空类，
  * 所以编译成「成员表为空的类对象」，implements 时查都不查——静态检查的活交给别的阶段 */
 static void compile_interface(Comp *C)
@@ -2073,7 +2213,40 @@ static void compile_interface(Comp *C)
         }
         expect(C, TK_RP, "缺少 ')'");
     }
-    skip_block(C);
+    {
+        /* 以前直接 skip_block：签名体被整块扔掉，implements 时没有任何东西可查。
+         * 现在扫一遍只记方法名，运行期照样是个空类（代码生成一字未动）。 */
+        char *ims = NULL;
+        scan_defs(C, &ims);
+        if (!C->failed) {
+            if (has_parent) {
+                int pi = find_if_idx(C, pname, plen);
+                if (pi >= 0 && C->ifs[pi].methods) {
+                    const char *q = C->ifs[pi].methods;
+                    while (*q) {
+                        const char *e = q;
+                        while (*e && *e != ' ') e++;
+                        if (e > q) cstr_app(&ims, q, (size_t)(e - q));
+                        q = *e ? e + 1 : e;
+                    }
+                }
+            }
+            if (C->nifs < (int)(sizeof(C->ifs) / sizeof(C->ifs[0]))) {
+                char *nm = (char *)malloc(ilen + 1);
+                if (nm) {
+                    memcpy(nm, iname, ilen);
+                    nm[ilen] = 0;
+                    C->ifs[C->nifs].name = nm;
+                    C->ifs[C->nifs].methods = ims;
+                    C->nifs++;
+                } else {
+                    free(ims);
+                }
+            } else {
+                free(ims);
+            }
+        }
+    }
     if (C->failed) { free(iname); free(pname); return; }
 
     if (has_parent) load_name(C, pname, plen);
@@ -2237,6 +2410,86 @@ static void compile_match(Comp *C)
     for (i = 0; i < nj; i++) imp_patch_jump(chunk_of(C), jends[i]);
 }
 
+/* 类体扫完之后做三件事：登记本类（含父类名）、检查 implements 的接口存在、
+ * 检查接口列出的方法在类或父链里都有实现。
+ * 返回 1 表示失败（六段式错误已经写进 C->err）。 */
+static int check_class_contract(Comp *C, const char *cname, size_t clen,
+                                const char *pname, size_t plen, int has_parent,
+                                const char *impls, uint32_t line, int is_abs)
+{
+    int ci = -1;
+
+    if (!C->failed) {
+        if (C->ncls < (int)(sizeof(C->cls) / sizeof(C->cls[0]))) {
+            ci = C->ncls++;
+            C->cls[ci].name = (char *)malloc(clen + 1);
+            if (C->cls[ci].name) {
+                memcpy(C->cls[ci].name, cname, clen);
+                C->cls[ci].name[clen] = 0;
+            }
+            C->cls[ci].methods = C->cur_clsm;      /* 所有权交给登记表 */
+            C->cur_clsm = NULL;
+            C->cls[ci].parent = NULL;
+            if (has_parent) {
+                C->cls[ci].parent = (char *)malloc(plen + 1);
+                if (C->cls[ci].parent) {
+                    memcpy(C->cls[ci].parent, pname, plen);
+                    C->cls[ci].parent[plen] = 0;
+                }
+            }
+        } else {
+            free(C->cur_clsm);
+            C->cur_clsm = NULL;
+        }
+    }
+    if (C->failed || !impls || ci < 0) return C->failed;
+
+    {
+        const char *q = impls;
+        while (*q && !C->failed) {
+            const char *tok = q;
+            const char *e = q;
+            size_t nlen;
+            int ii;
+            char what[512];
+            while (*e && *e != ' ') e++;
+            nlen = (size_t)(e - tok);
+            q = *e ? e + 1 : e;
+            if (nlen == 0) continue;
+            ii = find_if_idx(C, tok, nlen);
+            if (ii < 0) {
+                snprintf(what, sizeof(what),
+                         "%s implements %.*s，但 %.*s 不是本文件里声明过的 interface",
+                         cname, (int)nlen, tok, (int)nlen, tok);
+                fail6_at(C, line, "E1014", "ContractError", what,
+                    "implements 后面只能写本文件里用 interface 声明过的名字；类也能 implements 另一个 interface。",
+                    "检查接口名拼写，或先在本文件里补上对应 interface 的声明。");
+                return 1;
+            }
+            {
+                const char *m = C->ifs[ii].methods;
+                while (m && *m && !C->failed) {
+                    const char *me = m;
+                    size_t mlen;
+                    while (*me && *me != ' ') me++;
+                    mlen = (size_t)(me - m);
+                    if (mlen > 0 && !is_abs && !cls_has_method(C, ci, m, mlen)) {
+                        char what2[512];
+                        snprintf(what2, sizeof(what2),
+                                 "%s 声明 implements %s，但没有实现 %.*s",
+                                 cname, C->ifs[ii].name, (int)mlen, m);
+                        fail6_at(C, line, "E1014", "ContractError", what2,
+                            "接口里列出的每个方法都必须在类（含基类）里有一个真实实现；只声明不实现会把契约变成空话。",
+                            "补齐这个方法的实现，或把接口从 implements 列表里去掉（实在要留空壳就写成 abstract class）。");
+                        return 1;
+                    }
+                    m = *me ? me + 1 : me;
+                }
+            }
+        }
+    }
+    return C->failed;
+}
 /* class 名 / class 名(父类) + 缩进类体：方法进成员表、var 变成字段默认值，
  * 最后 OP_BUILD_CLASS(_EXT) 把成员表包成类并写进全局 */
 static void compile_class(Comp *C)
@@ -2247,9 +2500,14 @@ static void compile_class(Comp *C)
     uint16_t mslot, saved_slot = C->class_slot;
     int has_parent = 0, saved_in_class = C->in_class;
     uint32_t nci;
+    char *impls = NULL;                    /* implements 名单：名字 + 空格 */
+    char *saved_clsm = C->cur_clsm;
+    int   is_abs = C->cur_abs;
+    C->cur_clsm = NULL;                    /* 本类自己的方法名单从空开始 */
+    C->cur_abs = 0;
 
     next(C);
-    if (C->lx.tok.kind != TK_ID) { fail(C, "class 后面要跟类名"); return; }
+    if (C->lx.tok.kind != TK_ID) { free(saved_clsm); free(impls); C->cur_clsm = NULL; fail(C, "class 后面要跟类名"); return; }
     clen = C->lx.tok.len;
     cname = (char *)malloc(clen + 1);
     if (!cname) { fail(C, "内存不足"); return; }
@@ -2275,7 +2533,8 @@ static void compile_class(Comp *C)
         next(C);
         while (!C->failed) {
             int k = C->lx.tok.kind;
-            if (k == TK_ID || k == TK_DOT || k == TK_COMMA) { next(C); continue; }
+            if (k == TK_ID) { cstr_app(&impls, C->lx.tok.start, C->lx.tok.len); next(C); continue; }
+            if (k == TK_DOT || k == TK_COMMA) { next(C); continue; }
             break;
         }
     }
@@ -2292,6 +2551,11 @@ static void compile_class(Comp *C)
     compile_block(C);
     C->in_class = saved_in_class;
     C->class_slot = saved_slot;
+    /* 契约检查必须在生成类构造代码之前：不满足契约就一个字节都不要产出。 */
+    if (!C->failed)
+        check_class_contract(C, cname, clen, pname, plen, has_parent, impls, line, is_abs);
+    free(impls);
+    C->cur_clsm = saved_clsm;
     if (C->failed) { free(cname); free(pname); return; }
 
     nci = add_const(C, name_const(C, cname, clen));
@@ -2554,9 +2818,13 @@ static int compile_stmt(Comp *C)
         case KW_WITH:
             compile_with(C);
             return 0;
-        case KW_ABSTRACT:                  /* abstract class：修饰词，直接让过 */
+        case KW_ABSTRACT:                  /* abstract class：允许接口方法只声明不实现 */
             next(C);
-            if (C->lx.tok.kind == TK_KW && C->lx.tok.ival == KW_CLASS) compile_class(C);
+            if (C->lx.tok.kind == TK_KW && C->lx.tok.ival == KW_CLASS) {
+                C->cur_abs = 1;
+                compile_class(C);
+                C->cur_abs = 0;
+            }
             else fail(C, "abstract 后面要跟 class");
             return 0;
         case KW_ENUM:
@@ -2688,6 +2956,12 @@ ImpFunc *imp_compile(const char *src, size_t len, char *err, size_t errcap)
         for (i = 0; i < C->fs.nlocals; i++) free(C->fs.locals[i].name);
         free(C->fs.locals);
         for (i = 0; i < C->nconsts; i++) free(C->consts[i]);
+    }
+    {
+        int i;
+        for (i = 0; i < C->nifs; i++) { free(C->ifs[i].name); free(C->ifs[i].methods); }
+        for (i = 0; i < C->ncls; i++) { free(C->cls[i].name); free(C->cls[i].methods); free(C->cls[i].parent); }
+        free(C->cur_clsm);
     }
     imp_gc_pop_temps(1);
     free(C);

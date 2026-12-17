@@ -78,7 +78,12 @@ long long imp_vm_budget_left(void);
 void imp_vm_set_deadline_us(long long abs_us);
 /* 宿主线程随时可置的急停开关；下一次指令边界生效。 */
 void imp_vm_request_break(int reason);
-int  imp_vm_break_reason(void);     /* 0=没被打断 1=预算用尽 2=宿主急停 */
+
+/* 脚本自己 exit(n) 结束（不是进程退出）：结束后 imp_vm_exited() 为真，
+ * imp_vm_exit_code() 给退出码。是否把它当本进程退出码由宿主决定，CLI 会。
+ * 每次 imp_vm_run 开头会重置，同一个 VM 里连跑多段脚本互不影响。 */
+int imp_vm_exited(void);
+int imp_vm_exit_code(void);int  imp_vm_break_reason(void);     /* 0=没被打断 1=预算用尽 2=宿主急停 */
 void imp_vm_clear_break(void);
 
 /* 清空全局命名空间（热重载/多次调用之间复用同一个 VM 时用） */

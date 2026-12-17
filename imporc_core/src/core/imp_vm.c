@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include <math.h>
 
 #include "imp_obj.h"
@@ -194,7 +195,9 @@ enum { BI_PRINT = 0, BI_LEN, BI_STR, BI_INT, BI_FLOAT, BI_ABS, BI_TYPE, BI_RANGE
        BI_STRBYTE,         /* strbyte(s, i)：第 i 个码位的首字节值，越界给 0 */
        BI_TO_NUM,          /* to_num(x)：数字原样返回；字符串按「有没有小数点/e」进 int 或 float */
        BI_NUM, BI_TO_FLOAT,/* 上面那条的同义名（两端都认，语义逐条相同） */
-       BI_NOOP, BI_COUNT };
+        BI_NOOP,
+        BI_EXIT,            /* exit(n)：结束当前脚本，退出码交给 CLI/宿主；不碰宿主进程 */
+        BI_COUNT };
 
 static const char *g_bi_names[BI_COUNT] = {
     "print", "len", "str", "int", "float", "abs", "type", "range", "to_str",
@@ -214,7 +217,8 @@ static const char *g_bi_names[BI_COUNT] = {
     "host_call",
     "expect",
     "strcut", "strbyte", "to_num", "num", "to_float",
-    "__init__"
+    "__init__",
+    "exit"
 };
 
 static ImpV g_bi[BI_COUNT];
@@ -230,6 +234,16 @@ static uint32_t rd32(const uint8_t *p)
 
 const char *imp_vm_last_error(void) { return g_err; }
 void imp_vm_clear_error(void) { g_err[0] = 0; }
+
+/* ---------------- exit(n)：脚本级退出 ----------------
+ * 自举侧 exit(n) 是进程级 rt_exit：C 后端产物本来就独占一个进程，没问题。
+ * VM 经常被宿主嵌进去跑，直接 exit(3) 会连宿主一起带走，所以这里只置标志，
+ * 主循环在下一个指令边界干净收束，退出码由 imp_vm_exit_code() 报给调用方。
+ */
+static int g_exit_flag = 0;
+static int g_exit_code = 0;
+int imp_vm_exited(void)    { return g_exit_flag; }
+int imp_vm_exit_code(void) { return g_exit_code; }
 
 static void set_err(const char *fmt, ...)
 {
@@ -417,6 +431,18 @@ static void sb_str(SBuf *b, ImpV s)
 }
 
 /* 字典的 repr：{k: v, ...}。超过 8 项就折叠，避免一个大表把终端刷穿 */
+/* 异常实例取字段：先看实例自己的字段（new 带实参按声明顺序填进去的），
+ * 没有再退回类成员（默认值）。以前只看类成员，str(e) 永远是「类型: 」后面空着 */
+static int inst_field(ImpV inst, const char *k, size_t kl, ImpV *out)
+{
+    ImpInstO *io;
+    if (!imp_v_is_ptr(inst) || imp_obj_type(inst) != IMP_OT_INST) return 0;
+    io = (ImpInstO *)imp_v_as_ptr(inst);
+    if (imp_v_is_ptr(io->fields) && imp_obj_type(io->fields) == IMP_OT_DICT &&
+        imp_dict_obj_get(io->fields, k, kl, out)) return 1;
+    return imp_class_lookup(io->cls, k, kl, out);
+}
+
 static ImpV to_str_dict(ImpV v)
 {
     ImpDictO *d = (ImpDictO *)imp_v_as_ptr(v);
@@ -514,6 +540,30 @@ static ImpV to_str(ImpV v)
             return imp_str_new(tmp, (size_t)n);
         }
         if (t == IMP_OT_DICT) return to_str_dict(v);
+        if (t == IMP_OT_INST) {
+            ImpV c = ((ImpInstO *)imp_v_as_ptr(v))->cls;
+            ImpV mark, msgo;
+            /* 异常实例（成员表带 __exc__）按「类型: 消息」渲染，普通实例仍是 <obj>。
+             * 自举侧 rt_err_obj 的 str 一直是「MyErr: boom」，catch 之后 print 两边要一致 */
+            if (imp_v_is_ptr(c) && imp_obj_type(c) == IMP_OT_CLASS &&
+                imp_class_lookup(c, "__exc__", 7, &mark)) {
+                SBuf b;
+                ImpV r;
+                sb_init(&b);
+                sb_str(&b, ((ImpClassO *)imp_v_as_ptr(c))->name);
+                if (inst_field(v, "msg", 3, &msgo)) {
+                    ImpV ms = to_str(msgo);
+                    if (imp_v_is_ptr(ms) && imp_obj_type(ms) == IMP_OT_STR && imp_str_bytes(ms) > 0) {
+                        sb_add(&b, ": ", 2);
+                        sb_str(&b, ms);
+                    }
+                }
+                r = imp_str_new(b.p ? b.p : "", b.p ? b.len : 0);
+                free(b.p);
+                return r;
+            }
+            return imp_str_new("<obj>", 5);
+        }
         return imp_str_new("<obj>", 5);
     }
     if (imp_v_is_double(v)) {
@@ -1779,6 +1829,24 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
      * 之后 push 进去的就是已释放内存，表现为列表长度神奇地少一大截。 */
     imp_gc_defer(1);
     switch (bi) {
+    case BI_EXIT: {
+        long long code = 0;
+        if (argc > 0) {
+            ImpV a = args[0];
+            if (imp_v_is_int(a)) code = imp_v_as_int(a);
+            else if (imp_v_is_double(a)) code = (long long)imp_v_as_double(a);
+            else {
+                set_rt_error(g_line, "ValueError", "E1005",
+                    "exit() 的退出码必须是整数，别的类型说不清是几号退出。",
+                    "传 0-255 的整数，例如 exit(0) / exit(3)。",
+                    "exit() 的退出码不是整数");
+                return imp_v_nil();
+            }
+        }
+        g_exit_code = (int)(code & 0xFF);
+        g_exit_flag = 1;
+        return imp_v_nil();
+    }
     case BI_PRINT: {
         int i;
         /* 嵌入模式：一次 print 拼成一整行交给宿主，不碰 stdout。
@@ -2247,6 +2315,8 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
             ImpV item = imp_list_obj_get(src, i);
             ImpV r;
             r = vm_execute(uf, &item, 1);         /* 递归解释器跑这个函数 */
+            /* 回调里 exit(n)：递归那层已经收束了，这一层不能再往下跑 */
+            if (g_exit_flag) return out;
             if (bi == BI_MAP) imp_list_obj_push(out, r);
             else if (imp_v_truthy(r)) imp_list_obj_push(out, item);
         }
@@ -3236,6 +3306,7 @@ L_CALL_METHOD: {
         r = call_builtin(cf->bi, sp - nargs, (int)nargs);
         sp -= (int)nargs + 1;
         if (g_err[0]) goto vm_error;         /* expect() 这类"会判定"的内建会在这里报错 */
+        if (g_exit_flag) goto vm_done;       /* exit(n)：内建刚置的标志，立刻收束 */
         PUSH(r);
         NEXT();
     }
@@ -3494,6 +3565,9 @@ L_TRY: {
 L_END_TRY: if (g_ntry > saved_ntry) g_ntry--; ip += 0; NEXT();
 
 L_THROW: {
+    /* 抛出的行号：NEXT() 不刷新 g_line（每指令多一次加载就是全局降速），
+     * 走到这里必须自己取一次，否则未捕获异常会报 第0行 */
+    g_line = VM_LINE();
     ImpV exc = POP();
     if (g_ntry > saved_ntry) {
         TryFrame *tf = &g_try[--g_ntry];
@@ -3506,7 +3580,43 @@ L_THROW: {
         PUSH(exc);
         NEXT();
     }
-    set_err("未捕获的异常");
+    {
+        /* 未捕获：把异常说清楚（类型 + 消息 + 行号）。以前这里只有一句
+         * 「未捕获的异常」，类型和消息全丢，接进宿主错误回调等于没信息 */
+        const char *ename = "Exception";
+        ImpV msg = imp_v_nil();
+        int has_msg = 0;
+        char nbuf[80];
+        if (imp_v_is_ptr(exc) && imp_obj_type(exc) == IMP_OT_INST) {
+            ImpInstO *io = (ImpInstO *)imp_v_as_ptr(exc);
+            ImpV c = io->cls;
+            if (imp_v_is_ptr(c) && imp_obj_type(c) == IMP_OT_CLASS) {
+                ImpV cn = ((ImpClassO *)imp_v_as_ptr(c))->name;
+                if (imp_v_is_ptr(cn) && imp_obj_type(cn) == IMP_OT_STR) {
+                    size_t l = imp_str_bytes(cn);
+                    if (l >= sizeof(nbuf)) l = sizeof(nbuf) - 1;
+                    memcpy(nbuf, imp_str_data(cn), l);
+                    nbuf[l] = 0;
+                    ename = nbuf;
+                }
+                if (inst_field(exc, "msg", 3, &msg)) has_msg = 1;
+            }
+        } else if (imp_v_is_ptr(exc) && imp_obj_type(exc) == IMP_OT_STR) {
+            ename = "RuntimeError";
+            msg = exc;
+            has_msg = 1;
+        }
+        if (has_msg)
+            set_rt_error(g_line, ename, "E1099",
+                "异常一路抛到了最外层，没有任何 catch 接住它。",
+                "在调用处加 try/catch，或把触发条件消掉（上面这行就是抛出点）。",
+                "%s", imp_str_data(to_str(msg)));
+        else
+            set_rt_error(g_line, ename, "E1099",
+                "异常一路抛到了最外层，没有任何 catch 接住它。",
+                "在调用处加 try/catch，或把触发条件消掉（上面这行就是抛出点）。",
+                "（没有消息）");
+    }
     goto vm_error;
 }
 
@@ -3579,7 +3689,14 @@ vm_done:
 #undef BIN
 }
 
-ImpV imp_vm_run(ImpFunc *fn) { return vm_execute(fn, NULL, 0); }
+ImpV imp_vm_run(ImpFunc *fn)
+{
+    /* 每次顶层运行都从「没退出」开始：同一个 VM 里连跑两段脚本，
+     * 上一段的 exit(3) 不能把这一段也判成已退出 */
+    g_exit_flag = 0;
+    g_exit_code = 0;
+    return vm_execute(fn, NULL, 0);
+}
 
 ImpV imp_vm_call_value(ImpV fnv, ImpV *args, int argc)
 {
@@ -3611,6 +3728,33 @@ void imp_vm_init(void)
             g_bi[i] = imp_func_value(f);
             imp_gc_add_root(&g_bi[i]);
         }
+    }
+    /* 内建异常类型。自举侧 C 后端只拿名字做字符串比较（rt_throw / g_err_type），
+     * 所以 raise ValueError("x") / catch ValueError 一直能用；VM 里异常是类实例，
+     * 少了这些类就是 NameError。统一挂在 Exception 下面，catch Exception 能兜底。
+     * __exc__ 标记让 str(e) 打成「类型: 消息」，与 rt_err_obj 一致。 */
+    {
+        static const char *be[] = { "RuntimeError", "ValueError", "TypeError",
+                                    "ImportError", "IndexError", "KeyError",
+                                    "ZeroDivisionError", "AssertionError",
+                                    "NameError", "AttributeError" };
+        ImpV base = imp_class_obj_new(imp_str_new_cstr("Exception"), imp_v_nil());
+        int k;
+        imp_gc_push_temp(base);
+        imp_class_set_member(base, "msg", 3, imp_str_new("", 0));
+        imp_class_set_member(base, "__exc__", 7, imp_v_bool(1));
+        ensure_init(base);
+        imp_dict_obj_set(g_globals, "Exception", 9, base);
+        for (k = 0; k < (int)(sizeof(be) / sizeof(be[0])); k++) {
+            ImpV c = imp_class_obj_new(imp_str_new_cstr(be[k]), base);
+            imp_gc_push_temp(c);
+            imp_class_set_member(c, "msg", 3, imp_str_new("", 0));
+            imp_class_set_member(c, "__exc__", 7, imp_v_bool(1));
+            ensure_init(c);
+            imp_dict_obj_set(g_globals, be[k], strlen(be[k]), c);
+            imp_gc_pop_temps(1);
+        }
+        imp_gc_pop_temps(1);
     }
 }
 

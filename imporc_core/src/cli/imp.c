@@ -17,6 +17,10 @@
 #include "imp_set.h"
 #include "imp_vm.h"
 
+/* imp_ctime.c：高精度计时。不引 imp_time.h —— 它带 windows.h，会和本文件自带的
+ * SetUnhandledExceptionFilter 声明打架 */
+long long imp_now_us(void);
+
 static char *read_file(const char *path, size_t *out_len)
 {
     FILE *fp = fopen(path, "rb");
@@ -165,6 +169,12 @@ int main(int argc, char **argv)
              * 以前这里恒返回 0，"程序崩了"和"算完了"在调用方眼里没有区别。 */
             return 1;
         }
+    }
+    /* 脚本自己 exit(n)：退出码原样透给调用方（自举侧产物就是这么做的） */
+    if (imp_vm_exited()) {
+        int ec = imp_vm_exit_code();
+        free(src);
+        return ec;
     }
     free(src);
     return 0;
