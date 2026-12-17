@@ -581,8 +581,10 @@ static ImpV to_str(ImpV v)
         return imp_str_new(tmp, (size_t)n);
     }
     if (imp_v_is_bool(v)) {
+        /* 打印口径是 True / False（快速上手 §230、WASM 后端文档都这么写）；
+           JSON 里的 true/false 由 imp_cjson.c 自己出，不走这里。 */
         int b = (int)(v & 1u);
-        return imp_str_new(b ? "true" : "false", b ? 4 : 5);
+        return imp_str_new(b ? "True" : "False", b ? 4 : 5);
     }
     if (imp_v_is_nil(v) || imp_v_tag(v) == (int)IMP_TAG_UNDEF) return imp_str_new("nil", 3);
     if (imp_v_is_big(v)) {
@@ -1122,7 +1124,7 @@ static const char *key_bytes(ImpV k, char *buf, size_t cap, size_t *len)
         return buf;
     }
     if (imp_v_is_bool(k)) {
-        const char *s = (k & 1u) ? "true" : "false";
+        const char *s = (k & 1u) ? "True" : "False";   /* 与 to_str 同一口径 */
         *len = strlen(s);
         memcpy(buf, s, *len + 1);
         return buf;
