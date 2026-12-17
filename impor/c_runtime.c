@@ -5885,6 +5885,14 @@ static int rt_pe_machine(const char *path, unsigned short *out) {
 static void *rt_ffi_load(const char *path) {
     if (!path || !*path)
         rt_throw("FFIError", "ffi_open 需要非空的库路径");
+    /* v5.23：缓存命中就直接返回。允许清单与 PE 位宽探针只对「首次加载」做一次。
+       旧顺序是「先查清单、再 fopen 读 PE 头、最后才查缓存」，等于每次 ffi_call
+       都打开一次库文件（winsqlite3.dll 这种 1MB 级 + Defender 扫描 ⇒ 实测 ~3 ms/次），
+       是 DB / HTTP 这类高频 FFI 场景的主要瓶颈。 */
+    for (int i = 0; i < g_ffi_lib_n; i++) {
+        if (g_ffi_libs[i].path && strcmp(g_ffi_libs[i].path, path) == 0)
+            return g_ffi_libs[i].handle;
+    }
     if (!rt_ffi_allowed(path)) {
         char msg[512];
         snprintf(msg, sizeof(msg),
@@ -5909,10 +5917,6 @@ static void *rt_ffi_load(const char *path) {
         }
     }
 #endif
-    for (int i = 0; i < g_ffi_lib_n; i++) {
-        if (g_ffi_libs[i].path && strcmp(g_ffi_libs[i].path, path) == 0)
-            return g_ffi_libs[i].handle;
-    }
     if (g_ffi_lib_n >= 32)
         rt_throw("FFIError", "已加载的原生库超过 32 个");
 #ifdef _WIN32

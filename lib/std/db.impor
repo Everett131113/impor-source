@@ -1,0 +1,172 @@
+# std/db —— SQLite 访问层（用系统自带的库，不需要下载任何东西）
+#
+# 为什么是 SQLite：业务语言的门槛是"数据放哪"。SQLite 是唯一能做到
+# 「零安装、单文件、跨平台、C ABI 稳定 20 年」的数据库，正好对上 Impor
+# 的单 exe 定位。这里不打包 sqlite 源码，只调用操作系统已有的那份：
+#   Windows  C:\Windows\System32\winsqlite3.dll（Win10 起自带）
+#   Linux    libsqlite3.so（绝大多数发行版预装）
+# 所以产物还是"拷过去就能跑"，不会多出一个 1 MB 的第三方库。
+#
+# 用法：
+#   import std.db as db
+#   var d = db.Db("app.db")
+#   d.exec("create table if not exists t(a int, b text)")
+#   d.exec("insert into t values(1,'x')")
+#   var rows = d.query("select * from t")
+#   for r in rows
+#       print(r["a"], r["b"])
+#   d.close()
+#
+# 安全口径（重要）：query 只接受"已经拼好的 SQL"，本模块提供 lit(v) 负责转义。
+# 参数占位符（?1）这一版没做，见 docs/食谱.md 的「已知缺口」。
+#
+# 缓冲区口径（重要）：runtime 的 ffi_alloc 是「每进程登记、不释放」，上限 128 块。
+# 所以本类在 open 时只申请一块 8 字节 scratch（self.slot），之后所有 prepare 复用，
+# 一个 Db 实例全程只占 1 块。=> 进程内最多同时开 128 个 Db 连接，正常业务够用；
+# 要开更多就 close 掉不用的那一个（close 不回收 buffer，但能腾出 SQLite 连接）。
+
+var g_lib = "C:/Windows/System32/winsqlite3.dll"
+var g_path_fallback = "libsqlite3.so"
+
+# 换库路径（Linux 或自带 sqlite3.dll 的目录）
+def set_lib(p)
+    set g_lib = p
+    return g_lib
+
+def lib_path()
+    return g_lib
+
+# SQL 字面量转义：字符串按 SQLite 规则把单引号写成两个单引号。
+# 数字与布尔直接拼，nil 变 NULL。这是本模块唯一的注入防线，别绕过它。
+def lit(v)
+    var t = type(v)
+    if t == "nil"
+        return "NULL"
+    if t == "bool"
+        if v
+            return "1"
+        return "0"
+    if t == "int" or t == "float"
+        return to_str(v)
+    var s = to_str(v)
+    return "'" + strreplace(s, "'", "''") + "'"
+
+# 行数受影响（sqlite3_changes），写操作用它拿反馈
+class Db
+    def __init__(self, path)
+        self.h = 0
+        self.err = ""
+        self.slot = 0
+        self.open(path)
+
+    def open(self, path)
+        if self.slot == 0
+            set self.slot = ffi_alloc(8)
+        var out = self.slot
+        var rc = ffi_call(g_lib, "sqlite3_open", [path, out], "int",
+                          ["cstr", "addr"], "cdecl")
+        if rc != 0
+            self.h = 0
+            self.err = "打不开数据库（sqlite3_open 返回 " + to_str(rc) + "）：" + path
+            return false
+        set self.h = ffi_read_i64(out)
+        set self.err = ""
+        return true
+
+    def ok(self)
+        return self.h != 0
+
+    def exec(self, sql)
+        if self.h == 0
+            set self.err = "数据库没打开，先调 open()"
+            return -1
+        var rc = ffi_call(g_lib, "sqlite3_exec", [self.h, sql, 0, 0, 0], "int",
+                          ["addr", "cstr", "addr", "addr", "addr"], "cdecl")
+        if rc != 0
+            set self.err = self.last_error()
+        return rc
+
+    def changes(self)
+        if self.h == 0
+            return 0
+        return ffi_call(g_lib, "sqlite3_changes", [self.h], "int", ["addr"], "cdecl")
+
+    def last_error(self)
+        if self.h == 0
+            if len(self.err) > 0
+                return self.err
+            return "数据库没打开"
+        return ffi_call(g_lib, "sqlite3_errmsg", [self.h], "cstr", ["addr"], "cdecl")
+
+    # 列名 → 值 的字典数组。单列也返回字典（键名即列名），保证形状稳定。
+    def query(self, sql)
+        var rows = []
+        if self.h == 0
+            set self.err = "数据库没打开，先调 open()"
+            return rows
+        var slot = self.slot
+        var rc = ffi_call(g_lib, "sqlite3_prepare_v2", [self.h, sql, -1, slot, 0], "int",
+                          ["addr", "cstr", "int", "addr", "addr"], "cdecl")
+        if rc != 0
+            set self.err = self.last_error()
+            return rows
+        var st = ffi_read_i64(slot)
+        if st == 0
+            return rows
+        var ncol = ffi_call(g_lib, "sqlite3_column_count", [st], "int", ["addr"], "cdecl")
+        var names = []
+        var i = 0
+        while i < ncol
+            names.append(ffi_call(g_lib, "sqlite3_column_name", [st, i], "cstr",
+                                  ["addr", "int"], "cdecl"))
+            i += 1
+        var step = ffi_call(g_lib, "sqlite3_step", [st], "int", ["addr"], "cdecl")
+        while step == 100
+            var row = {}
+            var c = 0
+            while c < ncol
+                var ty = ffi_call(g_lib, "sqlite3_column_type", [st, c], "int",
+                                  ["addr", "int"], "cdecl")
+                if ty == 1
+                    row.set(names[c], ffi_call(g_lib, "sqlite3_column_int64", [st, c], "int64",
+                                               ["addr", "int"], "cdecl"))
+                elseif ty == 2
+                    row.set(names[c], ffi_call(g_lib, "sqlite3_column_double", [st, c], "float",
+                                               ["addr", "int"], "cdecl"))
+                elseif ty == 5
+                    row.set(names[c], nil)
+                else
+                    row.set(names[c], ffi_call(g_lib, "sqlite3_column_text", [st, c], "cstr",
+                                               ["addr", "int"], "cdecl"))
+                c += 1
+            rows.append(row)
+            set step = ffi_call(g_lib, "sqlite3_step", [st], "int", ["addr"], "cdecl")
+        var fin = ffi_call(g_lib, "sqlite3_finalize", [st], "int", ["addr"], "cdecl")
+        if step != 101
+            set self.err = self.last_error()
+        return rows
+
+    # 单值查询：没有行返回 nil
+    def scalar(self, sql)
+        var rows = self.query(sql)
+        if len(rows) == 0
+            return nil
+        var r = rows[0]
+        for k in r
+            return r[k]
+        return nil
+
+    def begin(self)
+        return self.exec("begin")
+
+    def commit(self)
+        return self.exec("commit")
+
+    def rollback(self)
+        return self.exec("rollback")
+
+    def close(self)
+        if self.h != 0
+            ffi_call(g_lib, "sqlite3_close", [self.h], "int", ["addr"], "cdecl")
+            set self.h = 0
+        return 0
