@@ -59,6 +59,144 @@ int __stdcall WideCharToMultiByte(unsigned int CodePage, unsigned long dwFlags,
    分配了多少字节」触发，这样不管对象是大是小、走哪条构造路径，内存都有上界。 */
 static long long g_rt_alloc_since = 0;
 
+/* ===== v5.20 D 线：原生后端的预算开关（与 VM 的 E1020–E1024 同码） =====
+   imporc 生成的 main 只调 rt_args_init()，所以开关解析放在那里；这里放状态和
+   三个闸门：单次分配（E1024）、堆在用（E1022）、输出量（E1023），外加一个看门
+   狗线程实现墙钟上限（E1021）。
+   为什么不数执行步（E1020）：原生后端把程序编译成机器码，没有"指令分派"这一层
+   可数；要数只能往每个循环回边插检查，那是拿运行速度换一个编译产物用不上的保护。
+   这里选择不插，--max-steps 打一行提示后忽略，口径写进 docs/后端一致表。 */
+static long long g_bg_alloc = -1;
+static long long g_bg_mem = -1;
+static long long g_bg_out = -1;
+static long long g_bg_out_n = 0;
+static long long g_bg_ms = -1;
+
+static void rt_bg_die(const char *code, const char *type, const char *fmt, ...) {
+    va_list ap;
+    fflush(stdout);
+    fprintf(stderr, "运行错误: 第0行: %s: ", type);
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fprintf(stderr, " [%s]\n", code);
+    fprintf(stderr, "  为什么： 这次运行的资源用量超过了命令行给的预算。\n");
+    fprintf(stderr, "  修复： 把对应上限调大（同名的 --max-* 开关），或减少这次运行的开销。\n");
+    fprintf(stderr, "  文档： docs/errors.md#%s\n", code);
+    exit(1);
+}
+static void rt_bg_check_alloc(long long n) {
+    if (g_bg_alloc >= 0 && n > g_bg_alloc)
+        rt_bg_die("E1024", "MemoryError", "单次分配 %lld 字节，超过上限 %lld", n, g_bg_alloc);
+}
+static void rt_bg_check_mem(long long used) {
+    if (g_bg_mem >= 0 && used > g_bg_mem)
+        rt_bg_die("E1022", "MemoryError", "堆内存在用 %lld 字节，超过上限 %lld", used, g_bg_mem);
+}
+static void rt_bg_out(long long n) {
+    if (g_bg_out < 0) return;
+    g_bg_out_n += n;
+    if (g_bg_out_n > g_bg_out)
+        rt_bg_die("E1023", "RuntimeError", "输出量超过上限：已写 %lld 字节，上限 %lld", g_bg_out_n, g_bg_out);
+}
+/* 墙钟：只给看门狗用，精度毫秒。QPC / CLOCK_MONOTONIC 都单调，不受系统改时间影响。 */
+static long long rt_bg_now_ms(void) {
+#ifdef _WIN32
+    LARGE_INTEGER f, c;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&c);
+    if (f.QuadPart <= 0) return 0;
+    return (long long)((double)c.QuadPart * 1000.0 / (double)f.QuadPart);
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000LL + (long long)ts.tv_nsec / 1000000LL;
+#endif
+}
+/* 超时线程：原生程序没有可插入的检查点，唯一能打断"纯算术死循环"的办法是
+   另起一个线程盯墙钟。到点直接 exit(1)，退出码与 VM 的 E1021 一致。 */
+static void rt_bg_watch(void) {
+    long long t0 = rt_bg_now_ms();
+    while (1) {
+        long long el = rt_bg_now_ms() - t0;
+        if (el >= g_bg_ms) {
+            fflush(stdout);
+            fprintf(stderr, "运行错误: 第0行: RuntimeError: 墙钟时间用完了：已跑 %lld 毫秒，上限 %lld [E1021]\n",
+                    el, g_bg_ms);
+            fprintf(stderr, "  为什么： 这段程序跑的时间超过了 --max-ms 给的预算。\n");
+            fprintf(stderr, "  修复： 把上限调大，或先确认那段循环是不是写成了死循环。\n");
+            fprintf(stderr, "  文档： docs/errors.md#E1021\n");
+            exit(1);
+        }
+#ifdef _WIN32
+        Sleep(2);
+#else
+        { struct timespec rq; rq.tv_sec = 0; rq.tv_nsec = 2000000L; nanosleep(&rq, NULL); }
+#endif
+    }
+}
+static long long rt_bg_num(const char *s) {
+    long long v = 0;
+    int neg = 0, any = 0;
+    if (!s) return -1;
+    while (*s == ' ') s++;
+    if (*s == '-') { neg = 1; s++; }
+    while (*s >= '0' && *s <= '9') { v = v * 10 + (*s - '0'); s++; any = 1; }
+    if (!any) return -1;
+    return neg ? -v : v;
+}
+/* 把 --max-* 从 argv 里摘掉（原地压实）：args() 是给脚本看参数的，不该看到预算开关。
+   两种写法都认："--max-mem 1048576" 与 "--max-mem=1048576"。 */
+static int rt_bg_parse(int argc, char **argv) {
+    int i, w = 1;
+    if (argc < 1 || !argv) return argc;
+    for (i = 1; i < argc; i++) {
+        const char *a = argv[i];
+        const char *eq = a ? strchr(a, '=') : NULL;
+        long long v = -1;
+        int matched = 0;
+        size_t nl = eq ? (size_t)(eq - a) : (a ? strlen(a) : 0);
+        if (a && nl > 6 && strncmp(a, "--max-", 6) == 0) {
+            if (eq) v = rt_bg_num(eq + 1);
+            else if (i + 1 < argc) { v = rt_bg_num(argv[i + 1]); if (v >= 0) i++; }
+            matched = 1;
+            /* 名字按"到 = 为止"的长度比，别手写数字（第一版把 --max-out 写成 10，
+               比实际多一位，开关静默失效，实测才抓到）。 */
+            if (nl == strlen("--max-steps") && strncmp(a, "--max-steps", nl) == 0) {
+                /* 原生后端数不了执行步：明确告知并忽略，不当成"没给"。 */
+                fflush(stdout);
+                fprintf(stderr, "提示：--max-steps 在原生后端无效（程序已编译成机器码，没有可数的执行步），"
+                                "已忽略；需要兜住失控程序请用 --max-ms 或 --max-alloc。\n");
+                matched = 1;
+            } else if (nl == strlen("--max-ms") && strncmp(a, "--max-ms", nl) == 0) g_bg_ms = v;
+            else if (nl == strlen("--max-mem") && strncmp(a, "--max-mem", nl) == 0) g_bg_mem = v;
+            else if (nl == strlen("--max-out") && strncmp(a, "--max-out", nl) == 0) g_bg_out = v;
+            else if (nl == strlen("--max-alloc") && strncmp(a, "--max-alloc", nl) == 0) g_bg_alloc = v;
+            else {
+                /* 认不出名字的 --max-* 原样留给脚本，避免误吞 */
+                matched = 0;
+            }
+        }
+        if (matched) continue;
+        argv[w++] = argv[i];
+    }
+    argv[w] = NULL;
+    /* 预算的语义是"给了就要生效"：负数/缺失一律当没给。 */
+    if (g_bg_alloc < 0) g_bg_alloc = -1;
+    if (g_bg_mem < 0) g_bg_mem = -1;
+    if (g_bg_out < 0) g_bg_out = -1;
+    if (g_bg_ms <= 0) { g_bg_ms = -1; }
+#if !defined(IMPOR_BUILD_DLL)
+    if (g_bg_ms > 0) {
+#ifdef _WIN32
+        CreateThread(NULL, 0, (LPTHREAD_START_ROUTINE)rt_bg_watch, NULL, 0, NULL);
+#else
+        { pthread_t th; pthread_create(&th, NULL, (void *(*)(void *))rt_bg_watch, NULL); pthread_detach(th); }
+#endif
+    }
+#endif
+    return w;
+}
 /* ===== v4.1 DLL 模式：绕开 CRT 堆，改用进程堆 =====
    背景：tcc 生成的 DLL 第一次走 CRT malloc 时，会往 msvcrt.dll 的共享退出表登记
    堆清理钩子；宿主 FreeLibrary 卸载 DLL 后，进程退出仍会调到已卸载代码，触发
@@ -66,6 +204,7 @@ static long long g_rt_alloc_since = 0;
    “加载 → 调用 → 卸载 → 退出”全程退出码为 0（2026-11-21 实测）。 */
 #if defined(IMPOR_BUILD_DLL) && defined(_WIN32)
 static void *rtd_alloc(size_t n) {
+    rt_bg_check_alloc((long long)(n ? n : 1));
     g_rt_alloc_since += (long long)(n ? n : 1);
     return HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, n ? n : (size_t)1);
 }
@@ -94,6 +233,7 @@ static char *rtd_strdup(const char *s) {
    永远等不到字节水位。`(malloc)(n)` 加括号是为了避开这个宏自己，
    否则展开成递归调用。 */
 static void *rt_counted_alloc(size_t n) {
+    rt_bg_check_alloc((long long)(n ? n : 1));
     g_rt_alloc_since += (long long)(n ? n : 1);
     return (malloc)(n ? n : (size_t)1);
 }
@@ -439,6 +579,7 @@ static void rt_note_alloc(long long bytes) {
         long long live = g_rt_arr_n + g_rt_str_n + g_rt_obj_n + g_rt_fn_n + g_rt_mod_n;
         if (live > g_rt_live_peak) g_rt_live_peak = live;
     }
+    rt_bg_check_mem(g_rt_bytes);   /* v5.20：--max-mem（E1022），g_rt_bytes 就是"在用" */
     rt_unlock_stat();
 #if defined(IMPOR_BUILD_DLL)
     /* 共享库模式不注册 atexit：tcc 的 DLL CRT 在 FreeLibrary/进程退出时会再次
@@ -1971,9 +2112,13 @@ static Arr *arr_new(long long cap) {
 }
 static void arr_push(Arr *a, Val v) {
     if (a->n >= a->cap) {
-        a->cap *= 2;
-        a->items = (Val *)realloc(a->items, sizeof(Val) * (size_t)a->cap);
+        /* v5.20：扩容差额必须记账。realloc 不经 malloc 宏，以前这段是记账黑洞：
+           200 万个整数的数组（约 32MB）在 g_rt_bytes 里几乎为 0，--max-mem 永远不触发。 */
+        long long ncap = a->cap * 2;
+        a->items = (Val *)realloc(a->items, sizeof(Val) * (size_t)ncap);
         if (!a->items) rt_abort("内存不足");
+        rt_note_alloc((long long)(sizeof(Val) * (size_t)(ncap - a->cap)));
+        a->cap = ncap;
     }
     a->items[a->n++] = v;
 }
@@ -2317,9 +2462,11 @@ static Val rt_objset(Obj *o, const char *name, Val v) {
         return v;
     }
     if (o->n >= o->cap) {
-        o->cap *= 2;
-        o->fs = (Field *)realloc(o->fs, sizeof(Field) * (size_t)o->cap);
+        long long ncap = o->cap * 2;   /* v5.20：同 arr_push，差额记账 */
+        o->fs = (Field *)realloc(o->fs, sizeof(Field) * (size_t)ncap);
         if (!o->fs) rt_abort("内存不足");
+        rt_note_alloc((long long)(sizeof(Field) * (size_t)(ncap - o->cap)));
+        o->cap = ncap;
     }
     o->fs[o->n].name = strdup(name);
     o->fs[o->n].v = v;
@@ -3647,6 +3794,8 @@ static int g_argc = 0;
 static char **g_argv = NULL;
 static char g_exedir[4096] = ".";
 static void rt_args_init(int argc, char **argv) {
+    /* v5.20：预算开关先摘掉再交给脚本；args() 只看得到真正的脚本参数 */
+    argc = rt_bg_parse(argc, argv);
     g_argc = argc;
     g_argv = argv;
     /* 5.17.5：宿主 stdlib 兼容层的常量/句柄在这里就位（pi、字母表、datetime） */
@@ -4062,13 +4211,13 @@ static Val rt_cmp_fn(Val a, Val b, const char *op) { return rt_cmp(a, b, op); }
     (_ra.t == V_INT && _rb.t == V_INT) ? v_bool(_ra.i != _rb.i) : rt_cmp_fn(_ra, _rb, "!="); })
 
 /* ---------- 打印 ---------- */
-static void rt_pstr(const char *s) { printf("%s", s ? s : ""); fflush(stdout); }
-static void rt_print_val(Val v) { Val s = rt_tostr(v); printf("%s", s.s); fflush(stdout); }
-static void rt_print_nl(void) { printf("\n"); fflush(stdout); }
+static void rt_pstr(const char *s) { rt_bg_out((long long)strlen(s ? s : "")); printf("%s", s ? s : ""); fflush(stdout); }
+static void rt_print_val(Val v) { Val s = rt_tostr(v); rt_bg_out((long long)strlen(s.s ? s.s : "")); printf("%s", s.s); fflush(stdout); }
+static void rt_print_nl(void) { rt_bg_out(1); printf("\n"); fflush(stdout); }
 /* 5.17.12: write(x) -- 原样写出，不加分隔符也不加换行。
    给 LSP / DAP 这类要按字节控制 stdout 的程序用（Content-Length 头不能多一个 \n）。 */
-static void rt_write_val(Val v) { Val s = rt_tostr(v); printf("%s", s.s); fflush(stdout); }
-static void rt_print_sep(void) { printf(" "); fflush(stdout); }
+static void rt_write_val(Val v) { Val s = rt_tostr(v); rt_bg_out((long long)strlen(s.s ? s.s : "")); printf("%s", s.s); fflush(stdout); }
+static void rt_print_sep(void) { rt_bg_out(1); printf(" "); fflush(stdout); }
 
 /* ---------- 输入 ---------- */
 static Val rt_input(Val prompt) {
