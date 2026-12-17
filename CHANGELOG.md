@@ -8,6 +8,26 @@ Impor (I++) 的版本变更记录。每条只列**用户可感知的变化**；�
 
 ## [未发布]
 
+### 5.17.4：`true == 1` 现在两侧都是 `False`
+
+bool 从此是独立类型，不是 int 的子类型。一行就能验：
+
+```impor
+print(true == 1)     # False
+print(1 == true)     # False
+print(true == true)  # True
+```
+
+连带改的是容器查找口径：`[1, true, 1, 0]` 上 `count(true)` 得 `1`、`index(true)` 得 `1`，
+`true in [1]` 为假——**字典里 `1` 和 `true` 从此是两个键**。
+
+这一版改的最要紧的一处其实在 VM：VM 原本自己就不一致，`==` 说 `true != 1`，
+可 `count` / `index` / `in` / 字典键走的是另一套函数，那里写着"bool 当整数看待"。
+所以旧版在 VM 上 `count(true)` 得 `3`（把两个 `1` 也算进去）。现在两套后端对齐。
+
+范围之外：**算术还没收**。`print(true + 1)` 自举得 `2`、VM 报 `E1099`；`print(true < 2)`
+同理。别写依赖它的代码。详见 `docs/semantics.md` §8 与 `docs/后端一致表-20261216.md` §12。
+
 ### 5.17.8：asm 里编不出来的指令，编译器不再当没看见
 
 以前 `asm { }` 里写汇编器不认识的指令、或者操作数形态不对（`mul rbx`、`push rax`、`lea`），
