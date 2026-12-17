@@ -194,6 +194,24 @@ void imp_gc_register_type(int type, ImpTraceFn trace, ImpFreeFn release)
 
 /* ---------------- 对象创建 ---------------- */
 
+/* 分配压力阈值：自上次回收以来发出去这么多字节就必须收一次。
+ * 4 MB 是按「32 位进程 2 GB 地址空间」定的 —— imp.exe 由 tcc 生成 i386，
+ * 堆涨到 1.4 GB 时连 12 万字节的块都拿不到（实测），所以必须早收、勤收。 */
+#define GC_ALLOC_PRESSURE (4u * 1024u * 1024u)
+/* 自适应压力阈值：每次回收后按「存活量 × 2」定下一次的阈值（下限 4 MB）。
+ * 固定 4 MB 在 O(n^2) 分配（长循环里不断拼列表）下会把回收次数做成上万次，
+ * 每轮都整堆标一遍，实测 12 万次迭代跑不完；`活多少就等翻倍` 才是对数级。 */
+static size_t g_alloc_pressure = GC_ALLOC_PRESSURE;
+static void   gc_retune_pressure(void)
+{
+    ImpAllocStats st;
+    size_t next;
+    imp_alloc_stats(&st);
+    next = st.live_bytes * 2;
+    if (next < GC_ALLOC_PRESSURE) next = GC_ALLOC_PRESSURE;
+    g_alloc_pressure = next;
+}
+
 void *imp_obj_new(int type, size_t payload_size)
 {
     size_t total = IMP_OBJ_HEADER + payload_size;
@@ -208,10 +226,15 @@ void *imp_obj_new(int type, size_t payload_size)
      * 纯 C 侧使用（defer=0，没有 VM 栈）则直接回收，否则压力测试会一路涨。 */
     if (g_defer) {
         if (g_old_bytes >= g_old_trigger) g_gc_pending_flag = 2;
+        else if (imp_alloc_since_gc() >= g_alloc_pressure) {
+            /* 真实堆压力：items 数组这类「非 GC 对象」的字节也要算进来 */
+            if (!g_gc_pending_flag) g_gc_pending_flag = 1;
+        }
         else if (g_young_bytes + payload_size >= g_young_trigger) {
             if (!g_gc_pending_flag) g_gc_pending_flag = 1;
         }
-    } else if (g_old_bytes >= g_old_trigger || g_young_bytes + payload_size >= g_young_trigger) {
+    } else if (g_old_bytes >= g_old_trigger || imp_alloc_since_gc() >= g_alloc_pressure ||
+               g_young_bytes + payload_size >= g_young_trigger) {
         imp_gc_collect();
     }
 
@@ -320,10 +343,14 @@ void imp_gc_barrier_val(ImpV container, ImpV v)
 
 /* ---------------- 标记 ---------------- */
 
+static size_t g_marked_total = 0;
+static size_t g_skip_owns = 0;
+static size_t g_skip_minor = 0;
 static void gray_push(ImpObj *o)
 {
     if (!o || o->mark) return;
     o->mark = 1;
+    g_marked_total++;
     if (g_gray_count == g_gray_cap) {
         size_t cap = g_gray_cap ? g_gray_cap * 2 : GRAY_INIT;
         ImpObj **np = (ImpObj **)realloc(g_gray, cap * sizeof(ImpObj *));
@@ -353,8 +380,8 @@ static void mark_value(ImpV v)
     /* 根槽里可能出现「已经死掉的值」：VM 值栈弹出后不会清零，格子里的老指针
      * 指向的对象可能上一轮就被回收了。直接按对象头访问会踩到已释放内存，
      * 所以先确认这块内存在分配器管辖范围内。 */
-    if (!imp_alloc_owns(o)) return;
-    if (g_marking_minor && IMP_OBJ_GEN(o) == 1) return;
+    if (!imp_alloc_owns(o)) { g_skip_owns++; return; }
+    if (g_marking_minor && IMP_OBJ_GEN(o) == 1) { g_skip_minor++; return; }
     if (IMP_OBJ_GEN(o) == 0) g_saw_young = 1;
     gray_push(o);
 }
@@ -448,7 +475,11 @@ static size_t sweep_young(int force_promote)
                 g_old_bytes += o->size;
                 g_young_bytes -= o->size;
                 g_young_objects--;
-                if (has_young_child(o)) dirty_add(o);
+                /* 整堆回收之后所有活对象都在老年代，脏集只会被清空，
+                 * 这里再按对象扫一遍它的孩子纯属白烧 CPU：
+                 * 一个 12 万元素的列表每次都扫 12 万格，乘上每轮晋升上千个对象，
+                 * 实测把 12 万次迭代拖到几分钟。只有单代回收才需要维护脏集。 */
+                if (!force_promote && has_young_child(o)) dirty_add(o);
                 g_stats.promoted++;
             } else {
                 o->gen = (uint8_t)(0u | ((age & 0x0F) << 4));
@@ -546,6 +577,30 @@ static void mark_from_all_old(void)
     }
 }
 
+static void gc_trace(const char *who, size_t freed)
+{
+    ImpAllocStats st;
+    if (!getenv("IMP_DBG_GC")) return;
+    imp_alloc_stats(&st);
+    fprintf(stderr, "[gc] %s #%zu freed=%zu young=%zu old=%zu live=%zu os=%zu chunks=%zu marked=%zu skip_owns=%zu skip_minor=%zu roots=%zu temps=%zu range=%ld\n",
+            who, g_stats.collections + 1, freed, g_young_bytes, g_old_bytes,
+            st.live_bytes, st.os_bytes, st.chunks, g_marked_total, g_skip_owns, g_skip_minor, g_root_count, g_temp_count,
+            (long)(g_range_hi - g_range_lo));
+    fflush(stderr);
+}
+/* 回收之后按链表重算分代账目。
+ * 以前是「清扫时按对象逐个加减」，漏一次就永久歪掉：账面上 young 一直很小，
+ * 于是永远到不了水位、再也不回收，堆一路涨到分配失败（实测 1.6 万次迭代后算错/崩）。
+ * 重算的代价是两次链表遍历，只在回收末尾做一次。 */
+static void recount_generations(void)
+{
+    ImpObj *o;
+    size_t yb = 0, ob = 0, yc = 0, oc = 0;
+    for (o = g_young; o; o = o->next) { yb += o->size; yc++; }
+    for (o = g_old; o; o = o->next) { ob += o->size; oc++; }
+    g_young_bytes = yb; g_young_objects = yc;
+    g_old_bytes = ob;   g_old_objects = oc;
+}
 void imp_gc_collect_minor(void)
 {
     double t0 = now_us();
@@ -577,6 +632,7 @@ void imp_gc_collect_minor(void)
     g_stats.collections++;
     g_stats.minor_collections++;
     g_stats.freed_last = freed;
+    gc_trace("minor", freed);
     g_stats.alloc_since_gc = 0;
     {
         double us = now_us() - t0;
@@ -585,6 +641,7 @@ void imp_gc_collect_minor(void)
         if (us > g_stats.pause_minor_max) g_stats.pause_minor_max = us;
     }
     /* 年轻代水位自适应：活下来多少，下一轮就等两倍再收 */
+    recount_generations();
     g_young_trigger = g_young_bytes * 2;
     if (g_young_trigger < 256u * 1024u) g_young_trigger = 256u * 1024u;
 }
@@ -599,6 +656,7 @@ void imp_gc_collect(void)
         g_gray_cap = g_gray ? GRAY_INIT : 0;
     }
     g_gray_count = 0;
+    g_marked_total = 0; g_skip_owns = 0; g_skip_minor = 0;
     g_marking_minor = 0;
 
     /* 整堆标记：从根集出发遍历所有对象。脏集不用扫 ——
@@ -616,6 +674,7 @@ void imp_gc_collect(void)
     g_stats.collections++;
     g_stats.major_collections++;
     g_stats.freed_last = freed;
+    gc_trace("major", freed);
     g_stats.alloc_since_gc = 0;
     {
         double us = now_us() - t0;
@@ -623,12 +682,27 @@ void imp_gc_collect(void)
         if (us > g_stats.pause_us_max) g_stats.pause_us_max = us;
         if (us > g_stats.pause_major_max) g_stats.pause_major_max = us;
     }
+    recount_generations();
+    imp_alloc_reset_since_gc();
+    gc_retune_pressure();
     g_old_trigger = g_old_bytes * 2;
     if (g_old_trigger < 1024u * 1024u) g_old_trigger = 1024u * 1024u;
 }
 
+/* 调试开关：IMP_NO_GC=1 时不起回收。用来区分「算错」是 GC 干的还是 VM 自己的锅。 */
+static int gc_disabled(void)
+{
+    static int cached = -1;
+    if (cached < 0) {
+        const char *e = getenv("IMP_NO_GC");
+        cached = (e && e[0] == '1') ? 1 : 0;
+    }
+    return cached;
+}
+
 void imp_gc_maybe_collect(void)
 {
+    if (gc_disabled()) return;
     /* 分代回收的脏集维护一旦有疏漏就会误收活对象，表现为「方法突然消失」。
      * 现在统一走整堆回收：根集 + 全量 trace，结果确定，不会漏。 */
     if ((g_old_bytes >= g_old_trigger || g_young_bytes >= g_young_trigger))
@@ -670,6 +744,11 @@ void imp_gc_defer_restore(int s)
 void imp_gc_run_pending(void)
 {
     int p = g_gc_pending_flag;
+    /* IMP_NO_GC 必须连这条路径一起关：以前只关了 imp_gc_maybe_collect，
+     * 于是「关掉 GC 也照样复现」被当成「与 GC 无关」的证据，实际那次回收是从
+     * safepoint 的 pending 进来的（实测 [gc] 打在 [safepoint] 后一行）。 */
+    if (gc_disabled()) { g_gc_pending_flag = 0; return; }
+    if (getenv("IMP_DBG_GC")) { fprintf(stderr, "[safepoint] pending=%d\n", p); fflush(stderr); }
     if (!p) return;
     g_gc_pending_flag = 0;
     /* 一律整堆回收。分代（minor）依赖脏集维护完全正确，而历史上已经出现过

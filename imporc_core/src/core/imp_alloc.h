@@ -60,6 +60,8 @@ int imp_alloc_alive(const void *p);
 void imp_alloc_debug_dump(const void *q);
 
 void imp_alloc_stats(ImpAllocStats *out);
+size_t imp_alloc_since_gc(void);      /* 自上次回收以来发出的字节数 */
+void   imp_alloc_reset_since_gc(void);
 /* 5.19：进程内见过的最大单次分配请求（字节）。E1024 --max-alloc 的判据。 */
 size_t imp_alloc_max_single(void);
 

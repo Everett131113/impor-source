@@ -723,11 +723,32 @@ static void vm_fail_recursion(int depth)
 
 /* 列表拼接：参考实现 [1] + [2] 给 [1, 2]，而值层的 imp_v_add 不认列表，
  * 以前在 VM 里会悄悄变成 0（把列表当数字用了）。 */
-static ImpV vm_list_concat(ImpV a, ImpV b)
+static ImpV vm_list_concat(ImpV a, ImpV b, int line)
 {
     size_t i, n;
     ImpV r = imp_list_obj_new(imp_list_obj_len(a) + imp_list_obj_len(b));
-    if (!r) return imp_v_nil();
+    /* 判空必须用 imp_v_is_ptr：imp_v_nil() 是 NaN-box 的 NIL 位型（不是 0），
+     * 写 if (!r) 永远为假 —— 分配失败的分支从来没跑过，失败被静默当成功，
+     * 于是 concat 返回 nil、
+il + [1] 算出 0、脚本照样退出 0。 */
+    if (!imp_v_is_ptr(r)) {
+        if (getenv("IMP_DBG_ALLOC")) {
+            ImpAllocStats st;
+            imp_alloc_stats(&st);
+            fprintf(stderr, "[dbg] 列表拼接失败 左=%zu 右=%zu 存活=%zu 峰值=%zu\n",
+                    imp_list_obj_len(a), imp_list_obj_len(b), st.live_bytes, st.peak_live_bytes);
+            fflush(stderr);
+        }
+        /* 5.19 修（P0）：这里以前静默返回 nil，脚本接着算 
+il + [i] 就变成 0， 从 list 悄悄变 int，exit 还是 0。
+         * 实际触发条件：32 位进程堆到 1.4 GB 后 12 万字节的块拿不到（实测 16236 元素时爆）。
+         * 拿不到内存必须显式报错，绝不能把「内存不够」伪装成「结果是空」。 */
+        set_rt_error(line, "MemoryError", "E1013",
+                     "列表拼接需要一块新内存来放两段合起来的内容，这一次没拿到。",
+                     "把累加拆成两段（先写文件再读回），或减小单次拼接的规模；32 位解释器的堆上限约 2 GB。",
+                     "列表拼接分配失败（左 %d 项 + 右 %d 项）", (int)imp_list_obj_len(a), (int)imp_list_obj_len(b));
+        return imp_v_nil();
+    }
     imp_gc_push_temp(r);
     for (i = 0, n = imp_list_obj_len(a); i < n; i++) imp_list_obj_push(r, imp_list_obj_get(a, i));
     for (i = 0, n = imp_list_obj_len(b); i < n; i++) imp_list_obj_push(r, imp_list_obj_get(b, i));
@@ -770,7 +791,8 @@ static ImpV vm_add_checked(ImpV a, ImpV b, int line)
                      "不能将字符串与数字相加（左边 %s，右边 %s）", vm_type_name(a), vm_type_name(b));
         return imp_v_nil();
     }
-    if (vm_is_list(a) && vm_is_list(b)) return vm_list_concat(a, b);
+    if (vm_is_list(a) && vm_is_list(b)) return vm_list_concat(a, b, line);
+
     r = vm_add(a, b);
     /* 5.19 修：两段字符串相加时，分配失败原本静默返回 nil，
      * 脚本只看到「结果变成空」，预算里也看不到任何错误（实测翻倍 40 次 -> len 打印 0、exit 0）。

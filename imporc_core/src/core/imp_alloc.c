@@ -145,6 +145,15 @@ void imp_alloc_init(void)
     g_inited = 1;
 }
 
+/* 自上次回收以来总共发出去多少字节（含 churn）。
+ * 为什么需要它：GC 的水位一直只看「GC 对象的 payload 字节」，而列表的 items 数组
+ * 是 imp_alloc 直接发的，不是 GC 对象 —— 一个往长循环里累加列表的程序，
+ * 账面 young 只有几十 KB，真实堆却涨到 1.4 GB，GC 一次都不触发（实测 25000 次迭代只回收 1 次）。
+ * 现在 GC 额外按这个计数器施压。 */
+static size_t g_alloc_since_gc = 0;
+size_t imp_alloc_since_gc(void) { return g_alloc_since_gc; }
+void   imp_alloc_reset_since_gc(void) { g_alloc_since_gc = 0; }
+
 static size_t g_max_single = 0;
 static size_t g_single_limit = 0;                  /* 0 = 不限 */
 static ImpAllocOverflowFn g_overflow_fn = NULL;
@@ -183,6 +192,7 @@ void *imp_alloc(size_t n)
         b->magic = IMP_ALLOC_MAGIC;
         b->link = (uint64_t)n;                 /* 大对象把长度记在 link 里，free 才对得上账 */
         g_stats.large_allocs++;
+        g_alloc_since_gc += n;
         g_stats.live_bytes += n;
         g_stats.live_blocks++;
         g_stats.total_allocs++;
@@ -200,6 +210,7 @@ void *imp_alloc(size_t n)
     }
     b->magic = IMP_ALLOC_MAGIC;
 
+    g_alloc_since_gc += CLASS_SIZE[cls];
     g_stats.live_bytes += CLASS_SIZE[cls];
     g_stats.live_blocks++;
     g_stats.total_allocs++;

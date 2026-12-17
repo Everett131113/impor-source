@@ -2,6 +2,7 @@
 #include "imp_obj.h"
 
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -228,13 +229,31 @@ static void list_release(ImpObj *o)
 ImpV imp_list_obj_new(size_t cap)
 {
     ImpListO *l = (ImpListO *)imp_obj_new(IMP_OT_LIST, sizeof(ImpListO));
-    if (!l) return imp_v_nil();
+    if (!l) {
+        if (getenv("IMP_DBG_ALLOC")) {
+            ImpAllocStats st;
+            imp_alloc_stats(&st);
+            fprintf(stderr, "[dbg] 列表对象头分配失败 cap=%zu 存活=%zu 峰值=%zu 块数=%zu 大对象=%zu\n",
+                    cap, st.live_bytes, st.peak_live_bytes, st.live_blocks, st.large_allocs);
+            fflush(stderr);
+        }
+        return imp_v_nil();
+    }
     l->len = 0;
     l->cap = 0;
     l->items = NULL;
     if (cap) {
         l->items = (ImpV *)imp_alloc(cap * sizeof(ImpV));
-        if (!l->items) return imp_v_nil();
+        if (!l->items) {
+            if (getenv("IMP_DBG_ALLOC")) {
+                ImpAllocStats st;
+                imp_alloc_stats(&st);
+                fprintf(stderr, "[dbg] list items 分配失败 cap=%zu 需要=%zu 字节 存活=%zu 峰值=%zu 块数=%zu\n",
+                        cap, cap * sizeof(ImpV), st.live_bytes, st.peak_live_bytes, st.live_blocks);
+                fflush(stderr);
+            }
+            return imp_v_nil();
+        }
         l->cap = cap;
     }
     return imp_v_ptr(l);

@@ -142,6 +142,11 @@ static void func_trace(ImpObj *o, void (*mark)(ImpV))
     uint32_t i;
     for (i = 0; i < f->chunk.nconst; i++) mark(f->chunk.consts[i]);
     for (i = 0; i < f->nupvals; i++) mark(f->upvals[i]);   /* 捕获值也是引用 */
+    /* 5.19 修（P0）：模块字典也必须标。顶层 var 全存在 fn->mod 这张 dict 里，
+     * 以前这里漏了它 —— 函数对象是唯一能到达模块字典的路径，mark 链条到这里就断了，
+     * 于是第一次整堆回收会把模块字典连同里面所有顶层变量一起收掉。
+     * 表现为：循环跑到一万多次（第一次 GC）后 a 从 list 变成 int 0 / nil，退出码还是 0。 */
+    mark(f->mod);
 }
 
 static void func_release(ImpObj *o)
