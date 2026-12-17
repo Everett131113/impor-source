@@ -130,6 +130,10 @@ typedef struct ImpFunc {
     char    *name;
     ImpV    *upvals;     /* 闭包捕获的值（按值捕获，创建时拷贝） */
     uint16_t nupvals;
+    uint8_t  ndefs;      /* 带默认值的尾部形参个数（<=8） */
+    uint32_t defc[8];    /* 每个默认值在 chunk.consts 里的下标：第 k 个对应形参 arity-ndefs+k。
+                          * 存常量池下标而不是 ImpV，是为了让 GC 顺着 chunk 的常量池跟到它，
+                          * 不必给函数对象再加一条跟踪路径。 */
     ImpV     mod;        /* 所属模块的全局表；nil 表示就是主程序的 g_globals。
                           * 标准库函数不能靠「调用时的 g_globals」找自己的兄弟函数，
                           * 否则 import 一结束 g_globals 复原，函数里的 LOAD_GLOBAL 全落空。 */

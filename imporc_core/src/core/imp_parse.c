@@ -1292,6 +1292,64 @@ static int  at_block_end(Comp *C);
 static void skip_type_ann(Comp *C);
 static void compile_body(Comp *C);
 
+/* 形参默认值：只落地"常量那一半"。
+   自举侧的口径是「默认值按调用点求值，只能是常量表达式」。VM 以前把 `= 7` 整段
+   跳过（注释写着"运行期再说"），缺参就补 nil —— 探针 `def f(a, b = 7)` 的 f(1)
+   因此返回 1。现在把字面量存进函数的常量池，调用时缺参直接取它；非字面量给一条
+   明确诊断，而不是静默变成 nil。 */
+static int def_literal(Comp *C, ImpV *out)
+{
+    int neg = 0;
+    if (C->lx.tok.kind == TK_SUB) { neg = 1; next(C); }
+    switch (C->lx.tok.kind) {
+    case TK_INT: {
+        /* 小整数在 ival 里，只有超出 int32 的字面量才填 i64val——第一版直接读 i64val，
+           于是 `= 700` 变成 0（实测 `def q(b = 700)` 的 q() 打印 0）。 */
+        long long iv = C->lx.tok.i64big ? C->lx.tok.i64val : (long long)C->lx.tok.ival;
+        *out = imp_int_from_i64(neg ? -iv : iv);
+        break;
+    }
+    case TK_FLOAT:
+        *out = imp_v_double(neg ? -C->lx.tok.fval : C->lx.tok.fval);
+        break;
+    case TK_STR: {
+        const char *s = C->lx.tok.start;
+        size_t n = C->lx.tok.len, i = 0, o = 0;
+        char *buf = (char *)malloc(n + 1);
+        if (!buf) { fail(C, "内存不足"); return 0; }
+        while (i < n) {
+            if (s[i] == '\\' && i + 1 < n) {
+                i++;
+                switch (s[i]) {
+                case 'n': buf[o++] = '\n'; break;
+                case 't': buf[o++] = '\t'; break;
+                case 'r': buf[o++] = '\r'; break;
+                case '0': buf[o++] = '\0'; break;
+                case '\\': buf[o++] = '\\'; break;
+                case '"': buf[o++] = '"'; break;
+                case '\'': buf[o++] = '\''; break;
+                default: buf[o++] = s[i]; break;
+                }
+                i++;
+            } else buf[o++] = s[i++];
+        }
+        *out = imp_str_new(buf, o);
+        free(buf);
+        break;
+    }
+    case TK_KW:
+        if (C->lx.tok.ival == KW_TRUE) { *out = imp_v_bool(1); break; }
+        if (C->lx.tok.ival == KW_FALSE) { *out = imp_v_bool(0); break; }
+        if (C->lx.tok.ival == KW_NIL) { *out = imp_v_nil(); break; }
+        fail(C, "默认值只支持字面量（数字、字符串、true/false/nil）");
+        return 0;
+    default:
+        fail(C, "默认值只支持字面量（数字、字符串、true/false/nil）");
+        return 0;
+    }
+    next(C);
+    return 1;
+}
 static void compile_fn_def(Comp *C)
 {
     const char *name;
@@ -1301,6 +1359,8 @@ static void compile_fn_def(Comp *C)
     ImpV childv;
     uint32_t line = C->lx.tok.line;
     char nbuf[128];
+    char capbuf[96];
+    size_t caplen = 0;
     int is_method = C->in_class;
     uint16_t cslot = C->class_slot;
 
@@ -1328,6 +1388,11 @@ static void compile_fn_def(Comp *C)
     C->fs.maxlocals = 0;
     C->fs.is_top = 0;
     C->in_class = 0;                 /* 方法体里再写 def 就是普通局部函数 */
+    /* 嵌套 def 要能捕获外层局部/形参（对齐全量后端：`def outer(base)` 里
+       `def inner()` 读 base 必须拿到 7，而不是当全局名报 E1008）。
+       方法不接父链：它的调用约定里没有 self 之外的捕获，接了反而会生成用不上的 upval。 */
+    C->fs.parent = is_method ? NULL : &saved;
+    C->fs.ncaps = 0;
 
     expect(C, TK_LP, "def 后面缺少 '('");
     if (is_method) {
@@ -1340,21 +1405,28 @@ static void compile_fn_def(Comp *C)
         }
     }
     if (C->lx.tok.kind != TK_RP) {
+        int seen_def = 0;   /* 见过默认值之后，后面的形参必须也有（默认值只能在末尾） */
         for (;;) {
             if (C->lx.tok.kind != TK_ID) { fail(C, "参数名不合法"); break; }
             local_declare(C, C->lx.tok.start, C->lx.tok.len);
             child->arity = (uint16_t)(child->arity + 1);
             next(C);
             if (accept(C, TK_COLON)) skip_type_ann(C);   /* def f(x: int) 的注解 */
-            if (accept(C, TK_ASSIGN)) {                  /* 默认值：先按语法过，运行期再说 */
-                int depth = 0;
-                while (!C->failed && C->lx.tok.kind != TK_EOF) {
-                    int k = C->lx.tok.kind;
-                    if (k == TK_LP || k == TK_LB || k == TK_LBRACE) depth++;
-                    else if (k == TK_RP || k == TK_RB || k == TK_RBRACE) { if (depth == 0) break; depth--; }
-                    else if (k == TK_COMMA && depth == 0) break;
-                    next(C);
+            if (accept(C, TK_ASSIGN)) {                  /* 默认值：字面量存进函数常量池 */
+                ImpV dv;
+                if (child->ndefs >= 8) { fail(C, "默认值最多 8 个"); break; }
+                if (!def_literal(C, &dv)) break;
+                /* 字面量后面只能跟 , 或 )：`def f(a = 1 + 2)` 要报"只支持字面量"，
+                   不能把 1 收下再把 `+ 2` 留到 expect(RP) 那里变成"缺少 ')'"的误导信息 */
+                if (C->lx.tok.kind != TK_COMMA && C->lx.tok.kind != TK_RP) {
+                    fail(C, "默认值只支持字面量（数字、字符串、true/false/nil），不能写表达式");
+                    break;
                 }
+                child->defc[child->ndefs++] = imp_chunk_add_const(&child->chunk, dv);
+                seen_def = 1;
+            } else if (seen_def) {
+                fail(C, "带默认值的形参必须放在最后");
+                break;
             }
             if (accept(C, TK_COMMA)) continue;
             break;
@@ -1368,11 +1440,18 @@ static void compile_fn_def(Comp *C)
         imp_emit(chunk_of(C), OP_RET, line);
     }
     child->nlocals = (uint16_t)C->fs.maxlocals;
+    child->nupvals = (uint16_t)C->fs.ncaps;
 
     {
         int i;
+        for (i = 0; i < C->fs.ncaps && caplen + 2 <= sizeof(capbuf); i++) {
+            int outer = C->fs.caps[i].outer;
+            capbuf[caplen++] = (char)(outer & 0xFF);
+            capbuf[caplen++] = (char)((outer >> 8) & 0xFF);
+        }
         for (i = 0; i < C->fs.nlocals; i++) free(C->fs.locals[i].name);
         free(C->fs.locals);
+        for (i = 0; i < C->fs.ncaps; i++) free(C->fs.caps[i].name);
         for (i = 0; i < C->nconsts; i++) free(C->consts[i]);
     }
     C->fs = saved;
@@ -1380,8 +1459,15 @@ static void compile_fn_def(Comp *C)
     imp_gc_pop_temps(1);
     if (C->failed) return;
 
-    imp_emit(chunk_of(C), OP_BUILD_FUNC, line);
-    imp_emit_u32(chunk_of(C), add_const(C, childv), line);
+    if (!is_method && child->nupvals) {
+        /* 有捕获就是用 OP_CLOSURE 现搭闭包；没有捕获仍走更便宜的 OP_BUILD_FUNC */
+        imp_emit(chunk_of(C), OP_CLOSURE, line);
+        imp_emit_u32(chunk_of(C), add_const(C, childv), line);
+        imp_emit_u32(chunk_of(C), add_const(C, imp_str_new(capbuf, caplen)), line);
+    } else {
+        imp_emit(chunk_of(C), OP_BUILD_FUNC, line);
+        imp_emit_u32(chunk_of(C), add_const(C, childv), line);
+    }
     if (is_method) {
         /* 方法先落进一个临时槽，再写进类体的成员字典：名字 → 函数 */
         int slot = local_declare(C, name, nlen);

@@ -2838,6 +2838,16 @@ static ImpV vm_execute(ImpFunc *entry, ImpV *args, int argc)
     code = fn->chunk.code;
     for (k = 0; k < argc; k++) PUSH(args[k]);
     for (k = argc; k < fn->nlocals; k++) PUSH(imp_v_nil());
+    /* 入口调用（OP_CALL_METHOD 的方法、宿主 imp_vm_call_value）不走 L_CALL 那条路，
+       缺参同样要补默认值，否则 `b.scale()` 拿到的 k 是 nil —— 实测返回 0 而不是 20。 */
+    if (argc < (int)fn->arity && fn->ndefs) {
+        int first = (int)fn->arity - (int)fn->ndefs;
+        if (first < argc) first = argc;
+        for (k = first; k < (int)fn->arity; k++) {
+            uint32_t ci = fn->defc[k - ((int)fn->arity - (int)fn->ndefs)];
+            if (ci < fn->chunk.nconst) base[k] = fn->chunk.consts[ci];
+        }
+    }
     if (fi > g_stats.max_depth) g_stats.max_depth = fi;
     if (!code || fn->chunk.len == 0) { set_err("函数 %s 没有字节码", fn->name ? fn->name : "?"); goto vm_error; }
     op = code[ip++];
@@ -2922,6 +2932,8 @@ L_CLOSURE: {
     nf = imp_func_new(src->name ? src->name : "lambda", src->arity);
     if (!nf) { set_err("内存不足"); PUSH(imp_v_nil()); NEXT(); }
     nf->nlocals = src->nlocals;
+    nf->ndefs = src->ndefs;                 /* 默认值下标跟着常量池一起拷 */
+    memcpy(nf->defc, src->defc, sizeof(nf->defc));
     nf->bi = -1;
     {
         ImpChunk *sc = &src->chunk, *dc = &nf->chunk;
@@ -3320,6 +3332,14 @@ L_CALL_METHOD: {
         fr[fi].ip = ip;
         NEED(cf->nlocals - (int)nargs + 8);
         for (j = nargs; j < cf->nlocals; j++) ob[j] = imp_v_nil();
+        if ((int)nargs < (int)cf->arity && cf->ndefs) {   /* 同 L_CALL：模块函数也补默认值 */
+            int first = (int)cf->arity - (int)cf->ndefs;
+            if (first < (int)nargs) first = (int)nargs;
+            for (j = first; j < (int)cf->arity; j++) {
+                uint32_t ci = cf->defc[j - ((int)cf->arity - (int)cf->ndefs)];
+                if (ci < cf->chunk.nconst) ob[j] = cf->chunk.consts[ci];
+            }
+        }
         sp = ob + cf->nlocals;
         fi++;
         fr[fi].fn = cf;
@@ -3348,6 +3368,16 @@ L_CALL_METHOD: {
         NEED(cf->nlocals - nargs + 8);
         nb = sp - nargs - 1;             /* 指向 self，就是 base（callee 在它前一格） */
         for (j = nargs + 1; j < cf->nlocals; j++) nb[j] = imp_v_nil();
+        /* 方法调用的缺参同样补默认值：这条路的实参是 self + nargs，
+           偏移跟 L_CALL 差一个（少写这块就是 `b.scale()` 拿到 nil 返回 0 的原因） */
+        if ((int)nargs + 1 < (int)cf->arity && cf->ndefs) {
+            int first = (int)cf->arity - (int)cf->ndefs;
+            if (first < (int)nargs + 1) first = (int)nargs + 1;
+            for (j = first; j < (int)cf->arity; j++) {
+                uint32_t ci = cf->defc[j - ((int)cf->arity - (int)cf->ndefs)];
+                if (ci < cf->chunk.nconst) nb[j] = cf->chunk.consts[ci];
+            }
+        }
         sp = nb + cf->nlocals;
         fi++;
         fr[fi].fn = cf;
@@ -3535,6 +3565,16 @@ L_CALL: {
         fr[fi].ip = ip;
         NEED(cf->nlocals - nargs + 8);
         for (j = nargs; j < cf->nlocals; j++) nb[j] = imp_v_nil();
+        /* 缺的实参用函数自带的默认值补（常量池里的常量，不在这里求值） */
+        if (nargs < (int)cf->arity && cf->ndefs) {
+            int first = (int)cf->arity - (int)cf->ndefs;
+            int k;
+            if (first < (int)nargs) first = (int)nargs;
+            for (k = first; k < (int)cf->arity; k++) {
+                uint32_t ci = cf->defc[k - ((int)cf->arity - (int)cf->ndefs)];
+                if (ci < cf->chunk.nconst) nb[k] = cf->chunk.consts[ci];
+            }
+        }
         sp = nb + cf->nlocals;
         fi++;
         fr[fi].fn = cf;
