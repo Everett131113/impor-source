@@ -66,6 +66,16 @@ jobs:
           & ".\conformance\run_native.ps1"
           if ($LASTEXITCODE -ne 0) { throw "conformance 未全绿（exit $LASTEXITCODE）" }
 
+      - name: 固定点断言（种子本身就在固定点上）
+        shell: pwsh
+        run: |
+          # 这一条以前只在作者本机跑。缺了它，"固定点 D89C2659…" 就只是文档里的字符串：
+          # 谁都可以把种子换成一个能跑但不在固定点上的 exe，conformance 照样全绿。
+          # -CleanPath 会把整条链拉到临时目录里跑 G0→G1→G2，断言三者哈希一致。
+          & ".\tools\verify_bootstrap.ps1" -CleanPath
+          if ($LASTEXITCODE -ne 0) { throw "自举链不在固定点上（exit $LASTEXITCODE）" }
+
+
       - name: 零 Python 声明核对
         shell: pwsh
         run: |

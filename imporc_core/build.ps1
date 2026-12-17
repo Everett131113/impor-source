@@ -4,12 +4,14 @@
 #   .\build.ps1 -Lib         只编静态库 build\impcore.a
 #   .\build.ps1 -Gen         先重跑 UCD 表生成器（换 Unicode 版本时才需要）
 #   .\build.ps1 -Bench       跑一遍微基准（码位查表 / 字典写入）
+#   .\build.ps1 -NoTest      只编 build\imp.exe，不跑 tests\（CI 门禁用）
 
 param(
     [switch]$Lib,
     [switch]$Gen,
     [switch]$Bench,
-    [string]$Tcc = 'C:\Users\41482\Desktop\总Impor文件\关于Impor\Impor 5.17.0\impor\tcc\win32\tcc.exe'
+    [switch]$NoTest,
+    [string]$Tcc = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -17,6 +19,10 @@ $root = $PSScriptRoot
 Set-Location -LiteralPath $root
 $OutputEncoding = [Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+
+# tcc 默认取仓库随包分发的那个（相对本脚本解析）。
+# 以前这里写死了作者本机的绝对路径：本机跑没事，CI 上一定找不到。
+if (-not $Tcc) { $Tcc = Join-Path $root '..\impor\tcc\win32\tcc.exe' }
 
 if ($Gen) {
     Write-Host '[1/4] 重新生成 UCD 表 ...'
@@ -90,6 +96,13 @@ if (-not $Lib) {
     & $cc @inc 'src/cli/imp.c' $linkObjs -o $cliExe
     if ($LASTEXITCODE) { throw '链接 build\imp.exe 失败' }
     Write-Host "  已生成 $cliExe"
+
+    if ($NoTest) {
+        # CI 门禁只要 build\imp.exe（后面 parity / error_contract 用它），
+        # 单元测试由 native 工作流另行负责，这里不重复跑几分钟。
+        Write-Host '[4/4] 跳过测试（-NoTest）' -ForegroundColor Yellow
+        exit 0
+    }
 
     Write-Host '[4/4] 链接并运行全部测试 ...'
     $tests = Get-ChildItem -LiteralPath 'tests' -Filter '*.c' | Sort-Object Name

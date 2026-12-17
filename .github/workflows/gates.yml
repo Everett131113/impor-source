@@ -1,0 +1,71 @@
+# 两套后端的"数字"闸门（Gates）
+#
+# 为什么单独一个工作流：
+#   native.yml 的卖点是"零 CPython"，因此不能为了拿 imp.exe 去装 Python；
+#   但 parity / error_contract 必须同时有两套后端（imporc.exe + imp.exe）才跑得起来，
+#   而 imp.exe 的构建需要一张 16.6 MB 的 UCD 表（tools/gen_ucd.py 读 CPython 生成）。
+#   于是分成两个工作流，各自把话说清楚：
+#     native.yml  零 CPython，证明交付链路本身不需要 Python
+#     gates.yml   允许用 Python 生成表（只用一次，不进产物），证明两套后端说同一个语言
+#
+# 这个工作流存在的唯一目的，是把作者本机上那几个数字（parity 1/21、error_contract 11/11）
+# 变成"任何人 push 一次就能看到红绿"的门禁。
+name: Gates
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: gates-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  parity:
+    name: 两套后端一致性
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # 只为生成 src\ucd\ucd_tables.c（不进任何交付产物）
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: 构建原生 VM（build\imp.exe）
+        shell: pwsh
+        run: |
+          # -NoTest：单元测试不在这里跑，这里只要一个能跑脚本的 imp.exe
+          & pwsh -NoProfile -File "imporc_core\build.ps1" -NoTest
+          if ($LASTEXITCODE -ne 0) { throw "imp.exe 构建失败（exit $LASTEXITCODE）" }
+          $imp = "imporc_core\build\imp.exe"
+          if (-not (Test-Path -LiteralPath $imp)) { throw "缺少 $imp" }
+          Write-Host ("imp.exe {0:N0} B" -f (Get-Item -LiteralPath $imp).Length)
+
+      - name: 一致性探针（白名单闸门）
+        shell: pwsh
+        run: |
+          # 规则：差异必须登记在 tools\parity_allow.txt（带账目号与到期版本）；
+          # 未登记的新差异 = 失败，已收口却没销账 = 也失败。
+          & ".\tools\parity_probe.ps1"
+          if ($LASTEXITCODE -ne 0) { throw "两套后端出现未登记的差异（exit $LASTEXITCODE）" }
+
+      - name: 错误码契约（两侧一致）
+        shell: pwsh
+        run: |
+          & ".\tools\error_contract.ps1"
+          if ($LASTEXITCODE -ne 0) { throw "错误码契约不一致（exit $LASTEXITCODE）" }
+
+      - name: 上传证据
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gates-evidence
+          path: |
+            _lab/parity/parity.csv
+            _lab/errcontract/error_contract.csv
+          if-no-files-found: warn
