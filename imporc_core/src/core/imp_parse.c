@@ -58,7 +58,7 @@ typedef struct {
     int         at_bol;
 } Lexer;
 
-enum { KW_NONE = 0, KW_VAR, KW_DEF, KW_IF, KW_ELSE, KW_WHILE, KW_FOR, KW_IN,
+enum { KW_NONE = 0, KW_VAR, KW_CONST, KW_DEF, KW_IF, KW_ELSE, KW_WHILE, KW_FOR, KW_IN,
        KW_RETURN, KW_BREAK, KW_CONTINUE, KW_TRUE, KW_FALSE, KW_NIL, KW_AND, KW_OR, KW_NOT,
        KW_ELIF, KW_SET, KW_CLASS, KW_NEW, KW_SUPER, KW_ENUM, KW_MATCH, KW_CASE, KW_DEFAULT,
   KW_INTERFACE, KW_ABSTRACT, KW_IMPLEMENTS, KW_LAMBDA,
@@ -66,7 +66,8 @@ enum { KW_NONE = 0, KW_VAR, KW_DEF, KW_IF, KW_ELSE, KW_WHILE, KW_FOR, KW_IN,
   KW_IMPORT, KW_FROM };
 
 static const struct { const char *name; int kw; } g_kws[] = {
-    { "var", KW_VAR }, { "def", KW_DEF }, { "if", KW_IF }, { "else", KW_ELSE },
+    { "var", KW_VAR }, { "const", KW_CONST }, { "readonly", KW_CONST }, { "static", KW_CONST },
+      { "def", KW_DEF }, { "if", KW_IF }, { "else", KW_ELSE },
     { "while", KW_WHILE }, { "for", KW_FOR }, { "in", KW_IN }, { "return", KW_RETURN },
     { "break", KW_BREAK }, { "continue", KW_CONTINUE }, { "true", KW_TRUE },
     { "false", KW_FALSE }, { "nil", KW_NIL }, { "null", KW_NIL },
@@ -456,6 +457,8 @@ typedef struct {
     int     failed;
     int     loop_depth;
     int     in_class;          /* 在类体里：def 变成方法，var 变成字段默认值 */
+    char   *consts[256];       /* const 声明的名字：赋值时编译期拒绝（E1009） */
+    int     nconsts;
     uint16_t class_slot;       /* 类体成员字典所在的临时槽位 */
     struct {
         uint32_t start;
@@ -474,6 +477,39 @@ static void fail(Comp *C, const char *msg)
         C->failed = 1;
         snprintf(C->err, sizeof(C->err), "第 %u 行：%s", C->lx.tok.line, msg);
     }
+}
+
+/* 5.19：六段式编译期错误（行号/异常名/原因/码/为什么/修复/文档）。
+ * 与自举侧 mi_err_code、运行期 set_rt_error 同形态，前缀是「编译错误」。 */
+static void fail6(Comp *C, const char *code, const char *exc, const char *what,
+                  const char *why, const char *fix)
+{
+    if (C->failed) return;
+    C->failed = 1;
+    snprintf(C->err, sizeof(C->err),
+             "第%u行: %s: %s [%s]\n  为什么： %s\n  修复： %s\n  文档： docs/errors.md#%s",
+             C->lx.tok.line, exc, what, code, why, fix, code);
+}
+
+static int is_const_name(Comp *C, const char *nm, size_t l)
+{
+    int i;
+    for (i = 0; i < C->nconsts; i++) {
+        const char *s = C->consts[i];
+        if (strlen(s) == l && memcmp(s, nm, l) == 0) return 1;
+    }
+    return 0;
+}
+
+static void add_const_name(Comp *C, const char *nm, size_t l)
+{
+    char *s;
+    if (C->nconsts >= (int)(sizeof(C->consts) / sizeof(C->consts[0]))) return;
+    s = (char *)malloc(l + 1);
+    if (!s) return;
+    memcpy(s, nm, l);
+    s[l] = 0;
+    C->consts[C->nconsts++] = s;
 }
 
 static void next(Comp *C)
@@ -1315,6 +1351,7 @@ static void compile_fn_def(Comp *C)
         int i;
         for (i = 0; i < C->fs.nlocals; i++) free(C->fs.locals[i].name);
         free(C->fs.locals);
+        for (i = 0; i < C->nconsts; i++) free(C->consts[i]);
     }
     C->fs = saved;
     C->in_class = is_method;        /* 回到类体上下文，下一个 def 还是方法 */
@@ -2353,6 +2390,19 @@ static int compile_ident_stmt(Comp *C)
         return 0;
     }
 
+    if (!C->failed && (C->lx.tok.kind == TK_ASSIGN || assign_op_of(C->lx.tok.kind) >= 0)
+        && is_const_name(C, nm, nlen)) {
+        {
+            char wbuf[192];
+            snprintf(wbuf, sizeof(wbuf), "常量 %.*s 不可修改", (int)nlen, nm);
+            fail6(C, "E1009", "ConstError", wbuf,
+                  "const 声明后只能读；改值必须回到声明处。",
+                  "把声明处的 const 改成 var，或删掉这行赋值。");
+        }
+        free(nm);
+        return 0;
+    }
+
     if (C->lx.tok.kind == TK_ASSIGN) {
         next(C);
         compile_expr(C);
@@ -2439,9 +2489,11 @@ static int compile_stmt(Comp *C)
 
     if (C->lx.tok.kind == TK_KW) {
         switch (C->lx.tok.ival) {
-        case KW_VAR: {
+        case KW_VAR:
+        case KW_CONST: {
             char *nm;
             size_t l;
+            int  isk = (C->lx.tok.ival == KW_CONST);
             next(C);
             if (C->lx.tok.kind != TK_ID) { fail(C, "var 后面要跟变量名"); return 0; }
             l = C->lx.tok.len;
@@ -2453,6 +2505,7 @@ static int compile_stmt(Comp *C)
             if (!C->failed && C->lx.tok.kind == TK_COLON) { next(C); skip_type_ann(C); }
             if (accept(C, TK_ASSIGN)) compile_expr(C);
             else imp_emit(chunk_of(C), OP_NIL, line);
+            if (isk) add_const_name(C, nm, l);
             if (C->in_class) {                 /* var x = 1 在类体里 = 字段默认值 */
                 uint32_t ci = add_const(C, name_const(C, nm, l));
                 uint16_t tv = (uint16_t)C->fs.maxlocals++;
@@ -2634,6 +2687,7 @@ ImpFunc *imp_compile(const char *src, size_t len, char *err, size_t errcap)
         int i;
         for (i = 0; i < C->fs.nlocals; i++) free(C->fs.locals[i].name);
         free(C->fs.locals);
+        for (i = 0; i < C->nconsts; i++) free(C->consts[i]);
     }
     imp_gc_pop_temps(1);
     free(C);

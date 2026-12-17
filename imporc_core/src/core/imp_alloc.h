@@ -60,6 +60,17 @@ int imp_alloc_alive(const void *p);
 void imp_alloc_debug_dump(const void *q);
 
 void imp_alloc_stats(ImpAllocStats *out);
+/* 5.19：进程内见过的最大单次分配请求（字节）。E1024 --max-alloc 的判据。 */
+size_t imp_alloc_max_single(void);
+
+/* E1024 的硬闸门：单次分配上限（0 = 不限）。
+ * 为什么放在分配器里而不是主循环检查点：检查点每 4096 条指令才看一眼，
+ * 短脚本一次要 131072 字节、总量只跑几十条指令时检查点根本轮不到，
+ * 预算就形同虚设（实测 --max-alloc 100000 跑串翻倍不报错）。
+ * 回调在真正分配之前触发，宿主（VM）借此把错误定在现场。 */
+typedef void (*ImpAllocOverflowFn)(size_t want);
+void imp_alloc_set_single_limit(size_t bytes);
+void imp_alloc_set_overflow_fn(ImpAllocOverflowFn fn);
 void imp_alloc_reset_peak(void);
 size_t imp_alloc_class_size(int cls);
 

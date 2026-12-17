@@ -434,7 +434,6 @@ static size_t sweep_young(int force_promote)
 
     while (o) {
         ImpObj *next = o->next;
-        if (o->type >= IMP_OT_MAX || o->size > (16u << 20)) { printf("[dbg] 坏对象 o=%p size=%u type=%u\\n", (void*)o, (unsigned)o->size, (unsigned)o->type); }
         if (o->mark) {
             int age = IMP_OBJ_AGE(o) + 1;
             /* 整堆回收时晋升的对象要在老年代链表里保住 mark，

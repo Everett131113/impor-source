@@ -65,6 +65,13 @@ void imp_vm_set_host_hook(ImpHostCallHook fn, void *ud);
 
 /* 预算：还剩多少条指令；<=0 表示不限。用尽后 VM 在指令边界退出。 */
 void imp_vm_set_budget(long long instructions);
+/* 5.19：E1022/E1024/E1023 的预算开关（CLI --max-mem/--max-alloc/--max-out） */
+void imp_vm_set_mem_limit(long long bytes);
+void imp_vm_set_alloc_limit(long long bytes);
+/* 主脚本路径：import 会先在这个目录里找模块（自举后端一直是这个口径） */
+void imp_vm_set_script_path(const char *path);
+void imp_vm_set_out_limit(long long bytes);
+long long imp_vm_out_used(void);
 long long imp_vm_budget_left(void);
 /* 墙钟截止点（绝对微秒，imp_now_us 口径）。指令预算挡不住"每条指令都很贵"的
  * 脚本（大量分配 + GC），所以两个一起用：哪个先到算哪个。0 = 不限。 */

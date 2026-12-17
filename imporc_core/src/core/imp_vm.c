@@ -54,7 +54,36 @@ static ImpHostCallHook g_host_hook = NULL;
 static void           *g_host_ud   = NULL;
 static volatile long long g_budget = 0;   /* 剩余指令数；<=0 不限 */
 static volatile long long g_deadline_us = 0;  /* 墙钟截止（绝对微秒）；0 不限 */
+static long long g_mem_limit   = 0;  /* E1022：堆字节上限；0 不限 */
+static long long g_alloc_limit = 0;  /* E1024：单次分配字节上限；0 不限 */
+static long long g_out_limit   = 0;  /* E1023：输出字节上限；0 不限 */
+static long long g_out_used    = 0;  /* 已经写出去的字节数 */
 static long long       g_tick = 0;        /* 时间检查的节流计数器 */
+static char            g_script_dir[400] = "";  /* 主脚本所在目录（带尾部斜杠），import 优先在这里找 */
+
+/* 模块命名空间登记表：vm_subscr 靠它把「模块里没这个名字」（E1010）
+ * 与「普通字典缺键」（E1004）分开报 —— 两者都是「键不存在」，
+ * 但对用户来说是两种完全不同的错误，码不能混。 */
+#define IMP_MAX_MODS 64
+static void *g_mods[IMP_MAX_MODS];
+static int   g_nmods = 0;
+
+static int is_module_dict(ImpV v)
+{
+    int i;
+    void *p;
+    if (!imp_v_is_ptr(v)) return 0;
+    p = imp_v_as_ptr(v);
+    for (i = 0; i < g_nmods; i++) if (g_mods[i] == p) return 1;
+    return 0;
+}
+
+static void mod_register(ImpV v)
+{
+    if (!imp_v_is_ptr(v)) return;
+    if (g_nmods >= IMP_MAX_MODS) return;
+    g_mods[g_nmods++] = imp_v_as_ptr(v);
+}
 static volatile int    g_break    = 0;    /* 0 正常 / 1 预算用尽 / 2 宿主急停 */
 static volatile int    g_watch    = 0;    /* 0 = 主循环不做任何嵌入检查 */
 
@@ -73,6 +102,47 @@ void imp_vm_set_deadline_us(long long abs_us)
     g_deadline_us = abs_us > 0 ? abs_us : 0;
     g_watch = (g_budget > 0 || abs_us > 0 || g_break) ? 1 : 0;
 }
+static void vm_alloc_overflow(size_t want);   /* 定义在 set_rt_error 之后 */
+
+/* 主脚本路径 → 目录（带尾部斜杠），让 import 先在同目录找。
+ * 自举后端一直是「脚本目录优先」，VM 以前只认 cwd，同目录的模块会报 E1015。 */
+void imp_vm_set_script_path(const char *path)
+{
+    const char *slash = NULL;
+    const char *p;
+    size_t n;
+    if (!path) { g_script_dir[0] = 0; return; }
+    for (p = path; *p; p++) if (*p == '/' || *p == '\\') slash = p;
+    if (!slash) { g_script_dir[0] = 0; return; }
+    n = (size_t)(slash - path) + 1;
+    if (n >= sizeof(g_script_dir)) n = sizeof(g_script_dir) - 1;
+    memcpy(g_script_dir, path, n);
+    g_script_dir[n] = 0;
+}
+
+/* 内存/单次分配上限只靠主循环里的检查点兑现，所以顺手把 g_watch 打开：
+ * 否则只给 --max-mem 不给 --max-steps 时 g_watch 一直是 0，检查点整块被跳过，
+ * 预算等于没设（实测 268MB 也不报 E1022）。 */
+void imp_vm_set_mem_limit(long long bytes)
+{
+    g_mem_limit = bytes > 0 ? bytes : 0;
+    if (g_mem_limit) g_watch = 1;
+}
+void imp_vm_set_alloc_limit(long long bytes)
+{
+    g_alloc_limit = bytes > 0 ? bytes : 0;
+    if (g_alloc_limit) {
+        g_watch = 1;
+        /* 主循环检查点不看单次尺寸之外的时序，真正的闸门在分配器里（见 imp_alloc.h） */
+        imp_alloc_set_single_limit((size_t)g_alloc_limit);
+        imp_alloc_set_overflow_fn(vm_alloc_overflow);
+    } else {
+        imp_alloc_set_single_limit(0);
+        imp_alloc_set_overflow_fn(NULL);
+    }
+}
+void imp_vm_set_out_limit(long long bytes) { g_out_limit = bytes > 0 ? bytes : 0; }
+long long imp_vm_out_used(void) { return g_out_used; }
 void imp_vm_request_break(int reason) { g_break = reason > 0 ? reason : 2; g_watch = 1; }
 int  imp_vm_break_reason(void) { return g_break; }
 
@@ -80,6 +150,7 @@ void imp_vm_clear_break(void)
 {
     g_break = 0;
     g_tick = 0;
+    g_nmods = 0;
     g_watch = (g_budget > 0 || g_deadline_us) ? 1 : 0;
 }
 
@@ -190,6 +261,18 @@ static void set_rt_error(int line, const char *exc, const char *code,
 }
 
 ImpV imp_vm_globals(void) { return g_globals; }
+
+/* 分配器在真正要块之前回调进来：错误定在当前行，主循环下一拍就收尾。
+ * set_rt_error 自己只留第一个错，所以这里不用额外去重。 */
+static void vm_alloc_overflow(size_t want)
+{
+    set_rt_error(g_line, "AllocLimit", "E1024",
+        "单次分配超过上限：一次就要了比允许值更多的内存。",
+        "分块构建，或把 --max-alloc 调大。",
+        "单次分配 %lld 字节，超过上限 %lld",
+        (long long)want, g_alloc_limit);
+    g_break = 1;
+}
 
 ImpV imp_builtin_lookup(const char *name, size_t len)
 {
@@ -782,6 +865,17 @@ static ImpV vm_subscr(ImpV obj, ImpV key)
             ImpV out = 0;
             if (!imp_v_is_ptr(key)) return imp_v_nil();
             if (imp_dict_obj_get(obj, imp_str_data(key), imp_str_bytes(key), &out)) return out;
+            /* 模块表缺名字是 import 写错，不是字典用法错：from m import nope
+             * 编译成「import 模块 + 从表里取键」，共用 OP_SUBSCR，
+             * 这里按「这张表是不是模块命名空间」把 E1010 / E1004 分开。 */
+            if (is_module_dict(obj)) {
+                set_rt_error(g_line, "ImportError", "E1010",
+                             "from 导入的名字必须在这个模块的导出名单（或顶层 def/var）里；"
+                             "Impor 不会给一个不存在的名字塞 nil。",
+                             "检查名字拼写，或改成该模块真正导出的名字。",
+                             "模块里没有 %s", imp_str_data(key));
+                return imp_v_nil();
+            }
             /* d[k] 与 d.get(k) 必须分开：前者是「我确信有」，取不到就是 bug；
              * 以前这里给 nil，于是拼错的键名会安静地变成一个 nil 值。 */
             set_rt_error(g_line, "KeyError", "E1004",
@@ -1699,10 +1793,31 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
             }
             sb_ch(&ob, '\n');
             if (ob.p) {
+                g_out_used += (long long)ob.len;
+                if (g_out_limit > 0 && g_out_used > g_out_limit) {
+                    free(ob.p);
+                    set_rt_error(g_line, "OutputLimit", "E1023",
+                        "输出量超过上限：脚本在刷屏，宿主会被拖死。",
+                        "先确认是否有不该在循环里的 print；或把输出预算调大。",
+                        "输出 %lld 字节，超过上限 %lld", g_out_used, g_out_limit);
+                    return imp_v_nil();
+                }
                 g_out_hook(ob.p, ob.len, g_out_ud);
                 free(ob.p);
             }
             return imp_v_nil();
+        }
+        {
+            long long _chunk = 1;   /* 行尾的 \n 也算 */
+            for (i = 0; i < argc; i++) _chunk += (long long)imp_str_bytes(to_str(args[i])) + (i ? 1 : 0);
+            g_out_used += _chunk;
+            if (g_out_limit > 0 && g_out_used > g_out_limit) {
+                set_rt_error(g_line, "OutputLimit", "E1023",
+                    "输出量超过上限：脚本在刷屏，日志/终端会被拖死。",
+                    "先确认是否有不该在循环里的 print；或把 --max-out 调大。",
+                    "输出 %lld 字节，超过上限 %lld", g_out_used, g_out_limit);
+                return imp_v_nil();
+            }
         }
         for (i = 0; i < argc; i++) {
             ImpV s = to_str(args[i]);
@@ -1759,14 +1874,44 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
          * 与自举后端 rt_to_num 一致，也与 docs/semantics.md 的 to_num 条目一致。 */
         ImpV v = argc > 0 ? args[0] : imp_v_int(0);
         const char *s;
+        char *endp = NULL;
+        double dnum;
         if (imp_v_is_number(v)) return v;
-        if (!imp_v_is_ptr(v)) return imp_v_int(0);
-        if (imp_obj_type(v) != IMP_OT_STR) return imp_v_int(0);
+        /* 5.19：契约 E1005——非数字字符串是 ValueError，不再静默给 0。 */
+        if (!imp_v_is_ptr(v)) {
+            set_rt_error(g_line, "ValueError", "E1005",
+                "只有数字和数字字符串能转成数字；nil/bool/容器都没有数值含义。",
+                "先用 to_str() 看清值，再单独处理空值分支。",
+                "只能把数字或数字字符串转成数字");
+            return imp_v_nil();
+        }
+        if (imp_obj_type(v) != IMP_OT_STR) {
+            set_rt_error(g_line, "ValueError", "E1005",
+                "只有数字和数字字符串能转成数字。",
+                "先用 to_str() 看清值，再单独处理容器分支。",
+                "只能把数字或数字字符串转成数字");
+            return imp_v_nil();
+        }
         s = imp_str_data(v);
         if (!s) s = "";
         while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r') s++;
-        if (!*s) return imp_v_int(0);
-        if (strchr(s, '.') || strchr(s, 'e') || strchr(s, 'E')) return imp_v_double(strtod(s, NULL));
+        if (!*s) {
+            set_rt_error(g_line, "ValueError", "E1005",
+                "空字符串里没有任何数字字符。",
+                "在转换前判空，或给一个默认值（num(s) if len(s) > 0 else 0）。",
+                "空字符串里没有数字");
+            return imp_v_nil();
+        }
+        dnum = strtod(s, &endp);
+        while (endp && (*endp == ' ' || *endp == '\t' || *endp == '\n' || *endp == '\r')) endp++;
+        if (!endp || endp == s || *endp) {
+            set_rt_error(g_line, "ValueError", "E1005",
+                "这个字符串不是合法数字：num/to_num 不做部分解析，也不猜。",
+                "检查字符串内容（多余字母、单位、千分位逗号都会失败）。",
+                "字符串不是合法数字（num/to_num）：`%s`", s);
+            return imp_v_nil();
+        }
+        if (strchr(s, '.') || strchr(s, 'e') || strchr(s, 'E')) return imp_v_double(dnum);
         {
             long long ll = atoll(s);
             if (ll >= INT32_MIN && ll <= INT32_MAX) return imp_v_int((int32_t)ll);
@@ -2000,44 +2145,83 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
         ImpFunc *mf;
         ImpV saved, mod;
         char err[256];
+        int std_ns_ok = 0;      /* 名字落在保留命名空间 std/ 里 */
         if (!argc || !imp_v_is_ptr(args[0])) { set_err("import 需要模块名"); return imp_v_nil(); }
         nm = imp_str_data(args[0]);
         nl = imp_str_bytes(args[0]);
         err[0] = 0;
         {
+            /* 搜索根：脚本自己所在的目录放最前面，其次是仓库里的 lib。
+             * 候选名三个：原样 / 点换斜杠 / 去掉 std/ 前缀——
+             * std.math 与 std/math 都要能落到 lib/std/math.impor。
+             * 以前只试原样，import std.math 会报 E1015「找不到模块」，
+             * 而文件就在 lib/std/ 下：报错在撒谎，探针和用户都会被带跑。 */
             static const char *dirs[] = { "", "lib/std/", "lib/", "../lib/std/", "../lib/" };
             static const char *exts[] = { "", ".impor" };
-            int di, ei;
-            for (di = 0; di < 5 && !src; di++) {
-                for (ei = 0; ei < 2 && !src; ei++) {
-                    FILE *fp;
-                    long n;
-                    if (strlen(dirs[di]) + nl + strlen(exts[ei]) + 1 >= sizeof(path)) continue;
-                    path[0] = 0;
-                    strcat(path, dirs[di]);
-                    strncat(path, nm, nl < 200 ? nl : 200);
-                    strcat(path, exts[ei]);
-                    fp = fopen(path, "rb");
-                    if (!fp) continue;
-                    fseek(fp, 0, SEEK_END);
-                    n = ftell(fp);
-                    fseek(fp, 0, SEEK_SET);
-                    if (n < 0) { fclose(fp); continue; }
-                    src = (char *)malloc((size_t)n + 1);
-                    if (!src) { fclose(fp); continue; }
-                    if (n > 0 && fread(src, 1, (size_t)n, fp) != (size_t)n) { free(src); src = NULL; fclose(fp); continue; }
-                    src[n] = 0;
-                    len = (size_t)n;
-                    fclose(fp);
+            char cands[3][220];
+            int ncan = 0, ci, di, ei;
+            size_t k;
+            size_t lim = nl < 219 ? nl : 219;
+            for (k = 0; k < 3; k++) cands[k][0] = 0;
+            strncpy(cands[ncan], nm, lim); cands[ncan][lim] = 0; ncan++;
+            /* 点换斜杠 */
+            for (k = 0; k < lim; k++) { cands[ncan][k] = nm[k] == '.' ? '/' : nm[k]; }
+            cands[ncan][lim] = 0;
+            if (strcmp(cands[ncan], cands[0]) != 0) ncan++;
+            /* 去掉 std/ 前缀（dirs 里已经有 lib/std/） */
+            if (strncmp(cands[0], "std/", 4) == 0) {
+                strncpy(cands[ncan], cands[0] + 4, 219); cands[ncan][219] = 0; ncan++;
+            }
+            for (ci = 0; ci < ncan && !src; ci++) {
+                int have_script_dir = (g_script_dir[0] != 0);
+                if (strncmp(cands[ci], "std/", 4) == 0) std_ns_ok = 1;
+                for (di = -1; di < (int)(sizeof(dirs) / sizeof(dirs[0])) && !src; di++) {
+                    const char *dir = (di < 0) ? (have_script_dir ? g_script_dir : "") : dirs[di];
+                    if (di < 0 && !have_script_dir) continue;
+                    for (ei = 0; ei < 2 && !src; ei++) {
+                        FILE *fp;
+                        long n;
+                        if (strlen(dir) + strlen(cands[ci]) + strlen(exts[ei]) + 1 >= sizeof(path)) continue;
+                        path[0] = 0;
+                        strcat(path, dir);
+                        strcat(path, cands[ci]);
+                        strcat(path, exts[ei]);
+                        fp = fopen(path, "rb");
+                        if (!fp) continue;
+                        fseek(fp, 0, SEEK_END);
+                        n = ftell(fp);
+                        fseek(fp, 0, SEEK_SET);
+                        if (n < 0) { fclose(fp); continue; }
+                        src = (char *)malloc((size_t)n + 1);
+                        if (!src) { fclose(fp); continue; }
+                        if (n > 0 && fread(src, 1, (size_t)n, fp) != (size_t)n) { free(src); src = NULL; fclose(fp); continue; }
+                        src[n] = 0;
+                        len = (size_t)n;
+                        fclose(fp);
+                    }
                 }
             }
         }
-        if (!src) { set_err("找不到模块 %.*s", (int)nl, nm); return imp_v_nil(); }
+        if (!src) {
+            /* std/ 是保留命名空间：没有磁盘文件就当内建模块（空表，前缀由编译器削掉、
+             * 函数走内置派发）。自举后端一直是这个口径，VM 以前硬报 E1015，
+             * 同一句 import std.math 两边一个过一个不过 —— 现在对齐。 */
+            if (std_ns_ok || (nl >= 4 && strncmp(nm, "std/", 4) == 0)) {
+                mod = new_module_dict();
+                mod_register(mod);
+                return mod;
+            }
+            set_rt_error(g_line, "ModuleNotFound", "E1015",
+            "import 的文件在所有搜索根里都不存在；模块名拼错或文件没放对位置。",
+            "检查模块名拼写，并确认 xxx.impor 在脚本目录、impor\\ 或 lib\\ 里。",
+            "找不到模块 %.*s", (int)nl, nm); return imp_v_nil();
+        }
         mf = imp_compile(src, len, err, sizeof(err));
         free(src);
         if (!mf) { set_err("模块 %.*s 编译失败：%s", (int)nl, nm, err); return imp_v_nil(); }
         saved = g_globals;
         mod = new_module_dict();
+        mod_register(mod);
         g_globals = mod;
         /* 模块主体自己也要认这张表：它是一段普通函数，mod 不设就还是写主程序全局 */
         mf->mod = mod;
@@ -2070,8 +2254,43 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
     }
     case BI_INT: {
         if (!argc) return imp_v_int(0);
-        if (imp_v_is_ptr(args[0]) && imp_obj_type(args[0]) == IMP_OT_STR)
-            return imp_v_int((int32_t)strtol(imp_str_data(args[0]), NULL, 10));
+        if (imp_v_is_ptr(args[0]) && imp_obj_type(args[0]) == IMP_OT_STR) {
+            const char *s = imp_str_data(args[0]);
+            char *endp = NULL;
+            long long iv;
+            if (!s) s = "";
+            while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r') s++;
+            if (!*s) {
+                set_rt_error(g_line, "ValueError", "E1005",
+                    "空字符串里没有任何数字字符。",
+                    "在转换前判空，或给一个默认值。",
+                    "空字符串里没有数字");
+                return imp_v_nil();
+            }
+            /* tcc 没有 strtoll（i386 的 long 只有 32 位），所以用 atoll 取值、
+               自己扫一遍字面形状：可选正负号 + 至少一位数字 + 只允许尾随空白。 */
+            endp = (char *)s;
+            if (*endp == '+' || *endp == '-') endp++;
+            if (!isdigit((unsigned char)*endp)) {
+                set_rt_error(g_line, "ValueError", "E1005",
+                    "int() 只接受十进制整数写法；小数、科学计数法和单位都会失败。",
+                    "要取整先用 to_num() 再 int()，或去掉单位后缀。",
+                    "字符串不是合法整数（int）：`%s`", s);
+                return imp_v_nil();
+            }
+            while (isdigit((unsigned char)*endp)) endp++;
+            while (*endp == ' ' || *endp == '\t' || *endp == '\n' || *endp == '\r') endp++;
+            if (*endp) {
+                set_rt_error(g_line, "ValueError", "E1005",
+                    "int() 只接受十进制整数写法；小数、科学计数法和单位都会失败。",
+                    "要取整先用 to_num() 再 int()，或去掉单位后缀。",
+                    "字符串不是合法整数（int）：`%s`", s);
+                return imp_v_nil();
+            }
+            iv = atoll(s);
+            if (iv >= INT32_MIN && iv <= INT32_MAX) return imp_v_int((int32_t)iv);
+            return imp_int_from_i64((int64_t)iv);
+        }
         return imp_v_int(imp_v_as_int(args[0]));
     }
     case BI_FLOAT: {
@@ -2372,10 +2591,48 @@ static ImpV vm_execute(ImpFunc *entry, ImpV *args, int argc)
 #define NEXT() do { \
         if (g_gc_pending_flag) vm_safepoint(); \
         if (g_watch) { \
-            if (g_break) { set_err("执行被中止（宿主请求）"); goto vm_error; } \
-            if (g_budget > 0 && --g_budget <= 0) { g_break = 1; set_err("执行预算用尽"); goto vm_error; } \
-            if (g_deadline_us && ((++g_tick & 4095) == 0) && imp_now_us() >= g_deadline_us) { \
-                g_break = 1; set_err("执行超时"); goto vm_error; } \
+            if (g_break) { \
+                if (g_budget <= 0) \
+                    set_rt_error(g_line, "StepLimit", "E1020", \
+                        "执行步数用完了：通常是死循环或无界循环。", \
+                        "检查 while/for 的终止条件；给循环加计数上限。", \
+                        "执行步数超过上限"); \
+                else \
+                    set_rt_error(g_line, "RuntimeError", "E1099", \
+                        "宿主主动中止了执行。", \
+                        "这是嵌入方的决定，不是脚本错误。", \
+                        "执行被中止（宿主请求）"); \
+                goto vm_error; } \
+            if (g_budget > 0 && --g_budget <= 0) { g_break = 1; \
+                set_rt_error(g_line, "StepLimit", "E1020", \
+                    "执行步数用完了：通常是死循环或无界循环。", \
+                    "检查 while/for 的终止条件；给循环加计数上限。", \
+                    "执行步数超过上限"); \
+                goto vm_error; } \
+            ++g_tick; \
+            if (g_deadline_us && ((g_tick & 4095) == 0) && imp_now_us() >= g_deadline_us) { \
+                g_break = 1; \
+                set_rt_error(g_line, "TimeLimit", "E1021", \
+                    "墙钟时间用完了：脚本卡在等待或极慢的循环里。", \
+                    "找出耗时那一段；把外部等待改成有超时的调用。", \
+                    "运行时间超过上限"); \
+                goto vm_error; } \
+            if (g_alloc_limit && ((g_tick & 4095) == 0)) { \
+                long long _single = (long long)imp_alloc_max_single(); \
+                if (_single > g_alloc_limit) { \
+                    set_rt_error(g_line, "AllocLimit", "E1024", \
+                        "单次分配超过上限：一次就要了比允许值更多的内存。", \
+                        "分块构建，或把 --max-alloc 调大。", \
+                        "单次分配 %lld 字节，超过上限 %lld", _single, g_alloc_limit); \
+                    goto vm_error; } } \
+            if (g_mem_limit && ((g_tick & 4095) == 0)) { \
+                ImpAllocStats _st; imp_alloc_stats(&_st); \
+                if ((long long)_st.live_bytes > g_mem_limit) { \
+                    set_rt_error(g_line, "MemoryLimit", "E1022", \
+                        "堆用量超过上限：疑似泄漏或一次攥住太多数据。", \
+                        "检查是否有不断增长的列表/字典，或把 --max-mem 调大。", \
+                        "堆内存在用 %lld 字节，超过上限 %lld", (long long)_st.live_bytes, g_mem_limit); \
+                    goto vm_error; } } \
         } \
         op = code[ip++]; DISPATCH(); } while (0)
 #define BIN(expr) do { ImpV b = POP(); ImpV a = TOP(); TOP() = (expr); NEXT(); } while (0)

@@ -12,6 +12,7 @@ var gsrcn = 0 # 5.18.6：gsrc 的字符数（len(gsrc) 是 O(n) 扫描，扫描�
 var gpos = 0
 var gname = "imporc.impor" # patch8b：诊断用的真实脚本名
 var gtok = ""
+var gpre = "|" # 5.19：整份源码里所有顶层声明名（预收集，用于 E1008 前置检查）
 var gfdflt = "|" # 5.19：形参默认值表，格式 |函数名#参数序号#C文本|
 var gtype = 0 # 1=标识符 2=数字 3=字符串 4=操作符 5=EOF 6=缩进增 7=缩进减
 var gvars = "" # 收集到的全局变量名（| 分隔）
@@ -230,6 +231,69 @@ def mi_dsame(name, idx)
     if en < 0
         return ""
     return strcut(gfdflt, st, st + en)
+
+def mi_known_name(t)
+    # 5.19：E1008 前置检查。gpre 是整份源码的顶层声明名（预收集），
+    # gvars 是已经走到过的顶层变量，is_func 覆盖函数。
+    if list_has(gpre, t) == 1
+        return 1
+    if list_has(gvars, t) == 1
+        return 1
+    if is_func(t)
+        return 1
+    return 0
+
+def mi_collect_decls(s)
+    # 5.19：E1008 前置检查用。把整份源码里「顶格写的声明」的名字收进 gpre。
+    # 只看行首无缩进的 var/set/const/static/readonly/global —— 这就是 Impor 里
+    # 全局名字的全部来源；局部名走 glocals，函数名走 gfuncs2，内建走 bi_expr。
+    var out = "|"
+    var i = 0
+    var n = len(s)
+    while i < n
+        var e = mi_eol(s, i)
+        var line = strcut(s, i, e)
+        var kw = ""
+        if mi_lead(line) == 0
+            if strfind(line, "var ") == 0
+                set kw = "var "
+            if strfind(line, "set ") == 0
+                set kw = "set "
+            if strfind(line, "const ") == 0
+                set kw = "const "
+            if strfind(line, "static ") == 0
+                set kw = "static "
+            if strfind(line, "readonly ") == 0
+                set kw = "readonly "
+            if strfind(line, "global ") == 0
+                set kw = "global "
+        if len(kw) > 0
+            var rest = mi_trim(strcut(line, len(kw), len(line)))
+            var j = 0
+            var nm = ""
+            while j < len(rest)
+                var ch = strcut(rest, j, j + 1)
+                if ch == " " or ch == "=" or ch == ":" or ch == "("
+                    break
+                set nm = nm + ch
+                set j = j + 1
+            if len(nm) > 0
+                if strfind(out, "|" + nm + "|") < 0
+                    set out = out + nm + "|"
+        set i = e + 1
+    return out
+
+def mi_err_code_at(line, code, exc, what, why, fix)
+    # 5.19.x：行号由调用方给。契约校验（implements 缺方法）发生在类体扫完之后，
+    # 这时 gpos 已经指到下一个语句，用 mi_line_at(gpos) 会把行号报到类后面几行去。
+    print(gname + ": 第" + to_str(line) + "行: " + exc + ": " + what + " [" + code + "]")
+    print("  为什么： " + why)
+    print("  修复： " + fix)
+    print("  文档： docs/errors.md#" + code)
+
+def mi_err_code(code, exc, what, why, fix)
+    # 5.19：编译期错误的统一六字段形态（阶段/行号/异常名/原因/码/为什么/修复/文档）。
+    mi_err_code_at(mi_line_at(gpos), code, exc, what, why, fix)
 
 def mi_skip_default()
     # 跳过形参默认值表达式，停在顶层的 , 或 ) 上（不消费）
@@ -1577,7 +1641,12 @@ def parse_primary0()
                                                                                                                                                 if be != ""
                                                                                                                                                     set base = be
                                                                                                                                                 else
-                                                                                                                                                    set base = call_expr("g_" + t, args, narg)
+                                                                                                                                                    if mi_known_name(t) == 1
+                                                                                                                                                        set base = call_expr("g_" + t, args, narg)
+                                                                                                                                                    else
+                                                                                                                                                        mi_err_code("E1008", "NameError", "名字未定义：" + t, "这里既没有叫 " + t + " 的变量/参数，也没有同名函数或内建。", "检查拼写；要用就先声明（var " + t + " = ... 或 def " + t + "(...)），并且声明写在使用之前。")
+                                                                                                                                                        set gfail = true
+                                                                                                                                                        set base = "v_null()"
                         # 调用后也可能带属性/下标后缀，落到底部循环统一处理
                     else
                         if gmethod
@@ -1591,7 +1660,12 @@ def parse_primary0()
                                     if ginfunc and cap_index(t) >= 0
                                         set base = "(*c_" + t + ")"
                                     else
-                                        set base = "g_" + t
+                                        if mi_known_name(t) == 1
+                                            set base = "g_" + t
+                                        else
+                                            mi_err_code("E1008", "NameError", "名字未定义：" + t, "这里既没有叫 " + t + " 的变量/参数，也没有同名函数或内建。", "检查拼写；要用就先声明（var " + t + " = ... 或 def " + t + "(...)），并且声明写在使用之前。")
+                                            set gfail = true
+                                            set base = "v_null()"
                         else
                             if ginfunc and list_has(glocals, t) == 1
                                 set base = var_ref(t)
@@ -1604,7 +1678,12 @@ def parse_primary0()
                                         # 以前只在文件作用域才包成函数值，函数体里会退化成 g_step
                                         set base = "v_fn(&fob_c_" + t + ")"
                                     else
-                                        set base = "g_" + t
+                                        if mi_known_name(t) == 1
+                                            set base = "g_" + t
+                                        else
+                                            mi_err_code("E1008", "NameError", "名字未定义：" + t, "这里既没有叫 " + t + " 的变量/参数，也没有同名函数或内建。", "检查拼写；要用就先声明（var " + t + " = ... 或 def " + t + "(...)），并且声明写在使用之前。")
+                                            set gfail = true
+                                            set base = "v_null()"
                         set gassign_kind = "var"
                         set gassign_name = base
                         set gassign_raw = t
@@ -5183,7 +5262,7 @@ def gen_stmt()
                 # 5.17.9：常量不可修改。参考实现抛 ConstError，C 后端在编译期拒绝，
                 # 这里对齐后者——静默改掉常量比拒绝更糟。
                 if list_has(gconsts, name) == 1
-                    print(gname, ": 第", mi_line_at(gpos), "行: 常量 ", name, " 不可修改（const 声明后只能读）")
+                    mi_err_code("E1009", "ConstError", "常量 " + name + " 不可修改", "const 声明后只能读；要改值就在声明处写成 var。", "把声明处的 const 改成 var，或删掉这行赋值。")
                     set gfail = true
                     return false
                 # 5.17.12：`set q = 5` 而 q 从来没声明过。参考实现直接拒绝
@@ -5420,6 +5499,7 @@ def gen_stmt()
         # class 类名[(基类)]:  缩进块内为方法(def)与字段(var)
         scan()
         var clsname = gtok
+        var clsline = mi_line_at(gpos)
         if gtype != 1
             print(gname, ": 第", mi_line_at(gpos), "行: class 后需要类名")
             set gfail = true
@@ -5597,7 +5677,7 @@ def gen_stmt()
             set ichk = strcut(ichk, bp + 1, len(ichk))
             if len(ifn) > 0
                 if list_has(gifs, ifn) == 0
-                    print(gname, ": 第", mi_line_at(gpos), "行:", clsname, "implements", ifn, "，但", ifn, "不是本文件里声明过的 interface")
+                    mi_err_code_at(clsline, "E1014", "ContractError", clsname + " implements " + ifn + "，但 " + ifn + " 不是本文件里声明过的 interface", "implements 后面只能写本文件里用 interface 声明过的名字；类也能 implements 另一个 interface。", "检查接口名拼写，或先在本文件里补上 interface " + ifn + " 的声明。")
                     set grc = 2
                     set gfail = true
                     return false
@@ -5613,7 +5693,7 @@ def gen_stmt()
                     if len(mn) > 0
                         if mi_cls_has_m(clsname, mn) == 0
                             if list_has(gabs, clsname) == 0
-                                print(gname, ": 第", mi_line_at(gpos), "行:", clsname, "声明 implements", ifn, "，但没有实现：", mn)
+                                mi_err_code_at(clsline, "E1014", "ContractError", clsname + " 声明 implements " + ifn + "，但没有实现 " + mn, "接口里列出的每个方法都必须在类（含基类）里有一个真实实现；只声明不实现会把契约变成空话。", "补齐 " + mn + " 的实现，或把 " + ifn + " 从 implements 列表里去掉（实在要留空壳就写成 abstract class）。")
                                 set grc = 2
                                 set gfail = true
                                 return false
@@ -6399,7 +6479,7 @@ def gen_stmt()
             # 参考实现在这条路径上抛 ConstError，以前 imporc 静默把常量改成 6。
             if ak == "var"
                 if list_has(gconsts, ar) == 1
-                    print(gname, ": 第", mi_line_at(gpos), "行: 常量 ", ar, " 不可修改（const 声明后只能读）")
+                    mi_err_code("E1009", "ConstError", "常量 " + ar + " 不可修改", "const 声明后只能读；要改值就在声明处写成 var。", "把声明处的 const 改成 var，或删掉这行赋值。")
                     set gfail = true
                     return false
                 # 5.17.12：裸赋值 `q = 5`（不带 set）走的是这条路径，同样要查声明。
@@ -7140,6 +7220,9 @@ def mi_bind_from(names, syms, prefix)
                     var localname = mi_trim(strcut(item, apos + 4, len(item)))
                     set out = out + "var " + localname + " = " + prefix + orig + "\n"
                 else
+                    if list_has(syms, item) == 0
+                        mi_err_code("E1010", "ImportError", "模块里没有 " + item, "from 导入的名字必须在这个模块的导出名单（或顶层 def/var）里。", "检查名字拼写，或改成该模块真正导出的名字。")
+                        set gfail = true
                     set out = out + "var " + item + " = " + prefix + item + "\n"
             set cur = ""
         else
@@ -7479,6 +7562,9 @@ def mi_expand_imports(src, script)
                 var fprefix = mi_prefix_of(fmod)
                 if list_has(seen, fmod) == 0
                     var fsrc = mi_read_module(fmod, script)
+                    if len(fsrc) == 0 and strfind(fmod, "std.") != 0
+                        mi_err_code("E1015", "ModuleNotFound", "找不到模块 " + fmod, "编译期没有找到这个模块的 .impor 文件。", "检查模块名拼写，或确认模块文件放对位置。")
+                        set gfail = true
                     if len(fsrc) == 0
                         # 同样是内置标准库：from std.text import x 无文件可读，吞掉这行
                         set out = out
@@ -7517,6 +7603,9 @@ def mi_expand_imports(src, script)
                 var syms = "|"
                 if list_has(seen, modname) == 0
                     var msrc = mi_read_module(modname, script)
+                    if len(msrc) == 0 and strfind(t, "import std.") != 0
+                        mi_err_code("E1015", "ModuleNotFound", "找不到模块 " + modname, "编译期在所有搜索根里都没找到 " + mi_replace_dots(modname) + ".impor。", "检查模块名拼写，或确认模块文件在脚本目录、impor 目录、lib 目录里。")
+                        set gfail = true
                     if len(msrc) == 0 or (strfind(t, "import std.") == 0 and strfind(t, " as ") < 0)
                         # 5.17.4：内置标准库（std.*）没有磁盘文件，import 行直接吞掉。
                         # 以前这里把原行留下，gen_stmt 兜底就译成 g_import → 'g_import'
@@ -7740,7 +7829,7 @@ def find_res(sub, second)
 var g_rtpath = find_res("c_runtime.c", "impor")
 # 5.19：增量跳过（.impsrc 侧车）只看目标源码和运行库，改编译器本身不会让旧产物失效。
 # 这个戳进侧车：改了编译器语义就 bump 一下，旧产物会重编。
-var gselfver = "b5.19-3"
+var gselfver = "b5.19-5"
 # 5.19：形参默认值表。格式 |函数名#参数序号#C文本|，只记带默认值的尾部参数。
 # 调用点在实参不足时按这张表补齐（默认值按调用点求值，只能是常量表达式）。
 var gfdflt = "|"
@@ -7883,6 +7972,7 @@ set gpdepth = 0
 set gprev_nl = true
 set gindstack = "0|"
 set gvars = ""
+set gpre = mi_collect_decls(gsrc)  # 5.19：E1008 前置检查要的全量顶层名
 sbtrunc(1, 0)
 # 5.18.13：长度由缓冲自行维护
 sbtrunc(1, 0)

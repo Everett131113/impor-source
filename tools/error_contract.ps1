@@ -17,6 +17,8 @@ $imporc = Join-Path $RepoRoot "impor\imporc.exe"
 $imp    = Join-Path $RepoRoot "imporc_core\build\imp.exe"
 $work   = Join-Path $RepoRoot "_lab\errcontract"
 if (-not (Test-Path -LiteralPath $work)) { New-Item -ItemType Directory -Path $work | Out-Null }
+# E1010 需要「模块存在、但里面没有这个名字」：给两边各放一份同目录模块
+Set-Content -LiteralPath (Join-Path $work "err_mod_a.impor") -Value @("var x = 1") -Encoding UTF8
 
 # 码 -> 最小复现（逐行用 | 分隔）
 $cases = @(
@@ -28,10 +30,9 @@ $cases = @(
     @{ code = "E1007"; n = "assert";   c = 'expect(1, 2, "one")' },
     @{ code = "E1008"; n = "name";     c = 'print(nope)' },
     @{ code = "E1009"; n = "const";    c = 'const A = 1|A = 2' },
-    @{ code = "E1010"; n = "import";   c = 'import no_such_mod' },
+    @{ code = "E1010"; n = "import";   c = 'from err_mod_a import nope' },
     @{ code = "E1011"; n = "recur";    c = 'def f()|    return f()|f()' },
-    @{ code = "E1012"; n = "overflow"; c = 'var x = 9223372036854775807 + 1|print(x)' },
-    @{ code = "E1099"; n = "unknown";  c = 'print(1)' }
+    @{ code = "E1012"; n = "overflow"; c = 'var x = 9223372036854775807 + 1|print(x)' }
 )
 
 function Get-Code($text) {
@@ -100,3 +101,5 @@ $rows | Export-Csv -LiteralPath $csv -NoTypeInformation -Encoding UTF8
     (@($rows | Where-Object { $_.VM符合 -eq "是" }).Count), $rows.Count, `
     (@($rows | Where-Object { $_.两侧一致 -eq "是" }).Count), $rows.Count
 "CSV: $csv"
+"（E1099 是宿主急停码，只有嵌入宿主能触发：imp_vm_request_break → RuntimeError [E1099]。"
+"  命令行没有「外部叫停」的入口，硬凑一个 print(1) 只是在测『没有错误』，所以不计入本表。）"

@@ -145,12 +145,25 @@ void imp_alloc_init(void)
     g_inited = 1;
 }
 
+static size_t g_max_single = 0;
+static size_t g_single_limit = 0;                  /* 0 = 不限 */
+static ImpAllocOverflowFn g_overflow_fn = NULL;
+
+size_t imp_alloc_max_single(void) { return g_max_single; }
+
+void imp_alloc_set_single_limit(size_t bytes) { g_single_limit = bytes; }
+void imp_alloc_set_overflow_fn(ImpAllocOverflowFn fn) { g_overflow_fn = fn; }
+
 void *imp_alloc(size_t n)
 {
     int cls;
     Block *b;
 
     if (n == 0) n = 1;
+    if (n > g_max_single) g_max_single = n;
+    /* 超限时先记尺寸再叫宿主：宿主只负责定错误，这里照常把块要下来，
+     * 让 VM 走到下一个检查点干净收尾（返回 NULL 会让所有调用点崩）。 */
+    if (g_single_limit && n > g_single_limit && g_overflow_fn) g_overflow_fn(n);
     if (!g_inited) imp_alloc_init();
 
     cls = class_of(n);

@@ -31,7 +31,9 @@ long long imp_now_us(void)
 #ifdef _WIN32
     if (g_freq != 1000) {
         if (!QueryPerformanceCounter(&c)) return 0;
-        return c * 1000000LL / g_freq;
+        /* 5.19：c * 1e6 在开机十几小时后就会溢出 i64，表现为负时间——
+           墙钟预算（--max-ms）会因此永远不触发。先除后乘，余数单独折算。 */
+        return (c / g_freq) * 1000000LL + (c % g_freq) * 1000000LL / g_freq;
     }
 #endif
     c = (long long)clock();

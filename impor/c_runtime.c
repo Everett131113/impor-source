@@ -246,6 +246,7 @@ typedef struct RtTls {
     const char *trace[128];
     int trace_line[128];
     int trace_n;
+    int depth;              /* 5.19：真实调用深度，E1011 的判据（显示只留 128 层） */
     int cur_line;
     long long tid;          /* 首次访问时分配，线程内稳定 */
     void *cur_gen;          /* 6.1：当前正在跑的生成器（Gen*），yield 用 */
@@ -783,6 +784,8 @@ static const char *rt_diag_fix(const char *t) {
 
 static void rt_trace_push(const char *name, int line) {
     RtTls *_tt = rt_tls();
+    if (++_tt->depth > 2048)
+        rt_abort("RecursionError: 调用栈过深（2048 层，上限 2048）");
     if (_tt->trace_n < 128) {
         _tt->trace[_tt->trace_n] = name ? name : "?";
         _tt->trace_line[_tt->trace_n] = line;
@@ -791,15 +794,18 @@ static void rt_trace_push(const char *name, int line) {
 }
 static void rt_trace_pop(void) {
     RtTls *_tt = rt_tls();
+    if (_tt->depth > 0) _tt->depth--;
     if (_tt->trace_n > 0) _tt->trace_n--;
 }
 /* 5.18.2：调用点内联。原来 g_trace / g_trace_line / g_trace_n 三个宏各自展开成
    一次 rt_tls()，push 一趟要取 4 次、pop 取 2 次，1M 次函数调用光栈帧就 46ns/次。
    改成各取一次（内联到调用点，连函数调用也省掉），行为完全一样。 */
 #define rt_trace_push(nm, ln) do { RtTls *_tt = rt_tls(); \
+    if (++_tt->depth > 2048) \
+        rt_abort("RecursionError: 调用栈过深（2048 层，上限 2048）"); \
     if (_tt->trace_n < 128) { _tt->trace[_tt->trace_n] = (nm) ? (nm) : "?"; \
         _tt->trace_line[_tt->trace_n] = (ln); _tt->trace_n++; } } while (0)
-#define rt_trace_pop() do { RtTls *_tt = rt_tls(); if (_tt->trace_n > 0) _tt->trace_n--; } while (0)
+#define rt_trace_pop() do { RtTls *_tt = rt_tls(); if (_tt->depth > 0) _tt->depth--; if (_tt->trace_n > 0) _tt->trace_n--; } while (0)
 static void rt_trace_print(void) {
     int i;
     fprintf(stderr, "调用栈（自顶向下）:\n");
@@ -829,6 +835,8 @@ static const char *rt_err_code(const char *t) {
     if (strcmp(t, "RecursionError") == 0) return "E1011";
     if (strcmp(t, "OverflowError") == 0) return "E1012";
     if (strcmp(t, "MemoryError") == 0) return "E1013";
+    if (strcmp(t, "ContractError") == 0) return "E1014";
+    if (strcmp(t, "ModuleNotFound") == 0) return "E1015";
     return "E1099";
 }
 static void rt_report_error(void) {
@@ -843,6 +851,22 @@ static void rt_report_error(void) {
     rt_trace_print();
 }
 static const char *rt_abort_type(const char *m) {
+    /* 5.19：调用点显式写了「ValueError: ...」这类类型前缀时直接采信，
+       不必再靠中文关键词猜——猜错的代价是用户拿到 E1099 而不是真码。 */
+    if (m) {
+        static const char *tys[] = {
+            "ZeroDivisionError", "TypeError", "IndexError", "KeyError", "ValueError",
+            "AttributeError", "AssertionError", "NameError", "ConstError", "ImportError",
+            "RecursionError", "OverflowError", "MemoryError", "ContractError",
+            "ModuleNotFound", "RuntimeError"
+        };
+        size_t k;
+        for (k = 0; k < sizeof(tys) / sizeof(tys[0]); k++) {
+            size_t tl = strlen(tys[k]);
+            if (strncmp(m, tys[k], tl) == 0 && (m[tl] == 0 || m[tl] == ':'))
+                return tys[k];
+        }
+    }
     if (!m) return "Error";
     if (strstr(m, "除数为零") || strstr(m, "除数为 0") || strstr(m, "除数为0") || strstr(m, "by zero"))
         return "ZeroDivisionError";
@@ -4072,25 +4096,68 @@ static Val rt_inputstr(Val prompt) {
 
 /* ---------- 转换 ---------- */
 static Val rt_to_num(Val v) {
+    /* 5.19：契约 E1005——字符串里没有数是 ValueError，不是静默 0。
+       以前 num("abc") 给 0，调用方拿着 0 继续算，错得更远。 */
     if (rt_isnum(v)) return v;
-    const char *s = v.t == V_STR ? (v.s ? v.s : "") : "";
-    while (*s == ' ' || *s == '\t' || *s == '\n') s++;
-    if (!*s) return v_int(0);
-    if (strchr(s, '.') || strchr(s, 'e') || strchr(s, 'E')) {
-        return v_float(strtod(s, NULL));
+    if (v.t == V_BOOL) return v_int(v.i ? 1 : 0);
+    if (v.t != V_STR) {
+        rt_throw("ValueError", "只能把数字或数字字符串转成数字");
+        return v_null();
     }
-    return v_int(atoll(s));
+    {
+        const char *s = v.s ? v.s : "";
+        const char *e = NULL;
+        double d;
+        while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r') s++;
+        if (!*s) {
+            rt_throw("ValueError", "空字符串里没有数字");
+            return v_null();
+        }
+        d = strtod(s, (char **)&e);
+        if (e == s) {
+            rt_throw("ValueError", "字符串不是合法数字（num/to_num）");
+            return v_null();
+        }
+        while (*e == ' ' || *e == '\t' || *e == '\n' || *e == '\r') e++;
+        if (*e) {
+            rt_throw("ValueError", "字符串不是合法数字（num/to_num）");
+            return v_null();
+        }
+        if (strchr(s, '.') || strchr(s, 'e') || strchr(s, 'E')) return v_float(d);
+        return v_int(atoll(s));
+    }
 }
 static Val rt_to_int(Val v) {
+    /* 5.19：同 E1005——int("x") 是 ValueError，不是 0。 */
     if (v.t == V_INT) return v;
     if (v.t == V_FLOAT) return v_int((long long)v.f);
     if (v.t == V_BOOL) return v_int(v.i ? 1 : 0);
     if (v.t == V_STR) {
         const char *s = v.s ? v.s : "";
-        while (*s == ' ' || *s == '\t' || *s == '\n') s++;
-        return v_int(atoll(s));
+        const char *e = NULL;
+        long long iv;
+        while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r') s++;
+        if (!*s) {
+            rt_throw("ValueError", "空字符串里没有数字");
+            return v_null();
+        }
+        iv = atoll(s);
+        e = s;
+        if (*e == '+' || *e == '-') e++;
+        if (!isdigit((unsigned char)*e)) {
+            rt_throw("ValueError", "字符串不是合法整数（int）");
+            return v_null();
+        }
+        while (isdigit((unsigned char)*e)) e++;
+        while (*e == ' ' || *e == '\t' || *e == '\n' || *e == '\r') e++;
+        if (*e) {
+            rt_throw("ValueError", "字符串不是合法整数（int）");
+            return v_null();
+        }
+        return v_int(iv);
     }
-    return v_int(0);
+    rt_throw("ValueError", "只能把数字或数字字符串转成整数");
+    return v_null();
 }
 static Val rt_type(Val v) {
     switch (v.t) {
