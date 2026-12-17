@@ -31,7 +31,8 @@ $cases = @(
     @{ n = "method-default"; c = 'class P|    def __init__(self, x = 3, y = 4)|        set self.x = x|        set self.y = y|    def scale(self, k = 10)|        return self.x * k|var a = P()|print(a.x, a.y, a.scale())|var b = P(7)|print(b.x, b.scale(3))' },
     @{ n = "chain-method";  c = 'class P|    def __init__(self, x = 3)|        set self.x = x|    def scale(self, k = 10)|        return self.x * k|print(P(7).scale(3))' },
     @{ n = "closure-default"; c = 'def outer(n)|    def pick(a = 1, b = 100)|        return a + b + n|    return pick|var f = outer(5)|print(f(), f(2), f(2, 3))' },
-    @{ n = "fvalue-default";  c = 'def g(a, b = 5)|    return a * b|var h = g|print(h(2), h(2, 3))' }
+    @{ n = "fvalue-default";  c = 'def g(a, b = 5)|    return a * b|var h = g|print(h(2), h(2, 3))' },
+    @{ n = "bool-vs-int";     c = 'print(true == 1)|print(false == 0)|print(true == true)|print(true != 1)|var a = [1, true, 1, 0]|print(a.count(true), a.count(1), a.count(1.0))|print(a.index(true))|if true in a|    print("in-hit")' }
 )
 
 function Run-One($name, $code, $backend) {

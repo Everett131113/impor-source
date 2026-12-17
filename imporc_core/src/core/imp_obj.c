@@ -493,11 +493,9 @@ int imp_v_equal(ImpV a, ImpV b)
     ta = imp_v_tag(a);
     tb = imp_v_tag(b);
 
-    /* bool 当整数看待：True == 1 */
-    if (ta == (int)IMP_TAG_BOOL && (tb == (int)IMP_TAG_INT || tb == -1 || tb == (int)IMP_TAG_BIG))
-        return imp_v_num_eq(imp_v_int((int32_t)(a & 1u)), b);
-    if (tb == (int)IMP_TAG_BOOL && (ta == (int)IMP_TAG_INT || ta == -1 || ta == (int)IMP_TAG_BIG))
-        return imp_v_num_eq(a, imp_v_int((int32_t)(b & 1u)));
+    /* 5.22：bool 是独立类型，不当整数看待。true == 1 必须是 False——
+       这条以前写着 "bool 当整数看待：True == 1"，导致 == 说 False、
+       count/index/in/字典键 说 True，VM 内部自相矛盾。 */
 
     if (imp_v_is_number(a) && imp_v_is_number(b)) return imp_v_num_eq(a, b);
 

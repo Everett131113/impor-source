@@ -2224,6 +2224,11 @@ static Val rt_arr_set(Val a, Val b, Val c) {
    存储：Arr->items 成对排列，n 为元素个数（2 倍键值对数）。
    键比较：数字（含 bool）按数值，字符串按内容，其余按类型 + 指针。 */
 static int rt_key_eq(Val a, Val b) {
+    /* 5.22：bool 不是数值类型。true == 1 必须是 False（与 VM 一致：bool 有自己的
+       tag，imp_v_is_number 不含它）。以前 rt_isnum 把 V_BOOL 也算数值，
+       于是 true == 1 得 True、字典里 1 与 true 当同一个键。 */
+    if (a.t == V_BOOL || b.t == V_BOOL)
+        return (a.t == V_BOOL && b.t == V_BOOL) ? ((a.i != 0) == (b.i != 0)) : 0;
     if (rt_isnum(a) && rt_isnum(b)) return rt_num_eq_exact(a, b);
     if (a.t == V_STR && b.t == V_STR)
         return strcmp(a.s ? a.s : "", b.s ? b.s : "") == 0;
@@ -4159,6 +4164,9 @@ static int rt_cmp_i(Val a, Val b) {
     return -2;
 }
 static int rt_val_eq(Val a, Val b) {
+    /* 5.22：bool 不参与数值比较，见 rt_key_eq 的说明 */
+    if (a.t == V_BOOL || b.t == V_BOOL)
+        return (a.t == V_BOOL && b.t == V_BOOL) ? ((a.i != 0) == (b.i != 0)) : 0;
     if (rt_isnum(a) && rt_isnum(b)) return rt_num_eq_exact(a, b);
     if (a.t != b.t) return 0;
     if (a.t == V_NULL) return 1;
@@ -4225,7 +4233,8 @@ static Val rt_cmp(Val a, Val b, const char *op) {
     if (strcmp(op, "==") == 0) {
         if (a.t == V_NULL && b.t == V_NULL) return v_bool(1);
         if (a.t == V_STR && b.t == V_STR) return v_bool(a.s == b.s || strcmp(a.s, b.s) == 0);
-        if (a.t == V_BOOL && b.t == V_BOOL) return v_bool(a.i == b.i);
+        if (a.t == V_BOOL || b.t == V_BOOL)
+            return v_bool((a.t == V_BOOL && b.t == V_BOOL) ? (a.i == b.i) : 0);
         if (rt_isnum(a) && rt_isnum(b)) return v_bool(rt_num_eq_exact(a, b));
         return v_bool(rt_val_eq(a, b));
     }
