@@ -3,11 +3,22 @@
 # 每条探针单独编、单独跑，因为其中几条在一侧是编译错误（会中断整个脚本）。
 # 输出 docs/后端一致表 用的证据；不改仓库源码。
 
-param([string]$RepoRoot = (Get-Location).Path)
+param(
+    [string]$RepoRoot = (Get-Location).Path,
+    # 想验 64 位产物：-ImpExe imporc_core\build64\imp.exe（相对 $RepoRoot）
+    # 注意别叫 $Imp/$imp：PowerShell 变量名不分大小写，那个名字已经是 VM 的可执行文件路径。
+    [string]$ImpExe = ""
+)
 
 $ErrorActionPreference = "Stop"
 $imporc = Join-Path $RepoRoot "impor\imporc.exe"
-$imp    = Join-Path $RepoRoot "imporc_core\build\imp.exe"
+if ($ImpExe) {
+    $imp = if ([IO.Path]::IsPathRooted($ImpExe)) { $ImpExe } else { Join-Path $RepoRoot $ImpExe }
+    $impTag = "64"
+} else {
+    $imp = Join-Path $RepoRoot "imporc_core\build\imp.exe"
+    $impTag = ""
+}
 $work   = Join-Path $RepoRoot "_lab\parity"
 if (-not (Test-Path -LiteralPath $work)) { New-Item -ItemType Directory -Path $work | Out-Null }
 
@@ -70,7 +81,8 @@ foreach ($case in $cases) {
     "{0,-14} {1,-5} boot=[{2}] vm=[{3}]" -f $case.n, $(if ($same) { "同" } else { "异" }), $b, $v
 }
 
-$csv = Join-Path $work "parity.csv"
+# 64 位产物单独留一份证据，别覆盖 32 位那份
+$csv = Join-Path $work $(if ($impTag) { "parity64.csv" } else { "parity.csv" })
 $rows | Export-Csv -LiteralPath $csv -NoTypeInformation -Encoding UTF8
 ""
 "不一致 " + (@($rows | Where-Object { $_.一致 -eq "否" }).Count) + " / " + $rows.Count

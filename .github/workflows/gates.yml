@@ -46,6 +46,23 @@ jobs:
           if (-not (Test-Path -LiteralPath $imp)) { throw "缺少 $imp" }
           Write-Host ("imp.exe {0:N0} B" -f (Get-Item -LiteralPath $imp).Length)
 
+      - name: 构建 64 位原生 VM（build64\imp.exe，随包 x86_64 tcc）
+        shell: pwsh
+        run: |
+          # 32 位 tcc 产物只有 2 GB 地址空间，实测连开 4 个 480 MB 的列表就撞 E1013。
+          # 仓库里一直躺着一个 x86_64-win32-tcc.exe（155 KB），这条把它接上并钉住架构。
+          $t64 = "impor\tcc\win32\x86_64-win32-tcc.exe"
+          if (-not (Test-Path -LiteralPath $t64)) { throw "缺少随包 64 位 tcc：$t64" }
+          & pwsh -NoProfile -File "imporc_core\build64.ps1" -NoTest
+          if ($LASTEXITCODE -ne 0) { throw "build64.ps1 失败（exit $LASTEXITCODE）" }
+          $p = "imporc_core\build64\imp.exe"
+          if (-not (Test-Path -LiteralPath $p)) { throw "缺少 $p" }
+          $b = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $p))
+          $pe = [BitConverter]::ToInt32($b, 0x3C)
+          $m = [BitConverter]::ToUInt16($b, $pe + 4)
+          if ($m -ne 0x8664) { throw ("build64\imp.exe 不是 x64：0x{0:X4}" -f $m) }
+          Write-Host ("build64\imp.exe {0:N0} B  PE machine=0x{1:X4}（x64）" -f $b.Length, $m)
+
       - name: 一致性探针（白名单闸门）
         shell: pwsh
         run: |

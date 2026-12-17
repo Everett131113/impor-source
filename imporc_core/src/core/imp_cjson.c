@@ -416,7 +416,10 @@ static int dump_val(SB *b, ImpV v, int depth)
     }
     if (imp_v_is_ptr(v)) {
         int t = imp_obj_type(v);
-        if (t == IMP_OT_STR) return dump_str(b, imp_str_data(v), imp_str_bytes(v)) ? 1 : 0;
+        /* dump_str 返回 void：以前这里写成 `dump_str(...) ? 1 : 0`，
+           tcc 不查，静默把「序列化一个字符串」判成失败（返回 0）；clang 直接报错
+           "used type 'void' where arithmetic or pointer type is required"（64 位构建时暴露）。 */
+        if (t == IMP_OT_STR) { dump_str(b, imp_str_data(v), imp_str_bytes(v)); return b->p != NULL; }
         if (t == IMP_OT_DICT) return dump_dict(b, v, depth);
         if (t == IMP_OT_LIST) return dump_list(b, v, depth);
         return sb_cstr(b, "null");

@@ -16,6 +16,7 @@
 #include "imp_int.h"
 #include "imp_obj.h"
 #include "imp_parse.h"
+#include "imp_set.h"   /* imp_set_init()：tcc 允许隐式声明，clang（64 位构建）不允许 */
 #include "imp_vm.h"
 
 static int failures = 0;
