@@ -1,0 +1,237 @@
+# std/websrv.impor —— 能编能跑的最小 HTTP/1.1 服务端（纯 Impor + std.socket 绑定）
+#
+# 为什么另起一个模块：impor/std/httpd.impor 是 v5.10 的 1274 行老实现，当前编译器
+# 解析不过（第 882 行「暂不支持两层以上嵌套函数」，实际是嵌套计数错位），而业务需要
+# 的只是「收到请求 → 查路由 → 回文本」。这一份只做这件事，面积小、能编、能测。
+#
+# 用法：
+#   import std.websrv as web
+#   def hello(req) { return web.text(200, "<h1>hi</h1>") }
+#   def main() {
+#       var r = web.router()
+#       web.route(r, "GET", "/", hello)
+#       web.serve("127.0.0.1", 8080, r)
+#   }
+#
+# 边界（明确不做）：keep-alive、chunked、TLS、静态文件、并发（单线程 accept 循环）。
+# 需要并发就用 socket 自己起线程；需要 TLS 就放在反向代理后面。
+
+import std.socket as sock
+
+var __stop = false
+var __hits = 0
+
+def stop() {
+    set __stop = true
+}
+
+def router() {
+    return { "routes": [], "miss": nil }
+}
+
+# method 用大写（GET / POST / PUT / DELETE），请求行里的方法原样比较
+def route(r, method, path, fn) {
+    var list = r["routes"]
+    arrappend(list, { "m": method, "p": path, "f": fn })
+    set r["routes"] = list
+    return r
+}
+
+def not_found(r, fn) {
+    set r["miss"] = fn
+    return r
+}
+
+def text(code, body) {
+    return { "status": code, "ctype": "text/html; charset=utf-8", "body": body }
+}
+
+def plain(code, body) {
+    return { "status": code, "ctype": "text/plain; charset=utf-8", "body": body }
+}
+
+def _why(code) {
+    if code == 200 { return "OK" }
+    if code == 201 { return "Created" }
+    if code == 204 { return "No Content" }
+    if code == 301 { return "Moved Permanently" }
+    if code == 302 { return "Found" }
+    if code == 400 { return "Bad Request" }
+    if code == 401 { return "Unauthorized" }
+    if code == 403 { return "Forbidden" }
+    if code == 404 { return "Not Found" }
+    if code == 405 { return "Method Not Allowed" }
+    if code == 500 { return "Internal Server Error" }
+    return "OK"
+}
+
+# 取请求行里的三段：方法、目标、协议
+def _req_line(raw) {
+    var k = strfind(raw, "\r\n")
+    var line = raw
+    if k >= 0 {
+        set line = strcut(raw, 0, k)
+    }
+    var s1 = strfind(line, " ")
+    var out = { "method": "", "target": "", "proto": "" }
+    if s1 < 0 {
+        return out
+    }
+    set out["method"] = strcut(line, 0, s1)
+    var rest = strcut(line, s1 + 1, len(line))
+    var s2 = strfind(rest, " ")
+    if s2 < 0 {
+        set out["target"] = rest
+        return out
+    }
+    set out["target"] = strcut(rest, 0, s2)
+    set out["proto"] = strcut(rest, s2 + 1, len(rest))
+    return out
+}
+
+def _head_end(raw) {
+    return strfind(raw, "\r\n\r\n")
+}
+
+# 只认 Content-Length（大小写两种写法），chunked 不支持
+def _body_len(raw) {
+    var end = _head_end(raw)
+    if end < 0 {
+        return 0
+    }
+    var head = strcut(raw, 0, end)
+    var i = 0
+    while i < len(head) {
+        var j = strfind(strcut(head, i, len(head)), "\r\n")
+        var line = strcut(head, i, len(head))
+        if j >= 0 {
+            set line = strcut(head, i, i + j)
+            set i = i + j + 2
+        } else {
+            set i = len(head)
+        }
+        var n1 = strfind(line, "Content-Length:")
+        var n2 = strfind(line, "content-length:")
+        if n1 == 0 {
+            return int(trim(strcut(line, 15, len(line))))
+        }
+        if n2 == 0 {
+            return int(trim(strcut(line, 15, len(line))))
+        }
+    }
+    return 0
+}
+
+def _path_of(target) {
+    var q = strfind(target, "?")
+    if q < 0 {
+        return target
+    }
+    return strcut(target, 0, q)
+}
+
+def _query_of(target) {
+    var q = strfind(target, "?")
+    if q < 0 {
+        return ""
+    }
+    return strcut(target, q + 1, len(target))
+}
+
+def _body_of(raw) {
+    var end = _head_end(raw)
+    if end < 0 {
+        return ""
+    }
+    return strcut(raw, end + 4, len(raw))
+}
+
+def _send_resp(c, resp) {
+    var body = to_str(resp["body"])
+    var code = int(resp["status"])
+    var head = "HTTP/1.1 " + to_str(code) + " " + _why(code) + "\r\n"
+    head = head + "Content-Type: " + to_str(resp["ctype"]) + "\r\n"
+    head = head + "Content-Length: " + to_str(sock.bytelen(body)) + "\r\n"
+    head = head + "Connection: close\r\n\r\n"
+    sock.send(c, head + body)
+}
+
+def _dispatch(r, req) {
+    var list = r["routes"]
+    var i = 0
+    while i < len(list) {
+        var one = list[i]
+        if one["m"] == req["method"] and one["p"] == req["path"] {
+            var fn = one["f"]
+            return fn(req)
+        }
+        set i = i + 1
+    }
+    var miss = r["miss"]
+    if miss != nil {
+        return miss(req)
+    }
+    return plain(404, "not found: " + req["path"])
+}
+
+def handle_one(c, r) {
+    var raw = ""
+    var go = true
+    var guard = 0
+    while go and guard < 400 {
+        set guard = guard + 1
+        var chunk = sock.recv(c, 65536)
+        if len(chunk) == 0 {
+            set go = false
+        } else {
+            set raw = raw + chunk
+            var end = _head_end(raw)
+            if end >= 0 {
+                var want = _body_len(raw)
+                if sock.bytelen(raw) >= end + 4 + want {
+                    set go = false
+                }
+            }
+        }
+        if sock.closed(c) {
+            set go = false
+        }
+    }
+    if len(raw) == 0 {
+        return 0
+    }
+    var line = _req_line(raw)
+    var req = {
+        "method": line["method"],
+        "target": line["target"],
+        "path": _path_of(line["target"]),
+        "query": _query_of(line["target"]),
+        "body": _body_of(raw),
+        "conn": c
+    }
+    var resp = _dispatch(r, req)
+    _send_resp(c, resp)
+    set __hits = __hits + 1
+    return 1
+}
+
+# 阻塞式 accept 循环；sock.listen 失败会直接打印原因并返回
+def serve(host, port, r) {
+    var srv = sock.listen(host, port)
+    if srv <= 0 {
+        print("监听失败：", sock.why())
+        return -1
+    }
+    print("listening on http://" + host + ":" + to_str(sock.port(srv)))
+    set __stop = false
+    while !__stop {
+        var c = sock.accept(srv, 500)
+        if c > 0 {
+            handle_one(c, r)
+            sock.close(c)
+        }
+    }
+    sock.close_server(srv)
+    print("stopped, hits =", __hits)
+    return 0
+}

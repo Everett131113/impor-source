@@ -772,6 +772,16 @@ static ImpV vm_add_checked(ImpV a, ImpV b, int line)
     }
     if (vm_is_list(a) && vm_is_list(b)) return vm_list_concat(a, b);
     r = vm_add(a, b);
+    /* 5.19 修：两段字符串相加时，分配失败原本静默返回 nil，
+     * 脚本只看到「结果变成空」，预算里也看不到任何错误（实测翻倍 40 次 -> len 打印 0、exit 0）。
+     * 两个字符串相加的正确结果必然是字符串，拿不到就是内存问题，必须显式报 E1022。 */
+    if (vm_is_str(a) && vm_is_str(b) && !vm_is_str(r)) {
+        set_rt_error(line, "MemoryLimit", "E1022",
+                     "字符串拼接分配失败：拼起来的那一段没能拿到内存，结果被丢弃。",
+                     "分块处理（边读边写文件），或用 --max-alloc 提前挡住单次巨型分配。",
+                     "拼接结果分配失败（左 %s + 右 %s）", vm_type_name(a), vm_type_name(b));
+        return imp_v_nil();
+    }
     if (vm_over_i64(r)) { vm_fail_overflow(line, "加法"); return imp_v_nil(); }
     return r;
 }

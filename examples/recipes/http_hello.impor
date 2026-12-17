@@ -1,0 +1,29 @@
+# 最小 HTTP 服务端示例：三条路由 + 自定义 404
+import std.websrv as web
+
+def hello(req) {
+    return web.text(200, "<h1>你好，Impor</h1>")
+}
+
+def api(req) {
+    return web.plain(200, "path=" + req["path"] + " query=" + req["query"])
+}
+
+def echo(req) {
+    return web.plain(200, "体=" + req["body"] + " 长度=" + to_str(len(req["body"])))
+}
+
+def miss(req) {
+    return web.plain(404, "no route for " + req["method"] + " " + req["path"])
+}
+
+def main() {
+    var r = web.router()
+    web.route(r, "GET", "/", hello)
+    web.route(r, "GET", "/api", api)
+    web.route(r, "POST", "/echo", echo)
+    web.not_found(r, miss)
+    web.serve("127.0.0.1", 18080, r)
+}
+
+main()
