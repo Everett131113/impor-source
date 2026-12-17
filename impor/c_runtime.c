@@ -4053,6 +4053,19 @@ static Val rt_str_repeat(const char *s, long long n) {
     *p = '\0';
     return rt_str_own(buf);
 }
+/* 列表重复：[1,2] * 3 → [1,2,1,2,1,2]。
+   与解释器（imporc_core 的 vm_list_repeat）同一个口径：以前两边都没有这条，
+   `[1,2] * 2` 会掉到数字乘法上静默得 0，不报错、退出码还是 0。 */
+static Val rt_arr_repeat(Val lv, long long n) {
+    Val r = v_arr();
+    long long len = lv.a ? lv.a->n : 0, k, i;
+    if (n <= 0 || len <= 0) { r.a = arr_new(0); return r; }
+    if ((double)len * (double)n > 100000000.0) rt_abort("内存不足：列表重复结果过大");
+    r.a = arr_new(len * n);
+    for (k = 0; k < n; k++)
+        for (i = 0; i < len; i++) arr_push(r.a, lv.a->items[i]);
+    return r;
+}
 static Val rt_sub(Val a, Val b) {
     /* 5.17.13：整数直判，避开下面的对象/浮点/字符串分支 */
     if (a.t == V_INT && b.t == V_INT) return v_int(rt_ck_sub(a.i, b.i));
@@ -4078,6 +4091,15 @@ static Val rt_mul(Val a, Val b) {
     if (b.t == V_STR) {
         if (a.t == V_FLOAT) rt_abort("TypeError: 字符串只能与整数相乘");
         return rt_str_repeat(b.s, rt_int(a));
+    }
+    /* 对齐解释器：列表 * 整数 = 重复；列表 * 浮点报 TypeError */
+    if (a.t == V_ARR) {
+        if (b.t == V_FLOAT) rt_abort("TypeError: 列表只能与整数相乘");
+        return rt_arr_repeat(a, rt_int(b));
+    }
+    if (b.t == V_ARR) {
+        if (a.t == V_FLOAT) rt_abort("TypeError: 列表只能与整数相乘");
+        return rt_arr_repeat(b, rt_int(a));
     }
     if (a.t == V_FLOAT || b.t == V_FLOAT) return v_float(rt_num(a) * rt_num(b));
     return v_int(rt_ck_mul(rt_int(a), rt_int(b)));

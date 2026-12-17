@@ -808,11 +808,55 @@ static ImpV vm_add_checked(ImpV a, ImpV b, int line)
     return r;
 }
 
+/* 列表重复：[1,2] * 3 → [1,2,1,2,1,2]。
+   以前这里没有分支，落到 imp_v_mul 的数字乘法上：列表被当成 0，`[1,2] * 2`
+   静默得 0（不报错、退出码 0）。字符串重复早就有，列表照同一个口径补齐。 */
+static ImpV vm_list_repeat(ImpV lst, ImpV n, int line)
+{
+    int64_t k = 0;
+    size_t len = imp_list_obj_len(lst), i, j, total;
+    ImpV r;
+    if (imp_num_hooks.to_i64) imp_num_hooks.to_i64(n, &k);
+    else k = (int64_t)imp_v_as_double(n);
+    if (k <= 0) return imp_list_obj_new(0);
+    len = imp_list_obj_len(lst);
+    if (len && (uint64_t)len * (uint64_t)k > (uint64_t)100000000u) {
+        set_rt_error(line, "MemoryError", "E1013",
+                     "列表重复后的元素数超过 1 亿，这一句会把内存吃光。",
+                     "减小重复次数，或用循环分批追加（a.append / a.extend）。",
+                     "列表重复结果过大：%s × %lld", "list", (long long)k);
+        return imp_v_nil();
+    }
+    total = len * (size_t)k;
+    r = imp_list_obj_new(total ? total : 8);
+    if (!imp_v_is_ptr(r)) {
+        set_rt_error(line, "MemoryLimit", "E1013",
+                     "列表重复结果没能拿到内存，结果被丢弃。",
+                     "减小重复次数，或用 --max-alloc 提前挡住单次巨型分配。",
+                     "列表重复分配失败：%s × %lld", "list", (long long)k);
+        return imp_v_nil();
+    }
+    if (total) imp_list_obj_reserve(r, total);
+    for (j = 0; j < (size_t)k; j++)
+        for (i = 0; i < len; i++) {
+            if (imp_list_obj_push(r, imp_list_obj_get(lst, i)) != 0) {
+                set_rt_error(line, "MemoryLimit", "E1013",
+                             "列表重复写到一半没内存了，结果被丢弃。",
+                             "减小重复次数，或用循环分批追加。",
+                             "列表重复中断：%s × %lld", "list", (long long)k);
+                return imp_v_nil();
+            }
+        }
+    return r;
+}
+
 static ImpV vm_mul_checked(ImpV a, ImpV b, int line)
 {
     ImpV r;
     if (vm_is_str(a) && vm_is_numlike(b)) return vm_str_repeat(a, b, line);
     if (vm_is_numlike(a) && vm_is_str(b)) return vm_str_repeat(b, a, line);
+    if (vm_is_list(a) && vm_is_numlike(b)) return vm_list_repeat(a, b, line);
+    if (vm_is_numlike(a) && vm_is_list(b)) return vm_list_repeat(b, a, line);
     r = imp_v_mul(a, b);
     if (vm_over_i64(r)) { vm_fail_overflow(line, "乘法"); return imp_v_nil(); }
     return r;
