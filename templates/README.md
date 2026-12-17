@@ -2,7 +2,7 @@
 
 三套能直接编译的起点，复制走改就行（当前还没有 `impor new` 子命令，复制是最快的路）：
 
-| 目录 | 用途 | 编译 |
+| 目录 | 用途 | 一行命令 |
 | --- | --- | --- |
 | `crud/` | 数据后台：建表、写入、查询、金额格式化 | `imporc build templates/crud/main.impor -o dist/app.exe` |
 | `worker/` | 常驻任务：心跳、计数、干净退出 | `imporc build templates/worker/main.impor -o dist/worker.exe` |
