@@ -17,6 +17,11 @@
 #       print(r["a"], r["b"])
 #   d.close()
 #
+# 前置条件（只有一步）：把库名写进 .impor/ffi_allow.json 的 allow 数组，然后重编。
+#   {"allow":["C:/Windows/System32/winsqlite3.dll", ...]}
+# 这一步不能省：清单在编译期烘焙进产物，运行时不能扩（这是安全设计，不是麻烦）。
+# 清单文件不进版本库（.impor 在 .gitignore 里），换机器要重做一次，报错会明确提示 E1099。
+#
 # 安全口径（重要）：query 只接受"已经拼好的 SQL"，本模块提供 lit(v) 负责转义。
 # 参数占位符（?1）这一版没做，见 docs/食谱.md 的「已知缺口」。
 #
