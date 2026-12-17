@@ -197,6 +197,7 @@ enum { BI_PRINT = 0, BI_LEN, BI_STR, BI_INT, BI_FLOAT, BI_ABS, BI_TYPE, BI_RANGE
        BI_NUM, BI_TO_FLOAT,/* 上面那条的同义名（两端都认，语义逐条相同） */
         BI_NOOP,
         BI_EXIT,            /* exit(n)：结束当前脚本，退出码交给 CLI/宿主；不碰宿主进程 */
+        BI_COPY,            /* copy(x)：list/dict/set 浅拷贝；不可变值原样返回 */
         BI_COUNT };
 
 static const char *g_bi_names[BI_COUNT] = {
@@ -218,7 +219,7 @@ static const char *g_bi_names[BI_COUNT] = {
     "expect",
     "strcut", "strbyte", "to_num", "num", "to_float",
     "__init__",
-    "exit"
+    "exit", "copy"
 };
 
 static ImpV g_bi[BI_COUNT];
@@ -1848,6 +1849,48 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
         g_exit_code = (int)(code & 0xFF);
         g_exit_flag = 1;
         return imp_v_nil();
+    }
+    case BI_COPY: {
+        /* 浅拷贝：容器换一层新的，里面的元素仍是原来那些引用；str/数字/bool/nil
+           不可变，本来就没有"另一份"的概念，原值返回（不报错，免得调用点到处写类型判断）。 */
+        ImpV a;
+        int t2;
+        if (argc < 1) {
+            set_rt_error(g_line, "TypeError", "E1005",
+                "copy() 需要一个实参。", "写成 copy(x)。", "copy() 少了参数");
+            return imp_v_nil();
+        }
+        a = args[0];
+        if (!imp_v_is_ptr(a)) return a;
+        t2 = imp_obj_type(a);
+        if (t2 == IMP_OT_LIST) {
+            ImpListO *src = (ImpListO *)imp_v_as_ptr(a);
+            ImpV dst = imp_list_obj_new(src->len ? src->len : 4);
+            size_t i;
+            if (!imp_v_is_ptr(dst)) { set_err("内存不足"); return imp_v_nil(); }
+            for (i = 0; i < src->len; i++) imp_list_obj_push(dst, src->items[i]);
+            return dst;
+        }
+        if (t2 == IMP_OT_DICT) {
+            ImpDictO *src = (ImpDictO *)imp_v_as_ptr(a);
+            ImpV dst = imp_dict_obj_new();
+            size_t cur = 0, klen;
+            const char *k;
+            int64_t val;
+            if (!imp_v_is_ptr(dst)) { set_err("内存不足"); return imp_v_nil(); }
+            while (imp_dict_iter(&src->d, &cur, &k, &klen, &val))
+                imp_dict_obj_set(dst, k, klen, (ImpV)(uint64_t)val);
+            return dst;
+        }
+        if (t2 == IMP_OT_SET) {
+            ImpV dst = imp_set_obj_new(imp_set_obj_len(a) * 2 + 8);
+            size_t cur = 0;
+            ImpV v;
+            if (!imp_v_is_ptr(dst)) { set_err("内存不足"); return imp_v_nil(); }
+            while (imp_set_obj_iter(a, &cur, &v)) imp_set_obj_add(dst, v);
+            return dst;
+        }
+        return a;
     }
     case BI_PRINT: {
         int i;

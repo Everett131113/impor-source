@@ -2837,6 +2837,20 @@ static int compile_stmt(Comp *C)
     if (C->lx.tok.kind == TK_SEMI || C->lx.tok.kind == TK_NEWLINE) { next(C); return 0; }
     if (C->lx.tok.kind == TK_EOF || C->lx.tok.kind == TK_DEDENT || C->lx.tok.kind == TK_RBRACE) return 0;
 
+    /* pass：空语句。类体、函数体想留空时必须有个东西站着——
+       定义 `class MyErr(Exception)` 这种"只继承、不加东西"的类以前只能硬塞
+       `var x = 0`。只有单独占一条语句时才算 pass，`pass = 1` 仍按普通名字走。 */
+    if (C->lx.tok.kind == TK_ID && C->lx.tok.len == 4 && memcmp(C->lx.tok.start, "pass", 4) == 0) {
+        Lexer save = C->lx;
+        int   sf = C->failed;
+        next(C);
+        if (!C->failed && (C->lx.tok.kind == TK_NEWLINE || C->lx.tok.kind == TK_SEMI ||
+                           C->lx.tok.kind == TK_DEDENT  || C->lx.tok.kind == TK_RBRACE ||
+                           C->lx.tok.kind == TK_EOF)) return 0;
+        C->lx = save;
+        C->failed = sf;
+    }
+
     if (C->lx.tok.kind == TK_KW) {
         switch (C->lx.tok.ival) {
         case KW_VAR:

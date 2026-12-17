@@ -147,3 +147,5 @@ apps/*/*.csv
 # examples 下的可执行产物：由 build.ps1 / tcc 现场生成，不入库
 examples/**/*.exe
 _build_tmp/
+# 原生 VM 的探针临时目录（每次跑 build.ps1 会重建）
+imporc_core/_lab/

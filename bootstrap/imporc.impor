@@ -5655,9 +5655,13 @@ def gen_stmt()
                         set fval = parse_expr()
                     set fiedefs = fiedefs + "rt_objset(o, \"" + fname2 + "\", " + fval + ");\n"
                 else
-                    print(gname, ": 第", mi_line_at(gpos), "行: class 体内未知语句 [", gtok, "]")
-                    set gfail = true
-                    return false
+                    if gtok == "pass"
+                        # 类体里的 pass：只继承不加东西的类（class MyErr(Exception)）就靠它
+                        scan()
+                    else
+                        print(gname, ": 第", mi_line_at(gpos), "行: class 体内未知语句 [", gtok, "]")
+                        set gfail = true
+                        return false
         if gtype == 7
             scan()
         # 5.17.12：契约层。先登记本类，再检查——
@@ -5858,6 +5862,11 @@ def gen_stmt()
             var glval = parse_expr()
             add_var(glname)
             out("g_" + glname + " = " + glval + ";\n")
+        return true
+    if t == "pass"
+        # 空语句。类体、函数体、if 分支想留空都得有个东西站着；
+        # 不生成任何代码，只把这一个 token 吃掉。
+        scan()
         return true
     if t == "def"
         scan()
@@ -7829,7 +7838,7 @@ def find_res(sub, second)
 var g_rtpath = find_res("c_runtime.c", "impor")
 # 5.19：增量跳过（.impsrc 侧车）只看目标源码和运行库，改编译器本身不会让旧产物失效。
 # 这个戳进侧车：改了编译器语义就 bump 一下，旧产物会重编。
-var gselfver = "b5.19-5"
+var gselfver = "b5.20-1"
 # 5.19：形参默认值表。格式 |函数名#参数序号#C文本|，只记带默认值的尾部参数。
 # 调用点在实参不足时按这张表补齐（默认值按调用点求值，只能是常量表达式）。
 var gfdflt = "|"

@@ -42,7 +42,7 @@ $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $seed = Join-Path $repo "impor\imporc.exe"
 $src  = Join-Path $repo "bootstrap\imporc.impor"
-$expectedFixedPoint = "BABF623D25656994C8713A7DB2CC9829C2C3477B0B6766891DE8126A12D12E07"
+$expectedFixedPoint = "0C19FD38F6A8A7D162B9F44126F01F3463A7EA1ECCFB53E3201E89C0E15742F1"
 
 function Line($k, $v) { Write-Host ("  {0,-22}{1}" -f $k, $v) }
 function Rule($t) { Write-Host ""; Write-Host "== $t " -NoNewline; Write-Host ("=" * [Math]::Max(0, 70 - $t.Length)) }

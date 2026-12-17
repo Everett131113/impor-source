@@ -2144,6 +2144,24 @@ static Val rt_val_dup(Val v) {
     if (v.t == V_OBJ) return v;  /* 对象引用语义 */
     return v;
 }
+/* copy(x)：浅拷贝。容器换一层新的，元素/键值仍是原来那些引用（与 VM 侧同一口径）；
+   字符串按值（本来就不可变，看不出来），其它值原样返回。 */
+static Val rt_copy(Val v) {
+    if (v.t == V_ARR && v.a) {
+        Val r = v_arr();
+        r.a = arr_new(v.a->n);
+        for (long long k = 0; k < v.a->n; k++) arr_push(r.a, v.a->items[k]);
+        return r;
+    }
+    if (v.t == V_DICT && v.a) {
+        Val r = v_dict();
+        r.a = arr_new(v.a->n);
+        for (long long k = 0; k < v.a->n; k++) arr_push(r.a, v.a->items[k]);
+        return r;
+    }
+    if (v.t == V_STR && v.s) return v_str(v.s);
+    return v;
+}
 static Val rt_arr_of(long long n, ...) {
     va_list ap; va_start(ap, n);
     Val r = v_arr();
@@ -8862,6 +8880,7 @@ static Val rt_builtin_call(const char *name, Val *a, int n) {
     if (!strcmp(name, "now")) return rt_now();
     if (!strcmp(name, "open")) return rt_file_open(rt_ba(a, n, 0), rt_ba(a, n, 1));
     if (!strcmp(name, "ord")) return rt_ord(rt_ba(a, n, 0));
+    if (!strcmp(name, "copy")) return rt_copy(rt_ba(a, n, 0));
     if (!strcmp(name, "pause")) return rt_pause();
     if (!strcmp(name, "proc_kill")) return rt_proc_kill(rt_ba(a, n, 0));
     if (!strcmp(name, "proc_spawn")) return rt_proc_spawn(rt_ba(a, n, 0));
