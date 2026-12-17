@@ -242,8 +242,11 @@ def split(c, n) {
     var base = div(v, n)
     var rest = v - base * n
     var i = 0
+    // v5.23：part 必须在 while 外声明——C 后端对「块内 var + 更深块 set」会同时生成
+    // l_part 与 _f_part 两个名字，编译期报 _f_part undeclared（docs/已知缺陷-嵌套赋值-20261217.md）。
+    var part = base
     while i < n {
-        var part = base
+        set part = base   # 每轮先归位
         if i < rest {
             set part = base + 1
         }

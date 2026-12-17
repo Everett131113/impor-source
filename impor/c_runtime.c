@@ -6293,6 +6293,13 @@ static Val rt_ffi_call(Val lib, Val func, Val args, Val ret, Val argtypes) {
         }
         if (rt_ffi_ret_is_wide(rt)) {
             RT_FFI_CALL_N(long long, r)
+        } else if (!strcmp(rt, "float") || !strcmp(rt, "double") || !strcmp(rt, "f64")) {
+            /* v5.23：整数参数 + 浮点返回值。C 的 double 走 XMM0，必须按 double 原型调用；
+               旧实现落到 int 原型再 (double) 强转，读的是 RAX 残留，恒为 0.0
+               （sqlite3_column_double 曾因此全部返回 0.0）。 */
+            double rd = 0.0;
+            RT_FFI_CALL_N(double, rd)
+            return v_float(rd);
         } else {
             int ri = 0;
             RT_FFI_CALL_N(int, ri)
@@ -6302,8 +6309,6 @@ static Val rt_ffi_call(Val lib, Val func, Val args, Val ret, Val argtypes) {
         if (!strcmp(rt, "void") || !strcmp(rt, "none") || !strcmp(rt, "null"))
             return v_null();
         if (!strcmp(rt, "bool")) return v_bool((int)r);
-        if (!strcmp(rt, "float") || !strcmp(rt, "double") || !strcmp(rt, "f64"))
-            return v_float((double)r);
         if (!strcmp(rt, "cstr") || !strcmp(rt, "str") || !strcmp(rt, "string")) {
             const char *p = (const char *)(intptr_t)r;
             return v_str(p ? p : "");
