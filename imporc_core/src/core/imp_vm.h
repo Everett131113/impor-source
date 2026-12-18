@@ -48,6 +48,7 @@ void imp_vm_stats(ImpVmStats *out);
 /* 出错信息（VM 内部错误，比如栈溢出） */
 const char *imp_vm_last_error(void);
 void imp_vm_clear_error(void);
+int  imp_vm_error_reported(void);   /* 这条错是否已经打印过（CLI/宿主收尾据此不重复刷） */
 
 /* ---------------- 5.18 嵌入钩子 ----------------
  * 全部默认关闭；不注册时行为与原 CLI 逐字节一致。

@@ -170,7 +170,7 @@ int main(int argc, char **argv)
     {
         const char *e = imp_vm_last_error();
         if (e && e[0]) {
-            printf("运行错误：%s\n", e);
+            if (!imp_vm_error_reported()) printf("运行错误：%s\n", e);
             free(src);
             /* 运行期错误必须以非 0 退出：宿主/脚本靠退出码判断成败，
              * 以前这里恒返回 0，"程序崩了"和"算完了"在调用方眼里没有区别。 */

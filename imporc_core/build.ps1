@@ -101,7 +101,7 @@ if ($Gen) {
 }
 
 $srcUcd  = 'src/ucd/ucd_tables.c'
-$srcCore = @('src/core/imp_unicode.c', 'src/core/imp_hash.c', 'src/core/imp_dict.c', 'src/core/imp_buf.c', 'src/core/imp_list.c', 'src/core/imp_alloc.c', 'src/core/imp_gc.c', 'src/core/imp_obj.c', 'src/core/imp_int.c', 'src/core/imp_set.c', 'src/core/imp_code.c', 'src/core/imp_vm.c', 'src/core/imp_parse.c', 'src/core/imp_cjson.c', 'src/core/imp_jsonast.c', 'src/core/imp_cregex.c', 'src/core/imp_ctime.c', 'src/core/imp_sqlite_bridge.c')
+$srcCore = @('src/core/imp_unicode.c', 'src/core/imp_hash.c', 'src/core/imp_dict.c', 'src/core/imp_buf.c', 'src/core/imp_list.c', 'src/core/imp_alloc.c', 'src/core/imp_gc.c', 'src/core/imp_obj.c', 'src/core/imp_int.c', 'src/core/imp_set.c', 'src/core/imp_code.c', 'src/core/imp_vm.c', 'src/core/imp_parse.c', 'src/core/imp_cjson.c', 'src/core/imp_jsonast.c', 'src/core/imp_cregex.c', 'src/core/imp_ctime.c', 'src/core/imp_ffi.c')
 $inc     = @('-I', 'src/ucd', '-I', 'src/core')
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 

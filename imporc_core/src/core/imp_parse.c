@@ -2852,6 +2852,32 @@ static int compile_stmt(Comp *C)
         C->failed = sf;
     }
 
+    /* export：模块导出修饰词 / 导出名单。自举侧一直认两种写法：
+         `export def xxx`（修饰定义）与 `export xxx`（名单式导出）。
+       原生前端以前把 export 当普通标识符 —— impor/std/*.impor 里每条 export
+       都会在模块加载时抛 E1008「名字未定义：export」，于是整层标准库
+       在原生 VM 上一行都跑不起来。导出语义按「模块顶层全都可见」实现
+       （与 self-host 的可见性一致），所以这里只把 export 当修饰词吃掉。 */
+    if (C->lx.tok.kind == TK_ID && C->lx.tok.len == 6 && memcmp(C->lx.tok.start, "export", 6) == 0) {
+        Lexer save = C->lx;
+        int   sf = C->failed;
+        next(C);
+        if (!C->failed && C->lx.tok.kind == TK_KW) return compile_stmt(C);
+        if (!C->failed && C->lx.tok.kind == TK_ID &&
+            ((C->lx.tok.len == 8 && memcmp(C->lx.tok.start, "readonly", 8) == 0) ||
+             (C->lx.tok.len == 6 && memcmp(C->lx.tok.start, "static", 6) == 0)))
+            return compile_stmt(C);
+        if (!C->failed && C->lx.tok.kind == TK_ID) {
+            /* `export 名字`：名单式导出，没有代码可生成，整行跳过 */
+            next(C);
+            if (!C->failed && (C->lx.tok.kind == TK_NEWLINE || C->lx.tok.kind == TK_SEMI ||
+                               C->lx.tok.kind == TK_DEDENT  || C->lx.tok.kind == TK_RBRACE ||
+                               C->lx.tok.kind == TK_EOF)) return 0;
+        }
+        C->lx = save;
+        C->failed = sf;
+    }
+
     if (C->lx.tok.kind == TK_KW) {
         switch (C->lx.tok.ival) {
         case KW_VAR:

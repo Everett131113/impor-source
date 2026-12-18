@@ -318,43 +318,59 @@ super、回调、函数值一次覆盖；代价是**形参上限 16 个**（超�
 | `a.impor 中文 参数` | `n=2` / `joined=中文-参数`（不乱码） |
 | `--max-steps 100000 a.impor only` | `n=1` / `joined=only` |
 
-## 11 原生 VM 的外来接缝：sqlite3 专用窄桥（5.18 定案）
+## 11 原生 VM 的外部接缝：通用 FFI（5.25 定案，取代 5.18 的 sqlite3 窄桥）
 
-原生 VM 不带通用 FFI，理由不是"做不了"，而是"通用 FFI = 把宿主进程的整个地址空间
-交给一段示例脚本"。但 `std/db` 必须能跑，否则"通用业务语言"没有数据层。所以 5.18 只开
-一条**按函数名白名单**的窄缝，覆盖 SQLite 需要的 24 个 `sqlite3_*` 函数。
+5.18 只开了一条按 `sqlite3_*` 函数名白名单的窄缝，够 `std/db` 跑，但 `std.mem`、`std.netbin`、
+`std.image`、`std.zlib`、`std.socket` 在原生 VM 上全是"名字未定义"——标准库大半是死的，
+"通用业务语言"就只是句口号。5.25 把它长成**通用 FFI**，与自举侧 `impor/c_runtime.c` 的
+`rt_ffi_*` 同契约，不另立一套。
 
-三个内建（两套后端同名同签名）：
+### 11.1 调用面（两套后端同名同签名，14 个内建）
 
 | 内建 | 语义 | 返回 |
 | --- | --- | --- |
-| `ffi_alloc(n)` | 每进程登记一块缓冲，返回 **1..128** 的槽号；0 = 失败 | int |
-| `ffi_read_i64(slot)` | 读槽里的 8 字节（SQLite 句柄就放这儿） | int |
-| `ffi_call(lib, fn, args, ret, argtypes[, cc])` | 调白名单里的函数，最多 5 个参数 | 按 `ret` 决定 |
+| `ffi_alloc(n)` / `ffi_alloc_str(s)` | 申请受控缓冲区（`alloc_str` 带 1 字节结尾 0），返回**真地址** | int |
+| `ffi_buffer_size(a)` | 这块地址登记的大小；未登记报 E1099 | int |
+| `ffi_read_i64` / `ffi_write_i64` / `ffi_read_f64` / `ffi_write_f64` / `ffi_read_str(at)` / `ffi_write_str` / `ffi_read_str_at` | 按地址+偏移读写，`off+len` 越过登记大小报 E1099 | 视函数 |
+| `ffi_buffers()` | 已登记缓冲区数量（长跑排查用） | int |
+| `ffi_call(lib, fn, args, ret[, argtypes[, cc]])` | 调白名单库里的符号，最多 6 个参数 | 按 `ret` |
+| `mem_get8(addr)` / `mem_put8(addr, b)` | 读/写单字节（`std/mem` 的 `get8/put8` 走这里） | int |
 
-口径：
+### 11.2 类型口径（与自举侧逐字一致）
 
-| 问题 | 定案 |
-| --- | --- |
-| 库名 | 运行时只认 `winsqlite3.dll` / `sqlite3.dll` / `libsqlite3.so`；`lib` 参数保留是为了让 `std.db.set_lib` 不改签名 |
-| 函数名不在白名单 | 报 `E1099`，文案给"为什么/修复/文档"三段，**不尝试模糊匹配** |
-| 参数类型表 | 只认 `"cstr"`（UTF-8 字符串指针）、`"float"`（double），其余位置一律按整数传（地址/句柄用这个） |
-| 返回类型表 | `"int"`（低 32 位符号扩展）、`"int64"`、`"cstr"`（空指针给空串，不给 nil）、`"float"/"double"`（必须用 double 返回类型调，否则读的是垃圾） |
-| 调用约定 | x64 只有一种整数传参约定，`"cdecl"` 参数被忽略（保留只为源码可读、与自举侧同名） |
-| 槽的生命周期 | 登记后不释放，上限 128 块；一个 `Db` 实例全程只占 1 块，所以进程内最多 128 个连接 |
-| 槽号越界/未登记 | `ffi_read_i64` 报 `E1099`，不返回 0 |
-| 错误中断 | 内建里 `set_rt_error` 之后 `return nil`，主循环在 `call_builtin` 后检查 `g_err` 直接收束——不会带着坏值继续算 |
-
-范围声明（写进 docs 是为了以后不被误读）：这**不是**通用 FFI。`std.zlib`、`std.image`、
-`std.netbin` 在原生 VM 上仍然报"名字未定义"，要补就是往 `k_allowed[]` 里加名字，
-而不是放开任意 `GetProcAddress`。
-
-实测（2026-12-18）：
-
-| 场景 | 原生 VM | 自举侧 |
+| 位置 | 合法值 | 为什么 |
 | --- | --- | --- |
-| `bench/tasks/07_sqlite`（内存库建表、两行 INSERT、`sum`+`count`） | `3 2` | `3 2` |
-| 任务计分表 | 8/8（100%），DIFF 0，GAP 0 | — |
+| 参数类型 | `int/addr/ptr/bool/void*`、`cstr/str/string`、`float/double/f64` | 不认识的类型名报 E1099 并列出全部合法名 |
+| 整数与浮点混用 | **拒绝** | x64 下第 i 个参数走 RCX/RDX/R8/R9 还是 XMM(i) 由类型决定，纯 C 没有按掩码选寄存器的手段；自举侧只有编译期强类型包装才支持到 8 个 |
+| 返回类型 | `void/none/null`；`int/i32/int32`（**32 位原型** + 符号扩展）；`int64/i64/long/ptr/addr`（64 位）；`float/double/f64`（double 原型）；`bool`；`cstr/str/string` | 按名字分档不是洁癖：按 64 位读 `int` 会把 RAX 高位残留当结果（`strlen("abc")` 曾返回 `0x7F62616000000003`）；`sqlite3_column_double` 必须用 double 原型，否则全是 0.0 |
+| 调用约定 | x64 只有一种 | `"cdecl"` 被忽略，保留只为源码可读 |
+| A→W 自动切换 | 函数名以 `A` 结尾、同名 `W` 能解析到时改调 W，`cstr` 参数从 UTF-8 转 UTF-16 | 否则中文路径打不开（`CreateFileW` 那条线） |
+
+### 11.3 白名单：是"引用声明"，不是安全边界
+
+- 内置 3 个名字：`winsqlite3.dll`、`sqlite3.dll`、`libsqlite3.so`（`std.db` 是自带数据层，不该让用户先写清单才能连库）。
+- 其余按 `.impor/ffi_allow.json` 的 `allow` 数组，按 **basename 大小写不敏感** 比对（比自举侧的 `strstr` 子串匹配更严），依次在 `.impor/`、`../.impor/`、`../../.impor/`、`../../../.impor/` 找。
+- 必须写清的事实：白名单只回答"这段脚本声明要用哪个库"，**不提供隔离**。库一旦被允许，脚本就能调它导出的任意符号——根清单里有 `ntdll.dll`，于是探针真的以 0 参数调了 `RtlGetVersion`，进程直接 `0xC0000005`。真正的不信任执行靠 `imp_embed` 的预算/截止/急停，加上库清单本身别乱开（见 `docs/威胁模型.md`）。
+
+### 11.4 失败与收束
+
+- 库未允许 / 符号不存在 / 类型不支持 / 参数混用：`set_rt_error(..., "E1099", ...)` + `return nil`，主循环在 `call_builtin` 后检查 `g_err` 当场收束，退出码 1，**不崩、不带着坏值继续算**。
+- 缓冲区：登记后不释放、上限 128 块（与自举侧一致）。长跑要 `ffi_free`/`ffi_reset` 目前没有，属已知缺口。
+
+### 11.5 实测（2026-12-18，原生 VM，x64）
+
+| 场景 | 结果 |
+| --- | --- |
+| `msvcrt.strlen("hello")` | `5`，`type=int` |
+| `kernel32.VirtualAlloc(0,4096,12288,4)` | 返回真地址（`int64`），不是槽号 |
+| `memset(p,65,4)` + `mem_get8(p)` | `65,65` |
+| `ffi_alloc(16)` + `write_i64`/`read_i64` | 回读 `1234567890123`，`buffer_size=16` |
+| `ffi_alloc_str("中文ab")` | size=9（中文 6 字节 + ab + 结尾 0），`read_str` 原样回读 |
+| `msvcrt.sqrt(16.0)` | `4.0`（纯 double 参数 + double 返回） |
+| `version.dll`（不在清单） | E1099 三段文案，exit 1，不崩 |
+| `std.mem`：`alloc(64)`（VirtualAlloc 走 FFI） | 返回真地址，`get8`/`put8`/`move` 全通 |
+| `std.netbin`：`startup` → `connect(127.0.0.1:18081)` → `send_text_fast("PING")` → `recv_some` | `n=9`，`recv=PONG:PING`，服务端确认 `server got: PING`，`close_sock`/`cleanup` 返回 0 |
+| `bench/tasks/07_sqlite`（经通用 FFI + 根清单） | `3 2`，与自举侧一致 |
 
 ## 12 `for k in 字典`：取元素源按容器分派（5.18 已修）
 
@@ -384,4 +400,39 @@ super、回调、函数值一次覆盖；代价是**形参上限 16 个**（超�
 仍然开着的相邻项（不在本次范围）：**集合字面量 `{7, 8}` 只有 VM 认**（既有账目 #23），
 所以"集合的 for-in"在自举侧连构造都构造不出来；VM 侧对集合直接下标会干净报
 "不支持下标操作"，不静默。
+
+## 13 模块契约：原生 VM 上的 import / export（5.25 定案）
+
+写这一节的原因：通用 FFI 接好以后去验收 `std.mem`，发现它一行都跑不起来。三个缺口叠在一起，
+每一个都"看起来像脚本写错了"，实际是 VM 自己的问题。
+
+### 13.1 三个缺口与修法
+
+| 缺口 | 表现（实测） | 修法 |
+| --- | --- | --- |
+| 前端不认 `export` | `impor/std/*.impor` 每条 `export def alloc(n)` 在模块加载时抛 `E1008 名字未定义：export`；`export alloc` 名单式写法同样 | `compile_stmt` 把 `export` 当修饰词：后面是 `def/var/const/class`（或 `readonly/static`）就原样递归解析；后面是单个名字且紧接语句结束就是名单式导出，整行跳过。导出语义按"模块顶层全都可见"实现，与 self-host 一致 |
+| 模块搜索根没有 `impor/` | `import std.mem` 只找 `lib/std/`，那里没有 `mem.impor`，于是落到"std 是保留命名空间 → 空表"，`mem.alloc` 报 `E1006 dict 没有方法 'alloc'` | 搜索根加 `impor/std/`、`impor/`（以及 `../` 两级），顺序：脚本目录 → `lib/std/` → `impor/std/` → `lib/` → `impor/` |
+| import 吞掉模块的错误 | 模块主体运行时出错，"半张空表"照样返回，主程序继续跑，后面每个名字都变成 `E1010 模块里没有 xxx`，真原因被埋掉 | `vm_execute(mf,...)` 之后检查 `g_err`，有错原样抛出；同时给第二条 `call_builtin` 路径补上 `if (g_err[0]) goto vm_error;`（第一条路径早就有） |
+
+### 13.2 错误只打印一次
+
+同一个错以前会被打三遍（内层 `vm_execute` 的收束、外层收束、CLI 收尾）。现在加
+`g_err_reported` 标志：`report_err` 同一错误只印一次，`set_err`/`set_rt_error` 设新错时复位，
+`imp_vm_error_reported()` 供 CLI/宿主查询，CLI 收尾不再重复刷四段文案。
+
+实测：`import badmod`（模块体内 `undefined_name + 1`）→ 只输出 4 行（原因 + 为什么 + 修复 + 文档），
+主程序不再执行 import 之后的语句，退出码 1。
+
+### 13.3 现状（2026-12-18 实测）
+
+| 脚本 | 原生 VM |
+| --- | --- |
+| `import mymod as m`，模块内 `export def f` / `def g` / `var k` | `"f" in m` / `"g" in m` / `"k" in m` 全 True |
+| `import std.mem as mem` → `mem.alloc(64)` | 返回真地址（VirtualAlloc），`get8/put8/move` 全通 |
+| `import std.netbin as nb` | `startup()`→0，`connect/send/recv/close_sock/cleanup` 全通，TCP 回环拿到 `PONG:PING` |
+| `import badmod`（模块体运行时报错） | 原错一次、exit 1、后续语句不执行 |
+
+仍然开着的相邻项：`import std.xxx` 若模块不存在会落到"std 保留命名空间 → 空表"，
+错误要等到第一次调方法才暴露成 `E1006`。这条口径与自举侧一致（std 是保留前缀），
+但报错位置不理想，属已知账目。
 
