@@ -75,7 +75,18 @@
       "trigger": "位运算定为 int64（VM 从 int32 改走大整数模块）、from_tc 符号位改在裁零前判定、新增 strbytes() 取整串 UTF-8 字节；c_runtime.c 同步，所以固定点换代",
       "evidence": "SHA-256/HMAC 五例与 Python hashlib 逐个一致且两后端一致；imporc_core 全部单测通过；verify_bootstrap 收敛",
       "source": "docs\\自举.md 第 ⑮ 代表格"
+    },   {
+      "gen": 16,
+      "date": "2026-12-18",
+      "fixed_point": "EF2246B54E6848732228C4BF60C8B4810D6897EE7FBC97FA2DEC4646C48B9B50",
+      "fixed_point_prefix": "EF2246B5…9B50",
+      "bytes": 3411968,
+      "gselfver": null,
+      "trigger": "bool 收紧为独立类型：自举侧 rt_add/rt_sub/rt_mul/rt_div/rt_mod/rt_neg 拒绝 bool（E1002）、rt_cmp_i 对 bool 一律不可比较（E1099）；自举侧新增 ffi_free / ffi_reset；c_runtime.c 改动 → 固定点换代",
+      "evidence": "verify_bootstrap.ps1 G1 == G2 且功能验证通过（G0 == G1 == G2，种子已扶正）；bool_arith 两侧同报 E1002、true < 2 两侧同报 E1099；ffi_life 双侧 8 行逐字一致；六道闸门全绿",
+      "source": "docs\\自举.md 第 ⑯ 代表格"
     }
+
   ],
   "errata": []
 }

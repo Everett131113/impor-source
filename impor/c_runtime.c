@@ -2065,6 +2065,10 @@ static const char *rt_ssc_get(const char *p, size_t n) {
 }
 
 static Val rt_add(Val a, Val b) {
+    /* bool 是独立类型（true == 1 判 False），不参与算术：要当 0/1 用写 int(x)。
+     * 与原生 VM 侧同一条口径：true + 1 两边都必须报 E1002，而不是悄悄得 2。 */
+    if (a.t == V_BOOL || b.t == V_BOOL)
+        rt_abort("TypeError: bool 是独立类型，不参与算术（true/false 不是 1/0；要当 0/1 用请写 int(x)）");
     /* 5.17.13：整数直判（最常见的加法），跳过对象/数组/字符串三组分支 */
     if (a.t == V_INT && b.t == V_INT) return v_int(rt_ck_add(a.i, b.i));
     if (a.t == V_OBJ || b.t == V_OBJ) {
@@ -4067,6 +4071,8 @@ static Val rt_arr_repeat(Val lv, long long n) {
     return r;
 }
 static Val rt_sub(Val a, Val b) {
+    if (a.t == V_BOOL || b.t == V_BOOL)
+        rt_abort("TypeError: bool 是独立类型，不参与算术（true/false 不是 1/0；要当 0/1 用请写 int(x)）");
     /* 5.17.13：整数直判，避开下面的对象/浮点/字符串分支 */
     if (a.t == V_INT && b.t == V_INT) return v_int(rt_ck_sub(a.i, b.i));
     if (a.t == V_OBJ || b.t == V_OBJ) {
@@ -4077,6 +4083,8 @@ static Val rt_sub(Val a, Val b) {
     return v_int(rt_ck_sub(rt_int(a), rt_int(b)));
 }
 static Val rt_mul(Val a, Val b) {
+    if (a.t == V_BOOL || b.t == V_BOOL)
+        rt_abort("TypeError: bool 是独立类型，不参与算术（true/false 不是 1/0；要当 0/1 用请写 int(x)）");
     /* 5.17.13：整数直判，跳过对象/字符串/浮点分支 */
     if (a.t == V_INT && b.t == V_INT) return v_int(rt_ck_mul(a.i, b.i));
     if (a.t == V_OBJ || b.t == V_OBJ) {
@@ -4105,11 +4113,15 @@ static Val rt_mul(Val a, Val b) {
     return v_int(rt_ck_mul(rt_int(a), rt_int(b)));
 }
 static Val rt_div(Val a, Val b) {
+    if (a.t == V_BOOL || b.t == V_BOOL)
+        rt_abort("TypeError: bool 是独立类型，不参与算术（true/false 不是 1/0；要当 0/1 用请写 int(x)）");
     double d = rt_num(b);
     if (d == 0) rt_throw("ZeroDivisionError", "division by zero");
     return v_float(rt_num(a) / d);
 }
 static Val rt_mod(Val a, Val b) {
+    if (a.t == V_BOOL || b.t == V_BOOL)
+        rt_abort("TypeError: bool 是独立类型，不参与算术（true/false 不是 1/0；要当 0/1 用请写 int(x)）");
     if (a.t == V_FLOAT || b.t == V_FLOAT) {
         double d = rt_num(b);
         if (d == 0) rt_throw("ZeroDivisionError", "integer division or modulo by zero");
@@ -4122,6 +4134,8 @@ static Val rt_mod(Val a, Val b) {
     return v_int(r);
 }
 static Val rt_neg(Val a) {
+    if (a.t == V_BOOL)
+        rt_abort("TypeError: bool 是独立类型，不参与算术（true/false 不是 1/0；要当 0/1 用请写 int(x)）");
     if (a.t == V_FLOAT) return v_float(-a.f);
     if (rt_int(a) == LLONG_MIN) rt_abort("整数溢出：超出 64 位有符号整数范围（取负）");
     return v_int(-rt_int(a));
@@ -4164,6 +4178,9 @@ static Val rt_bit_shr(Val a, Val b) {
 }
 
 static int rt_cmp_i(Val a, Val b) {
+    /* bool 只和自己比：true < false 在语言层没有意义，bool 与数字更不能比。
+     * 与原生 VM 对齐（那边一律 E1099「类型不可比较：bool 与 int」）。 */
+    if (a.t == V_BOOL || b.t == V_BOOL) return -2;
     /* -2 表示不可比较；-1/0/1 为比较结果 */
     if (a.t == V_STR && b.t == V_STR) {
         if (a.s == b.s) return 0;   /* 5.18.14：同一个共享串（短串缓存/字面量）直接相等 */
@@ -6025,9 +6042,33 @@ static RtFfiBuf *rt_ffi_buf_get(Val tok, const char *who) {
     return NULL;
 }
 
+/* v5.25：ffi_free / ffi_reset —— 与原生 VM 侧同名同义。
+ * 受控缓冲区以前只增不减，长跑（HTTP/图像批处理）会把 128 格用光后直接抛错。
+ * ffi_free 尾部补位是 O(1)；ffi_reset 一次性清空并返回释放的块数。 */
+static Val rt_ffi_free(Val tok) {
+    if (tok.t == V_INT && tok.i != 0) {
+        int i;
+        for (i = g_ffi_buf_n - 1; i >= 0; i--) {
+            if ((long long)(intptr_t)g_ffi_bufs[i].ptr == tok.i) {
+                free(g_ffi_bufs[i].ptr);
+                g_ffi_buf_n--;
+                if (i != g_ffi_buf_n) g_ffi_bufs[i] = g_ffi_bufs[g_ffi_buf_n];
+                return v_int(1);
+            }
+        }
+    }
+    return v_int(0);
+}
+
+static Val rt_ffi_reset(void) {
+    int i, n = g_ffi_buf_n;
+    for (i = 0; i < n; i++) free(g_ffi_bufs[i].ptr);
+    g_ffi_buf_n = 0;
+    return v_int(n);
+}
+
 static long long rt_off_of(Val v) {
-    if (v.t == V_INT) return v.i;
-    if (v.t == V_FLOAT) return (long long)v.f;
+    if (v.t == V_INT) return v.i;    if (v.t == V_FLOAT) return (long long)v.f;
     rt_throw("FFIError", "offset 必须是整数");
     return 0;
 }
@@ -8947,6 +8988,8 @@ static Val rt_builtin_call(const char *name, Val *a, int n) {
     if (!strcmp(name, "ffi_write_f64")) return rt_ffi_write_f64(rt_ba(a, n, 0), rt_ba(a, n, 1), rt_ba(a, n, 2));
     if (!strcmp(name, "ffi_write_i64")) return rt_ffi_write_i64(rt_ba(a, n, 0), rt_ba(a, n, 1), rt_ba(a, n, 2));
     if (!strcmp(name, "ffi_write_str")) return rt_ffi_write_str(rt_ba(a, n, 0), rt_ba(a, n, 1), rt_ba(a, n, 2));
+    if (!strcmp(name, "ffi_free")) return rt_ffi_free(rt_ba(a, n, 0));
+    if (!strcmp(name, "ffi_reset")) return rt_ffi_reset();
     if (!strcmp(name, "filecat")) return rt_filecat(rt_ba(a, n, 0), rt_ba(a, n, 1));
     if (!strcmp(name, "fileexists")) return rt_fileexists(rt_ba(a, n, 0));
     if (!strcmp(name, "filelines")) return rt_filelines(rt_ba(a, n, 0));
