@@ -157,9 +157,12 @@ class Db
         if len(rows) == 0
             return nil
         var r = rows[0]
-        for k in r
-            return r[k]
-        return nil
+        # 用 keys() 显式取第一个键：`for k in 字典` 在原生 VM 上走的是下标路径（seq[i]），
+        # 对字典会静默拿到 nil（已登记为待修项），所以这里不依赖它。keys() 两后端都通。
+        var ks = r.keys()
+        if len(ks) == 0
+            return nil
+        return r[ks[0]]
 
     def begin(self)
         return self.exec("begin")
