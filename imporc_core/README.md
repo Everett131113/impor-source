@@ -161,8 +161,10 @@ minor 停顿 380 µs，跟整堆差不多 —— 分代白做。改成「晋升�
 ```powershell
 cd "C:\Users\41482\Desktop\总Impor文件\关于Impor\Impor 5.17.0\imporc_core"
 
-.\build.ps1            # 编译 + 跑 tests\ 下所有测试（核心只编一次，约 1 分钟）
-.\build.ps1 -Lib       # 只出静态库 build\impcore.a
+.\build.ps1            # 编译（默认 64 位）+ 跑 tests\ 下所有测试（核心只编一次，约 20 秒）
+.\build.ps1 -Arch 32   # 旧 32 位基线，产物落 build32\（只用来对照 2 GB 天花板）
+.\build.ps1 -Compiler zig  # 换 zig cc（clang）：-O1、诊断严格，产物同为 64 位
+.\build.ps1 -Lib       # 只出静态库 <out>\impcore.a
 .\build.ps1 -Gen       # 重新生成 UCD 表（换 Unicode 版本时）
 
 # 体量审计（换任何目录都能跑）

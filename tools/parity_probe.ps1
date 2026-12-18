@@ -5,8 +5,9 @@
 
 param(
     [string]$RepoRoot = (Get-Location).Path,
-    # 想验 64 位产物：-ImpExe imporc_core\build64\imp.exe（相对 $RepoRoot）
-    # 注意别叫 $Imp/$imp：PowerShell 变量名不分大小写，那个名字已经是 VM 的可执行文件路径。
+    # 默认验默认发行物 imporc_core\build\imp.exe（2026-12-18 起是 64 位）。
+    # 想验 32 位基线：-ImpExe imporc_core\build32\imp.exe（相对 $RepoRoot）。
+    # 注意别叫 $Imp：PowerShell 变量名不分大小写，那个名字已经是 VM 的可执行文件路径。
     [string]$ImpExe = ""
 )
 
@@ -14,10 +15,16 @@ $ErrorActionPreference = "Stop"
 $imporc = Join-Path $RepoRoot "impor\imporc.exe"
 if ($ImpExe) {
     $imp = if ([IO.Path]::IsPathRooted($ImpExe)) { $ImpExe } else { Join-Path $RepoRoot $ImpExe }
-    $impTag = "64"
 } else {
     $imp = Join-Path $RepoRoot "imporc_core\build\imp.exe"
-    $impTag = ""
+}
+# 证据文件名跟真实架构走，不跟"有没有传参数"走：默认产物已经是 64 位，
+# 再按参数有无命名会把两份证据写成同一个名字。
+$impArch = 'unknown'
+if (Test-Path -LiteralPath $imp) {
+    $peb = [IO.File]::ReadAllBytes($imp)
+    $pem = [BitConverter]::ToUInt16($peb, [BitConverter]::ToInt32($peb, 0x3C) + 4)
+    $impArch = switch ($pem) { 0x8664 { '64' } 0x014C { '32' } default { 'unknown' } }
 }
 $work   = Join-Path $RepoRoot "_lab\parity"
 if (-not (Test-Path -LiteralPath $work)) { New-Item -ItemType Directory -Path $work | Out-Null }
@@ -82,7 +89,7 @@ foreach ($case in $cases) {
 }
 
 # 64 位产物单独留一份证据，别覆盖 32 位那份
-$csv = Join-Path $work $(if ($impTag) { "parity64.csv" } else { "parity.csv" })
+$csv = Join-Path $work ("parity" + $impArch + ".csv")
 $rows | Export-Csv -LiteralPath $csv -NoTypeInformation -Encoding UTF8
 ""
 "不一致 " + (@($rows | Where-Object { $_.一致 -eq "否" }).Count) + " / " + $rows.Count

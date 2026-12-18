@@ -66,6 +66,23 @@ foreach ($t in @("tcc\win32\x86_64-win32-tcc.exe", "tcc\win32\tcc.exe", "tcc\win
     if (-not (Test-Path -LiteralPath $p)) { Write-Host "[失败] tcc 里缺 $t" -ForegroundColor Red; exit 1 }
 }
 
+# 架构断言：2026-12-18 起发行架构就是 64 位。
+# imporc.exe 自己必须是 x64；它编出来的产物也必须是 x64（见下面检查 ③）。
+# 读到 PE machine 不对就直接失败——不要让用户拿到一个撞 2 GB 天花板的包。
+function Get-PeMachine([string]$exe) {
+    $b = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $exe))
+    $pe = [BitConverter]::ToInt32($b, 0x3C)
+    return [BitConverter]::ToUInt16($b, $pe + 4)
+}
+function Format-Machine([int]$m) {
+    switch ($m) { 0x8664 { 'x64' } 0x014C { 'i386' } default { ('0x{0:X4}' -f $m) } }
+}
+$exeMachine = Get-PeMachine $SrcExe
+if ($exeMachine -ne 0x8664) {
+    Write-Host ("[失败] imporc.exe 不是 x64：PE machine=0x{0:X4}（{1}）。发行架构必须是 64 位。" -f $exeMachine, (Format-Machine $exeMachine)) -ForegroundColor Red
+    exit 1
+}
+
 # ---------- 组装 ----------
 $Stamp  = Get-Date -Format "yyyyMMdd-HHmmss"
 $Stage  = Join-Path $env:TEMP "imporc-pack-$Stamp"
@@ -92,6 +109,10 @@ $readme = @"
 
 编译器本身是用 Impor 写的（自举），跑起来只需要系统自带的
 msvcrt.dll 和 kernel32.dll。
+
+产物是 64 位 exe（PE x86-64），所以目标机要是 64 位 Windows。
+为什么不做 32 位：32 位进程只有 2 GB 地址空间，装大列表/大文件时
+会先撞内存墙。
 
 
 怎么用
@@ -194,7 +215,15 @@ if ($runOut -notmatch "pack ok: 42") {
     Write-Host " 产物能编但跑不对：$runOut" -ForegroundColor Red
     exit 1
 }
-Write-Host " 通过（编出 $((Get-Item $helloExe).Length) 字节，输出正常）" -ForegroundColor Green
+# 发行架构断言：这个包编出来的东西必须是 x64。
+# imporc 的 cc_cmd 只要发现随包 x86_64 tcc 就直接调它（bootstrap\imporc.impor 的
+# cc_cmd），所以这里正常就是 0x8664；一旦有人改坏了选择顺序，这一步会当场红。
+$helloMachine = Get-PeMachine $helloExe
+if ($helloMachine -ne 0x8664) {
+    Write-Host (" 失败：产物不是 x64（PE machine=0x{0:X4} {1}）—— 发行包必须编 64 位" -f $helloMachine, (Format-Machine $helloMachine)) -ForegroundColor Red
+    exit 1
+}
+Write-Host (" 通过（编出 {0:N0} 字节，PE {1}，输出正常）" -f (Get-Item $helloExe).Length, (Format-Machine $helloMachine)) -ForegroundColor Green
 
 # ---------- 压缩 ----------
 Write-Host "[2/3] 压缩 ..." -NoNewline
@@ -232,7 +261,8 @@ Write-Host ""
 Write-Host "==============================================" -ForegroundColor Cyan
 Write-Host "  包路径   : $zipPath"
 Write-Host ("  包大小   : {0:N0} 字节（解压后 {1:N2} MB / {2} 文件）" -f $zipSize, ($rawSize/1MB), $fileCnt)
-Write-Host ("  imporc   : {0:N0} 字节" -f (Get-Item -LiteralPath (Join-Path $Stage "imporc.exe")).Length)
+Write-Host ("  imporc   : {0:N0} 字节（PE {1}）" -f (Get-Item -LiteralPath (Join-Path $Stage "imporc.exe")).Length, (Format-Machine $exeMachine))
+Write-Host "  产物架构 : x64（包里自带 x86_64 tcc，解压即编 64 位 exe）"
 Write-Host "  exe 哈希 : $exeHash"
 Write-Host "  包哈希   : $zipHash"
 Write-Host "==============================================" -ForegroundColor Cyan

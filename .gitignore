@@ -10,6 +10,8 @@ __pycache__/
 # 打包与缓存
 *.egg-info/
 build/
+# 32 位基线产物（build.ps1 -Arch 32）：本机对照用，不入库
+build32/
 dist/
 .pytest_cache/
 .mypy_cache/

@@ -1,17 +1,34 @@
 # build.ps1 —— ImporC 核心构建脚本
 #
-#   .\build.ps1              编译并运行 tests\ 下全部测试
-#   .\build.ps1 -Lib         只编静态库 build\impcore.a
+#   .\build.ps1              编译（默认 64 位）并运行 tests\ 下全部测试
+#   .\build.ps1 -Arch 32     旧 32 位基线：产物落 build32\，仍可跑，只留作对照
+#   .\build.ps1 -Compiler zig 用 zig cc（clang）编 64 位：诊断严格、带 -O1
+#   .\build.ps1 -Lib         只编静态库 <out>\impcore.a
 #   .\build.ps1 -Gen         先重跑 UCD 表生成器（换 Unicode 版本时才需要）
 #   .\build.ps1 -Bench       跑一遍微基准（码位查表 / 字典写入）
-#   .\build.ps1 -NoTest      只编 build\imp.exe，不跑 tests\（CI 门禁用）
+#   .\build.ps1 -NoTest      只编出 imp.exe，不跑 tests\（CI 门禁用）
+#
+# 为什么默认是 64 位（2026-12-18 改）：
+#   以前默认用 impor\tcc\win32\tcc.exe，只出 32 位 i386，一个进程地址空间约 2 GB。
+#   实测一个脚本连开 4 个 480 MB 的列表就在第 4 块撞 E1013 —— 长循环累积大容器的
+#   用户会先撞墙，再怀疑语言本身。仓库里一直躺着 64 位后端
+#   （impor\tcc\win32\x86_64-win32-tcc.exe，155 KB，tcc 0.9.27 x86_64），只是没有
+#   构建脚本用它。现在它是默认编译器，产物落原来的 build\，PE machine 断言 0x8664。
+#   32 位基线没删：-Arch 32 出 build32\imp.exe，用来复现 2 GB 天花板那组对照数字。
 
 param(
     [switch]$Lib,
     [switch]$Gen,
     [switch]$Bench,
     [switch]$NoTest,
-    [string]$Tcc = ''
+    [string]$Tcc = '',
+    # 64 = 默认发行架构；32 = 历史基线，仅对照用
+    [ValidateSet(32, 64)]
+    [int]$Arch = 64,
+    [ValidateSet('tcc', 'zig')]
+    [string]$Compiler = 'tcc',
+    # zig.exe 路径；不给就自己在 PATH 与 D:\tools\zig* 下找
+    [string]$Zig = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -20,9 +37,63 @@ Set-Location -LiteralPath $root
 $OutputEncoding = [Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 
+if ($Arch -eq 64) {
+    $outDir = 'build'
+    $wantMachine = 0x8664
+    $archName = 'x64'
+} else {
+    $outDir = 'build32'
+    $wantMachine = 0x014C
+    $archName = 'i386'
+}
+
+# ---- 选编译器 ---------------------------------------------------------------
 # tcc 默认取仓库随包分发的那个（相对本脚本解析）。
 # 以前这里写死了作者本机的绝对路径：本机跑没事，CI 上一定找不到。
-if (-not $Tcc) { $Tcc = Join-Path $root '..\impor\tcc\win32\tcc.exe' }
+if ($Compiler -eq 'zig') {
+    if ($Arch -eq 32) { throw 'zig 分支只做 64 位；32 位基线请用 -Arch 32（默认 tcc）' }
+    if (-not $Zig) {
+        $cmd = Get-Command zig -ErrorAction SilentlyContinue
+        if ($cmd) {
+            $Zig = $cmd.Source
+        } else {
+            $cand = @(Get-ChildItem -Path 'D:\tools' -Directory -Filter 'zig*' -ErrorAction SilentlyContinue |
+                      ForEach-Object { Join-Path $_.FullName 'zig.exe' } |
+                      Where-Object { Test-Path -LiteralPath $_ })
+            if ($cand.Count) { $Zig = $cand[0] }
+        }
+    }
+    if (-not $Zig -or -not (Test-Path -LiteralPath $Zig)) {
+        throw '找不到 zig.exe。去 https://ziglang.org/download/ 下 x86_64-windows 的 zip，解压后用 -Zig 指定。'
+    }
+    $ccExe = $Zig
+    # -O1 而不是 -O2：imp_vm.c 是巨型 switch 的解释器循环，-O2 编译时间翻几倍，跑分差不到 5%
+    $ccPre = @('cc', '-target', 'x86_64-windows-gnu', '-O1', '-Wno-unused-function', '-Wno-unused-variable')
+    $linkArgsFor = { param($main, $objs, $out) $ccPre + @('-I', 'src/ucd', '-I', 'src/core') + @($main) + $objs + @('-o', $out) }
+    $ccName = "zig $((& $Zig version) -join ' ') cc（-O1）"
+} else {
+    if (-not $Tcc) {
+        $Tcc = if ($Arch -eq 64) { Join-Path $root '..\impor\tcc\win32\x86_64-win32-tcc.exe' }
+                else            { Join-Path $root '..\impor\tcc\win32\tcc.exe' }
+    }
+    if (-not (Test-Path -LiteralPath $Tcc)) {
+        $alt = Get-Command tcc.exe -ErrorAction SilentlyContinue
+        if ($alt) { $Tcc = $alt.Source } else { throw "找不到 tcc.exe（$Tcc），用 -Tcc 指定路径" }
+    }
+    $ccExe = $Tcc
+    $ccPre = @()
+    # 64 位 tcc 的默认栈只有 1 MB：编译器对 110 KB 源码递归下降会 0xC00000FD。64 MB 够。
+    $linkArgsFor = { param($main, $objs, $out)
+        $a = @('-I', 'src/ucd', '-I', 'src/core') + @($main) + $objs + @('-o', $out)
+        if ($Arch -eq 64) { $a += '-Wl,-stack,67108864' }
+        $a
+    }
+    $ccName = "tcc $archName（$([IO.Path]::GetFileName($ccExe))）"
+}
+
+# 静态库打包：tcc 用 `tcc -ar`，zig 用 `zig ar`。两者 CLI 形状一致，前缀不同。
+if ($Compiler -eq 'zig') { $arExe = $Zig;  $arPre = @('ar') }
+else                     { $arExe = $ccExe; $arPre = @('-ar') }
 
 if ($Gen) {
     Write-Host '[1/4] 重新生成 UCD 表 ...'
@@ -32,7 +103,6 @@ if ($Gen) {
 $srcUcd  = 'src/ucd/ucd_tables.c'
 $srcCore = @('src/core/imp_unicode.c', 'src/core/imp_hash.c', 'src/core/imp_dict.c', 'src/core/imp_buf.c', 'src/core/imp_list.c', 'src/core/imp_alloc.c', 'src/core/imp_gc.c', 'src/core/imp_obj.c', 'src/core/imp_int.c', 'src/core/imp_set.c', 'src/core/imp_code.c', 'src/core/imp_vm.c', 'src/core/imp_parse.c', 'src/core/imp_cjson.c', 'src/core/imp_cregex.c', 'src/core/imp_ctime.c')
 $inc     = @('-I', 'src/ucd', '-I', 'src/core')
-$outDir  = 'build'
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
 # ucd_tables.c 是生成文件（约 16.6 MB，被 .gitignore 排除），clone 之后并不存在。
@@ -62,18 +132,29 @@ if (-not (Test-Path -LiteralPath $srcUcd)) {
     if (-not (Test-Path -LiteralPath $srcUcd)) { throw "gen_ucd.py 跑完但没产出 $srcUcd" }
     Write-Host "    已生成。" -ForegroundColor Green
 }
-if (-not (Test-Path -LiteralPath $Tcc)) {
-    $alt = Get-Command tcc.exe -ErrorAction SilentlyContinue
-    if ($alt) { $Tcc = $alt.Source } else { throw '找不到 tcc.exe，用 -Tcc 指定路径' }
+
+Write-Host "[2/4] 编译器：$ccName  →  产物目录 $outDir\（$archName）"
+
+# 产物 PE 头断言：架构不对就当场失败，而不是等用户跑到 2 GB 才撞 E1013。
+function Assert-Pe([string]$exe, [int]$want) {
+    $b = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $exe))
+    $peOff = [BitConverter]::ToInt32($b, 0x3C)
+    $machine = [BitConverter]::ToUInt16($b, $peOff + 4)
+    $name = switch ($machine) { 0x8664 { 'x64' } 0x014C { 'i386' } default { ('0x{0:X4}' -f $machine) } }
+    Write-Host ("  {0}  {1:N0} 字节  PE machine=0x{2:X4}（{3}）" -f $exe, $b.Length, $machine, $name)
+    if ($machine -ne $want) {
+        throw "产物架构不对：$exe 是 $name（0x$(('{0:X4}' -f $machine))），本架构要求 $archName（0x$(('{0:X4}' -f $want))）"
+    }
 }
-$cc = $Tcc
-Write-Host "[2/4] 编译器：$cc"
 
 if (-not $Lib) {
     # 先把核心编成 .o，再逐个链接测试。
     # 16.6 MB 的 UCD 表只编一次，整轮构建从 8 分钟降到 1 分钟出头。
     Write-Host '[3/4] 编译核心目标文件 ...'
-    $objDir = "$outDir/obj"
+# obj 目录按「架构 + 编译器」分开：tcc 与 zig 产出的 .o 不能互相链，
+# 混在一个目录里会命中增量检查（.o 比源码新就跳过编译）然后链出旧对象/直接链接失败。
+$objTag = if ($Compiler -eq 'zig') { 'obj-zig' } else { 'obj' }
+$objDir = "$outDir/$objTag"
     New-Item -ItemType Directory -Force -Path $objDir | Out-Null
     $objs = @()
     foreach ($f in @($srcCore) + @($srcUcd)) {
@@ -81,7 +162,7 @@ if (-not $Lib) {
         $need = $true
         if ((Test-Path -LiteralPath $o) -and ((Get-Item -LiteralPath $o).LastWriteTime -gt (Get-Item -LiteralPath $f).LastWriteTime)) { $need = $false }
         if ($need) {
-            & $cc -c @inc $f -o $o
+            & $ccExe @ccPre -c @inc $f -o $o
             if ($LASTEXITCODE) { throw "$f 编译失败" }
         }
         $objs += $o
@@ -93,12 +174,12 @@ if (-not $Lib) {
     # imp.o（同一份 main）剔掉，否则会撞 'main' defined twice。
     $linkObjs = @($objs | Where-Object { [IO.Path]::GetFileNameWithoutExtension($_) -ne 'imp' })
     $cliExe = "$outDir/imp.exe"
-    & $cc @inc 'src/cli/imp.c' $linkObjs -o $cliExe
-    if ($LASTEXITCODE) { throw '链接 build\imp.exe 失败' }
-    Write-Host "  已生成 $cliExe"
+    & $ccExe (& $linkArgsFor 'src/cli/imp.c' $linkObjs $cliExe)
+    if ($LASTEXITCODE) { throw "链接 $cliExe 失败" }
+    Assert-Pe $cliExe $wantMachine
 
     if ($NoTest) {
-        # CI 门禁只要 build\imp.exe（后面 parity / error_contract 用它），
+        # CI 门禁只要 imp.exe（后面 parity / error_contract 用它），
         # 单元测试由 native 工作流另行负责，这里不重复跑几分钟。
         Write-Host '[4/4] 跳过测试（-NoTest）' -ForegroundColor Yellow
         exit 0
@@ -109,14 +190,14 @@ if (-not $Lib) {
     $failed = @()
     foreach ($t in $tests) {
         $exe = "$outDir/" + $t.BaseName + '.exe'
-        & $cc @inc $t.FullName $objs -o $exe
+        & $ccExe (& $linkArgsFor $t.FullName $objs $exe)
         if ($LASTEXITCODE) { $failed += $t.Name; continue }
         Write-Host "--- $($t.Name) ---"
         & $exe
         if ($LASTEXITCODE) { $failed += $t.Name }
     }
     if ($failed.Count) { Write-Host ("失败：" + ($failed -join ', ')) -ForegroundColor Red; exit 1 }
-    Write-Host '构建 + 测试全部通过' -ForegroundColor Green
+    Write-Host "构建 + 测试全部通过（$archName）" -ForegroundColor Green
     exit 0
 }
 
@@ -124,11 +205,11 @@ Write-Host '[3/4] 编译静态库 ...'
 $objs = @()
 foreach ($f in @($srcUcd) + $srcCore) {
     $o = "$outDir/" + [IO.Path]::GetFileNameWithoutExtension($f) + '.o'
-    & $cc -c @inc $f -o $o
+    & $ccExe @ccPre -c @inc $f -o $o
     if ($LASTEXITCODE) { throw "$f 编译失败" }
     $objs += $o
 }
 if (Test-Path "$outDir/impcore.a") { Remove-Item "$outDir/impcore.a" -Force }
-& $cc -ar rcs "$outDir/impcore.a" $objs
+& $arExe $arPre rcs "$outDir/impcore.a" $objs
 if ($LASTEXITCODE) { throw '打包静态库失败' }
-Write-Host "[4/4] 已生成 $outDir/impcore.a" -ForegroundColor Green
+Write-Host "[4/4] 已生成 $outDir/impcore.a（$archName）" -ForegroundColor Green
