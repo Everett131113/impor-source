@@ -1,2 +1,2 @@
-import std.hashx as hashx
-print(hashx.sha256_hex("hello"))
+import std.crypto as crypto
+print(crypto.sha256_hex("hello"))

@@ -198,7 +198,8 @@ enum { BI_PRINT = 0, BI_LEN, BI_STR, BI_INT, BI_FLOAT, BI_ABS, BI_TYPE, BI_RANGE
         BI_NOOP,
         BI_EXIT,            /* exit(n)：结束当前脚本，退出码交给 CLI/宿主；不碰宿主进程 */
         BI_COPY,            /* copy(x)：list/dict/set 浅拷贝；不可变值原样返回 */
-        BI_COUNT };
+        BI_STRBYTES,        /* strbytes(s)：整串 UTF-8 字节，给成整数列表 */
+    BI_COUNT };
 
 static const char *g_bi_names[BI_COUNT] = {
     "print", "len", "str", "int", "float", "abs", "type", "range", "to_str",
@@ -219,7 +220,7 @@ static const char *g_bi_names[BI_COUNT] = {
     "expect",
     "strcut", "strbyte", "to_num", "num", "to_float",
     "__init__",
-    "exit", "copy"
+    "exit", "copy", "strbytes"
 };
 
 static ImpV g_bi[BI_COUNT];
@@ -1926,6 +1927,21 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
         g_exit_flag = 1;
         return imp_v_nil();
     }
+    case BI_STRBYTES: {
+        /* strbytes(s)：整串的 UTF-8 字节，按顺序给成整数列表。
+         * strbyte(s,i) 取的是「第 i 个码位的首字节」，跨不过多字节字符；
+         * 摘要、编码、协议栈要的是字节流，所以另开这个入口。 */
+        ImpV sv = argc > 0 ? args[0] : imp_v_int(0);
+        const char *d;
+        long n, i;
+        ImpV r;
+        if (!imp_v_is_ptr(sv) || imp_obj_type(sv) != IMP_OT_STR) return imp_list_obj_new(0);
+        d = imp_str_data(sv);
+        n = (long)imp_str_bytes(sv);
+        r = imp_list_obj_new(n ? n : 8);
+        for (i = 0; i < n; i++) imp_list_obj_push(r, imp_v_int((int32_t)(unsigned char)d[i]));
+        return r;
+    }
     case BI_COPY: {
         /* 浅拷贝：容器换一层新的，里面的元素仍是原来那些引用；str/数字/bool/nil
            不可变，本来就没有"另一份"的概念，原值返回（不报错，免得调用点到处写类型判断）。 */
@@ -2182,23 +2198,23 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
         if (!imp_v_is_ptr(args[0]) || imp_obj_type(args[0]) != IMP_OT_STR) return imp_v_int(0);
         return imp_v_int((int32_t)imp_str_cp_at(args[0], 0));
     }
-    /* 32 位无符号位运算：Impor 的 int 是 int32，这里统一按 uint32 算再落回 int32，
-     * 于是负值就是「无符号结果的高位为 1」的补码表示，配合 u32hex 打印正合适 */
-    case BI_BAND: return imp_v_int((int32_t)((uint32_t)imp_v_as_int(argc > 0 ? args[0] : imp_v_int(0)) &
-                                             (uint32_t)imp_v_as_int(argc > 1 ? args[1] : imp_v_int(-1))));
-    case BI_BOR:  return imp_v_int((int32_t)((uint32_t)imp_v_as_int(argc > 0 ? args[0] : imp_v_int(0)) |
-                                             (uint32_t)imp_v_as_int(argc > 1 ? args[1] : imp_v_int(0))));
-    case BI_BXOR: return imp_v_int((int32_t)((uint32_t)imp_v_as_int(argc > 0 ? args[0] : imp_v_int(0)) ^
-                                             (uint32_t)imp_v_as_int(argc > 1 ? args[1] : imp_v_int(0))));
-    case BI_BNOT: return imp_v_int((int32_t)(~(uint32_t)imp_v_as_int(argc > 0 ? args[0] : imp_v_int(0))));
-    case BI_SHL:  return imp_v_int((int32_t)((uint32_t)imp_v_as_int(argc > 0 ? args[0] : imp_v_int(0)) <<
-                                             (uint32_t)(imp_v_as_int(argc > 1 ? args[1] : imp_v_int(0)) & 31)));
-    /* 5.18.18: 右移改为算术右移（保号）。以前这里写的是 (uint32_t) 逻辑右移，
-       于是 -1 >> 1 得到 2147483647，而自举编译器 rt_bit_operand 给的是 -1。
-       一台机器两个行为，用户把 x >> 1 当「除以 2」写就撞上。Impor 的整数是有符号
-       的，与 Python/Java/Rust/C# 一致取算术右移；要看无符号位模式用 u32hex()。 */
-    case BI_SHR:  return imp_v_int((int32_t)imp_v_as_int(argc > 0 ? args[0] : imp_v_int(0)) >>
-                                   (uint32_t)(imp_v_as_int(argc > 1 ? args[1] : imp_v_int(0)) & 31));
+    /* 位运算按 int64 定义，与算术、比较、E1012 溢出检查同一口径（5.19.0 起）。
+     * 旧实现按 int32 做：1 << 31 得 -2147483648、-1 & 4294967295 得 -1，掩码被截断，
+     * 按 32 位无符号写的标准算法（SHA-256/MD5/CRC 链）全部算错；而同一份代码交给
+     * 自举编译器（生成 C，long long）却是 64 位，一台机器两个答案。
+     * 现在统一：& | ^ ~ 直接 int64；<< 在 uint64 上移（位数 & 63，避免 UB）；
+     * >> 取算术右移（保号，与 Python/Java/Rust 一致）。要看 32 位位模式用 u32hex()。 */
+    case BI_BAND: return imp_int_and(argc > 0 ? args[0] : imp_v_int(0),
+                                     argc > 1 ? args[1] : imp_v_int(-1));
+    case BI_BOR:  return imp_int_or(argc > 0 ? args[0] : imp_v_int(0),
+                                    argc > 1 ? args[1] : imp_v_int(0));
+    case BI_BXOR: return imp_int_xor(argc > 0 ? args[0] : imp_v_int(0),
+                                     argc > 1 ? args[1] : imp_v_int(0));
+    case BI_BNOT: return imp_int_invert(argc > 0 ? args[0] : imp_v_int(0));
+    case BI_SHL:  return imp_int_shl(argc > 0 ? args[0] : imp_v_int(0),
+                                     argc > 1 ? args[1] : imp_v_int(0));
+    case BI_SHR:  return imp_int_shr(argc > 0 ? args[0] : imp_v_int(0),
+                                     argc > 1 ? args[1] : imp_v_int(0));
     case BI_U32HEX: {
         static const char *hx = "0123456789abcdef";
         uint32_t v = (uint32_t)imp_v_as_int(argc > 0 ? args[0] : imp_v_int(0));
@@ -3154,12 +3170,28 @@ L_NEG: {
 
 L_NOT: TOP() = imp_v_bool(!imp_v_truthy(TOP())); NEXT();
 
-L_BAND: BIN(imp_v_int((int32_t)((uint32_t)imp_v_as_int(a) & (uint32_t)imp_v_as_int(b))));
-L_BOR:  BIN(imp_v_int((int32_t)((uint32_t)imp_v_as_int(a) | (uint32_t)imp_v_as_int(b))));
-L_BXOR: BIN(imp_v_int((int32_t)((uint32_t)imp_v_as_int(a) ^ (uint32_t)imp_v_as_int(b))));
-L_SHL:  BIN(imp_v_int((int32_t)((uint32_t)imp_v_as_int(a) << (uint32_t)imp_v_as_int(b))));
-L_SHR:  BIN(imp_v_int((int32_t)imp_v_as_int(a) >> (uint32_t)imp_v_as_int(b)));   /* 算术右移，见 BI_SHR 处的说明 */
-L_BNOT: TOP() = imp_v_int(~imp_v_as_int(TOP())); NEXT();
+/* 位运算：小整数走立即数，超出 int32 的交给大整数模块（5.19.0 起）。
+ * 旧实现强制 int32：1 << 31 得 -2147483648、-1 & 4294967295 得 -1，掩码被截断，
+ * 按 32 位无符号写的标准算法（SHA-256/MD5/CRC 链）全错；而同一份代码交给自举
+ * 编译器（生成 C，long long）是 64 位 —— 一台机器两个答案。 */
+#define BITOP(NAME, BIGOP) do {                                            \
+        ImpV b = POP();                                                    \
+        ImpV a = TOP();                                                    \
+        if (imp_int_is_any(a) && imp_int_is_any(b)) { TOP() = BIGOP(a, b); NEXT(); } \
+        g_line = VM_LINE();                                                \
+        set_rt_error(g_line, "TypeError", "E1002",                         \
+            "位运算只对整数有定义；浮点、字符串、nil 没有可以按位对齐的比特。", \
+            "先转成整数：int(x) & 255；要看 32 位位模式用 u32hex(int(x))。", \
+            "位运算符 " NAME " 的操作数不是整数");                        \
+        goto vm_error;                                                     \
+    } while (0)
+
+L_BAND: BITOP("&", imp_int_and);
+L_BOR:  BITOP("|", imp_int_or);
+L_BXOR: BITOP("^", imp_int_xor);
+L_SHL:  BITOP("<<", imp_int_shl);
+L_SHR:  BITOP(">>", imp_int_shr);   /* 算术右移，保号 */
+L_BNOT: { ImpV a = TOP(); if (!imp_int_is_any(a)) { g_line = VM_LINE(); set_rt_error(g_line, "TypeError", "E1002", "按位取反只对整数有定义。", "先转成整数：~int(x)。", "~ 的操作数不是整数"); goto vm_error; } TOP() = imp_int_invert(a); NEXT(); }
 
 L_EQ: BIN(a == b ? imp_v_bool(1) : imp_v_bool(vm_eq(a, b)));   /* 同一份比特必然相等：整数和同对象直接命中 */
 L_NE: BIN(a == b ? imp_v_bool(0) : imp_v_bool(!vm_eq(a, b)));

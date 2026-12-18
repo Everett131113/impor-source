@@ -4558,6 +4558,20 @@ static Val rt_strbyte(Val v, Val iv) {
    搜索，一次自举几十万次判断下来就是几百 MB 的无谓搬运。
    rt_list_has 不建任何临时串：按 | 切字段，逐字段比长度 + memcmp，语义等价
    （空名字按旧写法对 "||" 的判定给同一结果）。 */
+/* strbytes(s)：整串的 UTF-8 字节，按顺序给成整数列表。
+   strbyte 取的是第 i 个码位的首字节，跨不过多字节字符：
+   "中文" 只有 2 个码位却有 6 个字节，摘要类算法必须走这里。 */
+static Val rt_strbytes(Val v) {
+    const char *s = rt_str_of(v);
+    size_t n, i;
+    Val r;
+    if (!s) return v_arr();
+    n = strlen(s);
+    r = v_arr(); r.a = arr_new(n ? (long)n : 8);
+    for (i = 0; i < n; i++) arr_push(r.a, v_int((long long)(unsigned char)s[i]));
+    return r;
+}
+
 static Val rt_list_has(Val lv, Val iv) {
     const char *l = rt_str_of(lv);
     const char *s = rt_str_of(iv);
@@ -8999,6 +9013,7 @@ static Val rt_builtin_call(const char *name, Val *a, int n) {
     if (!strcmp(name, "strcount")) return rt_strcount(rt_ba(a, n, 0), rt_ba(a, n, 1));
     if (!strcmp(name, "strcut")) return rt_strcut(rt_ba(a, n, 0), rt_ba(a, n, 1), rt_ba(a, n, 2));
     if (!strcmp(name, "strbyte")) return rt_strbyte(rt_ba(a, n, 0), rt_ba(a, n, 1));
+    if (!strcmp(name, "strbytes")) return rt_strbytes(rt_ba(a, n, 0));
     if (!strcmp(name, "sbadd")) return rt_sbadd(rt_ba(a, n, 0), rt_ba(a, n, 1));
     if (!strcmp(name, "sblen")) return rt_sblen(rt_ba(a, n, 0));
     if (!strcmp(name, "sbtrunc")) return rt_sbtrunc(rt_ba(a, n, 0), rt_ba(a, n, 1));

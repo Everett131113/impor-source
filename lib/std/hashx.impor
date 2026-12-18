@@ -18,13 +18,8 @@ def i32(x: int) -> int
     return ((x & 4294967295) ^ 2147483648) - 2147483648
 
 def bytes_of(s: str) -> list
-    # 按字节取，不按字符取——这些算法定义在字节流上
-    var out = []
-    var i = 0
-    var n = len(s)
-    while i < n
-        out.append(strbyte(s, i))
-        i += 1
+    # 按字节取，不按字符取——strbyte 是按码位的，跨不过多字节字符
+    return strbytes(s)
     return out
 
 def hex32(v: int) -> str

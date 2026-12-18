@@ -1102,35 +1102,40 @@ static void to_tc(const BigView *v, uint32_t *out, uint32_t n)
 static ImpV from_tc(uint32_t *t, uint32_t n)
 {
     ImpBig *r;
-    uint32_t i;
+    uint32_t i, m;
     int neg;
-    while (n && t[n - 1] == 0) n--;         /* 规整（正数高位多余的 0） */
-    neg = (n && (t[n - 1] & 0x80000000u)) ? 1 : 0;
+    if (n == 0) return imp_v_int(0);
+    /* 符号位在容器的最高位，必须在裁零之前看。
+     * 旧实现先裁掉高位零再判 t[n-1] 的 bit31，于是 0xFFFFFFFF 这种
+     * 「小于 2^32 但 bit31 为 1」的正数被当成 -1：4294967295 & 4294967295
+     * 得到 -1，SHA-256 一类按 32 位无符号写的算法全线算错。 */
+    neg = (t[n - 1] & 0x80000000u) ? 1 : 0;
+    m = n;
+    while (m && t[m - 1] == 0) m--;
     if (!neg) {
-        r = big_new(n ? n : 1);
+        r = big_new(m ? m : 1);
         if (!r) return imp_v_nil();
-        for (i = 0; i < n; i++) r->limb[i] = t[i];
-        r->len = n;
+        for (i = 0; i < m; i++) r->limb[i] = t[i];
+        r->len = m;
         r->sign = 0;
         return big_wrap(r);
     }
-    {   /* 负数：幅值 = ~t + 1 */
+    {   /* 负数：幅值 = ~t + 1（在裁零后的 m 个 limb 上算） */
         uint64_t carry = 1;
-        uint32_t need = n + 1;
-        r = big_new(need);
+        r = big_new(m + 1);
         if (!r) return imp_v_nil();
-        for (i = 0; i < n; i++) {
+        for (i = 0; i < m; i++) {
             uint64_t s = (uint64_t)(~t[i]) + carry;
             r->limb[i] = (uint32_t)s;
             carry = s >> 32;
         }
-        r->len = n;
+        r->len = m;
         if (carry) r->limb[r->len++] = (uint32_t)carry;
+        while (r->len > 1 && r->limb[r->len - 1] == 0) r->len--;
         r->sign = 1;
         return big_wrap(r);
     }
 }
-
 typedef enum { OP_AND, OP_OR, OP_XOR } BitOp;
 
 static ImpV big_bitop(ImpV a, ImpV b, BitOp op)

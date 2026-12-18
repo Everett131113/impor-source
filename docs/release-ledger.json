@@ -64,6 +64,17 @@
       "trigger": "种子扶正到当前源码：VM 侧 bool 进 imp_v_equal、hook_hash 加 mix_hash、vm_list_repeat、imp_cjson dump_str",
       "evidence": "一轮收敛；verify_bootstrap.ps1 G0 == G1 == G2 且功能验证通过（6.3 s）；conformance 171/171；parity 在册差异仍只有 chain-method #24",
       "source": "docs\\自举.md 第 ⑭ 代表格"
+    },
+    {
+      "gen": 15,
+      "date": "2026-12-18",
+      "fixed_point": "AFDCE0B824837F2A523A15997E7605559D50DF079F79BC75BA37A37AD2E2C205",
+      "fixed_point_prefix": "AFDCE0B8…C205",
+      "bytes": 3410432,
+      "gselfver": null,
+      "trigger": "位运算定为 int64（VM 从 int32 改走大整数模块）、from_tc 符号位改在裁零前判定、新增 strbytes() 取整串 UTF-8 字节；c_runtime.c 同步，所以固定点换代",
+      "evidence": "SHA-256/HMAC 五例与 Python hashlib 逐个一致且两后端一致；imporc_core 全部单测通过；verify_bootstrap 收敛",
+      "source": "docs\\自举.md 第 ⑮ 代表格"
     }
   ],
   "errata": []

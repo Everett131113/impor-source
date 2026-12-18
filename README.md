@@ -146,7 +146,7 @@ cover"** (Linux, real network peers, fuzz, ASan), so nobody mistakes a green pag
 for an audit. A red gate makes a red report — the script does not soften it.
 
 Measured on this machine: 6/6 green, 92.1 s total, conformance 171/171. The ledger head is
-`D309EF12…52FF` (generation ⑭, 3,409,408 bytes); `tools\ledger_check.ps1` verifies it
+`AFDCE0B8…C205` (generation ⑮, 3,410,432 bytes); `tools\ledger_check.ps1` verifies it
 against the actual seed, the rollback target, and "append-only" against git HEAD.
 
 ### It compiles itself to the same bytes (measured, one command)
