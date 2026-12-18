@@ -2851,20 +2851,51 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
             if (strncmp(cands[0], "std/", 4) == 0) {
                 strncpy(cands[ncan], cands[0] + 4, 219); cands[ncan][219] = 0; ncan++;
             }
+            /* 包搜索根：项目本地 impor_modules/ + 用户包缓存 ~/.impor/pkg/。
+             * 后者是 `impor pkg install` 的落点（见 impor/pkgmgr.py），原生 VM 以前
+             * 不认这两个根 —— 于是「装好的包」只有 Python 版 CLI 能用，imp.exe 找不到。
+             * 这两个是绝对/特殊根，不并进 dirs[]，免得和相对根的语义混在一起。 */
+            char pkgroot[420];
+            pkgroot[0] = 0;
+            {
+                const char *up = getenv("USERPROFILE");
+                if (!up || !up[0]) up = getenv("HOME");
+                if (up && up[0]) snprintf(pkgroot, sizeof(pkgroot), "%s/.impor/pkg/", up);
+            }
             for (ci = 0; ci < ncan && !src; ci++) {
                 int have_script_dir = (g_script_dir[0] != 0);
+                int ndirs = (int)(sizeof(dirs) / sizeof(dirs[0]));
                 if (strncmp(cands[ci], "std/", 4) == 0) std_ns_ok = 1;
-                for (di = -1; di < (int)(sizeof(dirs) / sizeof(dirs[0])) && !src; di++) {
-                    const char *dir = (di < 0) ? (have_script_dir ? g_script_dir : "") : dirs[di];
-                    if (di < 0 && !have_script_dir) continue;
-                    for (ei = 0; ei < 2 && !src; ei++) {
+                for (di = -1; di < ndirs + 2 && !src; di++) {
+                    const char *dir;
+                    if (di < 0) {
+                        if (!have_script_dir) continue;
+                        dir = g_script_dir;
+                    } else if (di < ndirs) {
+                        dir = dirs[di];
+                    } else if (di == ndirs) {
+                        dir = "impor_modules/";
+                    } else {
+                        if (!pkgroot[0]) continue;
+                        dir = pkgroot;
+                    }
+                    for (ei = 0; ei < 6 && !src; ei++) {
+                        const char *ext = (ei & 1) ? ".impor" : "";
+                        int form = ei >> 1;
                         FILE *fp;
                         long n;
-                        if (strlen(dir) + strlen(cands[ci]) + strlen(exts[ei]) + 1 >= sizeof(path)) continue;
-                        path[0] = 0;
-                        strcat(path, dir);
-                        strcat(path, cands[ci]);
-                        strcat(path, exts[ei]);
+                        int w;
+                        /* 3 种入口形态 × 2 种扩展名：
+                         *   0  <根><名><扩展>            单文件模块
+                         *   1  <根><名>/<名><扩展>       包目录同名入口
+                         *   2  <根><名>/__pkg__<扩展>    包目录 __pkg__.impor（与自举 clink.py、
+                         *                                impor pkg 安装逻辑同一约定）
+                         * 包安装后的真实落点是 lib/<name>/ 与 ~/.impor/pkg/<name>/，不认这两个
+                         * 形态，装好的包就只有 Python 版 CLI 能用。 */
+                        if (form == 0) w = snprintf(path, sizeof(path), "%s%s%s", dir, cands[ci], ext);
+                        else if (form == 1) w = snprintf(path, sizeof(path), "%s%s/%s%s", dir, cands[ci], cands[ci], ext);
+                        else w = snprintf(path, sizeof(path), "%s%s/__pkg__%s", dir, cands[ci], ext);
+                        if (w < 0 || (size_t)w >= sizeof(path)) continue;
                         fp = fopen(path, "rb");
                         if (!fp) continue;
                         fseek(fp, 0, SEEK_END);

@@ -299,6 +299,11 @@ def _install_from_source(spec, cache_dir):
         raise ValueError(f"找不到包源: {spec}（支持本地目录或 git URL）")
     name, ver = _pkg_meta(local)
     dest = os.path.join(cache_dir, name)
+    if os.path.abspath(dest) == os.path.abspath(local):
+        # 源就在缓存里（例如 `impor pkg add ~/.impor/pkg/x`）：下面那句
+        # rmtree(dest) 会先把源删掉，随后的 copytree 必然失败 —— 实测在
+        # Windows 上表现为 WinError 3，并把包连同源一起弄丢。视为已安装。
+        return name, ver, local
     if os.path.isdir(dest):
         shutil.rmtree(dest)
     shutil.copytree(local, dest, ignore=shutil.ignore_patterns(".git", "__pycache__"))
@@ -1288,13 +1293,61 @@ def audit(project_dir=None):
     return issues
 
 
+def _cmd_init(rest):
+    """impor pkg init [name] —— 建最小项目骨架：impor.toml + lib/ + main.impor。
+
+    没有这一步，「装好的包」就没有项目可落：install 只往缓存放，import 时
+    两个原生后端都从 impor_modules/ 或 ~/.impor/pkg/ 找，项目侧得先有个根。
+    """
+    proj = os.path.abspath(os.getcwd())
+    name = rest[0] if rest else (os.path.basename(proj) or "impor_app")
+    cfg = os.path.join(proj, CONFIG_NAME)
+    if os.path.isfile(cfg):
+        print(f"{CONFIG_NAME} 已存在：{cfg}（不覆盖）", file=sys.stderr)
+        return 1
+    os.makedirs(os.path.join(proj, "lib"), exist_ok=True)
+    _write_toml(cfg, {"project": {"name": name, "version": "0.1.0"}})
+    main_p = os.path.join(proj, "main.impor")
+    if not os.path.isfile(main_p):
+        with open(main_p, "w", encoding="utf-8", newline="\n") as f:
+            f.write(f'# {name} —— impor pkg init 生成的入口\nprint("hello from {name}")\n')
+    print(f"已创建 {CONFIG_NAME}（name = {name}）、lib/ 与 main.impor")
+    print("下一步：impor pkg add <本地目录|git URL|包名>  然后  impor pkg run")
+    return 0
+
+
+def _cmd_run(rest):
+    """impor pkg run [脚本] —— 在项目目录里跑脚本（默认 main.impor）。"""
+    import subprocess
+    proj = _project_dir()
+    target = rest[0] if rest else "main.impor"
+    path = target if os.path.isabs(target) else os.path.join(proj, target)
+    if not os.path.isfile(path):
+        print(f"找不到要运行的脚本：{path}", file=sys.stderr)
+        print("先 impor pkg init 生成骨架，或显式给路径：impor pkg run <脚本>", file=sys.stderr)
+        return 3
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = dict(os.environ)
+    old = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = root + ((os.pathsep + old) if old else "")
+    print(f"$ impor {os.path.relpath(path, proj)}", file=sys.stderr)
+    return subprocess.call([sys.executable, "-m", "impor", path], cwd=proj, env=env)
+
 def main_pkg(args):
     if not args:
-        print("用法: impor pkg install|remove|list|lock|check|graph|audit|upgrade|registry|pack|publish|outdated|prune ...",
+        print("用法: impor pkg init|add|run|install|remove|list|search|lock|check|graph|audit|upgrade|registry|pack|publish|outdated|prune ...",
               file=sys.stderr)
         return 3
     sub = args[0]
     try:
+        if sub == "init":
+            return _cmd_init(args[1:])
+        if sub == "run":
+            return _cmd_run(args[1:])
+        if sub == "add":
+            # npm 习惯的写法：add 就是 install（含 --no-vendor 等旗标）
+            args = ["install"] + list(args[1:])
+            sub = "install"
         if sub == "install":
             frozen = "--frozen" in args[1:]
             rest = [a for a in args[1:] if not a.startswith("--")]

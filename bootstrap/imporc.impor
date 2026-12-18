@@ -6680,29 +6680,57 @@ def mi_is_word(c)
     return false
 
 def mi_replace_word(s, old, rep)
+    # 逐字符扫描替换，**跳过字符串字面量与 # 注释**。
+    # 以前不看字符串边界：模块里 `return "hi, " + name` 在 import 内联时
+    # 符号 hi 被改名成 imx_mod_hi，字面量跟着变成 "imx_mod_hi, "，
+    # 于是同一份代码在自举侧印出内部前缀、在 VM 侧印出正常字符串 ——
+    # 静默算错，两后端不一致（账目 #27）。
     var n = len(s)
     var m = len(old)
     if m == 0
         return s
     var i = 0
     var out = ""
+    var instr = false
     while i < n
-        if i + m <= n and strcut(s, i, i + m) == old
-            var prev = ""
-            if i > 0
-                set prev = strcut(s, i - 1, i)
-            var nxt = ""
-            if i + m < n
-                set nxt = strcut(s, i + m, i + m + 1)
-            if not mi_is_word(prev) and not mi_is_word(nxt)
-                set out = out + rep
-                set i = i + m
+        var ch = strcut(s, i, i + 1)
+        if instr
+            if ch == "\\" and i + 1 < n
+                # 转义：连下一个字符一起原样拷贝，免得 \" 被当成结束引号
+                set out = out + strcut(s, i, i + 2)
+                set i = i + 2
             else
-                set out = out + strcut(s, i, i + 1)
+                if ch == "\""
+                    set instr = false
+                set out = out + ch
                 set i = i + 1
         else
-            set out = out + strcut(s, i, i + 1)
-            set i = i + 1
+            if ch == "\""
+                set instr = true
+                set out = out + ch
+                set i = i + 1
+            else
+                if ch == "#"
+                    var e = mi_eol(s, i)
+                    set out = out + strcut(s, i, e)
+                    set i = e
+                else
+                    if i + m <= n and strcut(s, i, i + m) == old
+                        var prev = ""
+                        if i > 0
+                            set prev = strcut(s, i - 1, i)
+                        var nxt = ""
+                        if i + m < n
+                            set nxt = strcut(s, i + m, i + m + 1)
+                        if not mi_is_word(prev) and not mi_is_word(nxt)
+                            set out = out + rep
+                            set i = i + m
+                        else
+                            set out = out + ch
+                            set i = i + 1
+                    else
+                        set out = out + ch
+                        set i = i + 1
     return out
 
 def mi_trim(s)
@@ -7234,8 +7262,27 @@ def mi_prefix_of(modname)
     # 内联模块改用 imx_（impor external）前缀，彻底避开 mi_ / rt_ / c_ / v_ 这几个保留前缀。
     return "imx_" + mi_sanitize(modname) + "_"
 
+def mi_last_seg(s)
+    # 取点号最后一段：a.b.pkg -> pkg。包目录名就用它（<名>/<名>.impor 形态）。
+    var out = ""
+    var i = 0
+    var n = len(s)
+    while i < n
+        var ch = strcut(s, i, i + 1)
+        if ch == "."
+            set out = ""
+        else
+            set out = out + ch
+        set i = i + 1
+    return out
+
+
 def mi_read_module(modname, script)
     var rel = mi_replace_dots(modname) + ".impor"
+    # 包缓存根一次算好，后面三处复用（重复 var 同名会撞）。
+    var pkhome = getenv("USERPROFILE", "")
+    if len(pkhome) == 0
+        set pkhome = getenv("HOME", "")
     var mpath = mi_dir_of(script) + rel
     var msrc = ""
     if fileexists(mpath)
@@ -7274,6 +7321,49 @@ def mi_read_module(modname, script)
             set msrc = fileread(mpath)
     if len(msrc) == 0
         set mpath = ghome + "/" + rel
+        if fileexists(mpath)
+            set msrc = fileread(mpath)
+    if len(msrc) == 0
+        # 6.0：包安装落点。impor pkg install 把包解到项目 impor_modules/ 与
+        # 用户缓存 ~/.impor/pkg/；原生 VM 已认这两个根（imp_vm.c 的 import
+        # 搜索根与三种入口形态），自举这边不认，装好的包就只有一侧能用——
+        # 同一句 import 两个后端一个过一个不过，这就是分叉。
+        set mpath = "impor_modules/" + rel
+        if fileexists(mpath)
+            set msrc = fileread(mpath)
+    if len(msrc) == 0
+        set mpath = "impor_modules/" + mi_replace_dots(modname) + "/__pkg__.impor"
+        if fileexists(mpath)
+            set msrc = fileread(mpath)
+    if len(msrc) == 0
+        set mpath = "impor_modules/" + mi_replace_dots(modname) + "/" + mi_last_seg(modname) + ".impor"
+        if fileexists(mpath)
+            set msrc = fileread(mpath)
+    if len(msrc) == 0 and len(pkhome) > 0
+        set mpath = pkhome + "/.impor/pkg/" + rel
+        if fileexists(mpath)
+            set msrc = fileread(mpath)
+    if len(msrc) == 0 and len(pkhome) > 0
+        set mpath = pkhome + "/.impor/pkg/" + mi_replace_dots(modname) + "/__pkg__.impor"
+        if fileexists(mpath)
+            set msrc = fileread(mpath)
+    if len(msrc) == 0 and len(pkhome) > 0
+        set mpath = pkhome + "/.impor/pkg/" + mi_replace_dots(modname) + "/" + mi_last_seg(modname) + ".impor"
+        if fileexists(mpath)
+            set msrc = fileread(mpath)
+    if len(msrc) == 0
+        # vendor 落点：impor pkg add 把包复制到项目 lib/<name>/，并把 ./lib 写进
+        # impor.toml 的 module_search_paths。两个原生后端都还不读那条配置，所以
+        # 这里按 lib/ 根 + 三种入口形态硬认一遍，才能"装完即可 import"。
+        set mpath = "lib/" + rel
+        if fileexists(mpath)
+            set msrc = fileread(mpath)
+    if len(msrc) == 0
+        set mpath = "lib/" + mi_replace_dots(modname) + "/__pkg__.impor"
+        if fileexists(mpath)
+            set msrc = fileread(mpath)
+    if len(msrc) == 0
+        set mpath = "lib/" + mi_replace_dots(modname) + "/" + mi_last_seg(modname) + ".impor"
         if fileexists(mpath)
             set msrc = fileread(mpath)
     return msrc

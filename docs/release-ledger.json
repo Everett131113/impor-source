@@ -85,6 +85,28 @@
       "trigger": "bool 收紧为独立类型：自举侧 rt_add/rt_sub/rt_mul/rt_div/rt_mod/rt_neg 拒绝 bool（E1002）、rt_cmp_i 对 bool 一律不可比较（E1099）；自举侧新增 ffi_free / ffi_reset；c_runtime.c 改动 → 固定点换代",
       "evidence": "verify_bootstrap.ps1 G1 == G2 且功能验证通过（G0 == G1 == G2，种子已扶正）；bool_arith 两侧同报 E1002、true < 2 两侧同报 E1099；ffi_life 双侧 8 行逐字一致；六道闸门全绿",
       "source": "docs\\自举.md 第 ⑯ 代表格"
+    },
+    {
+      "gen": 17,
+      "date": "2026-12-18",
+      "fixed_point": "60BA9F7A55450590339493C0E03ECCD3BE5E13A38DC725726AB94420291CFAC1",
+      "fixed_point_prefix": "60BA9F7A…FAC1",
+      "bytes": 3429376,
+      "gselfver": "b5.22-0",
+      "trigger": "编译期 import 搜索根认包安装落点：impor_modules/ 与 ~/.impor/pkg/，并补 <名>/<名>.impor 与 <名>/__pkg__.impor 两种包目录入口；自举源码加 mi_last_seg，与 VM（imp_vm.c 三形态×两扩展）和 clink.py 同一口径",
+      "evidence": "verify_bootstrap.ps1 G0 == G1 == G2 且功能验证 bootstrap-ok / 0123（旧种子编一次即收敛）；G1 编 _lab/use_greeter.impor 实跑得 hello, impor（包缓存）与 local hello, impor（impor_modules 优先），use_greeter2.impor 得 pkg hello, impor（__pkg__ 形态），VM 侧同三例逐字一致",
+      "source": "docs\\自举.md 第 ⑰ 代表格；docs\\后端一致表-20261216.md §14"
+    },
+    {
+      "gen": 18,
+      "date": "2026-12-18",
+      "fixed_point": "9F5B4CE7A827A68CD6EFBB5338232D4C2FC7A7DCEE3590103EAB6A23769CF9AC",
+      "fixed_point_prefix": "9F5B4CE7…F9AC",
+      "bytes": 3440640,
+      "gselfver": "b5.22-0",
+      "trigger": "vendor 落点 lib/ 三种形态（lib/<名>.impor、lib/<名>/<名>.impor、lib/<名>/__pkg__.impor）+ mi_replace_word 加字符串/注释感知，修掉内联改名误伤字符串字面量（账目 #27）",
+      "evidence": "verify_bootstrap.ps1 G0 == G1 == G2 且功能验证 bootstrap-ok / 0123（一轮收敛）；包 hello2 vendor 后自举产物实跑 hi, pkg add、本地模块 lib/m1 实跑 hi there, Y，与 VM 逐字一致（修复前自举印 imx_hello2_hi, X）",
+      "source": "docs\\自举.md 第 ⑱ 代表格；docs\\后端一致表-20261216.md §14"
     }
 
   ],

@@ -72,6 +72,11 @@ class Linker:
         self.sites = []
         here = os.path.dirname(os.path.abspath(source_name)) if source_name else os.getcwd()
         paths = [here, os.getcwd()] + list(search_paths or [])
+        # 包安装的落点：项目本地 impor_modules/ 与用户包缓存 ~/.impor/pkg/。
+        # 与原生 VM（imp_vm.c 的 import 搜索根）同一口径；否则装好的包只有一侧
+        # 能用，两后端又分叉。放在最后，不改变既有解析优先级。
+        paths.append(os.path.join(os.getcwd(), "impor_modules"))
+        paths.append(os.path.join(os.path.expanduser("~"), ".impor", "pkg"))
         self.search_paths = []
         for p in paths:
             ap = os.path.abspath(p)
@@ -96,6 +101,10 @@ class Linker:
             f = p + ".impor"
             if os.path.isfile(f):
                 return f
+            # <name>/<name>.impor：包目录同名入口（impor pkg install 的另一种落点形态）
+            same = os.path.join(p, sub[-1] + ".impor")
+            if os.path.isfile(same):
+                return same
         return None
 
     def load(self, name):

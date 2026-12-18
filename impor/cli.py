@@ -3241,7 +3241,10 @@ def cmd_pkg(args):
 
 def _cmd_pkg_init(args):
     target = args[0] if args else "."
-    base = os.path.join(target, "impor_toml")
+    # 5.20：骨架直接落在 target 目录（默认当前目录），不再套一层 impor_toml/。
+    # 套一层会让 `impor pkg install` 的项目根变成 <target>/impor_toml，
+    # lib/vendor 全落错地方，import 时也找不到包。
+    base = os.path.abspath(target)
     os.makedirs(base, exist_ok=True)
     name = os.path.basename(os.path.abspath(target)) or "myproject"
     import re
