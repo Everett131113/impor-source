@@ -299,6 +299,43 @@ int imp_ffi_write(int64_t addr, int64_t off, const void *src, int64_t n)
 
 int imp_ffi_count(void) { return g_buf_n; }
 
+/* 释放一块受控缓冲区。表是线性表、顺序无关（查找按地址），
+ * 所以直接用最后一项补位，O(1)。未登记返回 0，不当成功糊过去。 */
+int imp_ffi_free(int64_t addr)
+{
+    ImpFfiBuf *b = buf_find(addr);
+    if (!b) return 0;
+    free(b->p);
+    *b = g_buf[--g_buf_n];
+    memset(&g_buf[g_buf_n], 0, sizeof(g_buf[0]));
+    return 1;
+}
+
+/* 全释放：长跑场景（服务端每个请求开一块）必须能回收，否则 128 块用完就再也申请不到。
+ * 返回释放的块数。 */
+int imp_ffi_reset(void)
+{
+    int i, n = g_buf_n;
+    for (i = 0; i < g_buf_n; i++) free(g_buf[i].p);
+    memset(g_buf, 0, sizeof(g_buf));
+    g_buf_n = 0;
+    return n;
+}
+
+/* 打开库（std/image、std/socket、std/ipc 都是这条线：先 configure(path)，之后一路传路径当句柄）。
+ * 返回 1 = 已加载，0 = 不在白名单，-1 = 加载失败（err 带系统原因）。
+ * 句柄就是路径字符串本身 —— 自举侧 rt_ffi_open 就是这么做的，两边因此能共用同一份 std 源码。 */
+int imp_ffi_open(const char *path, char *err, int errlen)
+{
+    if (!path || !path[0]) {
+        if (err) snprintf(err, (size_t)errlen, "ffi_open 需要非空路径");
+        return -1;
+    }
+    if (!imp_ffi_allowed(path)) return 0;
+    if (err && errlen > 0) err[0] = '\0';
+    return lib_open(path, err, errlen) ? 1 : -1;
+}
+
 int imp_ffi_mem_get8(int64_t addr, int *out)
 {
     if (!addr) return 0;
@@ -504,6 +541,19 @@ int imp_ffi_call(const char *lib, const char *fn,
         if (ri) *ri = 0;
         return 1;
     }
+    if (ret_kind == IMP_FFI_RET_CSTR) {
+        /* 返回值是指针：必须按 64 位原型读回来。
+         * 以前这里先用 int 原型调用、再把 int 强转成指针 —— RAX 的高 32 位被
+         * 截掉，返回的 cstr 就成了高位为 0 的坏地址：有时候恰好还能读（堆地址
+         * 低 32 位可比），有时候直接 0xC0000005。zlibVersion() 就是当场崩的。 */
+        const char *r = 0;
+        IMP_FFI_INVOKE_I(const char *, r);
+#ifdef _WIN32
+        for (i = 0; i < IMP_FFI_MAX_ARGS; i++) if (wbuf[i]) free(wbuf[i]);
+#endif
+        if (rs) *rs = r ? r : "";
+        return 1;
+    }
     {
         /* C 的 int：必须按 int 原型读，否则 RAX 高位残留会混进结果 */
         int r = 0;
@@ -511,11 +561,7 @@ int imp_ffi_call(const char *lib, const char *fn,
 #ifdef _WIN32
         for (i = 0; i < IMP_FFI_MAX_ARGS; i++) if (wbuf[i]) free(wbuf[i]);
 #endif
-        if (ret_kind == IMP_FFI_RET_CSTR) {
-            if (rs) *rs = (const char *)(intptr_t)(int64_t)r;
-        } else {
-            if (ri) *ri = (int64_t)r;
-        }
+        if (ri) *ri = (int64_t)r;
         return 1;
     }
 }

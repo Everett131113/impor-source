@@ -66,6 +66,12 @@ int     imp_ffi_read(int64_t addr, int64_t off, void *dst, int64_t n);
 int     imp_ffi_write(int64_t addr, int64_t off, const void *src, int64_t n);
 int     imp_ffi_count(void);
 
+/* 打开库 / 释放缓冲区（与自举侧 ffi_open / ffi_free / ffi_reset 对齐）
+ * imp_ffi_open 返回：1 已加载，0 不在白名单，-1 加载失败（err 里是系统原因） */
+int     imp_ffi_open(const char *path, char *err, int errlen);
+int     imp_ffi_free(int64_t addr);
+int     imp_ffi_reset(void);
+
 /* std/mem 用：任意已提交地址的单字节读写（不做表校验，addr==0 拒绝） */
 int imp_ffi_mem_get8(int64_t addr, int *out);
 int imp_ffi_mem_put8(int64_t addr, int v);

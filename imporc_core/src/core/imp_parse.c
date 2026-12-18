@@ -398,7 +398,10 @@ static void lex_next(Lexer *lx)
             break;
         case '!':
             if (d == '=') { lx->pos++; t->kind = TK_NE; }
-            else { lex_error(lx, "单独的 '!'（取反请写 not）"); t->kind = TK_EOF; }
+            /* 自举侧一直把 '!' 当取反（impor/std/image、socket 里都在用），原生前端以前直接
+               报「取反请写 not」——同一份 std 源码两边一个能编译一个不能。这里折成 not 关键字，
+               语义完全一样，语法糖不再分叉。 */
+            else { t->kind = TK_KW; t->ival = KW_NOT; }
             break;
         case '<':
             if (d == '=') { lx->pos++; t->kind = TK_LE; }
@@ -476,6 +479,11 @@ typedef struct {
     /* 活跃的 with 上下文对象槽位：return 时倒序补一遍收尾，才不丢 close/__exit__ */
     uint16_t withs[16];
     int      nwiths;
+    /* 顶层出现过的全局名（var/const/def/class/import 都落成 STORE_GLOBAL）。
+     * 函数体里 `set x = v` 只允许改「已经存在」的绑定：局部 → 参数 → 全局。
+     * 三者都没有就是写错了名字，要在编译期说清楚，不能静默造一个局部变量。 */
+    char    *gnames[512];
+    int      ngnames;
 } Comp;
 
 static void fail(Comp *C, const char *msg)
@@ -686,18 +694,44 @@ static int local_declare(Comp *C, const char *name, size_t len);
  * 也就是说函数体里 x = 1 建的是局部，绝不悄悄改全局——以前这里「局部找不到就写全局」，
  * 结果方法里一个临时变量名正好和用户的全局变量同名，就把用户的变量覆盖了。
  * 主动写全局只能靠 OP_STORE_GLOBAL（类定义、import 之类显式路径）。 */
+static int is_global_name(Comp *C, const char *name, size_t len)
+{
+    int i;
+    for (i = 0; i < C->ngnames; i++)
+        if (strlen(C->gnames[i]) == len && memcmp(C->gnames[i], name, len) == 0) return 1;
+    return 0;
+}
+
+static void reg_global(Comp *C, const char *name, size_t len)
+{
+    char *s;
+    if (is_global_name(C, name, len)) return;
+    if (C->ngnames >= (int)(sizeof(C->gnames) / sizeof(C->gnames[0]))) return;
+    s = (char *)malloc(len + 1);
+    if (!s) return;
+    memcpy(s, name, len);
+    s[len] = 0;
+    C->gnames[C->ngnames++] = s;
+}
+
 static void store_name(Comp *C, const char *name, size_t len)
 {
     int slot = local_find(C, name, len);
     uint32_t line = C->lx.tok.line;
-    if (slot < 0 && !C->fs.is_top) slot = local_declare(C, name, len);
     if (slot >= 0) {
         imp_emit(chunk_of(C), OP_STORE_LOCAL, line);
         imp_emit_u16(chunk_of(C), (uint16_t)slot, line);
     } else {
-        uint32_t k = add_const(C, name_const(C, name, len));
-        imp_emit(chunk_of(C), OP_STORE_GLOBAL, line);
-        imp_emit_u32(chunk_of(C), k, line);
+        /* 函数体里 set 一个还没有的名字：写在全局（模块顶层就是模块字典）里，
+         * 与自举侧一致 —— 它同样把这种名字建在模块/全局作用域。
+         * 千万别在这里 local_declare：那会造出一个只在函数内活着的临时量，
+         * 外面的同名变量永远是旧值，而且没有任何报错（std/image 的 __lib 就栽在这）。 */
+        reg_global(C, name, len);
+        {
+            uint32_t k = add_const(C, name_const(C, name, len));
+            imp_emit(chunk_of(C), OP_STORE_GLOBAL, line);
+            imp_emit_u32(chunk_of(C), k, line);
+        }
     }
 }
 

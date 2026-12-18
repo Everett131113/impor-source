@@ -325,10 +325,13 @@ super、回调、函数值一次覆盖；代价是**形参上限 16 个**（超�
 "通用业务语言"就只是句口号。5.25 把它长成**通用 FFI**，与自举侧 `impor/c_runtime.c` 的
 `rt_ffi_*` 同契约，不另立一套。
 
-### 11.1 调用面（两套后端同名同签名，14 个内建）
+### 11.1 调用面（两套后端同名同签名，17 个内建）
 
 | 内建 | 语义 | 返回 |
 | --- | --- | --- |
+| `ffi_open(path)` | 预加载一个库并返回句柄（句柄就是路径字符串本身，两侧一致）；不在白名单返回 nil 并设 E1099 | str / nil |
+| `ffi_free(a)` | 释放一块受控缓冲区（尾部补位 O(1)）；句柄不认识返回 0 | int |
+| `ffi_reset()` | 一次性释放全部受控缓冲区，返回释放块数 | int |
 | `ffi_alloc(n)` / `ffi_alloc_str(s)` | 申请受控缓冲区（`alloc_str` 带 1 字节结尾 0），返回**真地址** | int |
 | `ffi_buffer_size(a)` | 这块地址登记的大小；未登记报 E1099 | int |
 | `ffi_read_i64` / `ffi_write_i64` / `ffi_read_f64` / `ffi_write_f64` / `ffi_read_str(at)` / `ffi_write_str` / `ffi_read_str_at` | 按地址+偏移读写，`off+len` 越过登记大小报 E1099 | 视函数 |
@@ -355,7 +358,8 @@ super、回调、函数值一次覆盖；代价是**形参上限 16 个**（超�
 ### 11.4 失败与收束
 
 - 库未允许 / 符号不存在 / 类型不支持 / 参数混用：`set_rt_error(..., "E1099", ...)` + `return nil`，主循环在 `call_builtin` 后检查 `g_err` 当场收束，退出码 1，**不崩、不带着坏值继续算**。
-- 缓冲区：登记后不释放、上限 128 块（与自举侧一致）。长跑要 `ffi_free`/`ffi_reset` 目前没有，属已知缺口。
+- 缓冲区：上限 128 块（两侧一致）。**5.26 起可回收**：`ffi_free(addr)` 释放一块（尾部补位，O(1)），`ffi_reset()` 清空并返回块数。长跑（HTTP、图像批处理）不再把 128 格用光后只能抛错。
+- `cstr` 返回值的读取：**必须按 64 位原型读**。5.25 的实现在 `ret=cstr` 分支里先用 `int` 原型调用、再把 `int` 强转指针，RAX 高 32 位被截掉，返回指针高位归零——`zlibVersion()`（版本号 `1.3.2`）当场 `0xC0000005`，`compress()` 有时能读、有时崩。这是"段错误时有时无"的真实来源之一，已改为用指针原型直读。
 
 ### 11.5 实测（2026-12-18，原生 VM，x64）
 
@@ -432,7 +436,73 @@ super、回调、函数值一次覆盖；代价是**形参上限 16 个**（超�
 | `import std.netbin as nb` | `startup()`→0，`connect/send/recv/close_sock/cleanup` 全通，TCP 回环拿到 `PONG:PING` |
 | `import badmod`（模块体运行时报错） | 原错一次、exit 1、后续语句不执行 |
 
-仍然开着的相邻项：`import std.xxx` 若模块不存在会落到"std 保留命名空间 → 空表"，
-错误要等到第一次调方法才暴露成 `E1006`。这条口径与自举侧一致（std 是保留前缀），
-但报错位置不理想，属已知账目。
+仍然开着的相邻项：`import std.xxx` 若模块不存在，仍然按"std 是保留命名空间"给一张空表（与自举侧同口径），
+但**报错位置已经修好**：空表里带一个 `__module_missing__` 记号，第一次访问它的成员/方法时
+直接报 **E1015 ModuleNotFound** 并点名模块，而不是让用户看到"dict 没有方法 'compress'"。
+
+| 场景 | 现在（5.26） | 以前（5.25） |
+| --- | --- | --- |
+| `import std.nosuch as x` + `x.hello()` | `ModuleNotFound: 模块 'std/nosuch' 没有文件，因此没有方法 'hello' [E1015]` | `AttributeError: dict 没有方法 'hello' [E1006]` |
+| `var d = {"a":1}` + `d.nope()` | 仍是 `E1006`（真·拼错方法，不变） | 同 |
+
+## 14 bool 与名字作用域：两条 5.26 口径
+
+### 14.1 bool 不参与算术（两侧一致）
+
+8 章定了"bool 是独立类型，`true == 1` 为 `False`"。这条一落地，`true + 1` 就没有合法答案了：
+允许它等于 2，等于承认 bool 是 int 的子类型，和 `true == 1` 为 False 自相矛盾。
+
+| 表达式 | 5.25 原生 VM | 5.25 自举 | 5.26 两侧一致 |
+| --- | --- | --- | --- |
+| `true + 1` | `2` | `2` | E1002（算术不接受 bool） |
+| `true < 2` | E1099 | `True` | E1099（两侧都拒） |
+| `true < false` | E1099 | `False`（0<0） | E1099（bool 之间也不比大小） |
+| `true == 1` | `False` | `False` | `False`（不变） |
+| `not true` / `true and false` | 正常 | 正常 | 正常 |
+| `int(true)` | `1` | `1` | `1`（显式转换才是合法出口） |
+
+落地位置：VM 侧在 `ARITH` / `ARITH_FAST` / `BIN_FAST` 三个宏入口统一拦截（一处拒绝，
+七个算术指令全覆盖）；自举侧在 `rt_add/rt_sub/rt_mul/rt_div/rt_mod/rt_neg` 开头拦，
+`rt_cmp_i` 对涉及 bool 的一律返回 `-2`（不可比较）。**改 `c_runtime.c` 就必须换代** ——
+这一条把固定点推到第 ⑯ 代。
+
+### 14.2 `set` 写的是"已存在的绑定"，不是"造一个局部变量"
+
+原生 VM 曾经这样：函数体里 `set x = v`，如果 `x` 不在局部表里，就**静默**声明一个局部变量。
+于是模块级 `var __ready = false` 被 `set __ready = ...` 写到了函数自己的帧里，外面读到的
+永远是旧值 —— `std/image` 的 `ready()` 就是这样一直返回 `False`，没有任何报错。
+
+| 位置 | 现在（5.26） |
+| --- | --- |
+| 局部变量 / 形参 | 写局部槽（不变） |
+| 顶层（脚本或模块的顶层） | 写全局表 / 模块字典，并登记为全局名 |
+| 函数体里、名字还没有任何绑定 | **写全局表 / 模块字典**（与自举侧一致：它同样把这种名字建在模块作用域），绝不造一个只在函数内活着的临时量 |
+
+这条修好之后 `std.image` 才第一次真正可用：`load` → `size {4,3}` → 三个像素
+（含 alpha=128）→ `save_png` 落盘 112 字节 → `close`，全绿。
+
+### 14.3 另外两处顺手对齐
+
+- **`!` 取反**：`std/image.impor` 里写的是 `if !fileexists(path)`，原生前端原来直接报
+  "单独的 '!'（取反请写 not）"。现在词法层把 `!` 直接翻译成 `not`，两条写法完全等价（不是语法糖分叉）。
+- **内建别名表**（只收语义完全等价的 8 条）：`fileexists→file_exists`、`fileread→read_file`、
+  `filewrite→write_file`、`filesize→file_size`、`json_decode→json_parse`、`json_encode→json_dump`、
+  `type_of→type`、`gc→gc_collect`。单位不同的（`sleep` 秒 vs `sleep_ms` 毫秒）与需要真实现的
+  （线程/原子/进程）**不进这张表** —— 宁可报"名字未定义"，也不要看起来能跑、结果算错。
+  别名同时注入模块表，因为模块函数里的 `LOAD_GLOBAL` 只认模块表（刻意不回退主程序全局）。
+
+### 14.4 std.image 与 std.zlib 的实测（2026-12-18，原生 VM，x64）
+
+| 场景 | 结果 |
+| --- | --- |
+| `std.image`：`load("_lab/tiny.png")`（4×3 PNG） | `h=1`，`size={'width': 4, 'height': 3}` |
+| 三个像素 | `[255,0,0,255]` / `[0,255,0,255]` / `[0,0,255,128]`（alpha 128 原样） |
+| `save_png` / `close` | `True` / `True`，输出文件 112 字节 |
+| `bindings/zlib`：`load(shim, zlib1.dll)` / `version()` | `True` / `1.3.2` |
+| `crc32("hello")` | `907060870`（0x3610A686，与标准值一致） |
+| `compress("hello hello hello hello")` → `uncompress` | 16 进制串 32 字符，解压原样还原 |
+
+`bindings/zlib/zlib_bind.impor` 原来四个 `export def` 都缺花括号（自举报"已生成"、没检查就过了），
+本次一并补齐；这也是"两套后端一致"闸门存在的意义之一：一个后端沉默地接受坏语法，另一个后端会炸。
+
 

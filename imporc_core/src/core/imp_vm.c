@@ -218,7 +218,11 @@ enum { BI_PRINT = 0, BI_LEN, BI_STR, BI_INT, BI_FLOAT, BI_ABS, BI_TYPE, BI_RANGE
     BI_FFI_BUFFERS,      /* ffi_buffers()：已登记的块数 */
     BI_FFI_CALL,         /* ffi_call(lib, fn, args, ret, types[, cc]) */
     BI_MEM_GET8,         /* mem_get8(addr)：std.mem 的单字节读 */
-    BI_MEM_PUT8,         /* mem_put8(addr, v) */    BI_COUNT };
+    BI_MEM_PUT8,         /* mem_put8(addr, v) */
+    BI_FFI_OPEN,         /* ffi_open(path)：加载库，返回路径当句柄（与自举侧一致） */
+    BI_FFI_FREE,         /* ffi_free(addr)：释放一块受控缓冲区 */
+    BI_FFI_RESET,        /* ffi_reset()：释放全部，返回释放块数 */
+    BI_COUNT };
 
 static const char *g_bi_names[BI_COUNT] = {
     "print", "len", "str", "int", "float", "abs", "type", "range", "to_str",
@@ -242,7 +246,8 @@ static const char *g_bi_names[BI_COUNT] = {
     "exit", "copy", "args", "strbytes",
     "ffi_alloc", "ffi_alloc_str", "ffi_buffer_size", "ffi_read_i64", "ffi_write_i64",
     "ffi_read_f64", "ffi_write_f64", "ffi_read_str", "ffi_write_str", "ffi_read_str_at",
-    "ffi_buffers", "ffi_call", "mem_get8", "mem_put8"
+    "ffi_buffers", "ffi_call", "mem_get8", "mem_put8",
+    "ffi_open", "ffi_free", "ffi_reset"
 };
 
 static ImpV g_bi[BI_COUNT];
@@ -365,12 +370,37 @@ static void vm_alloc_overflow(size_t want)
     g_break = 1;
 }
 
+/* 自举侧的内建名与原生 VM 的历史命名不完全一致（fileread vs read_file，
+ * json_decode vs json_parse …）。同一份 impor/std/*.impor 要在两边都能跑，
+ * 就必须让两边认识同一批名字 —— 这张表只是换名字，不新增任何语义。
+ * 只收「语义完全等价」的那些；参数单位不同的（sleep 秒 vs sleep_ms 毫秒）
+ * 与需要真实现的（线程/原子/进程）不进这张表，避免看起来能跑、结果算错。 */
+static const struct { const char *alias; const char *target; } g_bi_alias[] = {
+    { "fileexists",  "file_exists" },
+    { "fileread",    "read_file"   },
+    { "filewrite",   "write_file"  },
+    { "filesize",    "file_size"   },
+    { "json_decode", "json_parse"  },
+    { "json_encode", "json_dump"   },
+    { "type_of",     "type"        },
+    { "gc",          "gc_collect"  },
+    { NULL, NULL }
+};
+
 ImpV imp_builtin_lookup(const char *name, size_t len)
 {
     int i;
     for (i = 0; i < BI_COUNT; i++) {
         size_t n = strlen(g_bi_names[i]);
         if (n == len && memcmp(g_bi_names[i], name, len) == 0) return g_bi[i];
+    }
+    for (i = 0; g_bi_alias[i].alias; i++) {
+        if (strlen(g_bi_alias[i].alias) == len && memcmp(g_bi_alias[i].alias, name, len) == 0) {
+            const char *t = g_bi_alias[i].target;
+            int j;
+            for (j = 0; j < BI_COUNT; j++)
+                if (strcmp(g_bi_names[j], t) == 0) return g_bi[j];
+        }
     }
     return imp_v_nil();
 }
@@ -857,10 +887,34 @@ static ImpV vm_str_repeat(ImpV s, ImpV n, int line)
     }
 }
 
+/* 模块占位空表：磁盘上没有这个模块的文件，import 只给了一张空表。
+ * 报错时要能把模块名说出来，否则用户看到的只是「dict 没有方法 'compress'」，
+ * 真正的原因（模块根本不存在）被埋掉。 */
+static int vm_missing_module_name(ImpV v, const char **nm)
+{
+    ImpV t = imp_v_nil();
+    if (imp_v_is_ptr(v) && imp_obj_type(v) == IMP_OT_DICT &&
+        imp_dict_obj_get(v, "__module_missing__", 18, &t) && imp_v_is_ptr(t)) {
+        *nm = imp_str_data(t);
+        return 1;
+    }
+    return 0;
+}
+
+/* bool 是独立类型（true == 1 判 False），因此不参与算术：要当 0/1 用就显式 int(x)。
+ * 以前 VM 让 true + 1 得 2、true < 2 报 E1099，自举两个都给 2 与 True —— 两边都不是
+ * 这门语言该有的口径。现在统一成「算术只认数字」，一处拒绝、两边一致。 */
+static void vm_bool_arith_error(ImpV a, ImpV b, int line)
+{
+    set_rt_error(line, "TypeError", "E1002",
+                 "bool 是独立类型，不参与算术（true/false 不是 1/0）。",
+                 "要当 0/1 用请显式写 int(x)；要判断真假直接用 if / and / or / not。",
+                 "算术运算不接受 bool 操作数（左边 %s，右边 %s）", vm_type_name(a), vm_type_name(b));
+}
+
 static ImpV vm_add_checked(ImpV a, ImpV b, int line)
 {
-    ImpV r;
-    if ((vm_is_str(a) && vm_is_numlike(b)) || (vm_is_numlike(a) && vm_is_str(b))) {
+    ImpV r;    if ((vm_is_str(a) && vm_is_numlike(b)) || (vm_is_numlike(a) && vm_is_str(b))) {
         set_rt_error(line, "TypeError", "E1002",
                      "字符串和数字没有共同的「相加」含义：一边要拼接、一边要算术，运行无法替你选。",
                      "想拼接就写成 to_str(数字) + 文本；想算术就写成 int(文本) + 数字。",
@@ -1622,6 +1676,13 @@ static ImpV new_module_dict(void)
      * 模块函数的 LOAD_GLOBAL 就不必再为主程序全局开后门。 */
     for (i = 0; i < BI_COUNT; i++)
         imp_dict_obj_set(d, g_bi_names[i], strlen(g_bi_names[i]), g_bi[i]);
+    /* 别名也要进模块表：模块函数里的 LOAD_GLOBAL 只认这张表（刻意不回退主程序全局），
+     * 少这一步，std/image 里的 fileexists(path) 就是「名字未定义：fileexists」。 */
+    for (i = 0; g_bi_alias[i].alias; i++) {
+        const char *an = g_bi_alias[i].alias;
+        ImpV v = imp_builtin_lookup(an, strlen(an));
+        if (!imp_v_is_nil(v)) imp_dict_obj_set(d, an, strlen(an), v);
+    }
     return d;
 }
 
@@ -2141,6 +2202,40 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
             return imp_str_new(p, strlen(p));
         }
     }
+    case BI_FFI_OPEN: {
+        /* std/image、std/socket、std/ipc 都是「先 configure(path)，之后把同一个路径当句柄」。
+         * 打开失败返回 nil 而不是报错：std/image 的 _maybe 就是靠 nil 判断「这台机器没有这个绑定」。
+         * 不在白名单才报错 —— 那是配置问题，不该被静默忽略。 */
+        char err[256];
+        char path[512];
+        size_t n = 0;
+        int rc;
+        if (argc > 0) {
+            ImpV s = to_str(args[0]);
+            n = imp_str_bytes(s);
+            if (n >= sizeof(path)) n = sizeof(path) - 1;
+            memcpy(path, imp_str_data(s), n);
+        }
+        path[n] = '\0';
+        err[0] = '\0';
+        rc = imp_ffi_open(path, err, (int)sizeof(err));
+        if (rc == 0) {
+            set_rt_error(0, "FFIError", "E1099",
+                "库不在 FFI 白名单里（.impor/ffi_allow.json 的 allow 数组，按文件名匹配）。",
+                "把库名写进清单；系统库（kernel32/msvcrt/ws2_32…）可以直接用。",
+                "ffi_open：%s 不在 FFI 白名单里", path);
+            return imp_v_nil();
+        }
+        if (rc < 0) return imp_v_nil();
+        return imp_str_new(path, n);
+    }
+    case BI_FFI_FREE: {
+        int64_t addr = 0;
+        if (argc > 0) vm_to_i64(args[0], &addr);
+        return imp_int_from_i64((int64_t)imp_ffi_free(addr));
+    }
+    case BI_FFI_RESET:
+        return imp_int_from_i64((int64_t)imp_ffi_reset());
     case BI_FFI_BUFFERS:
         return imp_int_from_i64((int64_t)imp_ffi_count());
     case BI_MEM_GET8: {
@@ -2777,7 +2872,19 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
              * 函数走内置派发）。自举后端一直是这个口径，VM 以前硬报 E1015，
              * 同一句 import std.math 两边一个过一个不过 —— 现在对齐。 */
             if (std_ns_ok || (nl >= 4 && strncmp(nm, "std/", 4) == 0)) {
+                ImpV marker = imp_v_nil();
                 mod = new_module_dict();
+                /* 留个记号：以后谁访问这张空表的成员，报错就能说出模块名，
+                 * 而不是只丢一句「dict 没有方法 xxx」。 */
+                {
+                    char mbuf[200];
+                    size_t mlen = nl < sizeof(mbuf) - 1 ? nl : sizeof(mbuf) - 1;
+                    memcpy(mbuf, nm, mlen);
+                    mbuf[mlen] = 0;
+                    marker = imp_str_new(mbuf, mlen);
+                }
+                if (imp_v_is_ptr(marker))
+                    imp_dict_obj_set(mod, "__module_missing__", 18, marker);
                 mod_register(mod);
                 return mod;
             }
@@ -3232,6 +3339,11 @@ static ImpV vm_execute(ImpFunc *entry, ImpV *args, int argc)
 #define BIN_FAST(OP, expr) do {                                    \
         ImpV b = POP();                                            \
         ImpV a = TOP();                                            \
+        if (imp_v_is_bool(a) || imp_v_is_bool(b)) {                \
+            g_line = VM_LINE();                                    \
+            vm_bool_arith_error(a, b, g_line);                     \
+            goto vm_error;                                         \
+        }                                                          \
         if (VM_IS_INT(a) && VM_IS_INT(b)) {                        \
             int64_t r = (int64_t)VM_IVAL(a) OP (int64_t)VM_IVAL(b);\
             if (VM_INT_FIT(r)) { TOP() = VM_MKINT((int32_t)r); NEXT(); } \
@@ -3260,6 +3372,10 @@ static ImpV vm_execute(ImpFunc *entry, ImpV *args, int argc)
         ImpV b = POP();                                            \
         ImpV a = TOP();                                            \
         g_line = VM_LINE();                                        \
+        if (imp_v_is_bool(a) || imp_v_is_bool(b)) {                \
+            vm_bool_arith_error(a, b, g_line);                     \
+            goto vm_error;                                         \
+        }                                                          \
         TOP() = (expr);                                            \
         if (g_err[0]) goto vm_error;                               \
         NEXT();                                                    \
@@ -3268,6 +3384,11 @@ static ImpV vm_execute(ImpFunc *entry, ImpV *args, int argc)
 #define ARITH_FAST(OP, expr) do {                                  \
         ImpV b = POP();                                            \
         ImpV a = TOP();                                            \
+        if (imp_v_is_bool(a) || imp_v_is_bool(b)) {                \
+            g_line = VM_LINE();                                    \
+            vm_bool_arith_error(a, b, g_line);                     \
+            goto vm_error;                                         \
+        }                                                          \
         if (VM_IS_INT(a) && VM_IS_INT(b)) {                        \
             int64_t r = (int64_t)VM_IVAL(a) OP (int64_t)VM_IVAL(b);\
             if (VM_INT_FIT(r)) { TOP() = VM_MKINT((int32_t)r); NEXT(); } \
@@ -3759,10 +3880,21 @@ L_GET_ATTR: {
         /* x.nope 给 nil 是「属性可以不存在」的错语义：拼错字段名以后，nil 会一路传到
          * 判定逻辑里当假值用，报错点离 bug 点可能隔几十行。 */
         g_line = VM_LINE();
-        set_rt_error(g_line, "AttributeError", "E1006",
-                     "访问了对象上不存在的属性或方法；Impor 不会为不存在的成员造一个 nil。",
-                     "检查拼写，或在访问前用 if x has 属性 之类的判断（或先 print(type(x)) 看清对象）。",
-                     "%s 没有属性 '%s'", vm_type_name(objv), imp_str_data(namev));
+        {
+            const char *mn = 0;
+            if (vm_missing_module_name(objv, &mn)) {
+                /* 空表不是模块，是「没找到文件」：把真原因摆在第一句。 */
+                set_rt_error(g_line, "ModuleNotFound", "E1015",
+                             "这个模块只是占位空表：磁盘上找不到对应的 .impor 文件，所以它没有任何成员。",
+                             "检查模块名拼写；模块文件要放在脚本目录、impor\\ 或 lib\\ 下。",
+                             "模块 '%s' 没有文件，因此没有成员 '%s'", mn, imp_str_data(namev));
+            } else {
+                set_rt_error(g_line, "AttributeError", "E1006",
+                             "访问了对象上不存在的属性或方法；Impor 不会为不存在的成员造一个 nil。",
+                             "检查拼写，或在访问前用 if x has 属性 之类的判断（或先 print(type(x)) 看清对象）。",
+                             "%s 没有属性 '%s'", vm_type_name(objv), imp_str_data(namev));
+            }
+        }
         if (g_err[0]) goto vm_error;
     }
     NEXT();
@@ -3849,10 +3981,20 @@ L_CALL_METHOD: {
             NEXT();
         }
         g_line = VM_LINE();
-        set_rt_error(g_line, "AttributeError", "E1006",
-                     "在这个对象上找不到所调用的方法；继续往下走只能拿 nil 当返回值糊过去。",
-                     "检查方法名拼写，或查一下对象类型支持哪些方法（print(type(x))）。",
-                     "%s 没有方法 '%s'", vm_type_name(objv), imp_str_data(namev));
+        {
+            const char *mn = 0;
+            if (vm_missing_module_name(objv, &mn)) {
+                set_rt_error(g_line, "ModuleNotFound", "E1015",
+                             "这个模块只是占位空表：磁盘上找不到对应的 .impor 文件，所以它没有任何方法。",
+                             "检查模块名拼写；模块文件要放在脚本目录、impor\\ 或 lib\\ 下。",
+                             "模块 '%s' 没有文件，因此没有方法 '%s'", mn, imp_str_data(namev));
+            } else {
+                set_rt_error(g_line, "AttributeError", "E1006",
+                             "在这个对象上找不到所调用的方法；继续往下走只能拿 nil 当返回值糊过去。",
+                             "检查方法名拼写，或查一下对象类型支持哪些方法（print(type(x))）。",
+                             "%s 没有方法 '%s'", vm_type_name(objv), imp_str_data(namev));
+            }
+        }
         goto vm_error;
     }
     if (cf->bi >= 0) {
