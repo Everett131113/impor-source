@@ -87,6 +87,7 @@ class ImporError(RuntimeError):
         """给 Web 层直接 jsonify 的形状：稳定字段，前端不用解析文本。"""
         return {
             "ok": False,
+            "status": self.status,   # 0 OK / -5 超预算 / -6 急停 / -3 编译 / -4 运行
             "stage": self.stage,
             "kind": self.kind,
             "code": self.code,
