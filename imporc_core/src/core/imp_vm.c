@@ -64,6 +64,10 @@ static long long g_out_limit   = 0;  /* E1023：输出字节上限；0 不限 */
 static long long g_out_used    = 0;  /* 已经写出去的字节数 */
 static long long       g_tick = 0;        /* 时间检查的节流计数器 */
 static char            g_script_dir[400] = "";  /* 主脚本所在目录（带尾部斜杠），import 优先在这里找 */
+/* 正在执行的模块所在目录（带尾斜杠）。包内多模块（lib/multi/multi.impor 里
+ * import multi_util）靠它解析：搜索根再多也枚举不到「当前模块的邻居」，
+ * 因为包的目录名是任意的。只在 import 搜索与模块执行期间生效，不动相对文件操作。 */
+static char            g_mod_dir[400] = "";
 
 /* 模块命名空间登记表：vm_subscr 靠它把「模块里没这个名字」（E1010）
  * 与「普通字典缺键」（E1004）分开报 —— 两者都是「键不存在」，
@@ -175,6 +179,9 @@ void imp_vm_reset_globals(void)
     imp_gc_remove_root(&g_globals);
     g_globals = imp_dict_obj_new();
     imp_gc_add_root(&g_globals);
+    /* 嵌入式宿主会把同一个 VM 反复 run：上一次停在某个模块里留下的
+     * 「当前模块目录」必须清掉，否则下一次 import 先去了一个无关的目录。 */
+    g_mod_dir[0] = 0;
 }
 
 /* 嵌入层用：把返回值转成字符串。实现在 to_str 定义之后。 */
@@ -2818,12 +2825,14 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
         const char *nm;
         size_t nl;
         char path[512];
+        char found[512];        /* 真正打开的那条路径，用来算模块目录 */
         char *src = NULL;
         size_t len = 0;
         ImpFunc *mf;
         ImpV saved, mod;
         char err[256];
         int std_ns_ok = 0;      /* 名字落在保留命名空间 std/ 里 */
+        found[0] = 0;
         if (!argc || !imp_v_is_ptr(args[0])) { set_err("import 需要模块名"); return imp_v_nil(); }
         nm = imp_str_data(args[0]);
         nl = imp_str_bytes(args[0]);
@@ -2864,11 +2873,15 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
             }
             for (ci = 0; ci < ncan && !src; ci++) {
                 int have_script_dir = (g_script_dir[0] != 0);
+                int have_mod_dir = (g_mod_dir[0] != 0);
                 int ndirs = (int)(sizeof(dirs) / sizeof(dirs[0]));
                 if (strncmp(cands[ci], "std/", 4) == 0) std_ns_ok = 1;
-                for (di = -1; di < ndirs + 2 && !src; di++) {
+                for (di = -2; di < ndirs + 2 && !src; di++) {
                     const char *dir;
-                    if (di < 0) {
+                    if (di == -2) {
+                        if (!have_mod_dir) continue;
+                        dir = g_mod_dir;          /* 当前模块的邻居优先 */
+                    } else if (di < 0) {
                         if (!have_script_dir) continue;
                         dir = g_script_dir;
                     } else if (di < ndirs) {
@@ -2907,6 +2920,8 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
                         if (n > 0 && fread(src, 1, (size_t)n, fp) != (size_t)n) { free(src); src = NULL; fclose(fp); continue; }
                         src[n] = 0;
                         len = (size_t)n;
+                        memcpy(found, path, sizeof(found));
+                        found[sizeof(found) - 1] = 0;
                         fclose(fp);
                     }
                 }
@@ -2947,7 +2962,25 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
         g_globals = mod;
         /* 模块主体自己也要认这张表：它是一段普通函数，mod 不设就还是写主程序全局 */
         mf->mod = mod;
-        vm_execute(mf, NULL, 0);
+        {
+            /* 模块执行期间把「当前模块目录」切成它自己所在的目录，
+             * 模块里 import 邻居模块（包内多文件）才找得到；
+             * 嵌套 import 靠这层保存/恢复形成栈。 */
+            char saved_mod[sizeof(g_mod_dir)];
+            memcpy(saved_mod, g_mod_dir, sizeof(saved_mod));
+            {
+                const char *s2 = NULL, *pp;
+                for (pp = found; pp && *pp; pp++) if (*pp == '/' || *pp == '\\') s2 = pp;
+                if (s2) {
+                    size_t dn = (size_t)(s2 - found) + 1;
+                    if (dn >= sizeof(g_mod_dir)) dn = sizeof(g_mod_dir) - 1;
+                    memcpy(g_mod_dir, found, dn);
+                    g_mod_dir[dn] = 0;
+                }
+            }
+            vm_execute(mf, NULL, 0);
+            memcpy(g_mod_dir, saved_mod, sizeof(g_mod_dir));
+        }
         g_globals = saved;
         bind_module_funcs(mod, mod);
         if (g_err[0]) {

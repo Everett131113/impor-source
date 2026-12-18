@@ -39,6 +39,7 @@ var grc = 1 # 5.17.10：编译失败的退出码。参考实现对"保留字未�
 var gwith_n = 0 # 5.17.11：当前嵌套的 with 层数（生成 return 时要用它补收尾）
 var gded_pending = false # 多级缩进减少时，待补发的 DED
 var gminlined = "|" # 5.17.12：已经内联过的模块名（| 分隔），嵌套 import 去重用
+var g_mod_path = "" # 6.0：mi_read_module 最后命中的模块路径，供模块内 import 相对定位
 var gded_target = 0 # DED 补发到哪一层缩进为止
 var gcur_cls = "" # 当前正在编译的类名（super 调用需要）
 var gsuper_pending = false # super() 后等待 .方法( 调用
@@ -7366,6 +7367,7 @@ def mi_read_module(modname, script)
         set mpath = "lib/" + mi_replace_dots(modname) + "/" + mi_last_seg(modname) + ".impor"
         if fileexists(mpath)
             set msrc = fileread(mpath)
+    set g_mod_path = mpath
     return msrc
 
 def mi_bind_from(names, syms, prefix)
@@ -7757,7 +7759,8 @@ def mi_expand_imports(src, script)
                         set fsyms = mi_syms_merge(fsyms, mi_decl_symbols(fbody))
                         set fbody = mi_mangle_symbols(fbody, fsyms, fprefix)
                         set fbody = mi_inline_body(fbody)
-                        set fbody = mi_bind_module_imports(fbody, script)
+                        var mpf = g_mod_path
+                        set fbody = mi_bind_module_imports(fbody, mpf)
                         set head = head + fbody
                         if strfind(fbody, "\n") != len(fbody) - 1
                             set head = head + "\n"
@@ -7804,7 +7807,8 @@ def mi_expand_imports(src, script)
                         set syms = mi_syms_merge(syms, mi_decl_symbols(body))
                         set body = mi_mangle_symbols(body, syms, prefix)
                         set body = mi_inline_body(body)
-                        set body = mi_bind_module_imports(body, script)
+                        var mpb = g_mod_path
+                        set body = mi_bind_module_imports(body, mpb)
                         set head = head + body
                         if strfind(body, "\n") != len(body) - 1
                             set head = head + "\n"

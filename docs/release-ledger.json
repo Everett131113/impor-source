@@ -107,8 +107,18 @@
       "trigger": "vendor 落点 lib/ 三种形态（lib/<名>.impor、lib/<名>/<名>.impor、lib/<名>/__pkg__.impor）+ mi_replace_word 加字符串/注释感知，修掉内联改名误伤字符串字面量（账目 #27）",
       "evidence": "verify_bootstrap.ps1 G0 == G1 == G2 且功能验证 bootstrap-ok / 0123（一轮收敛）；包 hello2 vendor 后自举产物实跑 hi, pkg add、本地模块 lib/m1 实跑 hi there, Y，与 VM 逐字一致（修复前自举印 imx_hello2_hi, X）",
       "source": "docs\\自举.md 第 ⑱ 代表格；docs\\后端一致表-20261216.md §14"
+    },
+{
+      "gen": 19,
+      "date": "2026-12-18",
+      "fixed_point": "99219B6E6AC1A62B44D14D97AB6FBC693D2D6E74BE110BE4FFB2D1D6666BBC90",
+      "fixed_point_prefix": "99219B6E…BC90",
+      "bytes": 3441152,
+      "gselfver": "b5.22-0",
+      "trigger": "包内多模块：模块执行期间把「当前模块所在目录」设为 import 优先搜索根（VM 新增 g_mod_dir 保存/恢复形成栈，reset_globals 清零；自举 mi_read_module 记 g_mod_path，mi_bind_module_imports 改传模块自身路径）",
+      "evidence": "verify_bootstrap.ps1 G1 == G2 收敛于 99219B6E…；功能验证 bootstrap-ok / 0123；impor_multi 项目（pkg add 的 lib/multi/，包内 multi.impor → import multi_util）三后端逐字一致输出 [vm]（修复前 VM 与自举均 E1015）",
+      "source": "docs\\自举.md 第 ⑲ 代表格；docs\\后端一致表-20261216.md §15"
     }
-
   ],
   "errata": []
 }
