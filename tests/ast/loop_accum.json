@@ -1,0 +1,15 @@
+{"impor_ast":1,"meta":{"gen":"hand","task":"loop-accum"},"body":[
+ {"k":"var","name":"acc","v":{"k":"list","v":[]}},
+ {"k":"var","name":"i","v":{"k":"int","v":0}},
+ {"k":"while","c":{"k":"cmp","op":"<","l":{"k":"name","v":"i"},"r":{"k":"int","v":5}},"body":[
+   {"k":"expr","v":{"k":"method","obj":{"k":"name","v":"acc"},"name":"append","args":[
+     {"k":"bin","op":"*","l":{"k":"name","v":"i"},"r":{"k":"name","v":"i"}}]}},
+   {"k":"assign","name":"i","v":{"k":"bin","op":"+","l":{"k":"name","v":"i"},"r":{"k":"int","v":1}}}
+ ]},
+ {"k":"expr","v":{"k":"call","fn":{"k":"name","v":"print"},"args":[{"k":"len","v":{"k":"name","v":"acc"}}]}},
+ {"k":"expr","v":{"k":"call","fn":{"k":"name","v":"print"},"args":[{"k":"index","obj":{"k":"name","v":"acc"},"idx":{"k":"int","v":4}}]}},
+ {"k":"expr","v":{"k":"call","fn":{"k":"name","v":"print"},"args":[
+   {"k":"bin","op":"+","l":{"k":"bin","op":"+","l":{"k":"index","obj":{"k":"name","v":"acc"},"idx":{"k":"int","v":0}},
+                             "r":{"k":"index","obj":{"k":"name","v":"acc"},"idx":{"k":"int","v":1}}},
+    "r":{"k":"index","obj":{"k":"name","v":"acc"},"idx":{"k":"int","v":2}}}]}}
+]}

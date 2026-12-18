@@ -84,6 +84,14 @@ jobs:
           & ".\tools\error_contract.ps1"
           if ($LASTEXITCODE -ne 0) { throw "错误码契约不一致（exit $LASTEXITCODE）" }
 
+      - name: JSON AST 入口与源码入口等价（逐字节）
+        shell: pwsh
+        run: |
+          # tests\ast\ 下每对 <名字>.impor / <名字>.json：源码路径当预言机，
+          # AST 路径的 stdout 必须逐字节相同。这条闸门守的是"换了前端，VM 行为没变"。
+          & ".\tools\ast_parity.ps1"
+          if ($LASTEXITCODE -ne 0) { throw "AST 入口与源码入口输出不一致（exit $LASTEXITCODE）" }
+
       - name: 上传证据
         if: always()
         uses: actions/upload-artifact@v4

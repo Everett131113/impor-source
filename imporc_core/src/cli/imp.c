@@ -3,6 +3,7 @@
  * 用法：imp <脚本文件>           读文件 → 编译 → 跑
  *       imp -c <脚本文件>        只编译，不执行（语法一致性批量检查用）
  *       imp -s <脚本文件>        只编译并打印字节码长度（编译耗时基准用）
+ *       imp --ast <ast.json>     受约束的 JSON AST → 直接执行（不经过源码文本）
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,6 +13,7 @@
 #include "imp_code.h"
 #include "imp_gc.h"
 #include "imp_int.h"
+#include "imp_jsonast.h"
 #include "imp_obj.h"
 #include "imp_parse.h"
 #include "imp_set.h"
@@ -103,6 +105,7 @@ int main(int argc, char **argv)
     ImpFunc *f;
 
     long long max_steps = 0, max_ms = 0, max_mem = 0, max_out = 0, max_alloc = 0;
+    int ast_mode = 0;
 
     extra.build_only = 0;
     extra.dump_size = 0;
@@ -111,6 +114,7 @@ int main(int argc, char **argv)
        0 或不写 = 不限。 */
     while (argc >= 2 && argv[1][0] == '-' && argv[1][1]) {
         if (strcmp(argv[1], "-c") == 0) extra.build_only = 1;
+        else if (strcmp(argv[1], "--ast") == 0) ast_mode = 1;
         else if (strcmp(argv[1], "-s") == 0) { extra.build_only = 1; extra.dump_size = 1; }
         else if (strcmp(argv[1], "--max-steps") == 0 && argc >= 3) { max_steps = atoll(argv[2]); argv++; argc--; }
         else if (strcmp(argv[1], "--max-ms") == 0 && argc >= 3) { max_ms = atoll(argv[2]); argv++; argc--; }
@@ -118,7 +122,7 @@ int main(int argc, char **argv)
         else if (strcmp(argv[1], "--max-out") == 0 && argc >= 3) { max_out = atoll(argv[2]); argv++; argc--; }
         else if (strcmp(argv[1], "--max-alloc") == 0 && argc >= 3) { max_alloc = atoll(argv[2]); argv++; argc--; }
         else { printf("未知选项：%s\n", argv[1]);
-               printf("可用：-c 只编译 / -s 编译并打印字节码 / --max-steps N / --max-ms N / --max-mem MB / --max-out BYTES / --max-alloc BYTES\n");
+               printf("可用：-c 只编译 / -s 编译并打印字节码 / --ast 读 JSON AST / --max-steps N / --max-ms N / --max-mem MB / --max-out BYTES / --max-alloc BYTES\n");
                return 2; }
         argv++;
         argc--;
@@ -140,9 +144,10 @@ int main(int argc, char **argv)
     imp_set_init();
     imp_vm_init();
 
-    f = imp_compile(src, len, err, sizeof(err));
+    f = ast_mode ? imp_jsonast_compile(src, len, err, sizeof(err))
+                 : imp_compile(src, len, err, sizeof(err));
     if (!f) {
-        printf("编译错误：%s\n", err);
+        printf("%s错误：%s\n", ast_mode ? "AST " : "编译", err);
         free(src);
         return 1;
     }

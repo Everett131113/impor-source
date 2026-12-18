@@ -1,0 +1,30 @@
+{"impor_ast":1,"meta":{"gen":"hand","task":"rules-equivalence"},"body":[
+ {"k":"def","name":"level","params":["s"],"body":[
+   {"k":"if","c":{"k":"cmp","op":">=","l":{"k":"name","v":"s"},"r":{"k":"int","v":90}},
+    "then":[{"k":"return","v":{"k":"str","v":"A"}}]},
+   {"k":"if","c":{"k":"cmp","op":">=","l":{"k":"name","v":"s"},"r":{"k":"int","v":60}},
+    "then":[{"k":"return","v":{"k":"str","v":"B"}}]},
+   {"k":"return","v":{"k":"str","v":"C"}}
+ ]},
+ {"k":"var","name":"rows","v":{"k":"list","v":[
+   {"k":"dict","v":{"name":{"k":"str","v":"a"},"score":{"k":"int","v":95}}},
+   {"k":"dict","v":{"name":{"k":"str","v":"b"},"score":{"k":"int","v":72}}},
+   {"k":"dict","v":{"name":{"k":"str","v":"c"},"score":{"k":"int","v":41}}},
+   {"k":"dict","v":{"name":{"k":"str","v":"d"},"score":{"k":"int","v":60}}}
+ ]}},
+ {"k":"var","name":"counts","v":{"k":"dict","v":{"A":{"k":"int","v":0},"B":{"k":"int","v":0},"C":{"k":"int","v":0}}}},
+ {"k":"for","name":"r","seq":{"k":"name","v":"rows"},"body":[
+   {"k":"var","name":"lv","v":{"k":"call","fn":{"k":"name","v":"level"},"args":[
+     {"k":"index","obj":{"k":"name","v":"r"},"idx":{"k":"str","v":"score"}}]}},
+   {"k":"setidx","obj":{"k":"name","v":"counts"},"idx":{"k":"name","v":"lv"},
+    "v":{"k":"bin","op":"+","l":{"k":"index","obj":{"k":"name","v":"counts"},"idx":{"k":"name","v":"lv"}},
+         "r":{"k":"int","v":1}}}
+ ]},
+ {"k":"var","name":"msg","v":{"k":"str","v":"A="}},
+ {"k":"assign","name":"msg","v":{"k":"bin","op":"+","l":{"k":"name","v":"msg"},"r":{"k":"call","fn":{"k":"name","v":"str"},"args":[{"k":"index","obj":{"k":"name","v":"counts"},"idx":{"k":"str","v":"A"}}]}}},
+ {"k":"assign","name":"msg","v":{"k":"bin","op":"+","l":{"k":"name","v":"msg"},"r":{"k":"str","v":" B="}}},
+ {"k":"assign","name":"msg","v":{"k":"bin","op":"+","l":{"k":"name","v":"msg"},"r":{"k":"call","fn":{"k":"name","v":"str"},"args":[{"k":"index","obj":{"k":"name","v":"counts"},"idx":{"k":"str","v":"B"}}]}}},
+ {"k":"assign","name":"msg","v":{"k":"bin","op":"+","l":{"k":"name","v":"msg"},"r":{"k":"str","v":" C="}}},
+ {"k":"assign","name":"msg","v":{"k":"bin","op":"+","l":{"k":"name","v":"msg"},"r":{"k":"call","fn":{"k":"name","v":"str"},"args":[{"k":"index","obj":{"k":"name","v":"counts"},"idx":{"k":"str","v":"C"}}]}}},
+ {"k":"expr","v":{"k":"call","fn":{"k":"name","v":"print"},"args":[{"k":"name","v":"msg"}]}}
+]}

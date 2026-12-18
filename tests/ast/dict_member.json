@@ -1,0 +1,13 @@
+{"impor_ast":1,"meta":{"gen":"hand","task":"dict-member"},"body":[
+ {"k":"var","name":"d","v":{"k":"dict","v":{"k1":{"k":"int","v":3},"k2":{"k":"int","v":7}}}},
+ {"k":"var","name":"s","v":{"k":"int","v":0}},
+ {"k":"for","name":"k","seq":{"k":"list","v":[{"k":"str","v":"k1"},{"k":"str","v":"k2"}]},"body":[
+   {"k":"if","c":{"k":"and","l":{"k":"cmp","op":"in","l":{"k":"name","v":"k"},"r":{"k":"name","v":"d"}},
+                          "r":{"k":"cmp","op":">=","l":{"k":"index","obj":{"k":"name","v":"d"},"idx":{"k":"name","v":"k"}},
+                                               "r":{"k":"int","v":3}}},
+    "then":[{"k":"assign","name":"s","v":{"k":"bin","op":"+","l":{"k":"name","v":"s"},
+              "r":{"k":"index","obj":{"k":"name","v":"d"},"idx":{"k":"name","v":"k"}}}}]}
+ ]},
+ {"k":"expr","v":{"k":"call","fn":{"k":"name","v":"print"},"args":[{"k":"len","v":{"k":"name","v":"d"}}]}},
+ {"k":"expr","v":{"k":"call","fn":{"k":"name","v":"print"},"args":[{"k":"name","v":"s"}]}}
+]}
