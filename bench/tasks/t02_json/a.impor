@@ -1,0 +1,12 @@
+import std.json as json
+var d = json.parse('{"name":"Impor","tags":["a","b"],"ver":5}')
+set d["ver"] = 6
+d["tags"].append("c")
+var tags = ""
+var i = 0
+while i < len(d["tags"])
+    if i > 0
+        set tags = tags + ","
+    set tags = tags + d["tags"][i]
+    set i = i + 1
+print(d["name"] + " " + tags + " " + to_str(d["ver"]))

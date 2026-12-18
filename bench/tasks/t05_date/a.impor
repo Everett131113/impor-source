@@ -1,0 +1,5 @@
+import std.datetime as dt
+print(dt.diff_days(2026, 1, 1, 2026, 12, 18))
+print(dt.weekday_name_en(2026, 12, 18))
+var c = dt.add_days(2026, 12, 18, 14)
+print(c[0] * 10000 + c[1] * 100 + c[2])

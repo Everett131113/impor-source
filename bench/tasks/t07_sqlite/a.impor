@@ -1,0 +1,7 @@
+import std.db as db
+var h = db.Db(":memory:")
+h.exec("CREATE TABLE t(a INTEGER, b TEXT)")
+h.exec("INSERT INTO t VALUES(1, 'x')")
+h.exec("INSERT INTO t VALUES(2, 'y')")
+print(to_str(h.scalar("SELECT sum(a) FROM t")) + " " + to_str(h.scalar("SELECT count(*) FROM t")))
+h.close()

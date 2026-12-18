@@ -1,0 +1,17 @@
+import std.csv as csv
+var rows = csv.parse("sku,qty\nA,3\nB,5\nA,2\nB,1", ",")
+var agg = {}
+var order = []
+var i = 1
+while i < len(rows)
+    var k = rows[i][0]
+    var v = to_num(rows[i][1])
+    if not (k in agg)
+        set agg[k] = 0
+        order.append(k)
+    set agg[k] = agg[k] + v
+    set i = i + 1
+var j = 0
+while j < len(order)
+    print(order[j] + "=" + to_str(agg[order[j]]))
+    set j = j + 1
