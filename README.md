@@ -75,6 +75,54 @@ python Impor.py run examples/quickstart/hello.impor
 **Current build (computed by the script from files inside the release package): version 5.17 · keywords 55 · builtins 141 · standard-library modules 49 · error codes 30 · all `.impor` in the repo 282/282 passing (25 baseline/generated files skipped by rule).**
 <!-- claims:end -->
 
+### Embedding: run the logic you cannot trust, without replacing your stack
+
+Your Java / TypeScript / Python service stays exactly as it is. One segment —
+the user-submitted formula, the model-generated decision rule, the per-customer
+threshold table — moves down into Impor, and comes back as a string plus a
+**fixed-field error contract** instead of a stack trace.
+
+```python
+from impor_embed import ImporVM, ImporError      # 300 lines, stdlib ctypes only
+
+vm = ImporVM(budget_ms=50)
+vm.on_host_call(lambda name, arg: "yes" if arg in BLACKLIST else "no")
+vm.load_file("rule.impor"); vm.run()
+
+vm.call("judge", "A100,2,99.5")      # → "PASS 199.0"
+```
+
+Measured on this machine (Windows 11 / Ryzen 5 7520U, `imp_embed.dll` 10.5 MB):
+
+| Path | Cost per call |
+|---|---|
+| In-process, C ABI direct | 3.4–5.0 µs |
+| In-process, through Python ctypes | **23.5 µs** (5000 calls in 117.6 ms) |
+| Subprocess (`imp.exe`) | 25–172 ms |
+
+What you get back on failure is not text you have to parse by hand:
+
+```json
+{"ok": false, "kind": "ValueError", "code": "E1005", "line": 13,
+ "message": "字符串不是合法整数（int）：`abc`",
+ "why": "int() 只接受十进制整数写法；小数、科学计数法和单位都会失败。",
+ "fix": "要取整先用 to_num() 再 int()，或去掉单位后缀。",
+ "docs": "docs/errors.md#E1005"}
+```
+
+A `while i >= 0` submitted by a user is stopped at 50 ms with `StepLimit / E1020`
+after 1,919,999 instructions — the host process stays alive. Runnable demo:
+[`examples/embed/flask_untrusted/`](examples/embed/flask_untrusted/) (zero-dependency
+`server_stdlib.py`, plus the same thing in Flask). Builder: `pwsh -File imporc_core\build_embed.ps1`
+→ `build\imp_embed.dll`, with an export-symbol self-check at the end.
+
+Honest limits, stated in the header rather than buried: **one VM per process, not
+thread-safe, and not a sandbox** — the budget makes a runaway script interruptible,
+it does not stop it from reading files. For real isolation use the subprocess
+backend. Nor has this been benchmarked head-to-head against Lua, QuickJS or
+Wasmtime, all of which are more mature at embedding; Impor's difference is the
+error contract and auditable source, not raw speed.
+
 ### Three real projects (a stranger can run each one)
 
 | Project | What it proves | Entry point |

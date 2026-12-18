@@ -46,7 +46,8 @@ struct ImporInproc {
     size_t       out_cap;
     ImporInprocHostFn host_fn;
     void        *host_ud;
-    size_t       last_instr;
+    size_t       last_instr;   /* 本次 run/call 花掉的指令数（差值，不是累计） */
+    size_t       base_instr;   /* begin 时的累计值，用来算差值 */
     char         src_name[260];
 };
 
@@ -217,7 +218,13 @@ static int finish(ImporInproc *vm)
 {
     int br = imp_vm_break_reason();
     const char *e = imp_vm_last_error();
-    vm->last_instr = 0;
+    ImpVmStats st;
+    /* 以前这里一律写 0，于是 impor_inproc_instructions() 永远返回 0 —— 接口在、
+     * 数字假。宿主拿它做计费/限流会静默失效，所以改成真差值：
+     * 本次花掉多少 = 累计值 - begin 时记下的累计值。错误路径同样能拿到。 */
+    imp_vm_stats(&st);
+    vm->last_instr = st.instructions >= vm->base_instr
+                   ? st.instructions - vm->base_instr : 0;
     if (br == 1) {
         if (!vm->err[0]) snprintf(vm->err, sizeof(vm->err), "instruction budget exhausted");
         return IMP_EMB_ERR_TIMEOUT;
@@ -235,10 +242,13 @@ static int finish(ImporInproc *vm)
 
 static void begin(ImporInproc *vm)
 {
+    ImpVmStats st;
     buf_reset(&vm->out);
     vm->err[0] = 0;
     imp_vm_clear_error();
     imp_vm_clear_break();
+    imp_vm_stats(&st);
+    vm->base_instr = st.instructions;
     imp_vm_set_budget(vm->budget);
     /* 指令预算单打不够：脚本如果在疯狂分配，同样 1e7 条指令可能花掉 5 秒。
      * 所以再压一条墙钟线，两个哪个先到算哪个。 */

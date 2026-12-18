@@ -1,0 +1,25 @@
+# rule.impor —— 订单行判定
+#
+# 这段逻辑是"不可信"的：它可能是模型生成的、也可能是用户提交的。
+# 宿主不相信它的代码，只相信两样东西：
+#   1. 它返回的字符串（PASS/BLOCK + 数值）；
+#   2. 它失败时给出的四段式错误契约（是什么 / 为什么 / 怎么改 / 文档）。
+#
+# 宿主提供的唯一能力是 host_call("blacklist", sku)，脚本拿不到数据库、
+# 拿不到文件句柄 —— 需要什么能力，由宿主一个一个开。
+
+def judge(line: str) -> str
+    var parts = strsplit(line, ",")
+    var qty = int(parts[1])
+    var price = float(parts[2])
+    if host_call("blacklist", parts[0]) == "yes"
+        return "BLOCK " + parts[0]
+    return "PASS " + to_str(qty * price)
+
+# 用户能提交任意逻辑，包括死循环。宿主不靠"相信它会停"，
+# 靠 budget_ms 在 VM 的指令边界上掐断它。
+def spin(limit: str) -> str
+    var i = 0
+    while i >= 0
+        set i = i + 1
+    return "unreachable"

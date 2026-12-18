@@ -3340,6 +3340,7 @@ static ImpV vm_execute(ImpFunc *entry, ImpV *args, int argc)
                     "执行步数超过上限"); \
                 goto vm_error; } \
             ++g_tick; \
+            ++g_stats.instructions; /* 只在这一支里计：不开预算时主循环不多一次自增 */ \
             if (g_deadline_us && ((g_tick & 4095) == 0) && imp_now_us() >= g_deadline_us) { \
                 g_break = 1; \
                 set_rt_error(g_line, "TimeLimit", "E1021", \
