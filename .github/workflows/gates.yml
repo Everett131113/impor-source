@@ -92,6 +92,16 @@ jobs:
           & ".\tools\ast_parity.ps1"
           if ($LASTEXITCODE -ne 0) { throw "AST 入口与源码入口输出不一致（exit $LASTEXITCODE）" }
 
+      - name: 代际账本只追加、头对齐当前种子
+        shell: pwsh
+        run: |
+          # 账本的价值全在"没人能偷偷改"：这里核账本头 == impor\imporc.exe 的真实哈希、
+          # 回滚目标在案、verify_bootstrap.ps1 的常量与账本一致。
+          # 说明：脚本里那条"只追加"是拿工作区跟 git HEAD 那一版比，在 CI 里 HEAD 就是本次提交，
+          # 所以这一项在 CI 退化成自查——防改写实际靠 PR diff 被人看见 + 提交前本地跑一次。
+          & ".\tools\ledger_check.ps1"
+          if ($LASTEXITCODE -ne 0) { throw "代际账本校验不通过（exit $LASTEXITCODE）" }
+
       - name: 上传证据
         if: always()
         uses: actions/upload-artifact@v4
