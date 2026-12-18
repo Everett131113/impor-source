@@ -50,6 +50,8 @@ $cases = @(
     @{ n = "chain-method";  c = 'class P|    def __init__(self, x = 3)|        set self.x = x|    def scale(self, k = 10)|        return self.x * k|print(P(7).scale(3))' },
     @{ n = "closure-default"; c = 'def outer(n)|    def pick(a = 1, b = 100)|        return a + b + n|    return pick|var f = outer(5)|print(f(), f(2), f(2, 3))' },
     @{ n = "fvalue-default";  c = 'def g(a, b = 5)|    return a * b|var h = g|print(h(2), h(2, 3))' },
+    @{ n = "args-empty";     c = 'print(len(args()))
+print(args())' },
     @{ n = "bitops-64";      c = 'print(1 << 31)|print(-1 & 4294967295)|print(2147483648 >> 1)|print(2 ^ 4294967295)' },
     @{ n = "strbytes-utf8";  c = 'print(strbytes("中文"))|print(len(strbytes("中文")))' },
     @{ n = "bool-vs-int";     c = 'print(true == 1)|print(false == 0)|print(true == true)|print(true != 1)|var a = [1, true, 1, 0]|print(a.count(true), a.count(1), a.count(1.0))|print(a.index(true))|if true in a|    print("in-hit")' }

@@ -160,6 +160,8 @@ int main(int argc, char **argv)
     }
     /* import 的搜索根要先知道主脚本在哪，必须在 run 之前设好 */
     imp_vm_set_script_path(argv[1]);
+    /* 脚本之后的才是脚本参数：imp run a.impor x y -> args() == [x, y] */
+    imp_vm_set_args(argc - 2, (argc > 2) ? (argv + 2) : NULL);
     if (max_steps > 0) imp_vm_set_budget(max_steps);    if (max_ms > 0) imp_vm_set_deadline_us(imp_now_us() + max_ms * 1000LL);
     if (max_mem > 0) imp_vm_set_mem_limit(max_mem);
     if (max_out > 0) imp_vm_set_out_limit(max_out);

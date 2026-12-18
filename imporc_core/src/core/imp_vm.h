@@ -89,6 +89,9 @@ void imp_vm_clear_break(void);
 /* 清空全局命名空间（热重载/多次调用之间复用同一个 VM 时用） */
 void imp_vm_reset_globals(void);
 
+/* 脚本参数：CLI 在 run 之前把「脚本之后的 argv」交进来；args() 原样返回。 */
+void imp_vm_set_args(int argc, char **argv);
+
 /* 把任意值转成字符串（复用 VM 内部那套 repr，不再写第二份） */
 ImpV imp_vm_value_to_str(ImpV v);
 

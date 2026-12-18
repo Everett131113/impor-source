@@ -198,7 +198,8 @@ enum { BI_PRINT = 0, BI_LEN, BI_STR, BI_INT, BI_FLOAT, BI_ABS, BI_TYPE, BI_RANGE
         BI_NOOP,
         BI_EXIT,            /* exit(n)：结束当前脚本，退出码交给 CLI/宿主；不碰宿主进程 */
         BI_COPY,            /* copy(x)：list/dict/set 浅拷贝；不可变值原样返回 */
-        BI_STRBYTES,        /* strbytes(s)：整串 UTF-8 字节，给成整数列表 */
+        BI_ARGS,            /* args()：真实脚本参数（不含脚本路径与预算开关） */
+    BI_STRBYTES,        /* strbytes(s)：整串 UTF-8 字节，给成整数列表 */
     BI_COUNT };
 
 static const char *g_bi_names[BI_COUNT] = {
@@ -220,10 +221,41 @@ static const char *g_bi_names[BI_COUNT] = {
     "expect",
     "strcut", "strbyte", "to_num", "num", "to_float",
     "__init__",
-    "exit", "copy", "strbytes"
+    "exit", "copy", "args", "strbytes"
 };
 
 static ImpV g_bi[BI_COUNT];
+
+/* ---------- 脚本参数：args() ----------
+ * 与自举侧 rt_args 同一口径：argv[0] 是脚本/产物自己，预算开关已被 CLI 摘走，
+ * 所以这里只收到「真正的脚本参数」。宿主嵌入时（imp_embed）由宿主决定传什么。 */
+static char **g_sargv = NULL;
+static int g_sargc = 0;
+void imp_vm_set_args(int argc, char **argv)
+{
+    g_sargc = (argc > 0) ? argc : 0;
+    g_sargv = argv;
+}
+
+/* Windows 的 CRT argv 是 ANSI 代码页字节，Impor 字符串一律 UTF-8：
+ * 不转换的话中文参数到脚本里就是乱码（tcc 路径、文件名都受影响）。 */
+static ImpV vm_arg_str(const char *s)
+{
+#ifdef _WIN32
+    /* 这两个 API 在本文件靠后还有一处声明（那里归路径处理用）；
+       这里先局部声明，避免依赖声明顺序。CP_ACP = 0，CP_UTF8 = 65001。 */
+    __declspec(dllimport) int __stdcall MultiByteToWideChar(unsigned int cp, unsigned long flags,
+        const char *src, int src_len, wchar_t *dst, int dst_len);
+    __declspec(dllimport) int __stdcall WideCharToMultiByte(unsigned int cp, unsigned long flags,
+        const wchar_t *src, int src_len, char *dst, int dst_len, const char *def, int *used);
+    wchar_t w[4096];
+    char u[8192];
+    if (MultiByteToWideChar(0u, 0, s, -1, w, 4096) > 0 &&
+        WideCharToMultiByte(65001u, 0, w, -1, u, (int)sizeof(u), NULL, NULL) > 0)
+        return imp_str_new(u, strlen(u));
+#endif
+    return imp_str_new(s, strlen(s));
+}
 
 /* ---------------- 小工具 ---------------- */
 
@@ -1926,6 +1958,12 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
         g_exit_code = (int)(code & 0xFF);
         g_exit_flag = 1;
         return imp_v_nil();
+    }
+    case BI_ARGS: {
+        ImpV r = imp_list_obj_new(g_sargc > 0 ? g_sargc : 8);
+        int k;
+        for (k = 0; k < g_sargc; k++) imp_list_obj_push(r, vm_arg_str(g_sargv[k]));
+        return r;
     }
     case BI_STRBYTES: {
         /* strbytes(s)：整串的 UTF-8 字节，按顺序给成整数列表。

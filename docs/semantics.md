@@ -295,3 +295,25 @@ super、回调、函数值一次覆盖；代价是**形参上限 16 个**（超�
 | UTF-8 字节视图 | 新增 `strbytes-utf8` 探针，两侧同 |
 | 六道闸门 | 6/6 通过（conformance 70.3 s、parity 23 条在册差异 1、error_contract、AST 等价、固定点、账本） |
 | 固定点 | 换代到第 ⑮ 代 `AFDCE0B82483…C205`，3,410,432 字节 |
+
+## 10 args()：脚本参数契约（5.24 定案）
+
+| 问题 | 定案 |
+| --- | --- |
+| `args()` 给什么 | 字符串列表，**只含真正的脚本参数**：`imp run tool.impor a b` → `["a","b"]` |
+| 脚本路径在不在里面 | 不在。`argv[0]`（脚本或产物自己）永远不进列表 |
+| 预算开关在不在里面 | 不在。`--max-steps/--max-ms/--max-mem/--max-out/--max-alloc` 由 CLI 先摘走 |
+| 中文参数 | 按 UTF-8 交给脚本：Windows 的 CRT argv 是 ANSI 代码页，进入列表前做 CP_ACP→UTF-8 转换，否则中文参数在脚本里是乱码 |
+| 没有参数 | 空列表 `[]`，`len(args()) == 0`，不是 nil |
+| 宿主嵌入时 | 由宿主调 `imp_vm_set_args(argc, argv)` 决定；不给就是空列表 |
+
+两套后端同一口径（`rt_args` / `BI_ARGS`），parity 探针 `args-empty` 在册。
+
+实测（2026-12-18）：
+
+| 场景 | 两后端输出 |
+| --- | --- |
+| `a.impor x y z` | `n=3` / `joined=x-y-z`（与 `sys.argv[1:]` 一致） |
+| `a.impor` | `n=0` / `joined=` |
+| `a.impor 中文 参数` | `n=2` / `joined=中文-参数`（不乱码） |
+| `--max-steps 100000 a.impor only` | `n=1` / `joined=only` |
