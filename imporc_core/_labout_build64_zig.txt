@@ -1,0 +1,22 @@
+[1/4] 编译器：zig 0.17.1 cc
+[2/4] 编译核心目标文件（x86_64）...
+  imp_unicode.c  0.1s
+  imp_hash.c  0.1s
+  imp_dict.c  0.1s
+  imp_buf.c  0.1s
+  imp_list.c  0.1s
+  imp_alloc.c  0.9s
+  imp_gc.c  0.2s
+  imp_obj.c  0.1s
+  imp_int.c  0.1s
+  imp_set.c  0.1s
+  imp_code.c  0.1s
+  imp_vm.c  0.1s
+  imp_parse.c  0.1s
+  imp_cjson.c  0.1s
+  imp_cregex.c  0.1s
+  imp_ctime.c  0.1s
+  ucd_tables.c  0.2s
+[3/4] 链接 build64\imp.exe ...
+  已生成 build64/imp.exe  10,348,032 字节  PE machine=0x8664（x64）
+[4/4] 跳过测试（-NoTest）

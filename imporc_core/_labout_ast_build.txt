@@ -1,0 +1,4 @@
+[2/4] 编译器：tcc x64（x86_64-win32-tcc.exe）  →  产物目录 build\（x64）
+[3/4] 编译核心目标文件 ...
+  build/imp.exe  10,376,192 字节  PE machine=0x8664（x64）
+[4/4] 跳过测试（-NoTest）

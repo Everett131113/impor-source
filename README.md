@@ -130,6 +130,25 @@ Three limits stay on the record: artifacts dynamically link the system CRT (not
 statically self-contained); `std` means the 60 modules inside the package; the
 bundled tcc is 0.9.27 from 2013, so C support stops partway into C99.
 
+### All gates in one command, with a hashed report you can quote
+
+```powershell
+pwsh -File tools\verify_all.ps1
+```
+
+Six gates in sequence — conformance suite, cross-backend parity (including the
+whitelist-accounting verdict), error-code contract, JSON-AST vs source
+equivalence, the self-hosting fixed point, and the generation ledger — then it writes
+`_lab\evidence\report.md` and `report.json`: per-gate verdict, exit code and
+wall time, the SHA-256 of every artifact, the current commit and the timestamp. Raw output of each gate stays in
+`_lab\evidence\logs\`. The report carries a section **"what this report does not
+cover"** (Linux, real network peers, fuzz, ASan), so nobody mistakes a green page
+for an audit. A red gate makes a red report — the script does not soften it.
+
+Measured on this machine: 6/6 green, 92.1 s total, conformance 171/171. The ledger head is
+`D309EF12…52FF` (generation ⑭, 3,409,408 bytes); `tools\ledger_check.ps1` verifies it
+against the actual seed, the rollback target, and "append-only" against git HEAD.
+
 ### It compiles itself to the same bytes (measured, one command)
 
 "Written in Impor" is easy to say. Here is the check, runnable on any clone:

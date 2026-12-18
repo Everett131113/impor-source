@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "what": "Impor 自举固定点代际账本——每一代编译器产物的 SHA-256，只追加不改写",
+  "updated": "2026-12-18",
+  "policy": {
+    "unit": "一代 = 一次让固定点发生变化的改动。只改运行库也会换固定点（见第 ⑨ 代），所以按产物记账，不按源码 diff 记账。",
+    "append_only": "已写下的条目永不改写。发现记错了就追加一条 errata 指向原条目，保留错误本身作为记录。",
+    "head_rule": "最后一条必须是当前 impor\\imporc.exe 的真实 SHA-256，由 tools\\ledger_check.ps1 每次核。",
+    "unknown_fields": "历史代次里拿不到全量哈希或日期的字段一律写 null，并注明证据出处；不补猜。",
+    "why": "固定点会随运行库变而变，这件事反复发生过（⑨ ⑬ ⑭）。所以「连续 N 代无漂移」只能是「连续 N 代都能复算出账本里那个哈希」，不是「哈希一直没变」。"
+  },
+  "generations": [
+    {
+      "gen": 9,
+      "date": null,
+      "fixed_point": null,
+      "fixed_point_prefix": "BABF623D…2E07",
+      "bytes": 3360768,
+      "gselfver": null,
+      "trigger": "只改 c_runtime.c，编译器源码未动，固定点仍然变了（第一次证明「改运行库也会换固定点」）",
+      "evidence": "tools\\verify_bootstrap.ps1 -CleanPath 实测 G0 == G1 == G2",
+      "source": "docs\\自举.md 第 ⑨ 代段落"
+    },
+    {
+      "gen": 10,
+      "date": null,
+      "fixed_point": null,
+      "fixed_point_prefix": "0C19FD38…42F1",
+      "bytes": null,
+      "gselfver": null,
+      "trigger": "pass 与 copy() 两项能力同时落 VM 与自举两侧，合成一代做",
+      "evidence": "-CleanPath 三代同 hash；error_contract 11/11、parity 0/16、conformance 167/167",
+      "source": "docs\\自举.md 第 ⑩ 代段落"
+    },
+    {
+      "gen": 12,
+      "date": null,
+      "fixed_point": "650A3723A5CB1B94F2DD05C4407B372E3C558E55686D4D20FCD8CCAF53CB68EB",
+      "fixed_point_prefix": "650A3723…68EB",
+      "bytes": 3407360,
+      "gselfver": "b5.21-1",
+      "trigger": "函数 Fn 结构加 min_arity，序言补默认值；方法/闭包/函数值三条路都认形参默认值",
+      "evidence": "-CleanPath G0 == G1 == G2，功能验证 bootstrap-ok / 0123；parity 1/20；conformance 169/169",
+      "source": "docs\\自举.md 第 ⑫ 代表格"
+    },
+    {
+      "gen": 13,
+      "date": "2026-12-17",
+      "fixed_point": "D89C26597843723D3FF543B68F70202245A2B0A2253419750612473B720CE952",
+      "fixed_point_prefix": "D89C2659…0952",
+      "bytes": 3407872,
+      "gselfver": "b5.22-0",
+      "trigger": "bool 定为独立类型（true == 1 → False），c_runtime.c 三处 + VM imp_v_equal 一处",
+      "evidence": "三轮收敛 650A3723… → 16EF0315… → 591C6938… → D89C2659…；conformance 169/169；parity 1/21；error_contract 11/11",
+      "source": "docs\\自举.md 第 ⑬ 代表格"
+    },
+    {
+      "gen": 14,
+      "date": "2026-12-18",
+      "fixed_point": "D309EF127F950C3D03D766BDCEA984FD2C0A9FE22F18F09C7A7D7F138B8152FF",
+      "fixed_point_prefix": "D309EF12…52FF",
+      "bytes": 3409408,
+      "gselfver": null,
+      "trigger": "种子扶正到当前源码：VM 侧 bool 进 imp_v_equal、hook_hash 加 mix_hash、vm_list_repeat、imp_cjson dump_str",
+      "evidence": "一轮收敛；verify_bootstrap.ps1 G0 == G1 == G2 且功能验证通过（6.3 s）；conformance 171/171；parity 在册差异仍只有 chain-method #24",
+      "source": "docs\\自举.md 第 ⑭ 代表格"
+    }
+  ],
+  "errata": []
+}
