@@ -1681,6 +1681,12 @@ class Interpreter:
                     return pkg2, True
                 if os.path.isfile(b2 + ".impor"):
                     return b2 + ".impor", False
+                # 包目录同名入口 <根>/<名>/<名>.impor —— 与 clink.py、原生 VM
+                # （imp_vm.c 的 form 1）、自举 mi_read_module 同一口径。
+                if sub:
+                    same2 = os.path.join(b2, sub[-1] + ".impor")
+                    if os.path.isfile(same2):
+                        return same2, False
             return None
         for sp in self.module_search_paths:
             base = os.path.join(sp, *parts)
@@ -1689,6 +1695,9 @@ class Interpreter:
                 return pkg_path, True
             if os.path.isfile(base + ".impor"):
                 return base + ".impor", False
+            same = os.path.join(base, parts[-1] + ".impor")
+            if os.path.isfile(same):
+                return same, False
         return None
 
     def _resolve_logical_name(self, mod_name, rel_level, lineno):
@@ -1784,6 +1793,15 @@ class Interpreter:
         mod = Module(name=logical, file_path=full_path,
                      is_package=is_pkg, state="loading")
         self.module_cache[logical] = mod
+        # 模块执行期间，它自己所在的目录是 import 的第一搜索根，执行完恢复。
+        # 包内多模块（lib/multi/multi.impor 里 import multi_util）靠这一层；
+        # 与原生 VM 的 g_mod_dir、自举的 g_mod_path 同一语义。递归 import 天然成栈。
+        import os as _os
+        mod_dir = _os.path.dirname(_os.path.abspath(full_path))
+        pushed_dir = False
+        if mod_dir not in self.module_search_paths:
+            self.module_search_paths.insert(0, mod_dir)
+            pushed_dir = True
         self._loading_stack.append(logical)
         try:
             self._exec_module_body(mod, full_path, lineno)
@@ -1799,6 +1817,11 @@ class Interpreter:
             raise
         finally:
             self._loading_stack.pop()
+            if pushed_dir:
+                try:
+                    self.module_search_paths.remove(mod_dir)
+                except ValueError:
+                    pass
         return mod
 
     def reload_module(self, mod_name):

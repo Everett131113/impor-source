@@ -211,6 +211,44 @@ def _ensure_path_entry(proj_dir, entry):
     return True
 
 
+def _drop_path_entry(proj_dir, entry):
+    """从 [module_search_paths] paths 里删掉 entry（按规范化后比较）。
+
+    为什么要有「删」：`impor pkg add` 曾经把 `./lib/<name>` 也写进搜索路径。
+    那等于把包内部模块摊平到全局名字空间 —— Python 前端因此能 `import util`
+    取到别人的私有模块，两个原生后端不读 toml 所以不能，同一句 import 三侧
+    两个结果。第 ⑲ 代用「模块自身目录」解决了包内 import，就不需要这条捷径了。
+    这里把旧项目里那条自动写入的条目清掉，让三后端回到同一语义：
+    包内部模块只在包内可见。
+    """
+    path = os.path.join(proj_dir, CONFIG_NAME)
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return False
+
+    target = entry.lstrip("./").replace("\\", "/")
+    changed = False
+    for i, ln in enumerate(lines):
+        st = ln.strip()
+        if not (st.startswith("paths") and "=" in st and "[" in st):
+            continue
+        head, _, tail = st.partition("[")
+        inner, _, rest = tail.rpartition("]")
+        items = [x.strip().strip("\"'") for x in inner.split(",") if x.strip()]
+        kept = [x for x in items if x.lstrip("./").replace("\\", "/") != target]
+        if len(kept) != len(items):
+            if not kept:
+                kept = ["."]          # 至少留项目根，别把 paths 写空
+            lines[i] = head + "[" + ", ".join('"%s"' % x for x in kept) + "]" + rest
+            changed = True
+    if changed:
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(lines) + "\n")
+    return changed
+
+
 def _vendor_pkg(name, proj_dir, cache_dir=None):
     """把缓存里的包复制到 <project>/lib/<name>/，并保证 ./lib 在搜索路径里。
 
@@ -236,12 +274,12 @@ def _vendor_pkg(name, proj_dir, cache_dir=None):
     if os.path.isfile(os.path.join(dest, "__pkg__.impor")):
         return dest, name, extra_root
     if os.path.isfile(os.path.join(dest, name + ".impor")):
-        _ensure_path_entry(proj_dir, "./lib/" + name)
+        _drop_path_entry(proj_dir, "./lib/" + name)
         extra_root = True
         return dest, name, extra_root
     mods = sorted(fn[:-6] for fn in os.listdir(dest) if fn.endswith(".impor"))
     if len(mods) == 1:
-        _ensure_path_entry(proj_dir, "./lib/" + name)
+        _drop_path_entry(proj_dir, "./lib/" + name)
         extra_root = True
         return dest, mods[0], extra_root
     return dest, None, extra_root
@@ -1017,7 +1055,7 @@ def install(spec, project_dir=None, cache_dir=None, vendor=True, report=None):
             if report is not None:
                 report["vendored"] = dest
                 report["import_name"] = import_name
-                report["vendor_root"] = ("./lib/" + name) if extra else "./lib"
+                report["vendor_root"] = "./lib"
     elif report is not None:
         # 不在项目内：只进缓存，绝不凭空生成 impor.toml
         report["no_project"] = True

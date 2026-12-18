@@ -162,16 +162,13 @@ def apply_config(interp, start_dir=None):
     cache_dir = pkg_cache_dir()
     if os.path.isdir(cache_dir) and cache_dir not in interp.module_search_paths:
         interp.module_search_paths.append(cache_dir)
-    # v4.0.1：每个已安装包目录各自也加入搜索路径。
-    # 原因：缓存根只能解析 <pkg>/__pkg__.impor；旧式包（<pkg>/<name>.impor）必须以包目录为根才能 import。
-    if os.path.isdir(cache_dir):
-        try:
-            for _n in sorted(os.listdir(cache_dir)):
-                _p = os.path.join(cache_dir, _n)
-                if os.path.isdir(_p) and _p not in interp.module_search_paths:
-                    interp.module_search_paths.append(_p)
-        except OSError:
-            pass
+    # v4.0.1 曾把「每个已安装包目录」各自也加成搜索根，好让旧式包
+    # （<pkg>/<name>.impor）能 import。那条规则把包的内部文件摊平到了项目
+    # 名字空间：别人包里的 util.impor 会被自己的 import util 命中，而两个原生
+    # 后端不认这套，同一句 import 三侧两个结果。
+    # 现在三侧都支持 <根>/<名>/<名>.impor 形态（interpreter._find_user_module_path、
+    # clink.Linker.find、imp_vm.c form 1、bootstrap mi_read_module），
+    # 缓存根一条就够，包内部模块不再外露。
     return cfg
 
 
