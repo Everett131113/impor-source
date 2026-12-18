@@ -1,4 +1,4 @@
-
+﻿
 /* Impor C 运行库 —— 由 impor build 自动内嵌，勿手改 */
 #include <stdio.h>
 #include <stdlib.h>
@@ -9374,6 +9374,7 @@ static Val h_rand_range(Val a0, Val a1, Val a2) {
 static Val h_rand_sample(Val arr, Val kv) {
     long long k = h_i64(kv), i, n;
     Val out = v_arr();
+    out.a = arr_new(0);   /* v_arr() 只造头，a 是 NULL：不补这一行，下面 rt_arrappend 直接 abort */
     Val work;
     if (!h_isarr(arr)) { rt_throw("TypeError", "sample() 需要序列"); return v_null(); }
     n = arr.a->n;
@@ -9392,6 +9393,7 @@ static Val h_rand_sample(Val arr, Val kv) {
 static Val h_rand_choices(Val arr, Val kv) {
     long long k = kv.t == V_NULL ? 1 : h_i64(kv), i;
     Val out = v_arr();
+    out.a = arr_new(0);
     if (!h_isarr(arr) || arr.a->n == 0) { rt_throw("IndexError", "choices() 序列为空"); return v_null(); }
     for (i = 0; i < k; i++)
         out = rt_arrappend(out, arr.a->items[(long long)(rand() % arr.a->n)]);

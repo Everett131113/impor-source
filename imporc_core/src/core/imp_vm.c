@@ -27,7 +27,8 @@ double    imp_wall_seconds(void);
 void      imp_sleep_ms(int ms);
 #include "imp_set.h"
 #include "imp_int.h"
-#include "imp_ffi.h"             /* 通用 FFI：与自举侧 rt_ffi_* 同契约 */   /* imp_int_to_str：大整数按十进制原样打印，不许借道 double */
+#include "imp_ffi.h"             /* 通用 FFI：与自举侧 rt_ffi_* 同契约 */
+#include "imp_bi_pack.h"         /* 内建扩展包：文件/字符串/数组/随机/时间五组 */   /* imp_int_to_str：大整数按十进制原样打印，不许借道 double */
 
 #define VM_STACK_VALUES (1u << 20)     /* 8 MB 值栈：一次 malloc，永不搬家 */
 #define VM_MAX_FRAMES   2048
@@ -401,6 +402,11 @@ ImpV imp_builtin_lookup(const char *name, size_t len)
             for (j = 0; j < BI_COUNT; j++)
                 if (strcmp(g_bi_names[j], t) == 0) return g_bi[j];
         }
+    }
+    /* 扩展包：五组内建走 id 偏移，主表一行没动 */
+    {
+        int k = imp_bi_pack_lookup(name, len);
+        if (k >= 0) return imp_bi_pack_value(k);
     }
     return imp_v_nil();
 }
@@ -1683,6 +1689,12 @@ static ImpV new_module_dict(void)
         ImpV v = imp_builtin_lookup(an, strlen(an));
         if (!imp_v_is_nil(v)) imp_dict_obj_set(d, an, strlen(an), v);
     }
+    /* 扩展包的 46 个名字同样要进模块表，否则模块函数里 filelist() 之类会「名字未定义」 */
+    for (i = 0; i < imp_bi_pack_count(); i++) {
+        const char *pn = imp_bi_pack_name(i);
+        ImpV pv = imp_bi_pack_value(i);
+        if (pn && !imp_v_is_nil(pv)) imp_dict_obj_set(d, pn, strlen(pn), pv);
+    }
     return d;
 }
 
@@ -2044,6 +2056,8 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
      * 持有、不在 VM 值栈上。整个过程必须禁止自动回收，否则它们会被当成垃圾收掉：
      * 之后 push 进去的就是已释放内存，表现为列表长度神奇地少一大截。 */
     imp_gc_defer(1);
+    /* 扩展包内建：bi 落在 PACK_BASE 之后的都分流过去，不参与下面这张 switch */
+    if (bi >= IMP_BI_PACK_BASE) return imp_bi_pack_call(bi - IMP_BI_PACK_BASE, args, argc);
     switch (bi) {
     case BI_EXIT: {
         long long code = 0;
@@ -4439,6 +4453,21 @@ ImpV imp_vm_call_value(ImpV fnv, ImpV *args, int argc)
 
 /* ---------------- 生命周期 ---------------- */
 
+/* 扩展包报错桥：pack 里不知道「第几行」，行号只能由这里补。
+ * 输出格式与 set_rt_error 一字不差，工具链只认一种形状。 */
+static void bi_pack_err_bridge(const char *exc, const char *code,
+                               const char *why, const char *fix, const char *msg)
+{
+    if (g_err[0]) return;
+    g_err_reported = 0;
+    snprintf(g_err, sizeof(g_err),
+             "运行错误: 第%d行: %s: %s [%s]\n"
+             "  为什么： %s\n"
+             "  修复： %s\n"
+             "  文档： docs/errors.md#%s",
+             g_line, exc, msg, code, why, fix, code);
+}
+
 void imp_vm_init(void)
 {
     int i;
@@ -4458,6 +4487,9 @@ void imp_vm_init(void)
             imp_gc_add_root(&g_bi[i]);
         }
     }
+    /* 扩展包：再造 46 个函数对象，bi 从 IMP_BI_PACK_BASE 起编号 */
+    imp_bi_pack_set_err(bi_pack_err_bridge);
+    imp_bi_pack_init();
     /* 内建异常类型。自举侧 C 后端只拿名字做字符串比较（rt_throw / g_err_type），
      * 所以 raise ValueError("x") / catch ValueError 一直能用；VM 里异常是类实例，
      * 少了这些类就是 NameError。统一挂在 Exception 下面，catch Exception 能兜底。

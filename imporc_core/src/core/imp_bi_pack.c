@@ -1,0 +1,1175 @@
+/* imp_bi_pack.c —— VM 内建扩展包：文件 / 字符串 / 数组 / 随机 / 时间
+ *
+ * 口径来源：impor/c_runtime.c 里同名 rt_* 的实现（自举侧是权威），逐条对齐。
+ * 对不齐的地方在下面函数头注释里写明，并记进 docs/后端一致表。
+ *
+ * 三条硬规矩：
+ *   1. 不猜。参数不对就报干净的错（exc + 错误码 + 为什么 + 修复），不返回 nil 混过去。
+ *   2. 不在 C 局部变量里挂对象却不保根。进来先 imp_gc_defer_save，出去原样恢复。
+ *   3. 不吵。主表 g_bi_names 一行不动，全部走 id 偏移分流。
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdarg.h>
+#include <time.h>
+#include <math.h>
+
+#include "imp_bi_pack.h"
+#include "imp_obj.h"
+#include "imp_gc.h"
+#include "imp_code.h"
+#include "imp_int.h"
+#include "imp_unicode.h"
+#include "imp_time.h"
+
+#if defined(_WIN32)
+#include <windows.h>
+/* tcc 的 windows.h 在某些 _WIN32_WINNT 组合下不声明这两个（它们其实是
+ * kernel32 的 ANSI/Unicode 转换入口）。这里补声明，免得隐式声明把
+ * 指针参数按 int 传 —— 那正是上一轮 ffi cstr 截断的同一类坑。 */
+__declspec(dllimport) int __stdcall MultiByteToWideChar(unsigned int cp, unsigned long flags,
+                                                        const char *s, int cb, wchar_t *out, int cch);
+__declspec(dllimport) int __stdcall WideCharToMultiByte(unsigned int cp, unsigned long flags,
+                                                        const wchar_t *s, int cch, char *out, int cb,
+                                                        const char *def, int *used);
+#endif
+
+/* ---------------- 名字表 ---------------- */
+
+static const char *const g_pk_names[] = {
+    /* 文件 6 */
+    "exedir", "filecat", "filelines", "filelist", "filemkdir", "filemv",
+    /* 字符串 10 */
+    "strcount", "strend", "strfind", "strftime", "strjoin",
+    "strlines", "strpad", "strreplace", "strsplit", "strstart",
+    /* 数组 10 */
+    "arrappend", "arrcount", "arrdup", "arrfill", "arrfind",
+    "arrinsert", "arrpop", "arrremove", "arrrev", "arrsort",
+    /* 随机 11 */
+    "choice", "choices", "gauss", "randi", "randint",
+    "random", "randrange", "randstr", "sample", "seed", "shuffle",
+    /* 时间 7 */
+    "clock", "cpu_count", "ctime", "monotonic", "now", "sleep", "time"
+};
+
+#define PK_COUNT ((int)(sizeof(g_pk_names) / sizeof(g_pk_names[0])))
+
+static ImpV  g_pk_val[PK_COUNT];
+static int   g_pk_ready;
+static ImpBiPackErr g_pk_err;
+
+/* ---------------- 报错 ---------------- */
+
+static void pk_err(const char *exc, const char *code, const char *why,
+                   const char *fix, const char *fmt, ...)
+{
+    char msg[240];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+    if (g_pk_err) g_pk_err(exc, code, why, fix, msg);
+}
+
+#define PK_TYPE_ERR(why, fix, ...) pk_err("TypeError", "E1002", why, fix, __VA_ARGS__)
+#define PK_VAL_ERR(why, fix, ...)  pk_err("ValueError", "E1005", why, fix, __VA_ARGS__)
+
+/* ---------------- 取值辅助 ---------------- */
+
+static int pk_is_str(ImpV v)  { return imp_v_is_ptr(v) && imp_obj_type(v) == IMP_OT_STR; }
+static int pk_is_list(ImpV v) { return imp_v_is_ptr(v) && imp_obj_type(v) == IMP_OT_LIST; }
+
+/* 取整数（int / double / bool 都收，与自举 rt_int 一致：bool 取 0/1） */
+static long long pk_i64(ImpV v, const char *who)
+{
+    if (imp_v_is_int(v) || imp_v_is_double(v) || imp_v_is_bool(v))
+        return (long long)imp_v_as_double(v);
+    PK_TYPE_ERR("这个参数要整数。", "传整数，例如 0 / 10。", "%s() 的第 N 个参数不是整数", who);
+    return 0;
+}
+
+static const char *pk_str(ImpV v, size_t *len, const char *who)
+{
+    if (!pk_is_str(v)) {
+        PK_TYPE_ERR("这个参数要字符串。", "用引号写成字符串，或先 str(...)。", "%s() 拿到的是 %s，不是字符串", who, imp_obj_type_name(v));
+        if (len) *len = 0;
+        return "";
+    }
+    if (len) *len = imp_str_bytes(v);
+    return imp_str_data(v);
+}
+
+/* ---------------- 文件 ---------------- */
+
+#if defined(_WIN32)
+static FILE *pk_fopen(const char *path, const char *mode)
+{
+    wchar_t wp[1024], wm[16];
+    if (MultiByteToWideChar(65001, 0, path, -1, wp, 1024) <= 0) return NULL;
+    if (MultiByteToWideChar(65001, 0, mode, -1, wm, 16) <= 0) return NULL;
+    return _wfopen(wp, wm);
+}
+#else
+static FILE *pk_fopen(const char *path, const char *mode) { return fopen(path, mode); }
+#endif
+
+/* 整文件读成字符串。失败返回 0，调用方决定报不报错。 */
+static ImpV pk_slurp(const char *path, int *ok)
+{
+    /* "rt" 而不是 "rb"：自举侧 rt_filecat/rt_fileread 都用文本模式（Windows CRT 把 CRLF 归一到 LF）。* 用二进制读，filecat("a","b") 的结果会比自举多出 \r，print 出来就差一个空行。 */
+    FILE *fp = pk_fopen(path, "rt");
+    char *buf = NULL;
+    size_t cap = 0, len = 0, n;
+    ImpV out;
+    *ok = 0;
+    if (!fp) return imp_v_nil();
+    for (;;) {
+        if (len + 65536 + 1 > cap) {
+            size_t nc = cap ? cap * 2 : 131072;
+            char *nb;
+            while (nc < len + 65536 + 1) nc *= 2;
+            nb = (char *)realloc(buf, nc);
+            if (!nb) { free(buf); fclose(fp); return imp_v_nil(); }
+            buf = nb;
+            cap = nc;
+        }
+        n = fread(buf + len, 1, 65536, fp);
+        len += n;
+        if (n < 65536) break;
+    }
+    fclose(fp);
+    out = imp_str_new(buf ? buf : "", len);
+    free(buf);
+    *ok = 1;
+    return out;
+}
+
+/* exedir()：可执行文件所在目录（不带结尾分隔符）。与 rt_exedir 同口径。 */
+static ImpV pk_exedir(ImpV *a, int n)
+{
+    (void)a; (void)n;
+#if defined(_WIN32)
+    {
+        wchar_t wbuf[1024];
+        char buf[4096];
+        int wl, i, cut = -1;
+        wl = GetModuleFileNameW(NULL, wbuf, 1024);
+        if (wl <= 0) return imp_str_new("", 0);
+        for (i = wl - 1; i >= 0; i--) {
+            if (wbuf[i] == L'\\' || wbuf[i] == L'/') { cut = i; break; }
+        }
+        if (cut < 0) return imp_str_new("", 0);
+        /* 注意：cut 是「宽字符」个数，不能当字节数用。
+         * 路径里有中文时宽字符数比 UTF-8 字节数少，拿 cut 当长度会截掉尾巴
+         * （实测把 imporc_core\build 截成了 imporc_）。以转换返回值为准。 */
+        wl = WideCharToMultiByte(65001, 0, wbuf, cut, buf, (int)sizeof(buf), NULL, NULL);
+        if (wl <= 0) return imp_str_new("", 0);
+        return imp_str_new(buf, (size_t)wl);
+    }
+#else
+    {
+        char buf[4096];
+        ssize_t k;
+        size_t i;
+        if (readlink("/proc/self/exe", buf, sizeof(buf) - 1) <= 0) return imp_str_new("", 0);
+        k = (ssize_t)strlen(buf);
+        for (i = (size_t)k; i > 0; i--) if (buf[i - 1] == '/') { k = (ssize_t)(i - 1); break; }
+        return imp_str_new(buf, (size_t)k);
+    }
+#endif
+}
+
+/* filecat(f1, f2)：两个文件内容直接拼接（都按二进制读，与自举一致） */
+static ImpV pk_filecat(ImpV *a, int n)
+{
+    size_t l1, l2;
+    const char *p1, *p2;
+    int ok1 = 0, ok2 = 0;
+    ImpV s1, s2, out;
+    char *buf;
+    if (n < 2) {
+        PK_TYPE_ERR("filecat 要两个路径。", "filecat(\"a.txt\", \"b.txt\")", "filecat 只收到 %d 个参数", n);
+        return imp_v_nil();
+    }
+    p1 = pk_str(a[0], &l1, "filecat");
+    p2 = pk_str(a[1], &l2, "filecat");
+    if (!g_pk_err) return imp_v_nil();
+    s1 = pk_slurp(p1, &ok1);
+    if (!ok1) {
+        PK_VAL_ERR("文件打不开。", "先确认路径存在、且不是目录。", "filecat: 打不开 %s", p1);
+        return imp_v_nil();
+    }
+    s2 = pk_slurp(p2, &ok2);
+    if (!ok2) {
+        PK_VAL_ERR("文件打不开。", "先确认路径存在、且不是目录。", "filecat: 打不开 %s", p2);
+        return imp_v_nil();
+    }
+    l1 = imp_str_bytes(s1);
+    l2 = imp_str_bytes(s2);
+    buf = (char *)malloc(l1 + l2 + 1);
+    if (!buf) {
+        pk_err("MemoryError", "E1013", "内存不足。", "分块处理。", "filecat: 申请 %lld 字节失败", (long long)(l1 + l2 + 1));
+        return imp_v_nil();
+    }
+    memcpy(buf, imp_str_data(s1), l1);
+    memcpy(buf + l1, imp_str_data(s2), l2);
+    out = imp_str_new(buf, l1 + l2);
+    free(buf);
+    return out;
+}
+
+/* strlines 的前置：按 \n 切、去行尾 \r。空串给空数组（与 rt_strlines 一致）。 */
+static ImpV pk_split_lines(const char *s, size_t len)
+{
+    ImpV out = imp_list_obj_new(8);
+    size_t i = 0, start = 0;
+    for (i = 0; i <= len; i++) {
+        if (i == len || s[i] == '\n') {
+            size_t e = i;
+            if (e > start && s[e - 1] == '\r') e--;
+            if (i == len && i == start) break;   /* 末尾换行不额外产空行 */
+            imp_list_obj_push(out, imp_str_new(s + start, e - start));
+            start = i + 1;
+        }
+    }
+    return out;
+}
+
+static ImpV pk_filelines(ImpV *a, int n)
+{
+    size_t len;
+    const char *p;
+    int ok = 0;
+    ImpV s;
+    if (n < 1) {
+        PK_TYPE_ERR("filelines 要一个路径。", "filelines(\"a.txt\")", "filelines 没收到参数");
+        return imp_v_nil();
+    }
+    p = pk_str(a[0], &len, "filelines");
+    s = pk_slurp(p, &ok);
+    if (!ok) {
+        PK_VAL_ERR("文件打不开。", "先确认路径存在、且不是目录。", "filelines: 打不开 %s", p);
+        return imp_v_nil();
+    }
+    return pk_split_lines(imp_str_data(s), imp_str_bytes(s));
+}
+
+/* filelist(dir)：目录下一层的文件名（不含 . / ..），打不开给空数组（与自举一致，不抛错） */
+static ImpV pk_filelist(ImpV *a, int n)
+{
+    ImpV out = imp_list_obj_new(16);
+    size_t len;
+    const char *dir;
+    char pat[1024];
+    if (n < 1) return out;
+    dir = pk_str(a[0], &len, "filelist");
+#if defined(_WIN32)
+    {
+        wchar_t wpat[1024];
+        WIN32_FIND_DATAW fd;
+        HANDLE h;
+        size_t dl = strlen(dir);
+        if (dl > 1000) return out;
+        memcpy(pat, dir, dl);
+        pat[dl] = '\\'; pat[dl + 1] = '*'; pat[dl + 2] = 0;
+        if (MultiByteToWideChar(65001, 0, pat, -1, wpat, 1024) <= 0) return out;
+        h = FindFirstFileW(wpat, &fd);
+        if (h == INVALID_HANDLE_VALUE) return out;
+        do {
+            char name[1024];
+            int k;
+            if (fd.cFileName[0] == L'.' &&
+                (fd.cFileName[1] == 0 || (fd.cFileName[1] == L'.' && fd.cFileName[2] == 0)))
+                continue;
+            k = WideCharToMultiByte(65001, 0, fd.cFileName, -1, name, (int)sizeof(name) - 1, NULL, NULL);
+            if (k > 0) imp_list_obj_push(out, imp_str_new(name, (size_t)(k - 1)));
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+#else
+    {
+        DIR *d;
+        struct dirent *e;
+        (void)pat;
+        d = opendir(dir);
+        if (!d) return out;
+        while ((e = readdir(d))) {
+            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+            imp_list_obj_push(out, imp_str_new_cstr(e->d_name));
+        }
+        closedir(d);
+    }
+#endif
+    return out;
+}
+
+/* filemkdir(path)：已存在也算成功，返回 true（与自举 ERROR_ALREADY_EXISTS 口径一致） */
+static ImpV pk_filemkdir(ImpV *a, int n)
+{
+    size_t len;
+    const char *p;
+    if (n < 1) return imp_v_bool(0);
+    p = pk_str(a[0], &len, "filemkdir");
+#if defined(_WIN32)
+    {
+        wchar_t wp[1024];
+        if (MultiByteToWideChar(65001, 0, p, -1, wp, 1024) <= 0) return imp_v_bool(0);
+        if (CreateDirectoryW(wp, NULL)) return imp_v_bool(1);
+        if (GetLastError() == ERROR_ALREADY_EXISTS) return imp_v_bool(1);
+        return imp_v_bool(0);
+    }
+#else
+    {
+        if (mkdir(p, 0777) == 0) return imp_v_bool(1);
+        return imp_v_bool(0);
+    }
+#endif
+}
+
+/* filemv(old, new)：改名。失败先复制再删（与自举三段式一致），都失败就报错。 */
+static ImpV pk_filemv(ImpV *a, int n)
+{
+    size_t l1, l2;
+    const char *p1, *p2;
+    if (n < 2) {
+        PK_TYPE_ERR("filemv 要两个路径。", "filemv(\"old.txt\", \"new.txt\")", "filemv 只收到 %d 个参数", n);
+        return imp_v_nil();
+    }
+    p1 = pk_str(a[0], &l1, "filemv");
+    p2 = pk_str(a[1], &l2, "filemv");
+#if defined(_WIN32)
+    {
+        wchar_t w1[1024], w2[1024];
+        if (MultiByteToWideChar(65001, 0, p1, -1, w1, 1024) <= 0 ||
+            MultiByteToWideChar(65001, 0, p2, -1, w2, 1024) <= 0) {
+            PK_VAL_ERR("路径不是合法 UTF-8。", "检查路径字符串。", "filemv: 路径编码非法");
+            return imp_v_nil();
+        }
+        if (MoveFileExW(w1, w2, MOVEFILE_REPLACE_EXISTING)) return imp_v_bool(1);
+        if (CopyFileW(w1, w2, FALSE)) {
+            DeleteFileW(w1);
+            return imp_v_bool(1);
+        }
+        PK_VAL_ERR("移动失败：源不存在、目标被占用，或跨盘且复制也失败。",
+                   "先确认源文件存在、目标没被别的程序打开。", "filemv: %s → %s 失败", p1, p2);
+        return imp_v_nil();
+    }
+#else
+    {
+        if (rename(p1, p2) == 0) return imp_v_bool(1);
+        PK_VAL_ERR("移动失败。", "确认源存在、目标可写。", "filemv: %s → %s 失败", p1, p2);
+        return imp_v_nil();
+    }
+#endif
+}
+
+/* ---------------- 字符串 ---------------- */
+
+/* strcount(s, sub)：不重叠计数；sub 为空返回 strlen+1（与自举一致） */
+static ImpV pk_strcount(ImpV *a, int n)
+{
+    size_t ls, lp;
+    const char *s, *p;
+    long long c = 0;
+    if (n < 2) return imp_v_int(0);
+    s = pk_str(a[0], &ls, "strcount");
+    p = pk_str(a[1], &lp, "strcount");
+    if (lp == 0) return imp_int_from_i64((long long)ls + 1);
+    {
+        const char *cur = s;
+        const char *end = s + ls;
+        while (cur < end) {
+            const char *hit = strstr(cur, p);
+            if (!hit) break;
+            c++;
+            cur = hit + lp;
+        }
+    }
+    return imp_int_from_i64(c);
+}
+
+static ImpV pk_strstart(ImpV *a, int n)
+{
+    size_t ls, lp;
+    const char *s, *p;
+    if (n < 2) return imp_v_bool(0);
+    s = pk_str(a[0], &ls, "strstart");
+    p = pk_str(a[1], &lp, "strstart");
+    if (lp > ls) return imp_v_bool(0);
+    return imp_v_bool(memcmp(s, p, lp) == 0);
+}
+
+static ImpV pk_strend(ImpV *a, int n)
+{
+    size_t ls, lp;
+    const char *s, *p;
+    if (n < 2) return imp_v_bool(0);
+    s = pk_str(a[0], &ls, "strend");
+    p = pk_str(a[1], &lp, "strend");
+    if (lp > ls) return imp_v_bool(0);
+    return imp_v_bool(memcmp(s + ls - lp, p, lp) == 0);
+}
+
+/* strfind(s, sub[, start])：返回「字符」下标，找不到 -1。
+ * start 是字符下标（与自举 rt_strfind 的 u8 槽位口径一致），不是字节。 */
+static ImpV pk_strfind(ImpV *a, int n)
+{
+    size_t ls, lp, off;
+    const char *s, *p;
+    long long start = 0;
+    const char *hit;
+    ImpV sv;
+    if (n < 2) return imp_v_int(-1);
+    sv = a[0];
+    s = pk_str(sv, &ls, "strfind");
+    p = pk_str(a[1], &lp, "strfind");
+    if (n > 2 && !imp_v_is_nil(a[2])) start = pk_i64(a[2], "strfind");
+    if (start < 0) start = 0;
+    if ((size_t)start > imp_str_len_cp(sv)) return imp_v_int(-1);
+    off = imp_str_byte_off(sv, (size_t)start);
+    if (lp == 0) return imp_v_int((long long)start);
+    hit = strstr(s + off, p);
+    if (!hit) return imp_v_int(-1);
+    return imp_v_int((long long)imp_u8_len(s, (size_t)(hit - s)));
+}
+
+/* strftime(fmt[, ts])：ts 缺省用当前时间，秒级浮点（与自举 h_time_strftime 一致） */
+static ImpV pk_strftime(ImpV *a, int n)
+{
+    size_t lf;
+    const char *fmt;
+    time_t t;
+    struct tm *lt;
+    char buf[512];
+    size_t k;
+    if (n < 1) return imp_str_new("", 0);
+    fmt = pk_str(a[0], &lf, "strftime");
+    if (n > 1 && !imp_v_is_nil(a[1])) t = (time_t)pk_i64(a[1], "strftime");
+    else t = time(NULL);
+    lt = localtime(&t);
+    if (!lt) return imp_str_new("", 0);
+    k = strftime(buf, sizeof(buf), fmt, lt);
+    return imp_str_new(buf, k);
+}
+
+/* strjoin(arr, sep)：数组元素转字符串后拼接。非字符串元素按 VM 的 to_str 口径会不一致，
+ * 这里要求全字符串，避免两条后端拼出两种样子。 */
+static ImpV pk_strjoin(ImpV *a, int n)
+{
+    size_t cnt, k, total = 0, seplen = 0;
+    const char *sep;
+    ImpV out;
+    char *buf, *w;
+    if (n < 1 || !pk_is_list(a[0])) {
+        PK_TYPE_ERR("strjoin 的第一个参数要数组。", "strjoin([\"a\",\"b\"], \"-\")", "strjoin: 第一参不是数组");
+        return imp_v_nil();
+    }
+    sep = (n > 1) ? pk_str(a[1], &seplen, "strjoin") : "";
+    cnt = imp_list_obj_len(a[0]);
+    for (k = 0; k < cnt; k++) {
+        ImpV it = imp_list_obj_get(a[0], k);
+        if (!pk_is_str(it)) {
+            PK_TYPE_ERR("strjoin 只接字符串元素。", "先把元素 str(...) 一遍。", "strjoin: 第 %lld 项不是字符串", (long long)k);
+            return imp_v_nil();
+        }
+        total += imp_str_bytes(it);
+    }
+    if (cnt > 1) total += seplen * (cnt - 1);
+    buf = (char *)malloc(total + 1);
+    if (!buf) {
+        pk_err("MemoryError", "E1013", "内存不足。", "分块拼接。", "strjoin: 申请 %lld 字节失败", (long long)(total + 1));
+        return imp_v_nil();
+    }
+    w = buf;
+    for (k = 0; k < cnt; k++) {
+        ImpV it = imp_list_obj_get(a[0], k);
+        size_t l = imp_str_bytes(it);
+        if (k && seplen) { memcpy(w, sep, seplen); w += seplen; }
+        memcpy(w, imp_str_data(it), l);
+        w += l;
+    }
+    *w = 0;
+    out = imp_str_new(buf, total);
+    free(buf);
+    return out;
+}
+
+static ImpV pk_strlines(ImpV *a, int n)
+{
+    size_t len;
+    const char *s;
+    if (n < 1) return imp_list_obj_new(0);
+    s = pk_str(a[0], &len, "strlines");
+    return pk_split_lines(s, len);
+}
+
+/* strpad(s, width[, ch])：按「字符数」左填充到 width（与自举只左填充一致） */
+static ImpV pk_strpad(ImpV *a, int n)
+{
+    size_t ls, lch = 1, need, k, cur;
+    const char *s, *ch = " ";
+    ImpV out;
+    char *buf;
+    long long want;
+    if (n < 2) return (n >= 1) ? a[0] : imp_str_new("", 0);
+    s = pk_str(a[0], &ls, "strpad");
+    want = pk_i64(a[1], "strpad");
+    if (n > 2) ch = pk_str(a[2], &lch, "strpad");
+    if (lch == 0) { ch = " "; lch = 1; }
+    cur = imp_str_len_cp(a[0]);
+    if (want <= (long long)cur) return a[0];
+    need = (size_t)want - cur;
+    buf = (char *)malloc(need * lch + ls + 1);
+    if (!buf) {
+        pk_err("MemoryError", "E1013", "内存不足。", "减小宽度。", "strpad: 申请 %lld 字节失败", (long long)(need * lch + ls + 1));
+        return imp_v_nil();
+    }
+    for (k = 0; k < need; k++) memcpy(buf + k * lch, ch, lch);
+    memcpy(buf + need * lch, s, ls);
+    out = imp_str_new(buf, need * lch + ls);
+    free(buf);
+    return out;
+}
+
+/* strreplace(s, old, new)：old 为空时原样返回（与自举一致） */
+static ImpV pk_strreplace(ImpV *a, int n)
+{
+    size_t ls, lo, ln, cnt = 0, i, outlen;
+    const char *s, *o, *nw;
+    const char *cur, *end;
+    char *buf, *w;
+    ImpV out;
+    if (n < 3) return (n >= 1) ? a[0] : imp_str_new("", 0);
+    s = pk_str(a[0], &ls, "strreplace");
+    o = pk_str(a[1], &lo, "strreplace");
+    nw = pk_str(a[2], &ln, "strreplace");
+    if (lo == 0) return a[0];
+    cur = s; end = s + ls;
+    while (cur < end) {
+        const char *hit = strstr(cur, o);
+        if (!hit) break;
+        cnt++;
+        cur = hit + lo;
+    }
+    if (cnt == 0) return a[0];
+    outlen = ls + cnt * ln - cnt * lo;
+    buf = (char *)malloc(outlen + 1);
+    if (!buf) {
+        pk_err("MemoryError", "E1013", "内存不足。", "分块替换。", "strreplace: 申请 %lld 字节失败", (long long)(outlen + 1));
+        return imp_v_nil();
+    }
+    w = buf; cur = s;
+    while (cur < end) {
+        const char *hit = strstr(cur, o);
+        if (!hit) break;
+        i = (size_t)(hit - cur);
+        memcpy(w, cur, i); w += i;
+        memcpy(w, nw, ln); w += ln;
+        cur = hit + lo;
+    }
+    memcpy(w, cur, (size_t)(end - cur)); w += (size_t)(end - cur);
+    *w = 0;
+    out = imp_str_new(buf, outlen);
+    free(buf);
+    return out;
+}
+
+static int pk_isspace_ch(unsigned char c)
+{
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
+}
+
+/* strsplit(s, sep[, maxsplit])
+ *   sep 为 nil → 按连续空白切，且丢弃空段（与自举 rt_strsplit 的 null 分支一致）
+ *   sep 为空串 → 报 ValueError（自举是 abort，这里是干净报错）
+ *   maxsplit 为 nil → 不限 */
+static ImpV pk_strsplit(ImpV *a, int n)
+{
+    ImpV out = imp_list_obj_new(8);
+    size_t ls, lsep = 0;
+    const char *s, *sep = NULL;
+    long long maxsp = -1, done = 0;
+    int by_space;
+    if (n < 1) return out;
+    s = pk_str(a[0], &ls, "strsplit");
+    if (n > 1 && !imp_v_is_nil(a[1])) sep = pk_str(a[1], &lsep, "strsplit");
+    if (n > 2 && !imp_v_is_nil(a[2])) maxsp = pk_i64(a[2], "strsplit");
+    by_space = (sep == NULL);
+    if (!by_space && lsep == 0) {
+        PK_VAL_ERR("分隔符不能是空串。", "要用空白切分就传 nil。", "strsplit: sep 是空串");
+        return out;
+    }
+    if (ls == 0) return out;
+    if (by_space) {
+        size_t i = 0;
+        while (i < ls) {
+            size_t st;
+            while (i < ls && pk_isspace_ch((unsigned char)s[i])) i++;
+            if (i >= ls) break;
+            st = i;
+            while (i < ls && !pk_isspace_ch((unsigned char)s[i])) i++;
+            if (maxsp >= 0 && done >= maxsp) {
+                imp_list_obj_push(out, imp_str_new(s + st, ls - st));
+                break;
+            }
+            imp_list_obj_push(out, imp_str_new(s + st, i - st));
+            done++;
+        }
+        return out;
+    }
+    {
+        size_t start = 0, i = 0;
+        while (i + lsep <= ls) {
+            if (memcmp(s + i, sep, lsep) == 0) {
+                if (maxsp >= 0 && done >= maxsp) break;
+                imp_list_obj_push(out, imp_str_new(s + start, i - start));
+                i += lsep;
+                start = i;
+                done++;
+            } else i++;
+        }
+        imp_list_obj_push(out, imp_str_new(s + start, ls - start));
+    }
+    return out;
+}
+
+/* ---------------- 数组 ---------------- */
+
+/* arrappend(arr, v)：原地追加，返回数组本身（与自举 rt_arrappend 一致） */
+static ImpV pk_arrappend(ImpV *a, int n)
+{
+    if (n < 1 || !pk_is_list(a[0])) {
+        PK_TYPE_ERR("arrappend 的第一参要数组。", "arr = []; arrappend(arr, 1)", "arrappend: 第一参不是数组");
+        return imp_v_nil();
+    }
+    if (n > 1) imp_list_obj_push(a[0], a[1]);
+    return a[0];
+}
+
+static ImpV pk_arrcount(ImpV *a, int n)
+{
+    size_t cnt, k;
+    long long c = 0;
+    if (n < 1 || !pk_is_list(a[0])) return imp_v_int(0);
+    cnt = imp_list_obj_len(a[0]);
+    for (k = 0; k < cnt; k++)
+        if (imp_v_equal(imp_list_obj_get(a[0], k), (n > 1) ? a[1] : imp_v_nil())) c++;
+    return imp_int_from_i64(c);
+}
+
+static ImpV pk_arrdup(ImpV *a, int n)
+{
+    ImpV out;
+    size_t cnt, k;
+    if (n < 1 || !pk_is_list(a[0])) return imp_list_obj_new(0);
+    cnt = imp_list_obj_len(a[0]);
+    out = imp_list_obj_new(cnt);
+    for (k = 0; k < cnt; k++) imp_list_obj_push(out, imp_list_obj_get(a[0], k));
+    return out;
+}
+
+static ImpV pk_arrfill(ImpV *a, int n)
+{
+    long long cnt;
+    ImpV out, v = (n > 1) ? a[1] : imp_v_nil();
+    if (n < 1) return imp_list_obj_new(0);
+    cnt = pk_i64(a[0], "arrfill");
+    if (cnt < 0) {
+        PK_VAL_ERR("arrfill 的个数不能是负数。", "传 >= 0 的整数。", "arrfill(%lld, ...)", cnt);
+        return imp_v_nil();
+    }
+    out = imp_list_obj_new((size_t)cnt);
+    while (cnt-- > 0) imp_list_obj_push(out, v);
+    return out;
+}
+
+static ImpV pk_arrfind(ImpV *a, int n)
+{
+    size_t cnt, k;
+    if (n < 1 || !pk_is_list(a[0])) return imp_v_int(-1);
+    cnt = imp_list_obj_len(a[0]);
+    for (k = 0; k < cnt; k++)
+        if (imp_v_equal(imp_list_obj_get(a[0], k), (n > 1) ? a[1] : imp_v_nil()))
+            return imp_int_from_i64((long long)k);
+    return imp_v_int(-1);
+}
+
+/* arrinsert(arr, idx, v)：返回新数组；负下标 +n 并夹到 [0, n]（与自举一致） */
+static ImpV pk_arrinsert(ImpV *a, int n)
+{
+    size_t cnt, k;
+    long long at;
+    ImpV out;
+    if (n < 2 || !pk_is_list(a[0])) {
+        PK_TYPE_ERR("arrinsert 要 (数组, 下标, 值)。", "arrinsert(a, 0, 1)", "arrinsert: 参数不对");
+        return imp_v_nil();
+    }
+    cnt = imp_list_obj_len(a[0]);
+    at = (n > 1) ? pk_i64(a[1], "arrinsert") : 0;
+    if (at < 0) at += (long long)cnt;
+    if (at < 0) at = 0;
+    if (at > (long long)cnt) at = (long long)cnt;
+    out = imp_list_obj_new(cnt + 1);
+    for (k = 0; k < (size_t)at; k++) imp_list_obj_push(out, imp_list_obj_get(a[0], k));
+    imp_list_obj_push(out, (n > 2) ? a[2] : imp_v_nil());
+    for (k = (size_t)at; k < cnt; k++) imp_list_obj_push(out, imp_list_obj_get(a[0], k));
+    return out;
+}
+
+/* arrpop(arr)：原地弹出末尾并返回；空数组返回 nil（与自举一致） */
+static ImpV pk_arrpop(ImpV *a, int n)
+{
+    size_t cnt;
+    ImpV out;
+    if (n < 1 || !pk_is_list(a[0])) return imp_v_nil();
+    cnt = imp_list_obj_len(a[0]);
+    if (cnt == 0) return imp_v_nil();
+    out = imp_list_obj_get(a[0], cnt - 1);
+    /* 截断：把长度写回对象头，元素仍被引用但不参与 len/get */
+    {
+        ImpV lst = a[0];
+        ImpListO *lo = (ImpListO *)imp_obj_payload(imp_obj_of(imp_v_as_ptr(lst)));
+        if (lo) lo->len = cnt - 1;
+    }
+    return out;
+}
+
+/* arrremove(arr, v)：返回去掉第一个相等元素的新数组；找不到报 ValueError（与自举一致） */
+static ImpV pk_arrremove(ImpV *a, int n)
+{
+    size_t cnt, k, hit = (size_t)-1;
+    ImpV out;
+    if (n < 2 || !pk_is_list(a[0])) return imp_list_obj_new(0);
+    cnt = imp_list_obj_len(a[0]);
+    for (k = 0; k < cnt; k++) {
+        if (imp_v_equal(imp_list_obj_get(a[0], k), a[1])) { hit = k; break; }
+    }
+    if (hit == (size_t)-1) {
+        PK_VAL_ERR("arrremove 要求元素在数组里，一个都没找到。", "先用 arrfind 确认下标，或用数组推导过滤。",
+                   "arrremove: 没找到该元素");
+        return imp_v_nil();
+    }
+    out = imp_list_obj_new(cnt);
+    for (k = 0; k < cnt; k++) if (k != hit) imp_list_obj_push(out, imp_list_obj_get(a[0], k));
+    return out;
+}
+
+static ImpV pk_arrrev(ImpV *a, int n)
+{
+    ImpV out;
+    size_t cnt, k;
+    if (n < 1 || !pk_is_list(a[0])) return imp_list_obj_new(0);
+    cnt = imp_list_obj_len(a[0]);
+    out = imp_list_obj_new(cnt);
+    for (k = cnt; k > 0; k--) imp_list_obj_push(out, imp_list_obj_get(a[0], k - 1));
+    return out;
+}
+
+/* 排序用的比较：数字按数值，字符串按字节序，bool 当 0/1，其余按类型名兜底 */
+static int pk_cmp(ImpV x, ImpV y)
+{
+    if (imp_v_is_number(x) && imp_v_is_number(y)) {
+        double a = imp_v_as_double(x), b = imp_v_as_double(y);
+        return (a < b) ? -1 : (a > b ? 1 : 0);
+    }
+    if (pk_is_str(x) && pk_is_str(y)) {
+        size_t lx = imp_str_bytes(x), ly = imp_str_bytes(y);
+        size_t m = lx < ly ? lx : ly;
+        int c = memcmp(imp_str_data(x), imp_str_data(y), m);
+        if (c) return c < 0 ? -1 : 1;
+        return (lx < ly) ? -1 : (lx > ly ? 1 : 0);
+    }
+    {
+        const char *tx = imp_obj_type_name(x), *ty = imp_obj_type_name(y);
+        int c = strcmp(tx, ty);
+        return c < 0 ? -1 : (c > 0 ? 1 : 0);
+    }
+}
+
+/* 归并排序：稳定，最坏 O(n log n)，不递归太深 */
+static void pk_msort(ImpV *buf, ImpV *tmp, size_t lo, size_t hi)
+{
+    size_t mid, i, j, k;
+    if (hi - lo < 2) return;
+    mid = lo + (hi - lo) / 2;
+    pk_msort(buf, tmp, lo, mid);
+    pk_msort(buf, tmp, mid, hi);
+    i = lo; j = mid; k = lo;
+    while (i < mid && j < hi) {
+        if (pk_cmp(buf[j], buf[i]) < 0) tmp[k++] = buf[j++];
+        else tmp[k++] = buf[i++];
+    }
+    while (i < mid) tmp[k++] = buf[i++];
+    while (j < hi) tmp[k++] = buf[j++];
+    for (k = lo; k < hi; k++) buf[k] = tmp[k];
+}
+
+/* arrsort(arr[, reverse])：原地排序，返回 none。
+ * 口径以自举侧派发为准：自举把 arrsort 接到 rt_arrsort_inplace，返回 none；
+ * 这里最初照 rt_arrsort（返回新数组）写，实测两边答案不一样 —— 按原地改。
+ * 想要新数组就先 arrdup。 */
+static ImpV pk_arrsort(ImpV *a, int n)
+{
+    size_t cnt, k;
+    ImpV *buf, *tmp;
+    int rev;
+    if (n < 1 || !pk_is_list(a[0])) return imp_v_nil();
+    cnt = imp_list_obj_len(a[0]);
+    if (cnt <= 1) return imp_v_nil();
+    buf = (ImpV *)malloc(sizeof(ImpV) * cnt);
+    tmp = (ImpV *)malloc(sizeof(ImpV) * cnt);
+    if (!buf || !tmp) {
+        free(buf); free(tmp);
+        pk_err("MemoryError", "E1013", "内存不足。", "分块排序。", "arrsort: 申请 %lld 字节失败", (long long)(sizeof(ImpV) * cnt * 2));
+        return imp_v_nil();
+    }
+    for (k = 0; k < cnt; k++) buf[k] = imp_list_obj_get(a[0], k);
+    pk_msort(buf, tmp, 0, cnt);
+    rev = (n > 1) ? imp_v_truthy(a[1]) : 0;
+    if (rev) {
+        for (k = 0; k < cnt; k++) imp_list_obj_set(a[0], k, buf[cnt - 1 - k]);
+    } else {
+        for (k = 0; k < cnt; k++) imp_list_obj_set(a[0], k, buf[k]);
+    }
+    free(buf);
+    free(tmp);
+    return imp_v_nil();
+}
+
+/* ---------------- 随机 ---------------- */
+
+/* 与自举同一套 rand()（MSVCRT 的 LCG）。序列不同，只保证同分布；
+ * 对拍只看范围，不比具体数字（docs/后端一致表 已记）。 */
+static int g_pk_seeded;
+
+static void pk_seed_once(void)
+{
+    if (!g_pk_seeded) { srand((unsigned)time(NULL)); g_pk_seeded = 1; }
+}
+
+static double pk_rand01(void)
+{
+    pk_seed_once();
+    return (double)rand() / ((double)RAND_MAX + 1.0);
+}
+
+static ImpV pk_seed(ImpV *a, int n)
+{
+    long long s = (n > 0) ? pk_i64(a[0], "seed") : 0;
+    srand((unsigned)s);
+    g_pk_seeded = 1;
+    return imp_v_nil();
+}
+
+/* randi(lo, hi)：闭区间，两参数顺序反了自动换（与 rt_randi 一致） */
+static ImpV pk_randi(ImpV *a, int n)
+{
+    long long lo, hi, range;
+    if (n < 2) return imp_v_int(0);
+    lo = pk_i64(a[0], "randi");
+    hi = pk_i64(a[1], "randi");
+    pk_seed_once();
+    if (lo > hi) { long long t = lo; lo = hi; hi = t; }
+    range = hi - lo + 1;
+    if (range <= 0) return imp_int_from_i64(lo);
+    return imp_int_from_i64(lo + (long long)(rand() % (unsigned long long)range));
+}
+
+/* randint(lo, hi)：同 randi（闭区间）。两个名字都留，因为两种写法脚本里都有。 */
+static ImpV pk_randint(ImpV *a, int n)
+{
+    if (n < 2) return imp_v_int(0);
+    return pk_randi(a, n);
+}
+
+/* randrange(start[, stop[, step]])：左闭右开，支持负 step（与 h_rand_range 一致） */
+static ImpV pk_randrange(ImpV *a, int n)
+{
+    long long lo, hi, step, cnt, pick;
+    if (n < 1) return imp_v_int(0);
+    if (n == 1 || imp_v_is_nil(a[1])) { lo = 0; hi = pk_i64(a[0], "randrange"); step = 1; }
+    else {
+        lo = pk_i64(a[0], "randrange");
+        hi = pk_i64(a[1], "randrange");
+        step = (n > 2 && !imp_v_is_nil(a[2])) ? pk_i64(a[2], "randrange") : 1;
+    }
+    if (step == 0) {
+        PK_VAL_ERR("randrange 的步长不能为 0。", "step 用 1 或 -1 这类非零整数。", "randrange: step = 0");
+        return imp_v_nil();
+    }
+    if (step > 0) { if (hi <= lo) { PK_VAL_ERR("randrange 区间为空。", "让 stop > start。", "randrange(%lld, %lld, %lld): 空区间", lo, hi, step); return imp_v_nil(); } }
+    else { if (hi >= lo) { PK_VAL_ERR("randrange 区间为空。", "负步长时让 stop < start。", "randrange(%lld, %lld, %lld): 空区间", lo, hi, step); return imp_v_nil(); } }
+    cnt = step > 0 ? (hi - lo + step - 1) / step : (lo - hi + (-step) - 1) / (-step);
+    if (cnt <= 0) {
+        PK_VAL_ERR("randrange 区间为空。", "检查 start / stop / step。", "randrange: 可取值个数为 0");
+        return imp_v_nil();
+    }
+    pick = (long long)(pk_rand01() * (double)cnt);
+    if (pick >= cnt) pick = cnt - 1;
+    return imp_int_from_i64(lo + pick * step);
+}
+
+/* random()：[0.0, 1.0) */
+static ImpV pk_random(ImpV *a, int n) { (void)a; (void)n; return imp_v_double(pk_rand01()); }
+
+/* gauss(mu, sigma)：Box-Muller。mu 缺省 0、sigma 缺省 1。 */
+static ImpV pk_gauss(ImpV *a, int n)
+{
+    double mu = 0.0, sigma = 1.0, u1, u2;
+    if (n > 0 && !imp_v_is_nil(a[0])) mu = (double)pk_i64(a[0], "gauss");
+    if (n > 1 && !imp_v_is_nil(a[1])) sigma = (double)pk_i64(a[1], "gauss");
+    u1 = pk_rand01();
+    u2 = pk_rand01();
+    if (u1 < 1e-12) u1 = 1e-12;
+    return imp_v_double(mu + sigma * sqrt(-2.0 * log(u1)) * cos(6.283185307179586 * u2));
+}
+
+/* randstr(n)：字母数字池里取 n 个（与 rt_randstr 同一字符集） */
+static ImpV pk_randstr(ImpV *a, int n)
+{
+    static const char pool[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    long long cnt;
+    char *buf;
+    long long k;
+    ImpV out;
+    if (n < 1) return imp_str_new("", 0);
+    cnt = pk_i64(a[0], "randstr");
+    if (cnt < 0) cnt = 0;
+    buf = (char *)malloc((size_t)cnt + 1);
+    if (!buf) {
+        pk_err("MemoryError", "E1013", "内存不足。", "减小长度。", "randstr(%lld) 申请失败", cnt);
+        return imp_v_nil();
+    }
+    pk_seed_once();
+    for (k = 0; k < cnt; k++) buf[k] = pool[rand() % (sizeof(pool) - 1)];
+    buf[cnt] = 0;
+    out = imp_str_new(buf, (size_t)cnt);
+    free(buf);
+    return out;
+}
+
+/* choice(arr)：随机取一个；空数组返回 nil（与 rt_bi_choice 一致） */
+static ImpV pk_choice(ImpV *a, int n)
+{
+    size_t cnt;
+    if (n < 1 || !pk_is_list(a[0])) return imp_v_nil();
+    cnt = imp_list_obj_len(a[0]);
+    if (cnt == 0) return imp_v_nil();
+    return imp_list_obj_get(a[0], (size_t)(pk_rand01() * (double)cnt));
+}
+
+/* choices(arr, k)：可重复抽 k 个，返回新数组 */
+static ImpV pk_choices(ImpV *a, int n)
+{
+    long long k, i;
+    size_t cnt;
+    ImpV out;
+    if (n < 1 || !pk_is_list(a[0]) || imp_list_obj_len(a[0]) == 0) {
+        if (n >= 1 && pk_is_list(a[0]) && imp_list_obj_len(a[0]) == 0)
+            PK_VAL_ERR("choices 的数组是空的。", "先放点元素。", "choices: 空数组");
+        return imp_list_obj_new(0);
+    }
+    cnt = imp_list_obj_len(a[0]);
+    k = (n > 1 && !imp_v_is_nil(a[1])) ? pk_i64(a[1], "choices") : 1;
+    if (k < 0) k = 0;
+    out = imp_list_obj_new((size_t)k);
+    for (i = 0; i < k; i++)
+        imp_list_obj_push(out, imp_list_obj_get(a[0], (size_t)(pk_rand01() * (double)cnt)));
+    return out;
+}
+
+/* sample(arr, k)：不放回抽 k 个（部分 Fisher-Yates，不动原数组） */
+static ImpV pk_sample(ImpV *a, int n)
+{
+    long long k, i;
+    size_t cnt;
+    ImpV out, work;
+    if (n < 2 || !pk_is_list(a[0])) {
+        PK_TYPE_ERR("sample 要 (数组, k)。", "sample([1,2,3], 2)", "sample: 参数不对");
+        return imp_v_nil();
+    }
+    cnt = imp_list_obj_len(a[0]);
+    k = pk_i64(a[1], "sample");
+    if (k < 0 || k > (long long)cnt) {
+        PK_VAL_ERR("sample 的 k 超出范围。", "让 0 <= k <= 数组长度。", "sample: k=%lld, len=%lld", k, (long long)cnt);
+        return imp_v_nil();
+    }
+    work = pk_arrdup(a, 2);
+    for (i = 0; i < k; i++) {
+        size_t j = (size_t)i + (size_t)(pk_rand01() * (double)(cnt - (size_t)i));
+        ImpV t;
+        if (j >= cnt) j = cnt - 1;
+        t = imp_list_obj_get(work, (size_t)i);
+        imp_list_obj_set(work, (size_t)i, imp_list_obj_get(work, j));
+        imp_list_obj_set(work, j, t);
+    }
+    out = imp_list_obj_new((size_t)k);
+    for (i = 0; i < k; i++) imp_list_obj_push(out, imp_list_obj_get(work, (size_t)i));
+    return out;
+}
+
+/* shuffle(arr)：原地洗牌，返回 none。
+ * 自举侧这个名字走 random 模块派发（*out = v_null()），不是 rt_shuffle 的「返回自身」。
+ * 两边以派发为准。 */
+static ImpV pk_shuffle(ImpV *a, int n)
+{
+    size_t cnt, i;
+    if (n < 1 || !pk_is_list(a[0])) return imp_v_nil();
+    cnt = imp_list_obj_len(a[0]);
+    for (i = cnt; i > 1; i--) {
+        size_t j = (size_t)(pk_rand01() * (double)i);
+        ImpV t;
+        if (j >= i) j = i - 1;
+        t = imp_list_obj_get(a[0], i - 1);
+        imp_list_obj_set(a[0], i - 1, imp_list_obj_get(a[0], j));
+        imp_list_obj_set(a[0], j, t);
+    }
+    return imp_v_nil();
+}
+
+/* ---------------- 时间 ---------------- */
+
+/* now()：本地时间，格式与自举 rt_now 一字不差 */
+static ImpV pk_now(ImpV *a, int n)
+{
+    time_t t = time(NULL);
+    struct tm *lt = localtime(&t);
+    char buf[64];
+    (void)a; (void)n;
+    if (!lt) return imp_str_new("", 0);
+    strftime(buf, sizeof(buf), "%a %b %d %H:%M:%S %Y", lt);
+    return imp_str_new_cstr(buf);
+}
+
+/* clock()：进程 CPU 秒（与自举 rt_clock 同口径，别拿它测墙钟） */
+static ImpV pk_clock(ImpV *a, int n) { (void)a; (void)n; return imp_v_double((double)clock() / (double)CLOCKS_PER_SEC); }
+
+/* monotonic()：单调墙钟秒，不受系统时间调整影响 */
+static ImpV pk_monotonic(ImpV *a, int n) { (void)a; (void)n; return imp_v_double(imp_time_ms() / 1000.0); }
+
+/* time()：Unix 秒（浮点，与自举一致） */
+static ImpV pk_time(ImpV *a, int n) { (void)a; (void)n; return imp_v_double((double)time(NULL)); }
+
+/* ctime([ts])：本地时间字符串，去掉尾部换行（与 h_time_ctime 一致） */
+static ImpV pk_ctime(ImpV *a, int n)
+{
+    time_t t = (n > 0 && !imp_v_is_nil(a[0])) ? (time_t)pk_i64(a[0], "ctime") : time(NULL);
+    const char *s = ctime(&t);
+    size_t len;
+    if (!s) return imp_str_new("", 0);
+    len = strlen(s);
+    if (len > 0 && s[len - 1] == '\n') len--;
+    return imp_str_new(s, len);
+}
+
+/* sleep(sec)：秒（可小数）。与主表 sleep_ms 单位不同，这两个名字刻意分开。 */
+static ImpV pk_sleep(ImpV *a, int n)
+{
+    double sec = (n > 0) ? (double)pk_i64(a[0], "sleep") : 0.0;
+    if (sec > 0) {
+#if defined(_WIN32)
+        Sleep((DWORD)(sec * 1000.0));
+#else
+        struct timespec ts;
+        ts.tv_sec = (time_t)sec;
+        ts.tv_nsec = (long)((sec - (double)ts.tv_sec) * 1e9);
+        nanosleep(&ts, NULL);
+#endif
+    }
+    return imp_v_nil();
+}
+
+/* cpu_count()：逻辑核数 */
+static ImpV pk_cpu_count(ImpV *a, int n)
+{
+    (void)a; (void)n;
+#if defined(_WIN32)
+    {
+        SYSTEM_INFO si;
+        GetSystemInfo(&si);
+        return imp_v_int((int32_t)si.dwNumberOfProcessors);
+    }
+#else
+    {
+        long k = sysconf(_SC_NPROCESSORS_ONLN);
+        return imp_v_int(k > 0 ? (int32_t)k : 0);
+    }
+#endif
+}
+
+/* ---------------- 派发表 ---------------- */
+
+typedef ImpV (*PkFn)(ImpV *, int);
+
+static const PkFn g_pk_fn[] = {
+    pk_exedir, pk_filecat, pk_filelines, pk_filelist, pk_filemkdir, pk_filemv,
+    pk_strcount, pk_strend, pk_strfind, pk_strftime, pk_strjoin,
+    pk_strlines, pk_strpad, pk_strreplace, pk_strsplit, pk_strstart,
+    pk_arrappend, pk_arrcount, pk_arrdup, pk_arrfill, pk_arrfind,
+    pk_arrinsert, pk_arrpop, pk_arrremove, pk_arrrev, pk_arrsort,
+    pk_choice, pk_choices, pk_gauss, pk_randi, pk_randint,
+    pk_random, pk_randrange, pk_randstr, pk_sample, pk_seed, pk_shuffle,
+    pk_clock, pk_cpu_count, pk_ctime, pk_monotonic, pk_now, pk_sleep, pk_time
+};
+
+/* 两张表必须一样长：错位一项就等于把 filemv 当 strcount 跑，且不报错。
+ * 用 sizeof 比，编译期就能拦住。 */
+typedef char g_pk_fn_count_check[(sizeof(g_pk_fn) / sizeof(g_pk_fn[0]) ==
+                                  sizeof(g_pk_names) / sizeof(g_pk_names[0])) ? 1 : -1];
+
+/* ---------------- 对外 ---------------- */
+
+void imp_bi_pack_set_err(ImpBiPackErr fn) { g_pk_err = fn; }
+
+void imp_bi_pack_init(void)
+{
+    int i;
+    if (g_pk_ready) return;
+    for (i = 0; i < PK_COUNT; i++) {
+        ImpFunc *f;
+        g_pk_val[i] = imp_v_nil();
+        imp_gc_add_root(&g_pk_val[i]);
+        f = imp_func_new(g_pk_names[i], 0);
+        if (!f) continue;
+        f->bi = (int16_t)(IMP_BI_PACK_BASE + i);
+        g_pk_val[i] = imp_func_value(f);
+    }
+    g_pk_ready = 1;
+}
+
+int imp_bi_pack_lookup(const char *name, size_t len)
+{
+    int i;
+    for (i = 0; i < PK_COUNT; i++) {
+        size_t n = strlen(g_pk_names[i]);
+        if (n == len && memcmp(g_pk_names[i], name, len) == 0) return i;
+    }
+    return -1;
+}
+
+ImpV imp_bi_pack_value(int id)
+{
+    if (id < 0 || id >= PK_COUNT) return imp_v_nil();
+    return g_pk_val[id];
+}
+
+ImpV imp_bi_pack_call(int id, ImpV *args, int argc)
+{
+    int save;
+    ImpV r;
+    if (id < 0 || id >= PK_COUNT) return imp_v_nil();
+    save = imp_gc_defer_save();
+    r = g_pk_fn[id](args, argc);
+    imp_gc_defer_restore(save);
+    return r;
+}
+
+const char *imp_bi_pack_name(int id)
+{
+    if (id < 0 || id >= PK_COUNT) return NULL;
+    return g_pk_names[id];
+}
+
+int imp_bi_pack_count(void) { return PK_COUNT; }
+

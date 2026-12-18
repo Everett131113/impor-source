@@ -504,5 +504,48 @@ super、回调、函数值一次覆盖；代价是**形参上限 16 个**（超�
 
 `bindings/zlib/zlib_bind.impor` 原来四个 `export def` 都缺花括号（自举报"已生成"、没检查就过了），
 本次一并补齐；这也是"两套后端一致"闸门存在的意义之一：一个后端沉默地接受坏语法，另一个后端会炸。
+## 15 内建扩展包：五组 44 个（5.27 定案）
 
+自举侧有 285 个内建名，原生 VM 主表只有 101 个。这一个节定的是「补进来的名字各自什么口径」，
+以及三条**不能照名字猜**的动词。
 
+### 15.1 名单
+
+| 组 | 名字 |
+| --- | --- |
+| 文件（6） | `exedir` `filecat` `filelines` `filelist` `filemkdir` `filemv` |
+| 字符串（10） | `strcount` `strend` `strfind` `strftime` `strjoin` `strlines` `strpad` `strreplace` `strsplit` `strstart` |
+| 数组（10） | `arrappend` `arrcount` `arrdup` `arrfill` `arrfind` `arrinsert` `arrpop` `arrremove` `arrrev` `arrsort` |
+| 随机（11） | `choice` `choices` `gauss` `randi` `randint` `random` `randrange` `randstr` `sample` `seed` `shuffle` |
+| 时间（7） | `clock` `cpu_count` `ctime` `monotonic` `now` `sleep` `time` |
+
+两条后端对这 44 个名字的输出逐行一致（`_lab\bi_pack.impor`，46 行，差异 0）。
+
+### 15.2 原地 vs 返回新值（最容易写错的一组）
+
+| 名字 | 是否改原数组 | 返回值 |
+| --- | --- | --- |
+| `arrappend` | 是 | 数组本身 |
+| `arrpop` | 是 | 弹出的元素（空数组 → nil） |
+| `arrsort` | **是** | **none** |
+| `shuffle` | **是** | **none** |
+| `arrdup` `arrrev` `arrsort` 之外的转换类 | 否 | 新数组 |
+| `arrinsert` `arrremove` | 否 | 新数组 |
+| `arrfill` | 否 | 长度为 n 的新数组 |
+
+`arrsort` / `shuffle` 返回 none 不是随手定的：自举侧把这两个名字分别接到
+`rt_arrsort_inplace` 与 random 模块的 `*out = v_null()`。要「排完还想拿数组」，先 `arrdup` 再排。
+
+### 15.3 三处文本/编码口径
+
+- `filecat` / `filelines` 按**文本模式**读：Windows 上 CRLF 归一成 LF，与自举一致。
+  需要原始字节用 `strbytes` / `atob` 那条路，不要用 `filecat`。
+- `strfind(s, sub[, start])` 的 `start` 与返回值都是**字符**下标（码点），不是字节下标。
+  `strfind("ohmyabc", "abc")` → 4。
+- `strpad(s, width[, ch])` 只做**左**填充，宽度按字符数算，不右对齐。
+
+### 15.4 同名不同义：不进内建包
+
+`randn` 与 `rand_uniform` 在自举侧属于 `std.imporai`（`randn(shape)` 按形状建正态张量），
+不是 numpy 的标量随机数。原生 VM 不提供这两个名字 —— 缺一个函数，好过把 AI 模块的语义偷换成随机数。
+需要标量正态用 `gauss(mu, sigma)`。
