@@ -3108,6 +3108,7 @@ static ImpV vm_execute(ImpFunc *entry, ImpV *args, int argc)
         tab[OP_THROW] = &&L_THROW;              tab[OP_INSTANCE_OF] = &&L_INSTANCE_OF;
         tab[OP_WITH_ENTER] = &&L_WITH_ENTER;    tab[OP_WITH_EXIT] = &&L_WITH_EXIT;
         tab[OP_SLICE] = &&L_SLICE;
+        tab[OP_ITERKEYS] = &&L_ITERKEYS;
         inited = 1;
     }
 #endif
@@ -3171,6 +3172,7 @@ dispatch:
     case OP_THROW: goto L_THROW;            case OP_INSTANCE_OF: goto L_INSTANCE_OF;
     case OP_WITH_ENTER: goto L_WITH_ENTER;  case OP_WITH_EXIT: goto L_WITH_EXIT;
     case OP_SLICE: goto L_SLICE;
+    case OP_ITERKEYS: goto L_ITERKEYS;
     default: goto L_unknown;
     }
 #endif
@@ -3392,6 +3394,24 @@ L_SLICE: {
     NEXT();
 }
 
+L_ITERKEYS: {
+    /* for-in 的取元素源。字典 → 键列表（插入顺序，与自举侧 rt_iter_keys 一致）；
+     * 列表 / 字符串 / 集合原样交给后面的长度与下标。 */
+    ImpV c = TOP();
+    if (imp_v_is_ptr(c) && imp_obj_type(c) == IMP_OT_DICT) {
+        ImpDictO *D = (ImpDictO *)imp_v_as_ptr(c);
+        ImpV out = imp_list_obj_new(8);
+        size_t cursor = 0, klen;
+        const char *k;
+        int64_t val;
+        if (D) {
+            while (imp_dict_iter(&D->d, &cursor, &k, &klen, &val))
+                imp_list_obj_push(out, imp_str_new(k, klen));
+        }
+        TOP() = out;
+    }
+    NEXT();
+}
 L_STORE_SUBSCR: {
     ImpV val = POP(), key = POP(), obj = POP();
     g_line = VM_LINE();

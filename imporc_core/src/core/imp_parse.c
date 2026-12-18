@@ -1532,6 +1532,7 @@ static void compile_for(Comp *C)
     seq_slot = (uint16_t)C->fs.maxlocals++;
     idx_slot = (uint16_t)C->fs.maxlocals++;
     compile_expr(C);
+    imp_emit(chunk_of(C), OP_ITERKEYS, line);   /* 字典转键列表，其余容器原样 */
     imp_emit(chunk_of(C), OP_STORE_LOCAL, line);
     imp_emit_u16(chunk_of(C), seq_slot, line);
     imp_emit(chunk_of(C), OP_INT, line);

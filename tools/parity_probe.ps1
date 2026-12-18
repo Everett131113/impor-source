@@ -54,7 +54,8 @@ $cases = @(
 print(args())' },
     @{ n = "bitops-64";      c = 'print(1 << 31)|print(-1 & 4294967295)|print(2147483648 >> 1)|print(2 ^ 4294967295)' },
     @{ n = "strbytes-utf8";  c = 'print(strbytes("中文"))|print(len(strbytes("中文")))' },
-    @{ n = "bool-vs-int";     c = 'print(true == 1)|print(false == 0)|print(true == true)|print(true != 1)|var a = [1, true, 1, 0]|print(a.count(true), a.count(1), a.count(1.0))|print(a.index(true))|if true in a|    print("in-hit")' }
+    @{ n = "bool-vs-int";     c = 'print(true == 1)|print(false == 0)|print(true == true)|print(true != 1)|var a = [1, true, 1, 0]|print(a.count(true), a.count(1), a.count(1.0))|print(a.index(true))|if true in a|    print("in-hit")' },
+    @{ n = "forin-dict";      c = 'var d = {"a": 1, "b": 2}|var n = 0|for k in d|    print(k)|    n += 1|print(n)|var l = [10, 20]|for x in l|    print(x)|for c in "中文"|    print(c)' }
 )
 
 function Run-One($name, $code, $backend) {

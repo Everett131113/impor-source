@@ -87,6 +87,9 @@ enum {
                          * step==0 抛 ValueError。以前 VM 没有这条指令，`s[1:3]` 直接编译不过，
                          * 同一份源码在两套后端上一边能跑一边报错。 */
 
+    OP_ITERKEYS,        /* for-in 的取元素源：字典 → 键列表（插入顺序），其它容器原样。
+                         * 没有这条，`for k in d` 会走 d[0]（查整数键 0）→ 静默 nil。
+                         * 语义与自举侧 rt_iter_keys 同口径。 */
     OP_COUNT
 };
 
