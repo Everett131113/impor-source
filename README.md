@@ -2,14 +2,14 @@
 
 > English | [中文](README.zh-CN.md)
 
-> **The whole language fits in 8,901 bytes** — shorter than one Python module's docstring, and short enough for a model to read in full before it writes its first line.
+> **The whole language fits in 9,280 bytes** — shorter than one Python module's docstring, and short enough for a model to read in full before it writes its first line.
 
 **Impor** (pronounced "I++") is a general-purpose scripting language with one structural property the big languages cannot copy: *it is small enough to be held entirely in an AI's context.*
 
 | | |
 | --- | --- |
-| Specification | **8,901 bytes** · 55 keywords · no lambdas, decorators, async or closures |
-| Conformance | **155 / 155** cases, one command (`impor test`) |
+| Specification | **9,280 bytes** · 55 keywords · no lambdas, decorators, async or closures |
+| Conformance | **156 / 156** cases, one command (`impor test`) |
 | Delivery | `impor build x.impor` → **276 ms** → **one exe**; no Python and no compiler on the target machine |
 
 One line a stranger can repeat: **a language small enough to paste into an AI.**
@@ -19,14 +19,14 @@ One line a stranger can repeat: **a language small enough to paste into an AI.**
 ```powershell
 impor run hello.impor                  # run a script
 impor build hello.impor -o tool.exe    # a single exe that runs on a machine with nothing installed
-impor test                             # 155 conformance cases
+impor test                             # 156 conformance cases
 ```
 
 ### What it is not
 
 - **Not a Python replacement.** No four-million-package ecosystem, and no plan to grow one.
 - **Not "a faster C".** The target is *fast enough and always budgetable*, not peak throughput.
-- **Not a toy.** 155 conformance cases, byte-identical across interpreter, C backend and self-hosting compiler.
+- **Not a toy.** 156 conformance cases, byte-identical across interpreter, C backend and self-hosting compiler.
 
 ---
 
@@ -81,7 +81,7 @@ The core change in 4.0: **one spelling only + self-proving acceptance**. Twelve 
 
 ⑦ **Stability mode `--stable` (per-execution budget)**: `impor run --stable x.impor` applies five gates to one execution — 5M statements / 30 s wall clock / 768 MB RSS / 8192 KB output / 8M-element single allocation — and exits with `E1020`–`E1024` plus a line number and a fix when a gate trips. `--stable=strict` is the grading profile: 2M / 10 s / 256 MB / 1024 KB / 1M elements. Allocation is checked **before it happens** (`arrfill` / `list(n)` / `"x" * n` / `range` …), so the process never waits for system OOM; with the flag off, behavior is byte-identical to before. Cross-language measurement (same machine, external 10 s watchdog, five engines running the same five hostile scripts): Impor `--stable` gave **5/5 structured cut-offs, 0 hangs, 0 native crashes** (slowest 0.97 s); Python 1, Node 3 and C 2 cases could only be killed externally, and C also crashed natively on stack overflow and division by zero. The cost is roughly 1.2–1.4× slower on the same 200k-iteration load (measured twice) — a little speed traded for determinism, and not for free. `impor stability` is the local self-check (8/8 PASS). The boundary is explicit: failures are bounded, not eliminated; memory is RSS sampling, not a hard quota. See [`docs/稳定-4.0.md`](docs/稳定-4.0.md), [`docs/稳定性对照-4.0.md`](docs/稳定性对照-4.0.md).
 
-⑧ **Daemon `impor serve` + full C backend takeover (patch8)**: `impor serve start --bg / status / stop / run` starts a resident process that executes one line of JSON per request, with three fallback tiers (DLL → full-backend exe → in-process interpreter). The 1M loop went **25.6 ms (launcher) → 4.79 ms per request (serve)** because fixed cost was amortized to zero; `impor-serve-client.exe -n N` fires N calls over one connection and reports the mean, which measures real successive calls. P3 is not a rewrite of the C core (a hand-written C bytecode VM measured 60× slower than compiled artifacts); it wires the existing `ctrans` full-`Val` backend into `run` and the launcher's fallback chain, so string/list/function/exception scripts no longer fall back to the interpreter: `g1` **8879 → 230 ms** (≈38×), launcher 31.6 ms, full backend 24/24 cross-checks (including float `%` and `repr`). Three real defects fixed: an infinite loop in the full backend on `range` step 0; loop-variable shadowing that made `print(i)` after the loop print `None`; and 726 ms per request in serve's full-backend tier (root cause: spawning a console child from a **console-less** parent forces a new ConHost — 643–763 ms measured — dropping to 75.7 ms with `CREATE_NO_WINDOW`). The cost, stated plainly: shortest float repr pulls in `strtod`, and static linking grew artifacts from 153,088 B to 255,488 B, so the exe-size promise moved from 160 KB to 320 KB, and later to 420 KB after measured 411 KB artifacts.
+⑧ **Daemon `impor serve` + full C backend takeover (patch8)**: `impor serve start --bg / status / stop / run` starts a resident process that executes one line of JSON per request, with three fallback tiers (DLL → full-backend exe → in-process interpreter). The 1M loop went **25.6 ms (launcher) → 4.79 ms per request (serve)** because fixed cost was amortized to zero; `impor-serve-client.exe -n N` fires N calls over one connection and reports the mean, which measures real successive calls. P3 is not a rewrite of the C core (a hand-written C bytecode VM measured 60× slower than compiled artifacts); it wires the existing `ctrans` full-`Val` backend into `run` and the launcher's fallback chain, so string/list/function/exception scripts no longer fall back to the interpreter: `g1` **8879 → 230 ms** (≈38×), launcher 31.6 ms, full backend 24/24 cross-checks (including float `%` and `repr`). Three real defects fixed: an infinite loop in the full backend on `range` step 0; loop-variable shadowing that made `print(i)` after the loop print `None`; and 726 ms per request in serve's full-backend tier (root cause: spawning a console child from a **console-less** parent forces a new ConHost — 643–763 ms measured — dropping to 75.7 ms with `CREATE_NO_WINDOW`). The cost, stated plainly: shortest float repr pulls in `strtod`, and static linking grew artifacts from 153,088 B to 255,488 B, so the exe-size promise moved from 160 KB to 320 KB, and later to 420 KB after measured 412.5 KB artifacts.
 
 ⑨ **Self-hosting compiler accepts brace blocks + four usability defects (patch8b)**: `imporc` used to report "unrecognized statement" on the closing `}` of every `if (x) { … }` / `def f(n) { … }`, while braces are the standard 4.0 spelling. The fix normalizes brace style to indentation style before lexing (indent = original line indent + opened brace depth × 4, **preserving the file's own indentation style**; pure-indentation files are returned untouched), and replaces 40 hard-coded diagnostic filenames with the real script name. Also fixed: `impor serve run <script>` documented but not recognized by the CLI (the argument loop ate the positional), `impor syntax` printing numbers that disagreed with the README (79+43=122 → **55 keywords + 101 builtins + 1 operator = 157**, aligned with `tools/api_baseline.json`, plus an alias for `%` and the dual keyword/builtin identity of `exit`), and the site page frozen at 3.2.3 (new `site/Impor官网-4.0.0.html`). Two silent release-chain bugs went too: the 8 MB stack patch in `build_with_python.py` / `selfhost_check.py` used `opt+0x30` for PE32+ (that is `SectionAlignment`, corrupting the executable header, surfacing as "not a valid application" / `Access is denied.`), now back to `opt+0x48`. Measured: 9 brace/indent cases pass (including `} else {` and comments inside blocks), pure-indent `fib(25)` regression unchanged, self-hosting A→B→C→D byte-identical, three-way conformance **100/100**.
 

@@ -42,7 +42,7 @@ claims:
     check: quickstart_dll
 
   - id: exe
-    claim: "单文件 exe 不依赖 Python 可运行，体积 ≤ 420 KB（2026-12-19 实测 examples/hello.impor：420,864 B = 411 KB；60 位整数 + 完整 Val 运行库，tcc 直出，无外部运行库）"
+    claim: "单文件 exe 不依赖 Python 可运行，体积 ≤ 420 KB（2026-12-19 实测 examples/hello.impor：422,400 B = 412.5 KB；60 位整数 + 完整 Val 运行库，tcc 直出，无外部运行库）"
     status: auto
     check: exe
 

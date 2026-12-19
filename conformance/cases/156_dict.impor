@@ -1,0 +1,30 @@
+# dict：构造器 + 全套读写的确定性断言（2026-12-19）。
+# 只输出确定值；字典的键序按插入顺序（实现如此，这里也把它钉住）。
+
+var d = dict()
+print("empty", type(d), len(d), d)
+
+d.set("a", 1)
+d["b"] = 2
+print("two", d, len(d), d.has("a"), d.has("zz"))
+
+print("get", d["a"], d.get("b"), d.get("zz"), d.get("zz", 0))
+
+var e = dict("x", 1, "y", 2)
+print("pairs", e, len(e), e.keys(), e.values())
+print("items", e.items())
+
+var acc = 0
+for k in e.keys()
+    acc = acc + e[k]
+print("sum", acc)
+
+e.set("x", 10)
+print("overwrite", e["x"], len(e))
+
+e.remove("x")
+print("after-remove", e.has("x"), len(e), e.keys())
+
+# 类型是 dict，不是 list
+print("is-dict", type(e))
+print("nested", dict("in", dict("k", 5)))

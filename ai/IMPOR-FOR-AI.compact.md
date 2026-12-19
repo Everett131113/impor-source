@@ -82,11 +82,11 @@ try {
 
 ## 4. 内建函数白名单
 
-下面 76 个是**在原生实现里逐个跑过**的（2026-12-19）。名字写错不会自动纠正，报 E1099「C 后端不认识这个内建函数」。
+下面 77 个是**在原生实现里逐个跑过**的（2026-12-19）。名字写错不会自动纠正，报 E1099「C 后端不认识这个内建函数」。
 
 **数值**：`abs div min max round floor ceil clamp sign sum_arr max_arr min_arr pow sqrt`
 **转换**：`type str to_str int to_num num chr ord`
-**容器**：`len list arrappend arrpop arrfind arrsort arrcount arrrev arrinsert arrremove arrdup`
+**容器**：`len list dict arrappend arrpop arrfind arrsort arrcount arrrev arrinsert arrremove arrdup`
 **字符串**：`strsplit strjoin strreplace strfind strcount strstart strend strlines trim upper lower strpad strcut`
 **迭代**：`range enumerate map filter any all`
 **文件**：`fileread filewrite fileappend filelines fileexists filelist filemkdir filesize open`
@@ -105,9 +105,11 @@ try {
 - `fileappend(path, 文本)` 追加到文件末尾（文件不存在就新建），返回 `true`，和 `filewrite` 一样一次写一段，不用自己拼全文
 - 时间：`clock()` 是**进程启动以来的秒数**（浮点，实测 0.003 这类小值）；`now()` 返回**格式化字符串**（`Sat Dec 19 18:51:32 2026`），不是时间戳，别拿它做减法；`sleep(n)` 睡 **n 秒**（`sleep(120)` 是两分钟不是 120 毫秒）
 
-**根本不存在**（调用报 E1099）：`float` `dict` `is_num` `append` `push` `zip`——列表追加用 `arrappend(xs, v)`，两个列表配对遍历就老老实实按 `range(len(xs))` 取下标。
+**根本不存在**（调用报 E1099）：`float` `is_num` `append` `push` `zip`——列表追加用 `arrappend(xs, v)`，两个列表配对遍历就老老实实按 `range(len(xs))` 取下标。
 
 `list` 的三种用法：`list()` 空表、`list(n)` 得到 n 个 0、`list(a, b, c)` 依次装入；复制一份现有列表用 `arrdup(xs)`。
+
+`dict` 的全部用法：`dict()` 空字典、`dict("a", 1, "b", 2)` 成对装入（参数奇数报 E1002）。读写 `d["k"]` 或 `d.set(k, v)` / `d.get(k, 默认)`；`d.has(k)`、`len(d)`、`d.keys()`、`d.values()`、`d.items()`、`d.remove(k)` 都在；遍历写 `for k in d.keys()`。用 `d["k"]` 读缺的键报 **KeyError（E1004）**，要默认值就用 `d.get(k, 0)`。
 
 ## 4.5 JSON（两后端口径一致，2026-12-14 起）
 
@@ -167,7 +169,7 @@ print(asc)
 
 反序用 `arrsort(xs, true)` 的形式同样原地生效。降序也可以复制后自己反着读：`for i in range(len(asc) - 1, -1, -1)`。
 
-验证方式（两套都得 100%）：`impor_native.exe test` 应 155/155；`ai/eval/run.ps1` 两个后端当前 30/30。
+验证方式（两套都得 100%）：`impor_native.exe test` 应 156/156；`ai/eval/run.ps1` 两个后端当前 30/30。
 
 ---
 

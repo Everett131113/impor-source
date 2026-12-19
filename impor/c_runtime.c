@@ -2428,6 +2428,17 @@ static Val rt_dict_get_or(Val d, Val k, Val fallback) {
         if (rt_key_eq(d.a->items[i], k)) return d.a->items[i + 1];
     return fallback;
 }
+/* 2026-12-19：字典的运行时一直都在（V_DICT + set/get/has/keys/values/items/remove
+   全齐），唯独缺一个能从 Impor 里造出空字典的门——`dict()` 以前直接落 E1099，
+   于是"字典不存在"成了纸上事实。这里补门：dict() 空字典，dict(k, v, k, v, ...)
+   依次装入。存引用、键独立，语义与 rt_dict_set 一致。 */
+static Val rt_dict_from_args(Val *a, long long n) {
+    Val r = rt_dict_new();
+    if (n == 0) return r;
+    if (n % 2 != 0) rt_throw("TypeError", "dict(...) 需要成对的键值参数，例如 dict(\"a\", 1)");
+    for (long long i = 0; i + 1 < n; i += 2) rt_dict_set(r, a[i], a[i + 1]);
+    return r;
+}
 
 /* 5.17.6：成员运算 `x in xs` / `x not in xs`。
    列表按值相等逐个比，字典只看键，字符串看子串（左边必须是字符串）。
@@ -9009,6 +9020,8 @@ static int rt_std_extra(const char *name, Val *a, int n, Val *out) {
     if (!strcmp(name, "drop")) { *out = rt_ex_drop(rt_ex_arg(a, n, 0), rt_ex_arg(a, n, 1)); return 1; }
     /* list：生成区里没有这个名字（BUILTINS 表漏登记），在钩子区补上，重新生成也不会丢 */
     if (!strcmp(name, "list")) { *out = rt_bi_list(a, n); return 1; }
+    /* dict：运行时一直有 V_DICT，只是没登记名字。构造器补在这里，同 list 的理由。 */
+    if (!strcmp(name, "dict")) { *out = rt_dict_from_args(a, n); return 1; }
     /* 宿主专属能力：解释器有、C 产物没有。说清楚，别让用户以为是自己写错了。 */
     if (!strcmp(name, "Tk") || !strcmp(name, "Toplevel") || !strcmp(name, "mainloop"))
         rt_abort("C 产物不生成图形界面：tkinter 只在解释器模式下可用，请用 impor run 运行本脚本");
