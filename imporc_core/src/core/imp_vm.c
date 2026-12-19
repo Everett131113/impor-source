@@ -441,17 +441,110 @@ void imp_vm_stats(ImpVmStats *out) { if (out) *out = g_stats; }
  * Python 的做法也是最短往返。 */
 static int fmt_double_short(char *buf, size_t cap, double d)
 {
-    int prec;
-    for (prec = 15; prec < 17; prec++) {
-        snprintf(buf, cap, "%.*g", prec, d);
-        if (strtod(buf, NULL) == d) break;
+    /* 与自举 rt_fmt_double（impor/c_runtime.c）同一算法、同一阈值。
+     * 不肯用 %g 的原因：Windows CRT 把指数打成 e-016（三位）、Linux 打 e-16，
+     * 同一份脚本在两个平台打出两种样子；这个实现自己组串，跨 CRT 一致。
+     * 顺带保住 -0.0（%.17g 会给 0.0，自举给 -0.0）与 1e15 的定点形式
+     * （自举阈值是 exp10 >= 16 才切科学计数法）。 */
+    char full[96];
+    char digits[28];
+    char cand[64];
+    int p, exp10 = 0, neg = 0, dlen = 0;
+    size_t dn = 0, k = 0, i;
+    if (d != d) { snprintf(buf, cap, "nan"); return 3; }
+    if (d == 0.0) {
+        const char *z = (1.0 / d < 0) ? "-0.0" : "0.0";
+        snprintf(buf, cap, "%s", z);
+        return (int)strlen(buf);
     }
-    if (prec >= 17) snprintf(buf, cap, "%.17g", d);
-    /* C 后端 rt_tostr 的口径：整数形态的浮点补 .0（1000 → 1000.0），
-     * 否则 1.0e3 在两条后端上打出两种样子。 */
-    if (!strpbrk(buf, ".eEnN")) {
-        size_t n = strlen(buf);
-        if (n + 3 <= cap) { buf[n] = '.'; buf[n + 1] = '0'; buf[n + 2] = 0; }
+    if (d > 1.7976931348623157e308) { snprintf(buf, cap, "inf"); return 3; }
+    if (d < -1.7976931348623157e308) { snprintf(buf, cap, "-inf"); return 4; }
+    if (d < 0) { neg = 1; d = -d; }
+    snprintf(full, sizeof full, "%.20e", d);
+    {
+        char *e = strchr(full, 'e');
+        exp10 = e ? (int)atoi(e + 1) : 0;
+        if (e) *e = 0;
+        for (const char *q = full; *q; q++) {
+            if (*q == '-' || *q == '+') continue;
+            if (*q == '.') continue;
+            if (dlen + 2 < (int)sizeof digits) digits[dlen++] = *q;
+        }
+        digits[dlen] = 0;
+    }
+    for (p = 1; p <= 17; p++) {
+        char tdig[28];
+        int carry, j;
+        memcpy(tdig, digits, (size_t)p);
+        tdig[p] = 0;
+        carry = (digits[p] >= '5');
+        j = p - 1;
+        while (carry && j >= 0) {
+            if (tdig[j] == '9') { tdig[j] = '0'; j--; }
+            else { tdig[j] = (char)(tdig[j] + 1); carry = 0; }
+        }
+        if (carry) {
+            tdig[0] = '1';
+            for (j = 1; j < p; j++) tdig[j] = '0';
+            exp10 += 1;
+        }
+        {
+            size_t m = 0;
+            if (neg) cand[m++] = '-';
+            cand[m++] = tdig[0];
+            if (p > 1) {
+                cand[m++] = '.';
+                for (j = 1; j < p; j++) cand[m++] = tdig[j];
+            }
+            snprintf(cand + m, sizeof cand - m, "e%c%02d", exp10 < 0 ? '-' : '+',
+                     exp10 < 0 ? -exp10 : exp10);
+        }
+        if (strtod(cand, NULL) == (neg ? -d : d)) {
+            dn = (size_t)p;
+            while (dn > 1 && tdig[dn - 1] == '0') dn--;
+            memcpy(digits, tdig, dn);
+            digits[dn] = 0;
+            break;
+        }
+        if (carry) exp10 -= 1;
+    }
+    if (p > 17) { snprintf(buf, cap, "%.17e", neg ? -d : d); return (int)strlen(buf); }
+    if (neg && k + 1 < cap) buf[k++] = '-';
+    if (exp10 < -4 || exp10 >= 16) {
+        if (k + 1 < cap) buf[k++] = digits[0];
+        if (dn > 1) {
+            if (k + 1 < cap) buf[k++] = '.';
+            for (i = 1; i < dn; i++) if (k + 1 < cap) buf[k++] = digits[i];
+        }
+        if (k + 4 < cap)
+            k += (size_t)snprintf(buf + k, cap - k, "e%c%02d", exp10 < 0 ? '-' : '+',
+                                  exp10 < 0 ? -exp10 : exp10);
+    } else if (exp10 >= 0) {
+        size_t ip = (size_t)(exp10 + 1);
+        for (i = 0; i < ip; i++) if (k + 1 < cap) buf[k++] = (i < dn) ? digits[i] : '0';
+        if (k + 1 < cap) buf[k++] = '.';
+        if (dn > ip) {
+            for (i = ip; i < dn; i++) if (k + 1 < cap) buf[k++] = digits[i];
+        } else {
+            if (k + 1 < cap) buf[k++] = '0';
+        }
+    } else {
+        if (k + 1 < cap) buf[k++] = '0';
+        if (k + 1 < cap) buf[k++] = '.';
+        for (i = 0; i < (size_t)(-exp10 - 1); i++) if (k + 1 < cap) buf[k++] = '0';
+        for (i = 0; i < dn; i++) if (k + 1 < cap) buf[k++] = digits[i];
+    }
+    if (k >= cap) k = cap - 1;
+    buf[k] = 0;
+    if (!strchr(buf, 'e')) {
+        char *dot = strchr(buf, '.');
+        if (dot) {
+            char *end = buf + strlen(buf) - 1;
+            while (end > dot + 1 && *end == '0') *end-- = 0;
+        } else {
+            size_t m2 = strlen(buf);
+            if (m2 + 2 < cap) { buf[m2] = '.'; buf[m2 + 1] = '0'; buf[m2 + 2] = 0; }
+        }
     }
     return (int)strlen(buf);
 }
@@ -689,8 +782,11 @@ static ImpV to_str(ImpV v)
     if (imp_v_is_double(v)) {
         double d = imp_v_as_double(v);
         /* 整数值的 double 也带 .0（3.0 打 3.0，不打 3）—— 与 Python str() 同口径，
-         * 也是 conformance golden 的口径；以前这里打成 3，两条后端各说各话。 */
-        if (d == (double)(long long)d && d < 1e15 && d > -1e15)
+         * 也是 conformance golden 的口径；以前这里打成 3，两条后端各说各话。
+         * d != 0.0 是给 -0.0 留的路：-0.0 == (long long)0 成立，走快路会打成
+         * 0.0 把符号丢掉，而自举 rt_fmt_double 打 -0.0（copysign(1,-x) 能看出
+         * 值确实带符号，所以这里丢的只是显示，但显示也得对）。 */
+        if (d != 0.0 && d == (double)(long long)d && d < 1e15 && d > -1e15)
             n = snprintf(tmp, sizeof(tmp), "%lld.0", (long long)d);
         else
             n = fmt_double_short(tmp, sizeof(tmp), d);

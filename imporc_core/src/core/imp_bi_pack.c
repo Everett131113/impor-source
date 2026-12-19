@@ -50,7 +50,15 @@ static const char *const g_pk_names[] = {
     "choice", "choices", "gauss", "randi", "randint",
     "random", "randrange", "randstr", "sample", "seed", "shuffle",
     /* 时间 7 */
-    "clock", "cpu_count", "ctime", "monotonic", "now", "sleep", "time"
+    "clock", "cpu_count", "ctime", "monotonic", "now", "sleep", "time",
+    /* 数值 / 数学 42 */
+    "fabs", "fmod", "trunc", "copysign", "degrees", "radians",
+    "gcd", "lcm", "factorial", "comb", "perm", "isqrt",
+    "prod", "fsum", "dist", "isclose", "isfinite", "isinf", "isnan",
+    "sign", "clamp", "lerp", "distance",
+    "modf", "frexp", "nextafter", "remainder", "ulp", "ldexp",
+    "log1p", "expm1", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh",
+    "sum_arr", "max_arr", "min_arr", "max_index", "min_index"
 };
 
 #define PK_COUNT ((int)(sizeof(g_pk_names) / sizeof(g_pk_names[0])))
@@ -837,6 +845,482 @@ static ImpV pk_arrsort(ImpV *a, int n)
     return imp_v_nil();
 }
 
+/* ---------------- 数值 / 数学（42 个） ----------------
+ *
+ * 全部对齐 impor/c_runtime.c 的 rt_host_std 与 h_math_* 实现：同一套公式、
+ * 同一套边界。tcc 的 math.h 缺 acosh / asinh / atanh / log1p / expm1 /
+ * remainder / nextafter，这里照抄自举侧的手写实现，不指望编译器补符号。
+ *
+ * 两条容易做错的边界，按自举抄：
+ *   sum_arr 结果恰好是整数 → 返回 int（不是 6.0 那种 float）
+ *   prod(arr, start) 只有出现浮点才变 float，否则一路是 int
+ */
+
+static double pk_num(ImpV v, const char *who)
+{
+    if (imp_v_is_number(v) || imp_v_is_bool(v)) return imp_v_as_double(v);
+    PK_TYPE_ERR("这个参数要数值。", "传数字，例如 1 / 2.5。",
+                "%s() 拿到的是 %s，不是数值", who, imp_obj_type_name(v));
+    return 0.0;
+}
+
+static long long pk_lli(ImpV v, const char *who) { return (long long)pk_num(v, who); }
+
+static double pk_nanv(void)
+{
+    union { double d; unsigned long long u; } v;
+    v.u = 0x7FF8000000000000ULL;
+    return v.d;
+}
+
+static double pk_log1p(double x)
+{
+    if (x > -1e-4 && x < 1e-4) {          /* 小量用级数，避免 log(1+x) 相消 */
+        double x2 = x * x;
+        return x - x2 / 2.0 + x2 * x / 3.0 - x2 * x2 / 4.0;
+    }
+    return log(1.0 + x);
+}
+
+static double pk_expm1(double x)
+{
+    if (x > -1e-5 && x < 1e-5) {
+        double x2 = x * x;
+        return x + x2 / 2.0 + x2 * x / 6.0 + x2 * x2 / 24.0;
+    }
+    return exp(x) - 1.0;
+}
+
+static double pk_sinh(double x) { return (exp(x) - exp(-x)) / 2.0; }
+static double pk_cosh(double x) { return (exp(x) + exp(-x)) / 2.0; }
+
+static double pk_tanh(double x)
+{
+    double e;
+    if (x > 20.0) return 1.0;
+    if (x < -20.0) return -1.0;
+    e = exp(2.0 * x);
+    return (e - 1.0) / (e + 1.0);
+}
+
+static double pk_asinh(double x)
+{
+    double ax = fabs(x);
+    if (ax > 1e8) return x > 0 ? log(x) + 0.6931471805599453 : -(log(-x) + 0.6931471805599453);
+    return x < 0 ? -log(ax + sqrt(ax * ax + 1.0)) : log(ax + sqrt(ax * ax + 1.0));
+}
+
+static double pk_acosh(double x)
+{
+    if (x < 1.0) return 0.0;
+    return log(x + sqrt(x * x - 1.0));
+}
+
+static double pk_atanh(double x)
+{
+    if (x <= -1.0 || x >= 1.0) return x > 0 ? HUGE_VAL : -HUGE_VAL;
+    return 0.5 * log((1.0 + x) / (1.0 - x));
+}
+
+/* IEEE remainder：先 fmod，再按「就近取偶」修正 */
+static double pk_remainder(double x, double y)
+{
+    double r;
+    if (y == 0.0) return pk_nanv();
+    r = fmod(x, y);
+    if (fabs(r) * 2.0 > fabs(y)) r -= (r > 0 ? fabs(y) : -fabs(y));
+    else if (fabs(r) * 2.0 == fabs(y)) {
+        double q = (x - r) / y;
+        if (fmod(q, 2.0) != 0.0) r -= (r > 0 ? fabs(y) : -fabs(y));
+    }
+    return r;
+}
+
+static double pk_nextafter(double x, double y)
+{
+    union { double d; unsigned long long u; } v;
+    if (x == y) return y;
+    if (x == 0.0) {
+        v.u = 1ULL;
+        return y > 0 ? v.d : -v.d;
+    }
+    v.d = x;
+    if ((y > x) == (x > 0)) v.u += 1ULL;
+    else v.u -= 1ULL;
+    return v.d;
+}
+
+static long long pk_gcd2(long long a, long long b)
+{
+    if (a < 0) a = -a;
+    if (b < 0) b = -b;
+    while (b) { long long t = a % b; a = b; b = t; }
+    return a;
+}
+
+static ImpV pk_m_fabs(ImpV *a, int n)
+{
+    if (n < 1) return imp_v_nil();
+    return imp_v_double(fabs(pk_num(a[0], "fabs")));
+}
+
+static ImpV pk_m_fmod(ImpV *a, int n)
+{
+    if (n < 2) return imp_v_nil();
+    return imp_v_double(fmod(pk_num(a[0], "fmod"), pk_num(a[1], "fmod")));
+}
+
+static ImpV pk_m_trunc(ImpV *a, int n)
+{
+    if (n < 1) return imp_v_nil();
+    return imp_int_from_i64((long long)trunc(pk_num(a[0], "trunc")));
+}
+
+static ImpV pk_m_copysign(ImpV *a, int n)
+{
+    if (n < 2) return imp_v_nil();
+    return imp_v_double(copysign(pk_num(a[0], "copysign"), pk_num(a[1], "copysign")));
+}
+
+static ImpV pk_m_degrees(ImpV *a, int n)
+{
+    if (n < 1) return imp_v_nil();
+    return imp_v_double(pk_num(a[0], "degrees") * 180.0 / 3.14159265358979323846);
+}
+
+static ImpV pk_m_radians(ImpV *a, int n)
+{
+    if (n < 1) return imp_v_nil();
+    return imp_v_double(pk_num(a[0], "radians") * 3.14159265358979323846 / 180.0);
+}
+
+static ImpV pk_m_gcd(ImpV *a, int n)
+{
+    long long g = n > 0 ? pk_lli(a[0], "gcd") : 0;
+    int i;
+    for (i = 1; i < n; i++) g = pk_gcd2(g, pk_lli(a[i], "gcd"));
+    return imp_int_from_i64(g);
+}
+
+static ImpV pk_m_lcm(ImpV *a, int n)
+{
+    long long x, y, g, r;
+    if (n < 2) return imp_v_nil();
+    x = pk_lli(a[0], "lcm");
+    y = pk_lli(a[1], "lcm");
+    if (x == 0 || y == 0) return imp_int_from_i64(0);
+    g = pk_gcd2(x, y);
+    r = (x / g) * y;
+    if (r < 0) r = -r;
+    return imp_int_from_i64(r);
+}
+
+static ImpV pk_m_factorial(ImpV *a, int n)
+{
+    long long k, r = 1, i;
+    if (n < 1) return imp_v_nil();
+    k = pk_lli(a[0], "factorial");
+    if (k < 0) {
+        PK_VAL_ERR("factorial 只对非负整数有定义。", "先判断 n >= 0，或改用 gamma 类近似。",
+                   "factorial() not defined for negative values");
+        return imp_v_nil();
+    }
+    for (i = 2; i <= k; i++) r *= i;
+    return imp_int_from_i64(r);
+}
+
+static ImpV pk_m_comb(ImpV *a, int n)
+{
+    long long nn, k, r = 1, i;
+    if (n < 2) return imp_v_nil();
+    nn = pk_lli(a[0], "comb");
+    k = pk_lli(a[1], "comb");
+    if (nn < 0 || k < 0) {
+        PK_VAL_ERR("comb 只对非负整数有定义。", "先判断两个参数都 >= 0。", "comb() 参数为负");
+        return imp_v_nil();
+    }
+    if (k > nn) return imp_int_from_i64(0);
+    if (k > nn - k) k = nn - k;
+    for (i = 1; i <= k; i++) r = r * (nn - k + i) / i;
+    return imp_int_from_i64(r);
+}
+
+static ImpV pk_m_perm(ImpV *a, int n)
+{
+    long long nn, k, r = 1, i;
+    if (n < 1) return imp_v_nil();
+    nn = pk_lli(a[0], "perm");
+    k = (n > 1 && !imp_v_is_nil(a[1])) ? pk_lli(a[1], "perm") : nn;
+    if (nn < 0 || k < 0) {
+        PK_VAL_ERR("perm 只对非负整数有定义。", "先判断两个参数都 >= 0。", "perm() 参数为负");
+        return imp_v_nil();
+    }
+    if (k > nn) return imp_int_from_i64(0);
+    for (i = 0; i < k; i++) r *= (nn - i);
+    return imp_int_from_i64(r);
+}
+
+static ImpV pk_m_isqrt(ImpV *a, int n)
+{
+    long long v, x, y;
+    if (n < 1) return imp_v_nil();
+    v = pk_lli(a[0], "isqrt");
+    if (v < 0) {
+        PK_VAL_ERR("isqrt 只对非负整数有定义。", "先判断 n >= 0。", "isqrt() 参数为负");
+        return imp_v_nil();
+    }
+    if (v < 2) return imp_int_from_i64(v);
+    x = v;
+    y = (x + 1) / 2;
+    while (y < x) { x = y; y = (x + v / x) / 2; }
+    return imp_int_from_i64(x);
+}
+
+/* prod(arr[, start])：全整数就一路整数；出现浮点才转浮点 */
+static ImpV pk_m_prod(ImpV *a, int n)
+{
+    long long i, ip = 1;
+    double fp = 1.0;
+    int allint = 1;
+    size_t cnt;
+    ImpV start = (n > 1) ? a[1] : imp_v_nil();
+    if (imp_v_is_int(start)) ip = (long long)imp_v_as_double(start);
+    else if (imp_v_is_double(start)) { allint = 0; fp = imp_v_as_double(start); }
+    if (n < 1 || !pk_is_list(a[0]))
+        return imp_v_is_nil(start) ? imp_int_from_i64(1) : start;
+    cnt = imp_list_obj_len(a[0]);
+    for (i = 0; i < (long long)cnt; i++) {
+        ImpV e = imp_list_obj_get(a[0], (size_t)i);
+        if (imp_v_is_int(e)) { ip *= (long long)imp_v_as_double(e); fp *= imp_v_as_double(e); }
+        else if (imp_v_is_double(e)) { allint = 0; fp *= imp_v_as_double(e); }
+        else { allint = 0; fp *= pk_num(e, "prod"); }
+    }
+    return allint ? imp_int_from_i64(ip) : imp_v_double(fp);
+}
+
+/* fsum：Neumaier 补偿求和，与自举同一算法（不是 Shewchuk 精确求和） */
+static ImpV pk_m_fsum(ImpV *a, int n)
+{
+    double s = 0.0, c = 0.0;
+    size_t i, cnt;
+    if (n < 1 || !pk_is_list(a[0])) return imp_v_double(0.0);
+    cnt = imp_list_obj_len(a[0]);
+    for (i = 0; i < cnt; i++) {
+        double x = pk_num(imp_list_obj_get(a[0], i), "fsum");
+        double t = s + x;
+        if (fabs(s) >= fabs(x)) c += (s - t) + x;
+        else c += (x - t) + s;
+        s = t;
+    }
+    return imp_v_double(s + c);
+}
+
+/* dist(p, q)：两个序列的欧氏距离，长度取较短者 */
+static ImpV pk_m_dist(ImpV *a, int n)
+{
+    double s = 0.0;
+    size_t i, cnt;
+    if (n < 2 || !pk_is_list(a[0]) || !pk_is_list(a[1])) {
+        PK_TYPE_ERR("dist 需要两个序列。", "dist([0,0],[3,4])", "dist: 参数不是数组");
+        return imp_v_nil();
+    }
+    cnt = imp_list_obj_len(a[0]);
+    if (imp_list_obj_len(a[1]) < cnt) cnt = imp_list_obj_len(a[1]);
+    for (i = 0; i < cnt; i++) {
+        double d = pk_num(imp_list_obj_get(a[0], i), "dist")
+                 - pk_num(imp_list_obj_get(a[1], i), "dist");
+        s += d * d;
+    }
+    return imp_v_double(sqrt(s));
+}
+
+static ImpV pk_m_isclose(ImpV *a, int n)
+{
+    double x, y, rel = 1e-09, ab = 0.0, d;
+    if (n < 2) return imp_v_bool(0);
+    x = pk_num(a[0], "isclose");
+    y = pk_num(a[1], "isclose");
+    if (n > 2 && !imp_v_is_nil(a[2])) rel = pk_num(a[2], "isclose");
+    if (n > 3 && !imp_v_is_nil(a[3])) ab = pk_num(a[3], "isclose");
+    if (x == y) return imp_v_bool(1);
+    if (isinf(x) || isinf(y)) return imp_v_bool(0);
+    d = fabs(x - y);
+    if (d <= fabs(rel * y)) return imp_v_bool(1);
+    if (d <= fabs(rel * x)) return imp_v_bool(1);
+    return imp_v_bool(d <= ab);
+}
+
+static ImpV pk_m_isfinite(ImpV *a, int n) { return imp_v_bool(n > 0 && isfinite(pk_num(a[0], "isfinite"))); }
+static ImpV pk_m_isinf(ImpV *a, int n)    { return imp_v_bool(n > 0 && isinf(pk_num(a[0], "isinf"))); }
+static ImpV pk_m_isnan(ImpV *a, int n)    { return imp_v_bool(n > 0 && isnan(pk_num(a[0], "isnan"))); }
+
+static ImpV pk_m_sign(ImpV *a, int n)
+{
+    double x = n > 0 ? pk_num(a[0], "sign") : 0.0;
+    return imp_int_from_i64(x < 0 ? -1 : (x > 0 ? 1 : 0));
+}
+
+/* clamp(v, lo, hi)：全整数输入保持整数，有浮点才返回浮点 */
+static ImpV pk_m_clamp(ImpV *a, int n)
+{
+    double x, l, h;
+    if (n < 3) return imp_v_nil();
+    x = pk_num(a[0], "clamp");
+    l = pk_num(a[1], "clamp");
+    h = pk_num(a[2], "clamp");
+    if (x < l) x = l;
+    if (x > h) x = h;
+    if (!imp_v_is_double(a[0]) && !imp_v_is_double(a[1]) && !imp_v_is_double(a[2]))
+        return imp_int_from_i64((long long)x);
+    return imp_v_double(x);
+}
+
+static ImpV pk_m_lerp(ImpV *a, int n)
+{
+    double x, y, t;
+    if (n < 3) return imp_v_nil();
+    x = pk_num(a[0], "lerp");
+    y = pk_num(a[1], "lerp");
+    t = pk_num(a[2], "lerp");
+    return imp_v_double(x + (y - x) * t);
+}
+
+/* distance(x1,y1,x2,y2)：两点直线距离（lerp / distance 是画布与地图那批脚本在用的） */
+static ImpV pk_m_distance(ImpV *a, int n)
+{
+    double dx, dy;
+    if (n < 4) return imp_v_nil();
+    dx = pk_num(a[2], "distance") - pk_num(a[0], "distance");
+    dy = pk_num(a[3], "distance") - pk_num(a[1], "distance");
+    return imp_v_double(sqrt(dx * dx + dy * dy));
+}
+
+static ImpV pk_m_modf(ImpV *a, int n)
+{
+    double ip = 0.0, fp;
+    ImpV r;
+    if (n < 1) return imp_v_nil();
+    fp = modf(pk_num(a[0], "modf"), &ip);
+    r = imp_list_obj_new(2);
+    imp_list_obj_push(r, imp_v_double(fp));
+    imp_list_obj_push(r, imp_v_double(ip));
+    return r;
+}
+
+static ImpV pk_m_frexp(ImpV *a, int n)
+{
+    int e = 0;
+    double m;
+    ImpV r;
+    if (n < 1) return imp_v_nil();
+    m = frexp(pk_num(a[0], "frexp"), &e);
+    r = imp_list_obj_new(2);
+    imp_list_obj_push(r, imp_v_double(m));
+    imp_list_obj_push(r, imp_int_from_i64((long long)e));
+    return r;
+}
+
+static ImpV pk_m_nextafter(ImpV *a, int n)
+{
+    if (n < 2) return imp_v_nil();
+    return imp_v_double(pk_nextafter(pk_num(a[0], "nextafter"), pk_num(a[1], "nextafter")));
+}
+
+static ImpV pk_m_remainder(ImpV *a, int n)
+{
+    if (n < 2) return imp_v_nil();
+    return imp_v_double(pk_remainder(pk_num(a[0], "remainder"), pk_num(a[1], "remainder")));
+}
+
+/* ulp：0 的 ulp 定义为最小次正规数（与自举同一常量） */
+static ImpV pk_m_ulp(ImpV *a, int n)
+{
+    double v;
+    if (n < 1) return imp_v_nil();
+    v = fabs(pk_num(a[0], "ulp"));
+    return imp_v_double(v == 0.0 ? 4.9406564584124654e-324 : pk_nextafter(v, 1e308) - v);
+}
+
+static ImpV pk_m_ldexp(ImpV *a, int n)
+{
+    if (n < 2) return imp_v_nil();
+    return imp_v_double(ldexp(pk_num(a[0], "ldexp"), (int)pk_lli(a[1], "ldexp")));
+}
+
+static ImpV pk_m_log1p(ImpV *a, int n) { return n > 0 ? imp_v_double(pk_log1p(pk_num(a[0], "log1p"))) : imp_v_nil(); }
+static ImpV pk_m_expm1(ImpV *a, int n) { return n > 0 ? imp_v_double(pk_expm1(pk_num(a[0], "expm1"))) : imp_v_nil(); }
+static ImpV pk_m_sinh(ImpV *a, int n)  { return n > 0 ? imp_v_double(pk_sinh(pk_num(a[0], "sinh"))) : imp_v_nil(); }
+static ImpV pk_m_cosh(ImpV *a, int n)  { return n > 0 ? imp_v_double(pk_cosh(pk_num(a[0], "cosh"))) : imp_v_nil(); }
+static ImpV pk_m_tanh(ImpV *a, int n)  { return n > 0 ? imp_v_double(pk_tanh(pk_num(a[0], "tanh"))) : imp_v_nil(); }
+static ImpV pk_m_asinh(ImpV *a, int n) { return n > 0 ? imp_v_double(pk_asinh(pk_num(a[0], "asinh"))) : imp_v_nil(); }
+static ImpV pk_m_acosh(ImpV *a, int n) { return n > 0 ? imp_v_double(pk_acosh(pk_num(a[0], "acosh"))) : imp_v_nil(); }
+static ImpV pk_m_atanh(ImpV *a, int n) { return n > 0 ? imp_v_double(pk_atanh(pk_num(a[0], "atanh"))) : imp_v_nil(); }
+
+/* sum_arr：结果恰好是整数就返回 int */
+static ImpV pk_m_sum_arr(ImpV *a, int n)
+{
+    double s = 0.0;
+    size_t i, cnt;
+    if (n < 1 || !pk_is_list(a[0])) {
+        PK_TYPE_ERR("sum_arr 需要数组。", "sum_arr([1, 2, 3])", "sum_arr: 参数不是数组");
+        return imp_v_nil();
+    }
+    cnt = imp_list_obj_len(a[0]);
+    for (i = 0; i < cnt; i++) s += pk_num(imp_list_obj_get(a[0], i), "sum_arr");
+    return (s == (double)(long long)s) ? imp_int_from_i64((long long)s) : imp_v_double(s);
+}
+
+static ImpV pk_m_max_arr(ImpV *a, int n)
+{
+    ImpV m;
+    size_t i, cnt;
+    if (n < 1 || !pk_is_list(a[0]) || imp_list_obj_len(a[0]) == 0) {
+        PK_VAL_ERR("max_arr 需要非空数组。", "先判断 len(arr) > 0。", "max_arr 需要非空数组");
+        return imp_v_nil();
+    }
+    cnt = imp_list_obj_len(a[0]);
+    m = imp_list_obj_get(a[0], 0);
+    for (i = 1; i < cnt; i++) {
+        ImpV e = imp_list_obj_get(a[0], i);
+        if (pk_num(e, "max_arr") > pk_num(m, "max_arr")) m = e;
+    }
+    return m;
+}
+
+static ImpV pk_m_min_arr(ImpV *a, int n)
+{
+    ImpV m;
+    size_t i, cnt;
+    if (n < 1 || !pk_is_list(a[0]) || imp_list_obj_len(a[0]) == 0) {
+        PK_VAL_ERR("min_arr 需要非空数组。", "先判断 len(arr) > 0。", "min_arr 需要非空数组");
+        return imp_v_nil();
+    }
+    cnt = imp_list_obj_len(a[0]);
+    m = imp_list_obj_get(a[0], 0);
+    for (i = 1; i < cnt; i++) {
+        ImpV e = imp_list_obj_get(a[0], i);
+        if (pk_num(e, "min_arr") < pk_num(m, "min_arr")) m = e;
+    }
+    return m;
+}
+
+/* max_index / min_index：空数组返回 -1（与自举一致），比较用排序口径 */
+static ImpV pk_minmax_index(ImpV *a, int n, int want_max)
+{
+    size_t i, cnt, k = 0;
+    if (n < 1 || !pk_is_list(a[0])) return imp_int_from_i64(-1);
+    cnt = imp_list_obj_len(a[0]);
+    if (cnt == 0) return imp_int_from_i64(-1);
+    for (i = 1; i < cnt; i++) {
+        int c = pk_cmp(imp_list_obj_get(a[0], i), imp_list_obj_get(a[0], k));
+        if (want_max ? (c > 0) : (c < 0)) k = i;
+    }
+    return imp_int_from_i64((long long)k);
+}
+
+static ImpV pk_m_max_index(ImpV *a, int n) { return pk_minmax_index(a, n, 1); }
+static ImpV pk_m_min_index(ImpV *a, int n) { return pk_minmax_index(a, n, 0); }
+
 /* ---------------- 随机 ---------------- */
 
 /* 与自举同一套 rand()（MSVCRT 的 LCG）。序列不同，只保证同分布；
@@ -1110,7 +1594,14 @@ static const PkFn g_pk_fn[] = {
     pk_arrinsert, pk_arrpop, pk_arrremove, pk_arrrev, pk_arrsort,
     pk_choice, pk_choices, pk_gauss, pk_randi, pk_randint,
     pk_random, pk_randrange, pk_randstr, pk_sample, pk_seed, pk_shuffle,
-    pk_clock, pk_cpu_count, pk_ctime, pk_monotonic, pk_now, pk_sleep, pk_time
+    pk_clock, pk_cpu_count, pk_ctime, pk_monotonic, pk_now, pk_sleep, pk_time,
+    pk_m_fabs, pk_m_fmod, pk_m_trunc, pk_m_copysign, pk_m_degrees, pk_m_radians,
+    pk_m_gcd, pk_m_lcm, pk_m_factorial, pk_m_comb, pk_m_perm, pk_m_isqrt,
+    pk_m_prod, pk_m_fsum, pk_m_dist, pk_m_isclose, pk_m_isfinite, pk_m_isinf, pk_m_isnan,
+    pk_m_sign, pk_m_clamp, pk_m_lerp, pk_m_distance,
+    pk_m_modf, pk_m_frexp, pk_m_nextafter, pk_m_remainder, pk_m_ulp, pk_m_ldexp,
+    pk_m_log1p, pk_m_expm1, pk_m_sinh, pk_m_cosh, pk_m_tanh, pk_m_asinh, pk_m_acosh, pk_m_atanh,
+    pk_m_sum_arr, pk_m_max_arr, pk_m_min_arr, pk_m_max_index, pk_m_min_index
 };
 
 /* 两张表必须一样长：错位一项就等于把 filemv 当 strcount 跑，且不报错。
