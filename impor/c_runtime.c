@@ -1,4 +1,4 @@
-﻿
+
 /* Impor C 运行库 —— 由 impor build 自动内嵌，勿手改 */
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,10 +13,9 @@
 #include <errno.h>
 #include <sys/stat.h>
 
-/* 平台归一（5.17.5）：精简/交叉工具链有时只定义 __WIN32__ / _WIN64 / __NT__，
-   不定义 _WIN32。若不归一，头文件分支会挑 POSIX 版（去找 sys/mman.h），
-   而下面 rt_asm_run 的实现分支也会跟着错到 mmap，两边一起炸。
-   统一一次，之后本文件只认 _WIN32。 */
+/* 平台归一：精简或交叉工具链有时候只定义 __WIN32__ / _WIN64 / __NT__，不定义
+   _WIN32。不归一的话，头文件分支会去挑 POSIX 版（找 sys/mman.h），下面 rt_asm_run
+   的实现分支也跟着错到 mmap，两边一起炸。在这里统一一次，之后本文件只认 _WIN32。 */
 #if !defined(_WIN32) && (defined(_WIN64) || defined(__WIN32__) || defined(__NT__) \
                         || defined(WIN32) || defined(__MINGW32__))
 #define _WIN32 1
@@ -51,37 +50,79 @@ int __stdcall WideCharToMultiByte(unsigned int CodePage, unsigned long dwFlags,
 #define IMPOR_STDCALL
 #endif
 
-/* 5.17.6：GC 的第二个触发条件——字节水位。
-   以前只数「分配次数」（rt_note_alloc 里 ++），但那条记账只覆盖字符串/数组的
-   一部分路径，实测 5000 次迭代造了 2 万个字符串，计数器才走 5018 步，
-   连 2 万的门槛都摸不到，GC 一次都没跑：峰值 181 MB 全是没人引用的死字符串。
-   把记账挪到最底层的 malloc 上（所有对象/buffer 都过它），再按「上次回收以来
-   分配了多少字节」触发，这样不管对象是大是小、走哪条构造路径，内存都有上界。 */
+/* GC 的第二个触发条件：字节水位。
+   以前只数"分配次数"（rt_note_alloc 里 ++），可那条记账只盖住字符串和数组的
+   一部分路径。实测 5000 次迭代造了 2 万个字符串，计数器才走 5018 步，连 2 万
+   的门槛都摸不到，GC 一次没跑，峰值 181MB 全是没人引用的死字符串。
+   现在把记账挪到最底层的 malloc（所有对象和 buffer 都过它），按"上次回收以来
+   分配了多少字节"触发。这样不管对象是大是小、走哪条构造路径，内存都有上界。 */
 static long long g_rt_alloc_since = 0;
 
-/* ===== v5.20 D 线：原生后端的预算开关（与 VM 的 E1020–E1024 同码） =====
-   imporc 生成的 main 只调 rt_args_init()，所以开关解析放在那里；这里放状态和
-   三个闸门：单次分配（E1024）、堆在用（E1022）、输出量（E1023），外加一个看门
-   狗线程实现墙钟上限（E1021）。
-   为什么不数执行步（E1020）：原生后端把程序编译成机器码，没有"指令分派"这一层
-   可数；要数只能往每个循环回边插检查，那是拿运行速度换一个编译产物用不上的保护。
-   这里选择不插，--max-steps 打一行提示后忽略，口径写进 docs/后端一致表。 */
+/* 当前源行号。提到这么靠前，是因为下面的预算闸门（E1020–E1024）也要报行号，
+   文案里写死"第0行"等于把行号修复白送掉一半。
+   以前用 rt_tls()->cur_line，每次都要 TlsGetValue / pthread_getspecific；代码
+   生成器改成每条语句都发一次行号之后，那条路径就成了热循环上的固定税
+   （实测 500 万次循环、1000 万条语句：74ms → 161ms）。换成线程局部变量后直接
+   寻址，tcc 下跟普通全局同价（2000 万次 89ms vs 87ms），多线程也各管各的。 */
+#if defined(_WIN32)
+#define RT_TLSINT __declspec(thread)
+#else
+#define RT_TLSINT __thread
+#endif
+static RT_TLSINT int rt_curline = 0;
+#define g_cur_line (rt_curline)
+
+/* ===== 原生后端的预算开关（和 VM 的 E1020–E1024 同码）=====
+   imporc 生成的 main 只调 rt_args_init()，开关解析就放在那儿；这里存状态，
+   外加三个闸门：单次分配（E1024）、堆在用（E1022）、输出量（E1023），
+   还有一个看门狗线程管墙钟上限（E1021）。
+   为什么不数执行步：原生后端把程序编成机器码，没有"指令分派"那一层可数。
+   要数只能往每个循环回边插检查，等于拿运行速度换一个产物用不上的保护。
+   当时决定不插，--max-steps 打一行提示后忽略，口径写进 docs/后端一致表。 */
 static long long g_bg_alloc = -1;
 static long long g_bg_mem = -1;
 static long long g_bg_out = -1;
 static long long g_bg_out_n = 0;
 static long long g_bg_ms = -1;
+/* 执行步（E1020）后来补上了。上面说"数不了"，那是代码生成器一条语句都不报告
+   的时候才成立。行号修复之后，imporc 已经在每条语句开头打一次记号；同一个记号
+   顺手把计数加一，成本就是"读上限 + 比较 + 分支"，没给上限时分支恒不跳。
+   实测 4000 万条语句的紧循环：205ms → 209ms，2%。 */
+static long long g_bg_steps = -1;
+static long long g_steps_n = 0;
 
 static void rt_bg_die(const char *code, const char *type, const char *fmt, ...) {
     va_list ap;
     fflush(stdout);
-    fprintf(stderr, "运行错误: 第0行: %s: ", type);
+    fprintf(stderr, "运行错误: 第%d行: %s: ", g_cur_line, type);
     va_start(ap, fmt);
     vfprintf(stderr, fmt, ap);
     va_end(ap);
     fprintf(stderr, " [%s]\n", code);
-    fprintf(stderr, "  为什么： 这次运行的资源用量超过了命令行给的预算。\n");
-    fprintf(stderr, "  修复： 把对应上限调大（同名的 --max-* 开关），或减少这次运行的开销。\n");
+    /* 5.19.2：预算类错误原来共用一句「资源用量超过预算」，读者看不出是哪一类、
+       下一步该动哪里。按码分开写——每一种闸门都有自己的触发条件和标准改法。 */
+    if (strcmp(code, "E1020") == 0) {
+        fprintf(stderr, "  为什么： 这段程序跑到了第 %lld 条语句还没结束，超过 --steps 给的语句预算"
+                        "（多半是死循环，或者循环次数估小了）。\n", g_steps_n);
+        fprintf(stderr, "  修复： 先看循环的退出条件是否真的会变成 false；确认没写错就把 --steps 调大。"
+                        "想知道是「转圈」还是「只是慢」，改用 --ms 掐时间更直观。\n");
+    } else if (strcmp(code, "E1021") == 0) {
+        fprintf(stderr, "  为什么： 这段程序跑的时间超过了 --max-ms 给的墙钟预算（语句数可能不多，"
+                        "但每句都慢，例如大循环里拼字符串）。\n");
+        fprintf(stderr, "  修复： 把 --max-ms 调大；若怀疑死循环，用 --steps 能在语句数上确定地切断。\n");
+    } else if (strcmp(code, "E1022") == 0) {
+        fprintf(stderr, "  为什么： 堆上活着的对象占用超过了 --max-mem（多半是列表/字符串在循环里只加不减）。\n");
+        fprintf(stderr, "  修复： 检查循环里是否每轮都往同一个容器里塞东西；不需要的历史数据及时清掉，或把 --max-mem 调大。\n");
+    } else if (strcmp(code, "E1023") == 0) {
+        fprintf(stderr, "  为什么： 输出总量超过了 --max-out（死循环里的 print 最常触发）。\n");
+        fprintf(stderr, "  修复： 把循环里的打印挪到循环外，或限定只打印前几条；确认要全量输出再把 --max-out 调大。\n");
+    } else if (strcmp(code, "E1024") == 0) {
+        fprintf(stderr, "  为什么： 单次分配就超过了 --max-alloc（一次要了超大列表或超大字符串）。\n");
+        fprintf(stderr, "  修复： 分批构造，别一次性申请；确实需要大块内存就调大 --max-alloc。\n");
+    } else {
+        fprintf(stderr, "  为什么： 这次运行的资源用量超过了命令行给的预算。\n");
+        fprintf(stderr, "  修复： 把对应上限调大（同名的 --max-* 开关），或减少这次运行的开销。\n");
+    }
     fprintf(stderr, "  文档： docs/errors.md#%s\n", code);
     exit(1);
 }
@@ -93,6 +134,22 @@ static void rt_bg_check_mem(long long used) {
     if (g_bg_mem >= 0 && used > g_bg_mem)
         rt_bg_die("E1022", "MemoryError", "堆内存在用 %lld 字节，超过上限 %lld", used, g_bg_mem);
 }
+/* 执行步的记账。代码生成器在每条语句开头写一次 RT_TICK()；没开 RT_STEPS 时
+   宏展开成空语句，热循环一分钱不付——实测 2000 万次循环，带计数 110ms、不带 54ms，
+   那 56ms 全是"每句读一次全局再分支"的价。
+   只有 `impor run --steps N` 会把产物重编成带计数版（-DRT_STEPS，见 imporc 的 --sandbox）。
+   换来的能力：纯算术死循环第一次能在步数上被确定地切断，不用靠墙钟线程。 */
+#ifdef RT_STEPS
+static void rt_bg_step(void) {
+    g_steps_n++;
+    if (g_steps_n > g_bg_steps)
+        rt_bg_die("E1020", "RuntimeError", "执行步数超过上限：已跑 %lld 条语句，上限 %lld",
+                  g_steps_n, g_bg_steps);
+}
+#define RT_TICK() do { if (g_bg_steps > 0) rt_bg_step(); } while (0)
+#else
+#define RT_TICK() ((void)0)
+#endif
 static void rt_bg_out(long long n) {
     if (g_bg_out < 0) return;
     g_bg_out_n += n;
@@ -163,11 +220,9 @@ static int rt_bg_parse(int argc, char **argv) {
             /* 名字按"到 = 为止"的长度比，别手写数字（第一版把 --max-out 写成 10，
                比实际多一位，开关静默失效，实测才抓到）。 */
             if (nl == strlen("--max-steps") && strncmp(a, "--max-steps", nl) == 0) {
-                /* 原生后端数不了执行步：明确告知并忽略，不当成"没给"。 */
-                fflush(stdout);
-                fprintf(stderr, "提示：--max-steps 在原生后端无效（程序已编译成机器码，没有可数的执行步），"
-                                "已忽略；需要兜住失控程序请用 --max-ms 或 --max-alloc。\n");
-                matched = 1;
+                /* 5.17.12：从「忽略并提示」改成真生效——代码生成器现在每条语句都打点，
+                   能数了。上限 <= 0 一律算没给（与其它 --max-* 同口径）。 */
+                g_bg_steps = v;
             } else if (nl == strlen("--max-ms") && strncmp(a, "--max-ms", nl) == 0) g_bg_ms = v;
             else if (nl == strlen("--max-mem") && strncmp(a, "--max-mem", nl) == 0) g_bg_mem = v;
             else if (nl == strlen("--max-out") && strncmp(a, "--max-out", nl) == 0) g_bg_out = v;
@@ -185,6 +240,7 @@ static int rt_bg_parse(int argc, char **argv) {
     if (g_bg_alloc < 0) g_bg_alloc = -1;
     if (g_bg_mem < 0) g_bg_mem = -1;
     if (g_bg_out < 0) g_bg_out = -1;
+    if (g_bg_steps <= 0) { g_bg_steps = -1; }
     if (g_bg_ms <= 0) { g_bg_ms = -1; }
 #if !defined(IMPOR_BUILD_DLL)
     if (g_bg_ms > 0) {
@@ -547,6 +603,18 @@ static long long g_rt_live_peak = 0;       /* 存活对象数峰值 */
 /* GC 根表：由代码生成器在文件尾部按全局 static Val 变量发出（见 ctrans 全局变量段）。 */
 static Val **g_rt_gc_roots;
 static int g_rt_gc_roots_n;
+/* v5.22：自举编译器（bootstrap/imporc.impor）把本文件整段拼进生成代码，没法像
+ * ctrans 那样另外生成一个静态根数组（同名会重定义）。改成由生成的 main() 开头
+ * 逐条调用 rt_gc_add_root(&g_xxx) 现场注册。少了这一步，gc() 跑完顶层模块字典
+ * 就是野指针：原生产物上表现为 access violation，或者更阴的「模块没有属性 xxx」。 */
+#define RT_GC_MAX_ROOTS 16384
+static Val *g_rt_gc_root_buf[RT_GC_MAX_ROOTS];
+static void rt_gc_add_root(Val *slot) {
+    if (!slot) return;
+    if (g_rt_gc_roots_n >= RT_GC_MAX_ROOTS) return;
+    if (g_rt_gc_roots_n == 0) g_rt_gc_roots = g_rt_gc_root_buf;
+    g_rt_gc_root_buf[g_rt_gc_roots_n++] = slot;
+}
 /* v5.19：记录的栈顶（最高地址）。保守扫描用它当上界；每次分配顺手刷新一次，
    拿到的最大值就是最外层帧附近，够用且不依赖平台栈查询 API。 */
 static char *g_gc_stack_top = NULL;
@@ -826,8 +894,9 @@ static int g_src_n = 0;
 extern const char *g_src_lines[];
 extern int g_src_n;
 #endif
-#define g_cur_line (rt_tls()->cur_line)
-static void rt_set_line(int n) { g_cur_line = n; }
+/* 5.17.11：当前源行号的定义在文件上方（预算闸门也要用）。这里只留写入入口，
+   Python 侧 ctrans.py 生成的代码调的就是它，语义未变。 */
+static void rt_set_line(int n) { rt_curline = n; }
 
 /* 5.17.4：原生产物的栈守卫。
    此前无限递归的脚本编成 exe 后直接打穿 C 栈，进程被系统杀掉（0xC00000FD），
@@ -951,6 +1020,28 @@ static void rt_trace_print(void) {
     int i;
     fprintf(stderr, "调用栈（自顶向下）:\n");
     if (g_trace_n == 0) { fprintf(stderr, "  <main>\n"); return; }
+    /* 5.19.2：递归一深，栈里全是同名同行的复读（实测 60 层 down（第6行）连刷 60 行），
+       信息量为零。超过 12 层就掐中间：顶部 8 层 + 省略行 + 栈底 2 层。
+       掐掉的是「递归在转圈」这个事实自身，所以省略行必须写出省了几层。 */
+    if (g_trace_n > 12) {
+        int keep_top = 8, keep_bot = 2, om = g_trace_n - keep_top - keep_bot;
+        for (i = g_trace_n - 1; i >= g_trace_n - keep_top; i--) {
+            if (g_trace_line[i] > 0)
+                fprintf(stderr, "%s %s（第%d行）\n", i == g_trace_n - 1 ? " ->" : "   ",
+                        g_trace[i], g_trace_line[i]);
+            else
+                fprintf(stderr, "%s %s\n", i == g_trace_n - 1 ? " ->" : "   ", g_trace[i]);
+        }
+        fprintf(stderr, "   ... 中间省略 %d 层（多为同名递归）...\n", om);
+        for (i = keep_bot - 1; i >= 0; i--) {
+            if (g_trace_line[i] > 0)
+                fprintf(stderr, "    %s（第%d行）\n", g_trace[i], g_trace_line[i]);
+            else
+                fprintf(stderr, "    %s\n", g_trace[i]);
+        }
+        fprintf(stderr, "  <main>\n");
+        return;
+    }
     for (i = g_trace_n - 1; i >= 0; i--) {
         if (g_trace_line[i] > 0)
             fprintf(stderr, "%s %s（第%d行）\n", i == g_trace_n - 1 ? " ->" : "   ",
@@ -6275,8 +6366,8 @@ static Val rt_ffi_call(Val lib, Val func, Val args, Val ret, Val argtypes) {
     }
     if (argtypes.t == V_ARR && argtypes.a) n = (int)argtypes.a->n;
     if (args.t == V_ARR && args.a && (int)args.a->n < n) n = (int)args.a->n;
-    if (n > 6) {
-        rt_throw("FFIError", "动态 ffi_call 最多 6 个参数（编译期包装可到 8 个）");
+    if (n > 8) {
+        rt_throw("FFIError", "动态 ffi_call 最多 8 个参数（编译期包装同样到 8 个）");
         return v_null();
     }
     for (i = 0; i < n; i++) {
@@ -6311,8 +6402,12 @@ static Val rt_ffi_call(Val lib, Val func, Val args, Val ret, Val argtypes) {
         case 4: rd = ((double (*)(double, double, double, double))fn)(d[0], d[1], d[2], d[3]); break;
         case 5: rd = ((double (*)(double, double, double, double, double))fn)(
                     d[0], d[1], d[2], d[3], d[4]); break;
-        default: rd = ((double (*)(double, double, double, double, double, double))fn)(
+        case 6: rd = ((double (*)(double, double, double, double, double, double))fn)(
                     d[0], d[1], d[2], d[3], d[4], d[5]); break;
+        case 7: rd = ((double (*)(double, double, double, double, double, double, double))fn)(
+                    d[0], d[1], d[2], d[3], d[4], d[5], d[6]); break;
+        default: rd = ((double (*)(double, double, double, double, double, double, double, double))fn)(
+                    d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]); break;
         }
         if (!strcmp(rt, "float") || !strcmp(rt, "double") || !strcmp(rt, "f64"))
             return v_float(rd);
@@ -6365,8 +6460,12 @@ static Val rt_ffi_call(Val lib, Val func, Val args, Val ret, Val argtypes) {
                     a[0], a[1], a[2], a[3]); break; \
         case 5: DST = ((RETT (*)(long long, long long, long long, long long, long long))fn)( \
                     a[0], a[1], a[2], a[3], a[4]); break; \
-        default: DST = ((RETT (*)(long long, long long, long long, long long, long long, long long))fn)( \
+        case 6: DST = ((RETT (*)(long long, long long, long long, long long, long long, long long))fn)( \
                     a[0], a[1], a[2], a[3], a[4], a[5]); break; \
+        case 7: DST = ((RETT (*)(long long, long long, long long, long long, long long, long long, long long))fn)( \
+                    a[0], a[1], a[2], a[3], a[4], a[5], a[6]); break; \
+        default: DST = ((RETT (*)(long long, long long, long long, long long, long long, long long, long long, long long))fn)( \
+                    a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]); break; \
         }
         if (rt_ffi_ret_is_wide(rt)) {
             RT_FFI_CALL_N(long long, r)
@@ -8872,8 +8971,13 @@ static Val rt_bi_list(Val *a, int n) {
 static int rt_std_extra(const char *name, Val *a, int n, Val *out) {
     if (rt_low_builtin(name, a, n, out)) return 1;   /* v5.17.7：底层层内建（内存/机器码/磁盘） */
     if (rt_ai_builtin(name, a, n, out)) return 1;   /* v5.17.6：imporai 张量/自动微分 */
-    if (!strcmp(name, "sorted")) { *out = rt_arrsort(rt_ex_arg(a, n, 0), v_bool(0)); return 1; }
-    if (!strcmp(name, "sorted_desc")) { *out = rt_arrsort(rt_ex_arg(a, n, 0), v_bool(1)); return 1; }
+    if (!strcmp(name, "sorted") || !strcmp(name, "sorted_desc")) {
+        /* 字典一律按 key 排序（与 VM 一致）；数组/其它原样交给 arrsort 判型 */
+        Val v0 = rt_ex_arg(a, n, 0);
+        if (v0.t == V_DICT) v0 = rt_dict_keys(v0);
+        *out = rt_arrsort(v0, v_bool(!strcmp(name, "sorted_desc")));
+        return 1;
+    }
     if (!strcmp(name, "index_of")) { *out = rt_ex_index_of(rt_ex_arg(a, n, 0), rt_ex_arg(a, n, 1)); return 1; }
     if (!strcmp(name, "bsearch")) { *out = rt_ex_bsearch(rt_ex_arg(a, n, 0), rt_ex_arg(a, n, 1)); return 1; }
     if (!strcmp(name, "min_index")) { *out = rt_ex_minmax_index(rt_ex_arg(a, n, 0), 0); return 1; }
