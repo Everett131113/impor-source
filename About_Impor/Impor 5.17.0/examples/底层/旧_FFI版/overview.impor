@@ -1,0 +1,77 @@
+// examples/底层/overview.impor — Impor 底层层总览
+//
+// 这个脚本不调用任何第三方库、不用 C、不用 Python：
+// 它把机器码写进内存，让 CPU 真的执行，然后读回结果给你看。
+//
+// 运行：双击「底层总览.bat」
+
+use std.lowlevel
+
+print("==================================================")
+print("  Impor 底层层 · 直接跟 CPU / 内存 / 内核 打交道")
+print("==================================================")
+print("")
+
+// ---------- 1. 裸内存 ----------
+print("[1] 裸内存：VirtualAlloc 拿一页，按字节随便读写")
+var page = alloc(4096)
+wr64(page, 9876543210123)
+wr32(page + 8, 4294967295)
+print("    在地址", page, "写入 9876543210123，读回来 =", rd64(page))
+print("    写入 0xFFFFFFFF，读回来 =", rd32(page + 8))
+release(page)
+print("    OK")
+print("")
+
+// ---------- 2. CPU ----------
+print("[2] CPU：cpuid 指令直接问 CPU 自己")
+print("    厂商 :", cpu_vendor())
+print("    型号 :", cpu_brand())
+var f = cpu_features()
+print("    特性位: EDX =", f[0], " ECX =", f[1])
+var t1 = rdtsc()
+var t2 = rdtsc()
+print("    RDTSC: 两次读数差", t2 - t1, "个时钟周期")
+print("")
+
+// ---------- 3. 机器码 ----------
+print("[3] 机器码：把指令字节写进可执行内存，让 CPU 跑")
+var code = code_page([184, 57, 48, 0, 0, 195])
+print("    字节 B8 39 30 00 00 C3（mov eax,12345 ; ret）执行结果 =", run_code(code, 0))
+release(code)
+print("")
+
+// ---------- 4. 内核 ----------
+print("[4] 内核：syscall 指令直接进 ring0")
+var nr = ssn("NtYieldExecution")
+print("    ntdll 桩里读到的系统调用号 =", nr)
+var st = raw_syscall(nr, 0, 0, 0, 0)
+print("    裸 syscall 返回 =", st, "  ", status_text(st))
+print("    （这个状态码是内核回的，说明指令真的进了内核）")
+var kt = kernel_time()
+print("    内核时间 FILETIME =", kt)
+var pc = perf_counter()
+print("    性能计数器 =", pc[0], "  频率 =", pc[1], "Hz")
+print("")
+
+// ---------- 5. 设备 ----------
+print("[5] 设备：打开物理磁盘读原始扇区")
+if is_admin() == 1 {
+    print("    管理员权限：有")
+    var d = open_drive(0)
+    if d != - 1 {
+        var sec = alloc(1024)
+        var n = read_sectors(d, 0, 1, sec)
+        print("    PhysicalDrive0 第 0 扇区读到", n, "字节")
+        print("    末尾签名 =", rd8(sec + 510), rd8(sec + 511), "（0x55 0xAA 说明是启动扇区）")
+        print(hexdump(sec, 32))
+        close_handle(d)
+        release(sec)
+    } else {
+        print("    打不开 PhysicalDrive0")
+    }
+} else {
+    print("    当前没有管理员权限，跳过（右键「以管理员身份运行」可看效果）")
+}
+print("")
+print("全部完成。这就是 Impor 现在能碰到的最底层。")

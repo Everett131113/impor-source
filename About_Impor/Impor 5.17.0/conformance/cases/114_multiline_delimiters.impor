@@ -1,0 +1,20 @@
+# 多行定界符：调用实参、数组字面量、缩进块内的多行调用。
+# 来源：tests/test_v42.py（TestMultilineDelimiters 三个用例）
+def add(a, b) {
+  return a + b
+}
+var r = add(1,
+            2)
+print(r)
+
+var arr = [1,
+           2,
+           3]
+print(len(arr))
+
+if 1 > 0 {
+    print(
+        "deep"
+    )
+    print("after")
+}

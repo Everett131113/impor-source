@@ -1,0 +1,8 @@
+# 单行块 + 同行 else：else 属于 if 结构，不是块里的第二条语句。
+# 回归 imporc 5.17.8 的修复（此前直接拒绝编译）。
+var a = false
+if a print(1) else print(2)
+var b = true
+if b print(3) else print(4)
+var n = 2
+if n == 1 print(5) else if n == 2 print(6) else print(7)

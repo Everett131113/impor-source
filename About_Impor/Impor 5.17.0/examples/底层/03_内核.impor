@@ -1,0 +1,102 @@
+# 03_内核.impor —— 一条 syscall 直接进内核
+#
+# 用法：rax 放系统调用号（SSN），rcx/rdx/r8/r9 放四个参数，syscall 下去，
+# 返回 NTSTATUS 在 rax 里。中间不需要 ntdll、不需要任何 DLL。
+#
+# 编译器自动在 syscall 前后做两件事：
+#   push r10 / mov r10, rcx / ... / pop r10
+# 因为 Windows 内核从 r10 取第一个参数（syscall 把返回地址塞进了 rcx），
+# 而 r10 正好是变量槽的基址。所以源码里只管写 mov rcx, 参数。
+
+print("========== 直接进内核 ==========")
+
+# ---- 1. 系统调用号是现场抠出来的，不是写死的 ----
+# sys_ssn 去 ntdll 的桩里找 "4C 8B D1 B8 xx 00 00 00 0F 05"，把 xx 读出来。
+# 写死号的程序换个 Windows 版本就失效——这个号每个大版本都在挪。
+print("[1] 现场读系统调用号：")
+print("    NtYieldExecution          =", sys_ssn("NtYieldExecution"))
+print("    NtQueryPerformanceCounter =", sys_ssn("NtQueryPerformanceCounter"))
+print("    NtDelayExecution          =", sys_ssn("NtDelayExecution"))
+print("    NtQuerySystemTime         =", sys_ssn("NtQuerySystemTime"), "（-1 = 它已经不是系统调用了，见第 5 节）")
+
+# ---- 2. NtYieldExecution：让出时间片，返回状态码 ----
+var ret = 0
+asm {
+    mov rax, 70
+    mov rcx, 0
+    mov rdx, 0
+    mov r8, 0
+    mov r9, 0
+    syscall
+    set ret, rax
+}
+print("[2] NtYieldExecution ->", ret, "（0 = 让出了；1073741860 = 没别的线程可让）")
+
+# ---- 3. NtQueryPerformanceCounter：两个输出指针 ----
+var counter = mem_alloc(64)
+var freq = mem_alloc(64)
+mem_set64(counter, 0)
+mem_set64(freq, 0)
+
+var r2 = 0
+asm {
+    mov rax, 49
+    mov rcx, counter
+    mov rdx, freq
+    mov r8, 0
+    mov r9, 0
+    syscall
+    set r2, rax
+}
+var f = mem_get64(freq)
+print("[3] NtQueryPerformanceCounter ->", r2)
+print("    计数 =", mem_get64(counter), "  频率 =", f, "（", f / 1000000, "MHz，典型值 10 MHz）")
+
+# ---- 4. NtDelayExecution：真的让线程睡 20 毫秒，再用 [3] 量出来 ----
+var iv = mem_alloc(16)
+mem_set64(iv, 0 - 200000)     # 负数 = 相对时间，单位 100ns，所以 200000 = 20ms
+var c1 = mem_alloc(64)
+var c2 = mem_alloc(64)
+mem_set64(c1, 0)
+mem_set64(c2, 0)
+
+asm {
+    mov rax, 49
+    mov rcx, c1
+    mov rdx, freq
+    syscall
+}
+var ssn_delay = sys_ssn("NtDelayExecution")
+var ret4 = 0
+asm {
+    mov rax, ssn_delay
+    mov rcx, 0
+    mov rdx, iv
+    syscall
+    set ret4, rax
+}
+asm {
+    mov rax, 49
+    mov rcx, c2
+    mov rdx, freq
+    syscall
+}
+var v1 = mem_get64(c1)
+var v2 = mem_get64(c2)
+print("[4] NtDelayExecution ->", ret4, " 实际睡了", (v2 - v1) / (f / 1000), "毫秒（要了 20，定时器精度约 15.6ms，所以会多）")
+
+# ---- 5. 内核给每个进程映射的只读页：KUSER_SHARED_DATA ----
+# 固定在 0x7FFE0000，用户态直接读，不用 syscall。
+# 有意思的是：现代 Windows 的 NtQuerySystemTime 已经不是系统调用，
+# 它的桩就是 "mov rax,[0x7FFE0014]; mov [rcx],rax; ret" —— 一次用户态拷贝。
+var kuser_time = mem_get64(2147352596)      # 0x7FFE0014 = SystemTime
+print("[5] KUSER_SHARED_DATA.SystemTime =", kuser_time)
+print("    （1601-01-01 起的 100 纳秒数；除 10000000 再减 11644473600 就是 Unix 秒）")
+
+mem_free(counter)
+mem_free(freq)
+mem_free(iv)
+mem_free(c1)
+mem_free(c2)
+
+print("========== 完 ==========")

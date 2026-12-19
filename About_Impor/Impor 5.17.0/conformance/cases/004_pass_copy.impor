@@ -1,0 +1,16 @@
+class MyErr(Exception)
+    pass
+def noop()
+    pass
+var a = [1, 2]
+var b = copy(a)
+b.append(3)
+print(a)
+print(b)
+var d = {"k": 1}
+var d2 = copy(d)
+d2["k2"] = 2
+print(d)
+print(d2)
+print(copy("s"))
+print(noop())

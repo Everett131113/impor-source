@@ -1,0 +1,277 @@
+// std/heap.impor —— 二叉堆 / 优先队列（Impor 0.1）
+// 口径：最小堆。比较只用 `<`，所以元素必须是可比较的标量（int / float / str）。
+// 只依赖三端共有内建（len / arrappend / arrpop / arrfill / div），不 import 任何模块。
+//
+// 两个坑，写在这里省得下一个人再踩：
+//   1. 带权重的优先队列不用 [key, val] 塞进同一个列表——
+//      「把容器写进容器槽位」在两端有语义差（见 README 的 bug 记录），
+//      这里改成两个平行数组（keys / vals），交换的都是标量，稳定。
+//   2. 不要写 h[i][0] < h[j][0] 这种三层链式下标，解释器会报「列表索引越界」。
+//
+// 用法：
+//   import std.heap
+//   var h = std.heap.new_heap()
+//   std.heap.push(h, 5)
+//   print(std.heap.pop(h))
+//
+//   var pq = std.heap.new_kv_heap()
+//   std.heap.push_kv(pq, 10, "低")
+//   std.heap.push_kv(pq, 1, "高")
+//   var top = std.heap.pop_kv(pq)      // [1, "高"]
+
+def new_heap() {
+    return []
+}
+
+def size(h) {
+    return len(h)
+}
+
+def is_empty(h) {
+    return len(h) == 0
+}
+
+def clear(h) {
+    while len(h) > 0 {
+        arrpop(h)
+    }
+    return h
+}
+
+def _swap(h, i, j) {
+    var t = h[i]
+    h[i] = h[j]
+    h[j] = t
+}
+
+def _sift_up(h, i) {
+    var pos = i
+    while pos > 0 {
+        var parent = div(pos - 1, 2)
+        if h[pos] < h[parent] {
+            _swap(h, pos, parent)
+            set pos = parent
+        } else {
+            break
+        }
+    }
+}
+
+def _sift_down(h, i) {
+    var pos = i
+    var n = len(h)
+    while true {
+        var smallest = pos
+        var left = 2 * pos + 1
+        var right = 2 * pos + 2
+        if left < n
+            if h[left] < h[smallest]
+                set smallest = left
+        if right < n
+            if h[right] < h[smallest]
+                set smallest = right
+        if smallest == pos
+            break
+        _swap(h, pos, smallest)
+        set pos = smallest
+    }
+}
+
+def push(h, v) {
+    arrappend(h, v)
+    _sift_up(h, len(h) - 1)
+    return h
+}
+
+def peek(h) {
+    if len(h) == 0 {
+        return null
+    }
+    return h[0]
+}
+
+def pop(h) {
+    if len(h) == 0 {
+        return null
+    }
+    var top = h[0]
+    var last = arrpop(h)
+    if len(h) > 0 {
+        h[0] = last
+        _sift_down(h, 0)
+    }
+    return top
+}
+
+// 一次性把整个列表堆化（O(n)），比逐个 push 快
+def heapify(lst) {
+    var h = arrdup(lst)
+    var i = div(len(h), 2) - 1
+    while i >= 0 {
+        _sift_down(h, i)
+        i -= 1
+    }
+    return h
+}
+
+def heap_sort(lst) {
+    var h = heapify(lst)
+    var out = []
+    while len(h) > 0 {
+        arrappend(out, pop(h))
+    }
+    return out
+}
+
+// ---------------- 带权重的优先队列 ----------------
+// 结构：[[keys...], [vals...]]，只按 keys 比较，两个数组同步交换。
+// 用「数组套数组」而不是「字典里放两个数组」：字典内的列表做元素赋值会拿到悬垂引用
+// （两端都会把字符串写成乱码，见 README 的 bug 记录），数组套数组没有这个问题。
+
+// 结构：[[堆里的条目编号...], [key...], [val...]]
+// 堆里只放 int 编号，sift 永远只交换整数；key/val 是只追加、永不搬家的两个数组。
+// 这么做是因为：字符串槽位一旦被「整体搬家」（a[i] = a[j]），C 后端会拿到悬垂指针，
+// 打出来是乱码（见 README 的 bug 记录）。让会动的东西只有 int，问题就绕过去了。
+def new_kv_heap() {
+    return [[], [], []]
+}
+
+def kv_size(h) {
+    return len(h[0])
+}
+
+def kv_is_empty(h) {
+    return len(h[0]) == 0
+}
+
+def push_kv(h, key, val) {
+    var order = h[0]
+    var ks = h[1]
+    var vs = h[2]
+    arrappend(ks, key)
+    arrappend(vs, val)
+    arrappend(order, len(ks) - 1)
+    var pos = len(order) - 1
+    while pos > 0 {
+        var parent = div(pos - 1, 2)
+        if ks[order[pos]] < ks[order[parent]] {
+            _swap(order, pos, parent)
+            set pos = parent
+        } else {
+            break
+        }
+    }
+    return h
+}
+
+def kv_peek(h) {
+    var order = h[0]
+    if len(order) == 0 {
+        return null
+    }
+    var i = order[0]
+    return [h[1][i], h[2][i]]
+}
+
+def pop_kv(h) {
+    var order = h[0]
+    if len(order) == 0 {
+        return null
+    }
+    var best = order[0]
+    var ks = h[1]
+    var vs = h[2]
+    var top = [ks[best], vs[best]]
+    var last = arrpop(order)
+    if len(order) > 0 {
+        order[0] = last
+        var pos = 0
+        var n = len(order)
+        while true {
+            var smallest = pos
+            var left = 2 * pos + 1
+            var right = 2 * pos + 2
+            if left < n
+                if ks[order[left]] < ks[order[smallest]]
+                    set smallest = left
+            if right < n
+                if ks[order[right]] < ks[order[smallest]]
+                    set smallest = right
+            if smallest == pos
+                break
+            _swap(order, pos, smallest)
+            set pos = smallest
+        }
+    }
+    return top
+}
+
+// ------------------------------------------------------------------
+// top_k：返回最大的 k 个（升序）。用容量为 k 的小顶堆，O(n log k)。
+// 数据量大时比「全排序再切前 k」省内存，这也是它存在的理由。
+// ------------------------------------------------------------------
+def top_k(lst, k) {
+    if k <= 0 {
+        return []
+    }
+    var h = []
+    var i = 0
+    while i < len(lst) {
+        if len(h) < k {
+            push(h, lst[i])
+        } else {
+            if h[0] < lst[i] {
+                pop(h)
+                push(h, lst[i])
+            }
+        }
+        i += 1
+    }
+    return heap_sort(h)
+}
+
+def bottom_k(lst, k) {
+    var neg = []
+    var i = 0
+    while i < len(lst) {
+        arrappend(neg, 0 - lst[i])
+        i += 1
+    }
+    var big = top_k(neg, k)
+    var out = []
+    var j = len(big) - 1
+    while j >= 0 {
+        arrappend(out, 0 - big[j])
+        j -= 1
+    }
+    return out
+}
+
+// 合并 k 个有序列表（每个都是升序），返回一个升序列表。
+// 用「k 路选择」而不是堆：k 一般很小，省掉一层容器嵌套反而更稳。
+def merge_sorted(lists) {
+    var idx = arrfill(len(lists), 0)
+    var out = []
+    while true {
+        var best = -1
+        var i = 0
+        while i < len(lists) {
+            if idx[i] < len(lists[i]) {
+                if best < 0 {
+                    set best = i
+                } else {
+                    if lists[i][idx[i]] < lists[best][idx[best]] {
+                        set best = i
+                    }
+                }
+            }
+            i += 1
+        }
+        if best < 0 {
+            break
+        }
+        arrappend(out, lists[best][idx[best]])
+        idx[best] = idx[best] + 1
+    }
+    return out
+}

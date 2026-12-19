@@ -1,0 +1,103 @@
+# 01_CPU.impor —— 直接问 CPU（全程 asm 块，不经过任何 DLL）
+#
+# cpuid / rdtsc 以前在 Impor 里编不出来（会被静默跳过），5.17.7 起是原生指令。
+
+def u32_chars(v, s)
+    # 一个 32 位数里装 4 个字符，按小端拆出来
+    var x = v
+    var k = 0
+    while k < 4
+        var b = x % 256
+        set x = (x - b) / 256
+        if b > 0
+            set s = s + chr(b)
+        set k = k + 1
+    return s
+
+def read_leaf(leaf, sub)
+    # 返回 [eax, ebx, ecx, edx]
+    var a = 0
+    var b = 0
+    var c = 0
+    var d = 0
+    asm {
+        mov rax, leaf
+        mov rcx, sub
+        cpuid
+        set a, rax
+        set b, rbx
+        set c, rcx
+        set d, rdx
+    }
+    return [a, b, c, d]
+
+print("========== 直接读 CPU ==========")
+
+# --- 厂商串：EBX + EDX + ECX ---
+var l0 = read_leaf(0, 0)
+var vendor = u32_chars(l0[1], "")
+set vendor = u32_chars(l0[3], vendor)
+set vendor = u32_chars(l0[2], vendor)
+print("厂商:", vendor, "  最大 leaf:", l0[0])
+
+# --- 型号串：0x80000002 / 03 / 04 ---
+var brand = ""
+var i = 0
+while i < 3
+    var lb = read_leaf(2147483650 + i, 0)
+    set brand = u32_chars(lb[0], brand)
+    set brand = u32_chars(lb[1], brand)
+    set brand = u32_chars(lb[2], brand)
+    set brand = u32_chars(lb[3], brand)
+    set i = i + 1
+
+# CPUID 给的型号是 48 字节定长，后面拿空格补齐，剪掉
+while len(brand) > 0
+    if strcut(brand, len(brand) - 1, len(brand)) == " "
+        set brand = strcut(brand, 0, len(brand) - 1)
+    else
+        break
+print("型号:", brand)
+
+# --- 特性位（leaf 1）---
+var l1 = read_leaf(1, 0)
+print("特性 EDX =", l1[3], "  ECX =", l1[2], "（SSE2 在 EDX 第 26 位）")
+if l1[3] % 134217728 >= 67108864
+    print("  -> 有 SSE2")
+else
+    print("  -> 没检测到 SSE2")
+
+# --- 时间戳计数器：读两次，中间让它干点活，看差值 ---
+var t1 = 0
+var th1 = 0
+var t2 = 0
+var th2 = 0
+asm {
+    rdtsc
+    set t1, rax
+    set th1, rdx
+}
+var n = 0
+while n < 200000
+    set n = n + 1
+asm {
+    rdtsc
+    set t2, rax
+    set th2, rdx
+}
+print("时间戳计数器:", th1, ":", t1)
+var gap = 0
+if t2 >= t1
+    set gap = t2 - t1
+    print("跑完 20 万次空循环后:", th2, ":", t2, "  差", gap, " 个周期")
+
+# --- 位运算（xor / shl）算 2^40 ---
+var big = 0
+asm {
+    mov rax, 1
+    shl rax, 40
+    set big, rax
+}
+print("1 shl 40 =", big)
+
+print("========== 完 ==========")

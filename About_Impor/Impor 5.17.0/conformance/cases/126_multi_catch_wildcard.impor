@@ -1,0 +1,9 @@
+# 类型不符时落到通配 catch（`catch e2` 无类型）。
+# 来源：tests/test_ink_regressions.py::test_unmatched_falls_through_to_wildcard
+try {
+    print(1 / 0)
+} catch IndexError e1 {
+    print("c1")
+} catch e2 {
+    print("c2")
+}

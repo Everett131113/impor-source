@@ -1,0 +1,24 @@
+class Box:
+    var s: int = 3
+    def area(self) -> int:
+        return self.s * self.s
+
+def twice(a: int) -> int:
+    return a * 2
+
+var b = new Box()
+print(b.area())
+print(twice(4))
+
+var n = 0
+while n < 3:
+    print(n)
+    set n = n + 1
+
+for i in range(2):
+    print(i + 10)
+
+if n == 3:
+    print("ok")
+else:
+    print("no")

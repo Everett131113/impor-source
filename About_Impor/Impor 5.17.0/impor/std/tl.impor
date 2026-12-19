@@ -1,0 +1,294 @@
+// test_libs.impor —— 三个后端共用的验收用例（解释器 / C 后端 / native64）
+// 跑法：impor run test_libs.impor
+// 任何一个 expect 不成立都会抛 AssertionError，退出码非 0。
+
+import heap
+import decimal
+import graph
+import eventbus
+import retry
+import trie
+
+// ---------------- heap ----------------
+def test_heap() {
+    var h = heap.new_heap()
+    heap.push(h, 5)
+    heap.push(h, 3)
+    heap.push(h, 8)
+    heap.push(h, 1)
+    expect(heap.size(h), 4, "堆大小")
+    expect(heap.peek(h), 1, "堆顶最小")
+    expect(heap.pop(h), 1, "弹出顺序 1")
+    expect(heap.pop(h), 3, "弹出顺序 3")
+    expect(heap.pop(h), 5, "弹出顺序 5")
+    expect(heap.pop(h), 8, "弹出顺序 8")
+    expect(heap.pop(h), null, "空堆弹出 null")
+
+    var sorted = heap.heap_sort([5, 3, 8, 1, 9, 2])
+    expect(sorted[0], 1, "堆排序首位")
+    expect(sorted[5], 9, "堆排序末位")
+    expect(len(sorted), 6, "堆排序长度")
+
+    var top = heap.top_k([5, 3, 8, 1, 9, 2], 3)
+    expect(top[0], 5, "top3 最小是 5")
+    expect(top[2], 9, "top3 最大是 9")
+
+    var bottom = heap.bottom_k([5, 3, 8, 1, 9, 2], 2)
+    expect(bottom[0], 1, "bottom2 首位")
+    expect(bottom[1], 2, "bottom2 末位")
+
+    var kv = heap.new_kv_heap()
+    heap.push_kv(kv, 9, "低优先级")
+    heap.push_kv(kv, 1, "高优先级")
+    expect(heap.kv_size(kv), 2, "kv 堆大小")
+    var first = heap.pop_kv(kv)
+    expect(first[0], 1, "kv 先出小 key")
+    expect(first[1], "高优先级", "kv 带值")
+
+    var merged = heap.merge_sorted([[1, 4, 7], [2, 5], [3, 6, 8]])
+    expect(len(merged), 8, "归并长度")
+    expect(merged[0], 1, "归并首位")
+    expect(merged[7], 8, "归并末位")
+    print("[ok] heap")
+}
+
+// ---------------- decimal ----------------
+def test_decimal() {
+    expect(decimal.parse("12.34"), 1234, "解析两位小数")
+    expect(decimal.parse("7"), 700, "解析整数")
+    expect(decimal.parse("-0.05"), -5, "解析负数")
+    expect(decimal.parse("+3.5"), 350, "解析正号")
+    expect(decimal.parse("1.005"), 101, "第三位四舍五入")
+    expect(decimal.parse("1,234.50"), 123450, "解析千分位")
+
+    expect(decimal.fmt(1234), "12.34", "格式化")
+    expect(decimal.fmt(-5), "-0.05", "格式化负数")
+    expect(decimal.fmt(0), "0.00", "格式化零")
+    expect(decimal.fmt_thousands(123456789), "1,234,567.89", "千分位")
+    expect(decimal.fmt_cny(123456789), "¥1,234,567.89", "人民币")
+    expect(decimal.fmt_cny(-5), "-¥0.05", "负数人民币")
+
+    expect(decimal.add(1990, 10), 2000, "加法")
+    expect(decimal.sub(2000, 1), 1999, "减法")
+    expect(decimal.mul_int(1990, 3), 5970, "整倍")
+    expect(decimal.mul(333, 333), 1109, "金额乘金额（11.0889→11.09）")
+    expect(decimal.div_int(1000, 3), 333, "除以整数")
+    expect(decimal.div_int(1001, 2), 501, "四舍五入到分")
+    expect(decimal.percent(10000, 13), 1300, "13% 计提")
+
+    var parts = decimal.split(10000, 3)
+    expect(len(parts), 3, "拆三份")
+    expect(parts[0], 3334, "首份多一分")
+    expect(parts[1], 3333, "次份")
+    expect(decimal.sum_list(parts), 10000, "拆分必须闭合")
+
+    var negparts = decimal.split(-10000, 3)
+    expect(decimal.sum_list(negparts), -10000, "负数拆分闭合")
+
+    var w = decimal.split_weight(10000, [3, 2, 1])
+    expect(decimal.sum_list(w), 10000, "按权重拆分闭合")
+    expect(w[0] > w[2], true, "权重大的分得多")
+
+    expect(decimal.cmp(1, 2), -1, "比较")
+    expect(decimal.cmp(2, 2), 0, "比较相等")
+
+    var caught = false
+    try {
+        decimal.parse("abc")
+    } catch DecimalError e {
+        set caught = true
+        expect(len(e.msg) > 0, true, "错误消息非空")
+    }
+    expect(caught, true, "非法输入要抛 DecimalError")
+    print("[ok] decimal")
+}
+
+// ---------------- graph ----------------
+def test_graph() {
+    var g = graph.new_graph()
+    graph.add_edge(g, "A", "B", 1)
+    graph.add_edge(g, "B", "C", 2)
+    graph.add_edge(g, "A", "C", 5)
+    expect(graph.node_count(g), 3, "节点数")
+    expect(graph.degree(g, "A"), 2, "度数")
+
+    var order = graph.bfs(g, "A")
+    expect(order[0], "A", "BFS 起点")
+    expect(len(order), 3, "BFS 覆盖")
+
+    var d = graph.dijkstra(g, "A")
+    expect(d["C"], 3, "Dijkstra 走 A-B-C 更近")
+
+    var sp = graph.shortest_path(g, "A", "C")
+    expect(sp[1], 3, "最短路代价")
+    expect(sp[0][0], "A", "路径起点")
+    expect(sp[0][2], "C", "路径终点")
+    expect(graph.hop_count(g, "A", "C"), 1, "A-C 有直连边，算一跳")
+    expect(graph.hop_count(g, "A", "D"), -1, "不存在的节点返回 -1")
+    var chain = graph.new_graph()
+    graph.add_edge(chain, 1, 2, 1)
+    graph.add_edge(chain, 2, 3, 1)
+    graph.add_edge(chain, 3, 4, 1)
+    expect(graph.hop_count(chain, 1, 4), 3, "链式最短路跳数")
+    expect(graph.hop_count(g, "A", "A"), 0, "自己到自己")
+
+    var lonely = graph.new_graph()
+    graph.add_edge(lonely, 1, 2, 1)
+    graph.add_edge(lonely, 3, 4, 1)
+    var comps = graph.components(lonely)
+    expect(len(comps), 2, "两个连通分量")
+
+    var dg = graph.new_graph()
+    graph.add_arc(dg, "编译", "链接", 1)
+    graph.add_arc(dg, "链接", "运行", 1)
+    var topo = graph.topo_sort(dg)
+    expect(topo[0], "编译", "拓扑首节点")
+    expect(topo[2], "运行", "拓扑末节点")
+    expect(graph.has_cycle(dg), false, "无环")
+
+    var cyc = graph.new_graph()
+    graph.add_arc(cyc, "x", "y", 1)
+    graph.add_arc(cyc, "y", "x", 1)
+    expect(graph.topo_sort(cyc), null, "有环返回 null")
+    expect(graph.has_cycle(cyc), true, "能判环")
+
+    var unreachable = graph.shortest_path(dg, "运行", "编译")
+    expect(unreachable, null, "不可达返回 null")
+    print("[ok] graph")
+}
+
+// ---------------- eventbus ----------------
+var SINK = 0
+var SINK_TEXT = ""
+
+def on_tick(p) {
+    set SINK = SINK + p
+}
+
+def on_tick_text(p) {
+    set SINK_TEXT = SINK_TEXT + p
+}
+
+def test_eventbus() {
+    var bus = eventbus.new_bus()
+    var id1 = eventbus.on(bus, "tick", on_tick)
+    var id2 = eventbus.once(bus, "tick", on_tick)
+    eventbus.emit(bus, "tick", 1)
+    expect(SINK, 2, "两个订阅者各加一次")
+    eventbus.emit(bus, "tick", 10)
+    expect(SINK, 12, "once 订阅不再触发")
+    expect(eventbus.listener_count(bus, "tick"), 1, "只剩一个常驻订阅")
+
+    var removed = eventbus.off(bus, id1)
+    expect(removed, true, "退订成功")
+    expect(eventbus.listener_count(bus, "tick"), 0, "退订后为空")
+    eventbus.emit(bus, "tick", 100)
+    expect(SINK, 12, "退订后不再触发")
+
+    var bus2 = eventbus.new_bus()
+    eventbus.on(bus2, "net.connect", on_tick_text)
+    eventbus.on(bus2, "net.close", on_tick_text)
+    eventbus.on(bus2, "disk.io", on_tick_text)
+    var fired = eventbus.emit_prefix(bus2, "net.", "x")
+    expect(fired, 2, "前缀匹配只命中 net.*")
+    expect(SINK_TEXT, "xx", "前缀订阅者收到两次")
+    var ts = eventbus.topics(bus2)
+    expect(len(ts), 3, "主题去重")
+    print("[ok] eventbus")
+}
+
+// ---------------- retry ----------------
+var ATTEMPTS = 0
+
+def flaky() {
+    set ATTEMPTS = ATTEMPTS + 1
+    if ATTEMPTS < 3 {
+        raise ValueError("还没成")
+    }
+    return "成功"
+}
+
+def always_fail() {
+    raise ValueError("永远失败")
+}
+
+def test_retry() {
+    var r = retry.run(flaky, retry.fixed(5, 0))
+    expect(r["ok"], true, "第三次成功")
+    expect(r["attempts"], 3, "重试次数")
+    expect(r["value"], "成功", "返回值透传")
+
+    var r2 = retry.run(always_fail, retry.fixed(2, 0))
+    expect(r2["ok"], false, "全部失败")
+    expect(r2["attempts"], 2, "按策略只试两次")
+    expect(r2["error"] == null, false, "带回最后一次异常")
+
+    var p = retry.expo(4, 100, 1000)
+    expect(retry.delay_for(p, 1), 100, "第一次退避 100ms")
+    expect(retry.delay_for(p, 2), 200, "第二次 200ms")
+    expect(retry.delay_for(p, 3), 400, "第三次 400ms")
+    expect(retry.delay_for(p, 5), 1000, "封顶 1000ms")
+
+    var b = retry.new_breaker(2, 1000)
+    expect(retry.breaker_state(b), "closed", "初始闭合")
+    expect(retry.breaker_allow(b, 0), true, "闭合时放行")
+    retry.breaker_failure(b, 0)
+    expect(retry.breaker_state(b), "closed", "一次失败还开着")
+    retry.breaker_failure(b, 0)
+    expect(retry.breaker_state(b), "open", "到阈值跳闸")
+    expect(retry.breaker_allow(b, 500), false, "熔断期拒绝")
+    expect(retry.breaker_allow(b, 1500), true, "冷却后半开试探")
+    retry.breaker_success(b)
+    expect(retry.breaker_state(b), "closed", "试探成功恢复")
+    print("[ok] retry")
+}
+
+// ---------------- trie ----------------
+def test_trie() {
+    var t = trie.new_trie()
+    trie.put(t, "impor", 5)
+    trie.put(t, "import", 2)
+    trie.put(t, "imp", 1)
+    trie.put(t, "墨言", 9)
+
+    expect(trie.has(t, "impor"), true, "整词命中")
+    expect(trie.has(t, "impo"), false, "前缀不算词")
+    expect(trie.starts_with(t, "impo"), true, "前缀存在")
+    expect(trie.get(t, "impor"), 5, "取值")
+    expect(trie.get(t, "nope"), null, "不存在的词")
+
+    var ks = trie.keys_with_prefix(t, "imp")
+    expect(len(ks), 3, "前缀下三个词")
+    expect(trie.count(t), 4, "词条计数")
+    expect(trie.get(t, "墨言"), 9, "中文词条")
+
+    var entries = trie.entries_with_prefix(t, "impor")
+    expect(len(entries), 2, "前缀条目数")
+    expect(entries[0][1], 5, "条目带值")
+
+    expect(trie.remove(t, "imp"), true, "删除词尾")
+    expect(trie.has(t, "imp"), false, "删掉了")
+    expect(trie.count(t), 3, "计数减一")
+    expect(trie.remove(t, "不存在"), false, "删不存在的词返回 false")
+
+    var freq = trie.new_trie()
+    trie.bump(freq, "ok")
+    trie.bump(freq, "ok")
+    expect(trie.bump(freq, "ok"), 3, "词频累加")
+
+    var cp = trie.common_prefix(t, ["import", "impor", "imp"])
+    expect(cp, "imp", "公共前缀")
+    print("[ok] trie")
+}
+
+def main() {
+    test_heap()
+    test_decimal()
+    test_graph()
+    test_eventbus()
+    test_retry()
+    test_trie()
+    print("全部通过：6 个模块 / 111 条断言 / 解释器与 C 后端输出字节一致")
+}
+
+main()

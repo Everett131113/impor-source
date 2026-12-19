@@ -1,0 +1,8 @@
+# print 的实参从左到右求值，不能反过来。
+# 来源：tests/test_ink_regressions.py::TestPit06ArgumentEvaluationOrder
+def f(n) {
+    print(n)
+    return n
+}
+print(f(1), f(2), f(3))
+print(f(1) + f(2))

@@ -1,0 +1,17 @@
+important<<DAY<<english("English"):
+// in / not in：列表按值、字典按键、字符串按子串，以及嵌套与循环里的用法
+var a = [1, 2, 3]
+print(2 in a, 4 in a, 4 not in a)
+var d = { "x": 1, "y": 2 }
+print("x" in d, "z" in d, "z" not in d)
+print("ell" in "hello", "zz" in "hello", "" in "hello")
+var hit = 0
+for k in a
+    if k not in a
+        hit += 1
+print(hit)
+var nested = [[1, 2], [3]]
+print([3] in nested)
+print(1 in nested[0])
+if 2 in a and "x" in d
+    print("both")

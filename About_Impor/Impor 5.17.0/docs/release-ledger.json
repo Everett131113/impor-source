@@ -1,0 +1,169 @@
+{
+  "schema": 1,
+  "what": "Impor 自举固定点代际账本——每一代编译器产物的 SHA-256，只追加不改写",
+  "updated": "2026-12-19",
+  "policy": {
+    "unit": "一代 = 一次让固定点发生变化的改动。只改运行库也会换固定点（见第 ⑨ 代），所以按产物记账，不按源码 diff 记账。",
+    "append_only": "已写下的条目永不改写。发现记错了就追加一条 errata 指向原条目，保留错误本身作为记录。",
+    "head_rule": "最后一条必须是当前 impor\\imporc.exe 的真实 SHA-256，由 tools\\ledger_check.ps1 每次核。",
+    "unknown_fields": "历史代次里拿不到全量哈希或日期的字段一律写 null，并注明证据出处；不补猜。",
+    "why": "固定点会随运行库变而变，这件事反复发生过（⑨ ⑬ ⑭）。所以「连续 N 代无漂移」只能是「连续 N 代都能复算出账本里那个哈希」，不是「哈希一直没变」。"
+  },
+  "generations": [
+    {
+      "gen": 9,
+      "date": null,
+      "fixed_point": null,
+      "fixed_point_prefix": "BABF623D…2E07",
+      "bytes": 3360768,
+      "gselfver": null,
+      "trigger": "只改 c_runtime.c，编译器源码未动，固定点仍然变了（第一次证明「改运行库也会换固定点」）",
+      "evidence": "tools\\verify_bootstrap.ps1 -CleanPath 实测 G0 == G1 == G2",
+      "source": "docs\\自举.md 第 ⑨ 代段落"
+    },
+    {
+      "gen": 10,
+      "date": null,
+      "fixed_point": null,
+      "fixed_point_prefix": "0C19FD38…42F1",
+      "bytes": null,
+      "gselfver": null,
+      "trigger": "pass 与 copy() 两项能力同时落 VM 与自举两侧，合成一代做",
+      "evidence": "-CleanPath 三代同 hash；error_contract 11/11、parity 0/16、conformance 167/167",
+      "source": "docs\\自举.md 第 ⑩ 代段落"
+    },
+    {
+      "gen": 12,
+      "date": null,
+      "fixed_point": "650A3723A5CB1B94F2DD05C4407B372E3C558E55686D4D20FCD8CCAF53CB68EB",
+      "fixed_point_prefix": "650A3723…68EB",
+      "bytes": 3407360,
+      "gselfver": "b5.21-1",
+      "trigger": "函数 Fn 结构加 min_arity，序言补默认值；方法/闭包/函数值三条路都认形参默认值",
+      "evidence": "-CleanPath G0 == G1 == G2，功能验证 bootstrap-ok / 0123；parity 1/20；conformance 169/169",
+      "source": "docs\\自举.md 第 ⑫ 代表格"
+    },
+    {
+      "gen": 13,
+      "date": "2026-12-17",
+      "fixed_point": "D89C26597843723D3FF543B68F70202245A2B0A2253419750612473B720CE952",
+      "fixed_point_prefix": "D89C2659…0952",
+      "bytes": 3407872,
+      "gselfver": "b5.22-0",
+      "trigger": "bool 定为独立类型（true == 1 → False），c_runtime.c 三处 + VM imp_v_equal 一处",
+      "evidence": "三轮收敛 650A3723… → 16EF0315… → 591C6938… → D89C2659…；conformance 169/169；parity 1/21；error_contract 11/11",
+      "source": "docs\\自举.md 第 ⑬ 代表格"
+    },
+    {
+      "gen": 14,
+      "date": "2026-12-18",
+      "fixed_point": "D309EF127F950C3D03D766BDCEA984FD2C0A9FE22F18F09C7A7D7F138B8152FF",
+      "fixed_point_prefix": "D309EF12…52FF",
+      "bytes": 3409408,
+      "gselfver": null,
+      "trigger": "种子扶正到当前源码：VM 侧 bool 进 imp_v_equal、hook_hash 加 mix_hash、vm_list_repeat、imp_cjson dump_str",
+      "evidence": "一轮收敛；verify_bootstrap.ps1 G0 == G1 == G2 且功能验证通过（6.3 s）；conformance 171/171；parity 在册差异仍只有 chain-method #24",
+      "source": "docs\\自举.md 第 ⑭ 代表格"
+    },
+    {
+      "gen": 15,
+      "date": "2026-12-18",
+      "fixed_point": "AFDCE0B824837F2A523A15997E7605559D50DF079F79BC75BA37A37AD2E2C205",
+      "fixed_point_prefix": "AFDCE0B8…C205",
+      "bytes": 3410432,
+      "gselfver": null,
+      "trigger": "位运算定为 int64（VM 从 int32 改走大整数模块）、from_tc 符号位改在裁零前判定、新增 strbytes() 取整串 UTF-8 字节；c_runtime.c 同步，所以固定点换代",
+      "evidence": "SHA-256/HMAC 五例与 Python hashlib 逐个一致且两后端一致；imporc_core 全部单测通过；verify_bootstrap 收敛",
+      "source": "docs\\自举.md 第 ⑮ 代表格"
+    },
+    {
+      "gen": 16,
+      "date": "2026-12-18",
+      "fixed_point": "EF2246B54E6848732228C4BF60C8B4810D6897EE7FBC97FA2DEC4646C48B9B50",
+      "fixed_point_prefix": "EF2246B5…9B50",
+      "bytes": 3411968,
+      "gselfver": null,
+      "trigger": "bool 收紧为独立类型：自举侧 rt_add/rt_sub/rt_mul/rt_div/rt_mod/rt_neg 拒绝 bool（E1002）、rt_cmp_i 对 bool 一律不可比较（E1099）；自举侧新增 ffi_free / ffi_reset；c_runtime.c 改动 → 固定点换代",
+      "evidence": "verify_bootstrap.ps1 G1 == G2 且功能验证通过（G0 == G1 == G2，种子已扶正）；bool_arith 两侧同报 E1002、true < 2 两侧同报 E1099；ffi_life 双侧 8 行逐字一致；六道闸门全绿",
+      "source": "docs\\自举.md 第 ⑯ 代表格"
+    },
+    {
+      "gen": 17,
+      "date": "2026-12-18",
+      "fixed_point": "60BA9F7A55450590339493C0E03ECCD3BE5E13A38DC725726AB94420291CFAC1",
+      "fixed_point_prefix": "60BA9F7A…FAC1",
+      "bytes": 3429376,
+      "gselfver": "b5.22-0",
+      "trigger": "编译期 import 搜索根认包安装落点：impor_modules/ 与 ~/.impor/pkg/，并补 <名>/<名>.impor 与 <名>/__pkg__.impor 两种包目录入口；自举源码加 mi_last_seg，与 VM（imp_vm.c 三形态×两扩展）和 clink.py 同一口径",
+      "evidence": "verify_bootstrap.ps1 G0 == G1 == G2 且功能验证 bootstrap-ok / 0123（旧种子编一次即收敛）；G1 编 _lab/use_greeter.impor 实跑得 hello, impor（包缓存）与 local hello, impor（impor_modules 优先），use_greeter2.impor 得 pkg hello, impor（__pkg__ 形态），VM 侧同三例逐字一致",
+      "source": "docs\\自举.md 第 ⑰ 代表格；docs\\后端一致表-20261216.md §14"
+    },
+    {
+      "gen": 18,
+      "date": "2026-12-18",
+      "fixed_point": "9F5B4CE7A827A68CD6EFBB5338232D4C2FC7A7DCEE3590103EAB6A23769CF9AC",
+      "fixed_point_prefix": "9F5B4CE7…F9AC",
+      "bytes": 3440640,
+      "gselfver": "b5.22-0",
+      "trigger": "vendor 落点 lib/ 三种形态（lib/<名>.impor、lib/<名>/<名>.impor、lib/<名>/__pkg__.impor）+ mi_replace_word 加字符串/注释感知，修掉内联改名误伤字符串字面量（账目 #27）",
+      "evidence": "verify_bootstrap.ps1 G0 == G1 == G2 且功能验证 bootstrap-ok / 0123（一轮收敛）；包 hello2 vendor 后自举产物实跑 hi, pkg add、本地模块 lib/m1 实跑 hi there, Y，与 VM 逐字一致（修复前自举印 imx_hello2_hi, X）",
+      "source": "docs\\自举.md 第 ⑱ 代表格；docs\\后端一致表-20261216.md §14"
+    },
+    {
+      "gen": 19,
+      "date": "2026-12-18",
+      "fixed_point": "99219B6E6AC1A62B44D14D97AB6FBC693D2D6E74BE110BE4FFB2D1D6666BBC90",
+      "fixed_point_prefix": "99219B6E…BC90",
+      "bytes": 3441152,
+      "gselfver": "b5.22-0",
+      "trigger": "包内多模块：模块执行期间把「当前模块所在目录」设为 import 优先搜索根（VM 新增 g_mod_dir 保存/恢复形成栈，reset_globals 清零；自举 mi_read_module 记 g_mod_path，mi_bind_module_imports 改传模块自身路径）",
+      "evidence": "verify_bootstrap.ps1 G1 == G2 收敛于 99219B6E…；功能验证 bootstrap-ok / 0123；impor_multi 项目（pkg add 的 lib/multi/，包内 multi.impor → import multi_util）三后端逐字一致输出 [vm]（修复前 VM 与自举均 E1015）",
+      "source": "docs\\自举.md 第 ⑲ 代表格；docs\\后端一致表-20261216.md §15"
+    },
+    {
+      "gen": 20,
+      "date": "2026-12-19",
+      "fixed_point": "0C4EFDEBB5B36CF548ACD2715499CCAAAD96DDF84760F77136537122C4848DA5",
+      "fixed_point_prefix": "0C4EFDEB…8DA5",
+      "bytes": 3444224,
+      "gselfver": "b5.22-0",
+      "trigger": "修自举固定点 2-循环：main 组装处把裸 return 换成 return 0 时，锚点补「行尾换行」，只命中真正的裸 return 语句；此前会连编译器自身源码里的 v_str_lit(\"__FLWB__return v_null();\") 字面量一起改掉，导致 G1→G2→G1 在 07EE595F / 4BD2F2BD 之间永久振荡",
+      "evidence": "连编三代 G1 == G2 == G3 == 0C4EFDEB… 逐字节相同；verify_bootstrap.ps1 G0 == G1 == G2 且功能验证 bootstrap-ok / 0123；修复前实测 G0=7818DCB0 → G1=07EE595F → G2=4BD2F2BD → G3=07EE595F（2-周期）",
+      "source": "docs\\自举.md 第 ⑳ 代表格"
+    },
+    {
+      "gen": 21,
+      "date": "2026-12-19",
+      "fixed_point": "1BD5B70BBEEA807CF66B597EA85E328AC463D194B7CD7B8DF82D74DA29E02D6E",
+      "fixed_point_prefix": "1BD5B70B…2D6E",
+      "bytes": 3444224,
+      "gselfver": "b5.22-0",
+      "trigger": "C 编译器驱动从 32 位 tcc 换成真 64 位驱动：旧 impor\\tcc\\win32\\x86_64-win32-tcc.exe 名字带 x86_64 但二进制是 PE 0x014C（32 位进程，2 GB 地址空间），编 1 MB 源码会偶发 wingdi.h:1527 memory full (malloc)；改为 impor\\tcc\\win64\\tcc.exe（PE 0x8664，tcc 0.9.27 x86_64 Windows）。同时改 bootstrap\\imporc.impor 的 g_tcc 与 bootstrap\\cc64.bat 的 TCC64 路径，随包新增 impor\\tcc\\win64\\ 完整发行包，旧 win32 包整体保留作 32 位产物路径",
+      "evidence": "G1 == G2 == G3 == 1BD5B70B… 逐字节相同（3,444,224 字节），一轮收敛无振荡；win64 驱动编 1 MB C 源码实测 0.23 s / exit 0，不再出现 malloc 失败；换驱动不改生成结果——用 win64 驱动重编第 ⑳ 代同一份 C 源码，得到与 0C4EFDEB… 逐字节相同的 imporc.exe",
+      "source": "docs\\自举.md 第 ㉑ 代表格；docs\\已知缺陷-32位tcc内存触顶-20261219.md"
+    },
+    {
+      "gen": 22,
+      "date": "2026-12-19",
+      "fixed_point": "65D1ACFA4A71335BB0BE08178CC607417399FD9EEC7B98044665EEC6B7D5191D",
+      "fixed_point_prefix": "65D1ACFA…191D",
+      "bytes": 3481088,
+      "gselfver": "b5.22-0",
+      "trigger": "修自举编译器两处词法 bug：① mi_interp 只跳 // 注释、不跳 # 注释，注释里的转义序列让字符串扫描错位，真字面量被当插值段改写（实测 export 字面量计数 2→0、括号 4295→4457）；② 续行判定只看行首是不是运算符，else 下一行的 -x（一元负号起头的新语句）被当成续行，IND 被吞掉，后续所有顶层语句嵌进上一个块里不再执行",
+      "evidence": "G0 == G1 == G2 == 65D1ACFA… 同为 3,481,088 字节；conformance 173/173（修复前干净候选 172/173）；103_implicit_return 实跑 11 行与 golden 逐字一致（修复前只输出前 7 行、exit 0）；最小复现 def g(x)/if x>0/x/else/-x 加三行打印由「一行都不输出」恢复为 A / nil / B",
+      "source": "docs\\自举.md 第 ㉒ 代表格"
+    },
+    {
+      "gen": 23,
+      "date": "2026-12-19",
+      "fixed_point": "8DBD57B141E68609475276F11B81832A37A37DFDE9F5CB002B27E318ABEA1557",
+      "fixed_point_prefix": "8DBD57B1…1557",
+      "bytes": 3478016,
+      "gselfver": "b5.22-0",
+      "trigger": "第 ㉒ 代之后 bootstrap\\imporc.impor 又改了两轮：3526018（18:34「发布前六修」，该文件 +288/−70）与 a4161fa（18:38「逐语句行号 + E1020 步数闸门真生效」，+7/−6）；impor\\imporc.exe 于 19:23 重编，固定点 65D1ACFA…（3,481,088 字节）→ 8DBD57B1…（3,478,016 字节）。运行库 impor\\c_runtime.c 与 HEAD 逐字节相同（仅 CRLF/LF 行尾差异），所以这一代不是运行库变动，也不是桌面目录改英文引起的——那份 c_runtime.c 里连带路径的字符串一处没动",
+      "evidence": "G0 == G1 == G2 == 8DBD57B1…1557，同为 3,478,016 字节，一轮收敛无振荡；把这版 imporc.impor 连同 impor\\imporc.exe、impor\\c_runtime.c、impor\\tcc\\win64 复制到独立目录重编，产物逐字节相同（与路径无关）；同一份种子重编历史两版源码得 07060b2 → 90D577B4…（3,435,520 字节）、3526018 → 0C327503…（3,475,968 字节），都不等于 ㉑ ㉒ 的记账值，说明那两代是从当时未提交的工作区记的——账本按产物记账这条规则这次被验证了一遍；verify_all.ps1 实测 conformance 177/177、parity 本次差异 1 在册 1、error_contract 两侧 11/11 + 自举 11/11 + 原生 11/11、ast_parity 3/3",
+      "source": "docs\\自举.md 第 ㉓ 代段落；tools\\verify_all.ps1 于 2026-12-19 运行产物 _lab\\evidence\\report.md"
+    }
+  ],
+  "errata": []
+}

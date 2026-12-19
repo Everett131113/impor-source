@@ -1,0 +1,34 @@
+# 规格自检：ai/IMPOR-FOR-AI.compact.md 第 4 节里那些"实测可用/实测语义"，
+# 这里逐条跑一遍。规格以后要是写错了，这个用例会先红。
+# 只输出确定值：不打印时间、路径、文件大小，避免换台机器就变。
+
+print("pow", pow(2, 3), type(pow(2, 3)))
+print("sqrt", sqrt(2))
+print("num", num("3"), type(num("3")))
+print("abs", abs(-4))
+print("round", round(2.6))
+
+expect(2 + 2, 4)
+expect("a" + "b", "ab")
+print("expect-ok", true)
+
+print("args", len(args()))
+print("env-nil", type(getenv("IMP_SPEC_NO_SUCH_VAR")))
+print("env-dflt", getenv("IMP_SPEC_NO_SUCH_VAR", "dflt"))
+
+var a = []
+arrappend(a, 7)
+arrappend(a, 8)
+print("arr", a, len(a))
+print("arrdup", arrdup(a))
+print("list3", list(1, 2, 3))
+
+print("clock-type", type(clock()))
+print("now-type", type(now()))
+
+var s = "  Impor  "
+print("trim", trim(s))
+print("upper", upper("ab"))
+print("strcut", strcut("abcdef", 1, 3))
+
+print("json", json_decode(json_encode(list(1, 2, 3))))

@@ -1,0 +1,3 @@
+# 单引号字符串里可以直接写双引号，不需要转义。
+# 来源：tests/test_ink_regressions.py::test_single_quotes_hold_double_quotes
+print('say "hi"')

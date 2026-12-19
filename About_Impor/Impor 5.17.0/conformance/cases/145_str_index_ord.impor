@@ -1,0 +1,13 @@
+# 字符串下标与 ord：取第 i 个字符、拿它的码点。
+# 5.18.17 起这是两套后端行为一致的少数接口之一，库代码取字符一律走这两条。
+var s = "abcdef"
+print(len(s))
+print(s[0], s[5])
+print(ord(s[0]), ord(s[5]))
+var i = 0
+var acc = 0
+while i < len(s)
+    acc = acc + ord(s[i])
+    i += 1
+print(acc)
+print(s[len(s) - 1])

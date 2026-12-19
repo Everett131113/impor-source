@@ -1,0 +1,12 @@
+body a
+close a
+enter
+42
+exit nil
+1
+close a
+7
+enter
+exit Boom
+swallowed
+end

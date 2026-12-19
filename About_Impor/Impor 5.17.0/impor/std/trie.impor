@@ -1,0 +1,155 @@
+// std/trie.impor —— 前缀索引 / 自动补全（Impor 0.1）
+//
+// 为什么不是「指针树」：Impor 的容器在跨函数返回、写入容器槽位时会走复制路径，
+// 一个 node 被 put 进父节点之后再改它，改动不会回传（两端行为还不一致，见 README 的
+// bug 记录）。指针树在这个语言里不成立，所以这里用**平铺前缀表**：
+//   { "m": { "词": 值, ... } }
+// 查询走一次遍历，O(词条数)；一万条以内、补全这种交互场景完全够用。
+// 好处是三端（解释器 / C 后端 / native64）行为严格一致，且没有深下标。
+//
+// 用法：
+//   import std.trie
+//   var t = std.trie.new_trie()
+//   std.trie.put(t, "impor", 5)
+//   std.trie.has(t, "impor")                   // true
+//   print(std.trie.keys_with_prefix(t, "im"))  // ["impor"]
+
+def new_trie() {
+    return { "m": {} }
+}
+
+def put(t, word, val) {
+    var m = t["m"]
+    m[word] = val
+    return val
+}
+
+// 词频：已有就 +1，没有就从 1 开始
+def bump(t, word) {
+    var m = t["m"]
+    var cur = null
+    for k in m {
+        if k == word {
+            set cur = m[k]
+        }
+    }
+    if cur == null {
+        m[word] = 1
+        return 1
+    }
+    m[word] = cur + 1
+    return cur + 1
+}
+
+def get(t, word) {
+    var m = t["m"]
+    for k in m {
+        if k == word {
+            return m[k]
+        }
+    }
+    return null
+}
+
+def has(t, word) {
+    var m = t["m"]
+    for k in m {
+        if k == word {
+            return true
+        }
+    }
+    return false
+}
+
+// 是否有以 prefix 开头的词
+def starts_with(t, prefix) {
+    var m = t["m"]
+    for k in m {
+        if strstart(k, prefix) {
+            return true
+        }
+    }
+    return false
+}
+
+// 前缀下的所有词，按字典序
+def keys_with_prefix(t, prefix) {
+    var m = t["m"]
+    var out = []
+    for k in m {
+        if strstart(k, prefix) {
+            arrappend(out, k)
+        }
+    }
+    return arrsort(out)
+}
+
+// 形如 [["impor", 5], ["import", 2]]
+def entries_with_prefix(t, prefix) {
+    var words_hit = keys_with_prefix(t, prefix)
+    var out = []
+    var i = 0
+    while i < len(words_hit) {
+        arrappend(out, [words_hit[i], get(t, words_hit[i])])
+        i += 1
+    }
+    return out
+}
+
+def words(t) {
+    return keys_with_prefix(t, "")
+}
+
+def count(t) {
+    return len(t["m"])
+}
+
+// 删除：重建一张表（不改原表，避免遍历时改容器的未定义行为）
+def remove(t, word) {
+    var m = t["m"]
+    var found = false
+    var fresh = {}
+    for k in m {
+        if k == word {
+            set found = true
+        } else {
+            fresh[k] = m[k]
+        }
+    }
+    if not found {
+        return false
+    }
+    t["m"] = fresh
+    return true
+}
+
+// 最长公共前缀：不看表，直接比对给的这组词
+def common_prefix(t, items) {
+    if len(items) == 0 {
+        return ""
+    }
+    var first = items[0]
+    var i = 0
+    var out = ""
+    while i < len(first) {
+        var ch = strcut(first, i, i + 1)
+        var ok = true
+        var j = 1
+        while j < len(items) {
+            if len(items[j]) <= i {
+                set ok = false
+            } else {
+                if strcut(items[j], i, i + 1) != ch {
+                    set ok = false
+                }
+            }
+            j += 1
+        }
+        if not ok {
+            break
+        }
+        set out = out + ch
+        i += 1
+    }
+    return out
+}

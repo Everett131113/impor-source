@@ -1,0 +1,7 @@
+one
+green
+default
+default
+v=7
+minus
+other

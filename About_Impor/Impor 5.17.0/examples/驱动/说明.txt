@@ -1,0 +1,75 @@
+驱动 —— Impor 自己写 .sys，再自己把它装进内核
+================================================
+
+这个目录里没有 C 编译器、没有 WDK、没有签名工具。
+.sys 文件是 Impor 把 PE 头和机器码一个字节一个字节摆出来的，
+装载也是 Impor 发 syscall 让内核干的。
+
+一、文件
+
+    01_写驱动.impor   生成 C:\Users\Public\ImporTest.sys（不需要管理员）
+    02_装驱动.impor   开特权 → 建服务键 → NtLoadDriver（需要管理员）
+    03_卸驱动.impor   卸载 → 删服务键（需要管理员）
+    装驱动.bat        自动申请管理员，然后跑 01 + 02
+    卸驱动.bat        自动申请管理员，然后跑 03
+
+    跑法：双击 装驱动.bat，看到 UAC 点"是"。
+
+二、这个驱动是什么
+
+    一个 1536 字节的最小合法内核映像：
+      Subsystem = 1（NATIVE）
+      DriverEntry = 51 192 195（xor eax,eax ; ret）→ 返回 STATUS_SUCCESS
+      没有导入表，所以它不调用任何内核函数，什么也不做
+
+    它的作用是"把门推开"：证明 Impor 能产出内核映像、能被内核接受、
+    能走完加载流程。等这一关过了，再往里加设备对象和 IOCTL 才有意义。
+
+三、内核那边已经确认过的
+
+    用 NtCreateSection(SEC_IMAGE) 让内核的映像映射器完整过了一遍这个文件，
+    返回 0 —— 说明 PE 头、节表、重定位全都合法（随便拿个文本文件试，
+    会返回 0xC000012F，所以这个 0 是真结果，不是空转）。
+
+    装载那一步在非管理员下返回 0xC0000061（权限不够），
+    说明参数被内核正常接受了；如果是参数写错，回来的会是 0xC000000D。
+
+四、还差什么：签名
+
+    Windows 默认只允许签名过的驱动进内核。这台机器：
+      VBS / HVCI = 关（查过，不是它们在挡）
+      驱动强制签名 = 开（默认）
+    所以现在装，会返回 0xC0000428（STATUS_INVALID_IMAGE_HASH）。
+
+    想真正装进去，需要让 Windows 这次开机不强制签名：
+
+      1. 设置 → 系统 → 恢复 → 高级启动 → 立即重新启动
+      2. 疑难解答 → 高级选项 → 启动设置 → 重启
+      3. 重启后按 F7（或数字 7）：禁用驱动程序强制签名
+      4. 开机后双击 装驱动.bat，看到 UAC 点是
+
+    这次开机内有效，重启就恢复原样 —— 不会留下永久改动的系统设置。
+    装成功后可以这样确认：
+
+      driverquery /v | findstr ImporTest
+      sc query ImporTest
+
+    用完双击 卸驱动.bat 卸掉（或者直接重启）。
+
+五、下一层能做什么
+
+    有了这条链，驱动里就能做 Ring3 一律做不到的事：
+      in / out（端口 I/O）、rdmsr / wrmsr、关中断、改 IDT、DMA
+    做法是：驱动里 IoCreateDevice 建个设备 + IoCreateSymbolicLink 建个
+    链接，用户态（还是 Impor）CreateFile("\\.\ImporTest") + DeviceIoControl
+    把要读写的端口号送进去。那一步要给 PE 加导入表（ntoskrnl 的函数），
+    PE 结构这边已经跑通，加导入表是同一套字节的活。
+
+六、注意
+
+  * 驱动代码写错会蓝屏（BSOD），不是崩溃一个进程那么简单。
+    现在这个版本只有三条字节，风险接近于零；往里加东西要一步一步来。
+  * 别把 C:\Users\Public\ImporTest.sys 挪到中文路径下再装 ——
+    ImagePath 是宽字符串，路径里带中文会在编码上出岔子。
+  * 服务键位置：HKLM\SYSTEM\CurrentControlSet\Services\ImporTest
+    手动删也行：sc delete ImporTest

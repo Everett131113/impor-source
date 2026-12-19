@@ -1,0 +1,10 @@
+# 一个 try 挂多个 catch，按书写顺序匹配第一个类型相符的。
+# 来源：tests/test_ink_regressions.py::test_first_matching_catch_wins
+try {
+    var a = [1]
+    print(a[99])
+} catch IndexError e1 {
+    print("c1")
+} catch e2 {
+    print("c2")
+}

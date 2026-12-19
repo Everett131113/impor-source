@@ -1,0 +1,163 @@
+// std/json.impor — JSON 解析与序列化（运行时内建 json_encode/json_decode 的封装）
+// 4.5：补齐字典/数组取值、键列表、校验，避免调用方各自判空。
+
+def has_key(d, k) {
+    for x in d {
+        if x == k {
+            return true
+        }
+    }
+    return false
+}
+
+def parse(text) {
+    return json_decode(text)
+}
+
+def stringify(value) {
+    return json_encode(value)
+}
+
+def try_parse(text) {
+    // 解析失败返回 null，不抛异常；调用方必须显式判空。
+    try {
+        return json_decode(text)
+    } catch e {
+        return null
+    }
+}
+
+def is_valid(text) {
+    var v = try_parse(text)
+    return v != null
+}
+
+def get(obj, key, fallback) {
+    if type_of(obj) == "dict" {
+        if has_key(obj, key) {
+            return obj[key]
+        }
+    }
+    return fallback
+}
+
+def keys_of(obj) {
+    var out = []
+    if type_of(obj) != "dict" {
+        return out
+    }
+    for k in obj {
+        arrappend(out, k)
+    }
+    return out
+}
+
+def has(obj, key) {
+    if type_of(obj) != "dict" {
+        return false
+    }
+    return has_key(obj, key)
+}
+
+def array_len(obj) {
+    if type_of(obj) == "list" {
+        return len(obj)
+    }
+    return 0
+}
+
+def merge(a, b) {
+    var out = { }
+    for k in a {
+        out[k] = a[k]
+    }
+    for k in b {
+        out[k] = b[k]
+    }
+    return out
+}
+
+// 序列化三个名字：dumps / compact 走内建 json_encode（紧凑一行），
+// dump 带缩进（每层两个空格）。加这三个是因为 lib/std/json.impor 里一直有，
+// 而 import std.json 先命中这份、拿到的是没有它们的旧库，调用方只能撞 E1006。
+def quote(s) {
+    return json_encode(s)
+}
+
+def dumps(v) {
+    return json_encode(v)
+}
+
+def compact(v) {
+    return json_encode(v)
+}
+
+def pad_of(n) {
+    var p = ""
+    var i = 0
+    while i < n {
+        p = p + "  "
+        i = i + 1
+    }
+    return p
+}
+
+def dump_level(v, indent, level) {
+    var t = type_of(v)
+    if t == "list" {
+        if len(v) == 0 {
+            return "[]"
+        }
+        var pad = pad_of(level + 1)
+        var out = "[\n"
+        var n = 0
+        for x in v {
+            if n > 0 {
+                out = out + ",\n"
+            }
+            out = out + pad + dump_level(x, indent, level + 1)
+            n = n + 1
+        }
+        return out + "\n" + pad_of(level) + "]"
+    }
+    if t == "dict" {
+        var ks = keys_of(v)
+        if len(ks) == 0 {
+            return "{}"
+        }
+        var pad2 = pad_of(level + 1)
+        var out2 = "{\n"
+        var m = 0
+        for k in ks {
+            if m > 0 {
+                out2 = out2 + ",\n"
+            }
+            out2 = out2 + pad2 + json_encode(k) + ": " + dump_level(v[k], indent, level + 1)
+            m = m + 1
+        }
+        return out2 + "\n" + pad_of(level) + "}"
+    }
+    return json_encode(v)
+}
+
+def dump(v, indent) {
+    if indent < 1 {
+        return json_encode(v)
+    }
+    return dump_level(v, indent, 0)
+}
+
+export parse
+export stringify
+export try_parse
+export is_valid
+export get
+export keys_of
+export has
+export array_len
+export merge
+export quote
+export dumps
+export compact
+export dump
+

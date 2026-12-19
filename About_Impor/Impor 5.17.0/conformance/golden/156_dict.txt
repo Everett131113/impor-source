@@ -1,0 +1,10 @@
+empty dict 0 {}
+two {'a': 1, 'b': 2} 2 True False
+get 1 2 nil 0
+pairs {'x': 1, 'y': 2} 2 ['x', 'y'] [1, 2]
+items [['x', 1], ['y', 2]]
+sum 3
+overwrite 10 2
+after-remove False 1 ['y']
+is-dict dict
+nested {'in': {'k': 5}}

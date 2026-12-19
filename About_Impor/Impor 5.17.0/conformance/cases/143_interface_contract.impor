@@ -1,0 +1,31 @@
+interface Shape
+    def area()
+    def label()
+
+abstract class Base implements Shape
+    def label()
+        return "base"
+
+class Square(Base)
+    def area()
+        return 4
+
+var s = new Square()
+print(s.area())
+print(s.label())
+
+interface A
+    def a()
+
+interface B(A)
+    def b()
+
+class K implements B
+    def a()
+        print("a")
+    def b()
+        print("b")
+
+var k = new K()
+k.a()
+k.b()

@@ -1,0 +1,15 @@
+# rules_runaway.impor —— 客户把规则写坏了：死循环
+#
+# 这不是假想的边界。现场改阈值时把 at_risk 写成"只要温度不为负就继续等"，
+# 一不小心就是死循环。进程内嵌入没有 TerminateProcess 可用，
+# 唯一的保险是 VM 在指令边界扣预算。这个脚本就是用来证明那一刀真的落得下去：
+#   - 宿主设 100 ms 预算
+#   - 运行返回 IMP_EMB_ERR_TIMEOUT
+#   - 宿主进程活着，采集线程继续跑
+
+def judge(t, v, a)
+    var temp = float(t)
+    var i = 0
+    while temp >= 0
+        set i = i + 1
+    return "OK"

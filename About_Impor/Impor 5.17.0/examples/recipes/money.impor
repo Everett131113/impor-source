@@ -1,0 +1,64 @@
+# examples/recipes/money.impor —— 业务样板之二：算钱（一分不差）
+#
+#   .\impor\imporc.exe build examples\recipes\money.impor -o _lab\money.exe
+#   _lab\money.exe
+#
+# 全程 int64「分」，没有一次浮点参与：数量×单价 → 折扣 → 税额 → 合计 → 三人平摊。
+
+import std.decimal as dec
+
+def main()
+    var fails = 0
+    if dec.parse("0.1") + dec.parse("0.2") != 30
+        set fails = fails + 1
+        print("FAIL 0.1+0.2")
+    if dec.fmt(30) != "0.30"
+        set fails = fails + 1
+        print("FAIL fmt(30) =", dec.fmt(30))
+    if dec.fmt(dec.parse("1234.5")) != "1234.50"
+        set fails = fails + 1
+        print("FAIL 补零")
+    print("decimal 自检失败项：", fails, "（0 才算过）")
+
+    var names = ["机械键盘", "显示器支架", "数据线"]
+    var prices = ["1299.00", "199.90", "29.90"]
+    var qtys = [2, 1, 5]
+
+    var sub = 0
+    var i = 0
+    while i < len(names)
+        var one = dec.parse(prices[i])
+        var s = one * qtys[i]
+        set sub = sub + s
+        print(names[i], "  单价", dec.fmt(one), " ×", qtys[i], "  = ", dec.fmt(s))
+        set i = i + 1
+    print("小计：", dec.fmt_cny(sub))
+
+    var off = div(sub * 8 + 50, 100)
+    var after = sub - off
+    print("优惠 8%：-", dec.fmt(off), "  折后", dec.fmt(after))
+
+    var tax = div(after * 13 + 50, 100)
+    var total = after + tax
+    print("税额 13%：", dec.fmt(tax), "  价税合计", dec.fmt_cny(total))
+
+    var parts = dec.split(total, 3)
+    print("三人平摊：", dec.fmt(parts[0]), " / ", dec.fmt(parts[1]), " / ", dec.fmt(parts[2]))
+    var sum3 = parts[0] + parts[1] + parts[2]
+    print("闭合校验（三份之和 == 总额）：", sum3 == total, sum3, "vs", total)
+
+    var w = dec.split_weight(total, [3, 2, 1])
+    var sw = w[0] + w[1] + w[2]
+    print("按 3:2:1 分摊：", dec.fmt(w[0]), " / ", dec.fmt(w[1]), " / ", dec.fmt(w[2]),
+          "  闭合：", sw == total)
+
+    print("---- 为什么不用 float ----")
+    print("0.1 + 0.2 =", 0.1 + 0.2)
+    print("100 元的 13% 用 float =", 100.0 * 0.13)
+
+    if fails != 0
+        print("decimal 自检没过，业务数字不可信")
+        exit(2)
+    print("ok")
+
+main()

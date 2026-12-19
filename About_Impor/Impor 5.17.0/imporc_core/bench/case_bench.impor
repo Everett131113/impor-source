@@ -1,0 +1,15 @@
+def fib(n) {
+  if n < 2 { return n }
+  return fib(n-1) + fib(n-2)
+}
+def sumto(n) {
+  var i = 0
+  var s = 0
+  while i < n {
+    s = s + 1
+    i = i + 1
+  }
+  return i
+}
+print(fib(25))
+print(sumto(1000000))

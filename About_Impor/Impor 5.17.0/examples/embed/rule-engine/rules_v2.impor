@@ -1,0 +1,35 @@
+# rules_v2.impor —— 同一个客户，第二天改过的规则
+#
+# 变化（模拟"现场反馈：上一版漏报，把门限收紧"）：
+#   temp_max 100 -> 88，vib_max 5.0 -> 4.0
+#   另外把预警线从九成提到八成，并要求温度与振动同时偏高才算 WARN（降误报）
+#
+# 宿主只做一次 reload，二进制没动过。这就是 Impor 在这一层的价值：
+#   业务规则的变更不需要重新发版、不需要客户装任何东西。
+
+def read_cfg(key)
+    return float(host_call("cfg", key))
+
+def judge(t, v, a)
+    var temp = float(t)
+    var vib = float(v)
+    var amp = float(a)
+
+    var tmax = read_cfg("temp_max")
+    var vmax = read_cfg("vib_max")
+    var amax = read_cfg("amp_max")
+
+    if temp >= tmax * 2.0 or vib >= vmax * 2.0 or amp >= amax * 2.0
+        return "ALARM"
+    if temp >= tmax or vib >= vmax or amp >= amax
+        return "TRIP"
+
+    # v2 改动：必须"温度和振动同时到八成"才预警，单一指标偏高只记 OK
+    if temp >= tmax * 0.8 and vib >= vmax * 0.8
+        return "WARN"
+    if amp >= amax * 0.8
+        return "WARN"
+    return "OK"
+
+def ruleset_info()
+    return "plant-A rules v2 | temp_max=" + host_call("cfg", "temp_max") + " vib_max=" + host_call("cfg", "vib_max")

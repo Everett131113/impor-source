@@ -1,0 +1,106 @@
+[
+  {
+    "name": "201_div_zero",
+    "src": "print(1 / 0)\n",
+    "expect": {
+      "runtime": true,
+      "code": "E1001",
+      "line": 0,
+      "count": 0,
+      "must": [
+        "除数是 0"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "202_index_error",
+    "src": "var a = [1]\nprint(a[5])\n",
+    "expect": {
+      "runtime": true,
+      "code": "E1003",
+      "line": 0,
+      "count": 0,
+      "must": [
+        "下标"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "203_key_error",
+    "src": "var d = {\"a\": 1}\nprint(d[\"b\"])\n",
+    "expect": {
+      "runtime": true,
+      "code": "E1004",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "204_name_error",
+    "src": "print(nosuchname)\n",
+    "expect": {
+      "runtime": true,
+      "code": "E1008",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "205_const_assign",
+    "src": "const c = 1\nc = 2\n",
+    "expect": {
+      "runtime": true,
+      "code": "E1009",
+      "line": 0,
+      "count": 0,
+      "must": [
+        "不可修改"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "206_attr_error",
+    "src": "var a = 1\nprint(a.b)\n",
+    "expect": {
+      "runtime": true,
+      "code": "E1006",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "207_module_missing",
+    "src": "import nosuchmodule\n",
+    "expect": {
+      "runtime": true,
+      "code": "E1015",
+      "line": 0,
+      "count": 0,
+      "must": [
+        "找不到模块"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "208_int_of_string",
+    "src": "print(1 + \"a\")\n",
+    "expect": {
+      "runtime": true,
+      "code": "E1002",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  }
+]

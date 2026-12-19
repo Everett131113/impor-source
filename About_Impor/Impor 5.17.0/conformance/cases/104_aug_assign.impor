@@ -1,0 +1,18 @@
+important<<DAY<<english("English"):
+// 复合赋值 += -= *= /= %= 在标量与字符串上的语义
+var a = 1
+a += 4
+print(a)
+a -= 2
+print(a)
+a *= 3
+print(a)
+a %= 4
+print(a)
+var s = "ab"
+s += "cd"
+print(s)
+var t = 0
+for i in range(5)
+    t += i
+print(t)

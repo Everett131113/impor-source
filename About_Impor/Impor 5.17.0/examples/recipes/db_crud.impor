@@ -1,0 +1,71 @@
+# examples/recipes/db_crud.impor —— 业务语言的第一个样板：落库、查询、聚合、出错
+#
+# 编译并运行（仓库根）：
+#   .\impor\imporc.exe build examples\recipes\db_crud.impor -o _lab\db_crud.exe
+#   _lab\db_crud.exe
+#
+# 目标不是演示语法，是给出三个可复算的数字：
+#   1) 一万行写在事务里要多久
+#   2) 读回行成字典数组要多久
+#   3) 聚合交给 SQL 比拉回内存快多少
+#
+# 金额为什么用「分」存整数：业务系统里绝不能用浮点存钱（0.1+0.2 != 0.3）。
+#   顺带还绕开了 runtime 的一个已知缺陷：ffi_call 的浮点返回值目前恒为 0.0，
+#   见 docs/事后分析-FFI每调用开销-20261217.md §9。等那条修好，这里也不用改。
+
+import std.db as db
+
+var g_n = 10000
+
+def seed(d, n)
+    d.exec("drop table if exists orders")
+    d.exec("create table orders(id int, city text, amount_cents int)")
+    var t0 = clock()
+    d.begin()
+    var i = 0
+    while i < n
+        d.exec("insert into orders values(" + to_str(i) + "," +
+               db.lit("city" + to_str(i % 100)) + "," + to_str((i % 997) * 150) + ")")
+        i += 1
+    d.commit()
+    return clock() - t0
+
+def main()
+    var d = db.Db("_lab/db_crud.db")
+    if not d.ok()
+        print("打不开库：", d.err)
+        exit(1)
+
+    var t_ins = seed(d, g_n)
+    print("插入", g_n, "行（事务内）：", t_ins * 1000, "ms")
+
+    # 让 SQL 过滤，别把整张表拉回内存——这既是性能习惯，也是内存习惯。
+    var t1 = clock()
+    var rows = d.query("select id, city, amount_cents from orders where id < 500")
+    var t_q = clock() - t1
+    print("读回", len(rows), "行成字典：", t_q * 1000, "ms")
+    print("首行：", rows[0])
+
+    var t2 = clock()
+    var s = d.scalar("select sum(amount_cents) from orders")
+    print("SQL 聚合 sum(amount_cents)：", s, " 分，用时", (clock() - t2) * 1000, "ms")
+
+    # 分页：业务里真正会用的写法，每页 200 行
+    var t3 = clock()
+    var page = d.query("select id, amount_cents from orders order by id limit 200 offset 400")
+    print("分页 200 行：", len(page), "首行", page[0], "用时", (clock() - t3) * 1000, "ms")
+
+    # 出错要能拿到人话，而不是一个数字
+    var rc = d.exec("select * from no_such_table")
+    print("故意写错表名：rc =", rc)
+    print("错误信息：", d.last_error())
+
+    # 转义防线：带单引号的城市名必须原样存回去
+    d.exec("insert into orders values(999999," + db.lit("O'Brien") + ",0)")
+    var one = d.query("select city from orders where id = 999999")
+    print("转义后取回：", one[0]["city"])
+
+    d.close()
+    print("ok")
+
+main()

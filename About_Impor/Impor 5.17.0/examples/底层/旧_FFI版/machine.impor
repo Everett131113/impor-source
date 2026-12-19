@@ -1,0 +1,70 @@
+// examples/底层/machine.impor — 机器码实验室
+//
+// 这里每一段"字节数组"就是真正的 x64 机器码。
+// Impor 把它们写进可执行内存，CreateThread 当函数入口，CPU 直接跑。
+//
+// 运行：双击「机器码实验室.bat」
+
+use std.lowlevel
+
+print("========== 机器码实验室 ==========")
+print("")
+
+// 1) 只返回一个立即数
+print("[实验 1] 立即数返回")
+print("  机器码: B8 39 30 00 00 C3   →  mov eax, 12345 ; ret")
+var c1 = code_page([184, 57, 48, 0, 0, 195])
+print("  结果:", run_code(c1, 0))
+release(c1)
+print("")
+
+// 2) 从内存取两个数相加，写回内存
+print("[实验 2] 内存里的加法")
+print("  机器码: mov rax,[rcx] ; add rax,[rcx+8] ; mov [rcx+16],rax ; ret")
+var c2 = code_page([72, 139, 1, 72, 3, 65, 8, 72, 137, 65, 16, 49, 192, 195])
+var box = alloc(64)
+wr64(box, 111)
+wr64(box + 8, 222)
+wr64(box + 16, 0)
+run_code(c2, box)
+print("  111 + 222 =", rd64(box + 16))
+release(c2)
+print("")
+
+// 3) 纯机器码循环：1+2+...+N
+print("[实验 3] 用机器码做循环求和（不经过 Impor 的 while）")
+print("  机器码: xor rax,rax ; mov rdx,[r8] ; mov rcx,rdx ; add rax,rcx ; dec rcx ; jnz ; mov [r8+16],rax")
+var c3 = code_page([73, 137, 200, 72, 49, 192, 73, 139, 16, 72, 137, 209, 72, 3, 193, 72, 255, 201, 117, 248, 73, 137, 64, 16, 49, 192, 195])
+wr64(box, 100)
+wr64(box + 16, 0)
+run_code(c3, box)
+print("  1..100 =", rd64(box + 16))
+wr64(box, 1000000)
+wr64(box + 16, 0)
+run_code(c3, box)
+print("  1..1000000 =", rd64(box + 16))
+release(c3)
+print("")
+
+// 4) cpuid：直接问 CPU
+print("[实验 4] CPUID 取 CPU 名字")
+var c4 = code_page([83, 76, 139, 209, 65, 139, 2, 65, 139, 74, 4, 15, 162, 65, 137, 66, 8, 65, 137, 90, 12, 65, 137, 74, 16, 65, 137, 82, 20, 91, 49, 192, 195])
+var cb = alloc(64)
+wr32(cb, 0)
+wr32(cb + 4, 0)
+run_code(c4, cb)
+print("  EAX =", rd32(cb + 8), "EBX =", rd32(cb + 12), "ECX =", rd32(cb + 16), "EDX =", rd32(cb + 20))
+print("  厂商串 =", cpu_vendor())
+release(c4)
+release(cb)
+print("")
+
+// 5) rdtsc：CPU 内部计数器
+print("[实验 5] RDTSC 读时间戳计数器")
+var a1 = rdtsc()
+var a2 = rdtsc()
+print("  两次差值:", a2 - a1)
+print("")
+
+release(box)
+print("实验结束。改上面的字节数组，就能让 CPU 执行任何你想要的指令。")

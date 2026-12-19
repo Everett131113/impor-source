@@ -1,0 +1,5 @@
+print("font: {Segoe UI} 9")
+var n = 3
+print("n = {n}")
+print("two {n + 1}")
+print("call {max(1, 7)}")

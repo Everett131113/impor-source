@@ -1,0 +1,1756 @@
+# pe_gen.impor —— 用 Impor 写的最小 x64 代码生成器 + PE32+ 写出器。
+#
+# 它吃一段 Impor 子集源码，直接吐出一个能跑的 exe，全程不经过
+# gcc / tcc / 汇编器 / 链接器。这是 pe_min.impor 的下一步：
+# pe_min 证明"能写出合法 PE"，pe_gen 证明"能生成机器码"。
+#
+# 支持的子集（够跑斐波那契）：
+#   var a = 表达式
+#   set a = 表达式
+#   print(表达式)
+#   while 条件 { 语句... }
+#   if 条件 { 语句... }
+# 表达式：整数、变量、+ - * / %、< > == != <= >=、括号、一元负号。
+#
+# 代码模型：所有变量放栈上（rbp - 8*(n+1)），表达式求值结果放 rax，
+# 二元运算的中转走 push/pop。Win64 调用约定，printf 走 msvcrt。
+#
+# 两个必须记住的语言约束：
+#   1) Impor 的 % 是截断取模（-1 % 256 == -1，不是 255），写字节前必须过 by()。
+#   2) 函数调用的实参位置不能出现二元运算符：f(256 - off) 会被当成两个参数。
+#      所以下面凡是往函数里塞算式的，一律先落成局部变量。
+
+
+# ============ 字节工具 ============
+
+def by(v) -> int
+    return ((v % 256) + 256) % 256
+
+
+def push16(buf, v) -> list
+    var lo = by(v)
+    var hi = int(v / 256)
+    var r = buf + [lo]
+    return r + [by(hi)]
+
+
+def push32(buf, v) -> list
+    var u = v
+    if u < 0
+        set u = u + 4294967296
+    var hi = int(u / 65536)
+    return push16(push16(buf, u), hi)
+
+
+def push64(buf, v) -> list
+    var hi = int(v / 4294967296)
+    return push32(push32(buf, v), hi)
+
+
+def padto(buf, n) -> list
+    var r = buf
+    while len(r) < n
+        set r = r + [0]
+    return r
+
+
+# ============ 词法 ============
+
+var TKS = []
+var TTS = []
+
+
+def isdig(c) -> int
+    if c >= "0" and c <= "9"
+        return 1
+    return 0
+
+
+def isalp(c) -> int
+    if c >= "a" and c <= "z"
+        return 1
+    if c >= "A" and c <= "Z"
+        return 1
+    if c == "_"
+        return 1
+    return 0
+
+
+def tkadd(k, t)
+    set TKS = TKS + [k]
+    set TTS = TTS + [t]
+
+
+def tokenize(s)
+    set TKS = []
+    set TTS = []
+    var n = len(s)
+    var p = 0
+    while p < n
+        var c = strcut(s, p, p + 1)
+        if c <= " "
+            set p = p + 1
+        elif c == "\""
+            set p = p + 1
+            var sv = ""
+            var goS = 1
+            while goS and p < n
+                var sc = strcut(s, p, p + 1)
+                if sc == "\""
+                    set goS = 0
+                    set p = p + 1
+                else
+                    set sv = sv + sc
+                    set p = p + 1
+            tkadd("str", sv)
+        elif isdig(c)
+            var num = ""
+            var isf = 0
+            var go = 1
+            while go and p < n
+                var d = strcut(s, p, p + 1)
+                if isdig(d)
+                    set num = num + d
+                    set p = p + 1
+                elif d == "."
+                    set isf = 1
+                    set num = num + d
+                    set p = p + 1
+                else
+                    set go = 0
+            if isf == 1
+                tkadd("fnum", num)
+            else
+                tkadd("num", num)
+        elif isalp(c)
+            var id = ""
+            var go2 = 1
+            while go2 and p < n
+                var d2 = strcut(s, p, p + 1)
+                if isalp(d2) or isdig(d2)
+                    set id = id + d2
+                    set p = p + 1
+                else
+                    set go2 = 0
+            tkadd("id", id)
+        else
+            var e2 = p + 2
+            var two = strcut(s, p, e2)
+            if two == "==" or two == "!=" or two == "<=" or two == ">="
+                tkadd("op", two)
+                set p = p + 2
+            else
+                tkadd("op", c)
+                set p = p + 1
+    tkadd("eof", "")
+
+
+# ============ def 预扫描 ============
+#
+# 函数体不能内联进 main 的代码流里，所以先扫一遍 token 流，把每个顶层
+# def 的名字、参数、体区间记下来，等 main 生成完再逐个补到代码区后面。
+# 参数名用扁平数组 + 每函数偏移存，避免嵌套列表。
+
+var DFNAME = []
+var DFPC = []
+var DFPOFF = []
+var DFPLAT = []
+var DFBEG = []
+var DFEND = []
+# 每个函数返回什么类型：0 整数、1 double。scan_defs 先填 0 占位，
+# gen_func 生成完函数体后按 return 表达式的 ET 回填。
+var DF_FLT = []
+# 参数名和参数类型（与 DFPLAT 一一对应：DFPNAME[k] 的名字在 DFPLAT[k] 的类型）
+var DFPNAME = []
+# 当前函数 return 表达式的类型，gen_stmt 里遇到 return 就写这里
+var FRT = 0
+
+
+# 当前正在生成的函数下标，供 return 语句查返回类型
+var CFI = 0
+
+
+def dffind(fname) -> int
+    var i = 0
+    while i < len(DFNAME)
+        if DFNAME[i] == fname
+            return i
+        set i = i + 1
+    return -1
+
+
+def scan_defs()
+    set DFNAME = []
+    set DFPC = []
+    set DFPOFF = []
+    set DFPLAT = []
+    set DFBEG = []
+    set DFEND = []
+    set DF_FLT = []
+    set DFPNAME = []
+    var n = len(TKS)
+    var i = 0
+    var depth = 0
+    while i < n
+        var tk = TKS[i]
+        var tt = TTS[i]
+        if depth == 0 and tk == "id" and tt == "def"
+            # def <name> ( a , b ) { ... }
+            var j = i + 1
+            var fname = TTS[j]
+            set j = j + 1
+            if TTS[j] == "("
+                set j = j + 1
+            var pc = 0
+            var poff = len(DFPLAT)
+            var go = 1
+            while go and j < n
+                var kk = TKS[j]
+                var tt2 = TTS[j]
+                if tt2 == ")"
+                    set go = 0
+                    set j = j + 1
+                elif kk == "id"
+                    # 参数名进 DFPNAME；DFPLAT 存类型 0=int 1=float。
+                    # 支持 def f(x: float)，也接受 x: double。
+                    var pnm = tt2
+                    var pty = 0
+                    set j = j + 1
+                    if TTS[j] == ":"
+                        set j = j + 1
+                        if TTS[j] == "float"
+                            set pty = 1
+                        if TTS[j] == "double"
+                            set pty = 1
+                        set j = j + 1
+                    set DFPNAME = DFPNAME + [pnm]
+                    set DFPLAT = DFPLAT + [pty]
+                    set pc = pc + 1
+                else
+                    set j = j + 1
+            if TTS[j] == "{"
+                set j = j + 1
+            var body = j
+            var d2 = 1
+            while d2 > 0 and j < n
+                if TTS[j] == "{"
+                    set d2 = d2 + 1
+                elif TTS[j] == "}"
+                    set d2 = d2 - 1
+                set j = j + 1
+            set DFNAME = DFNAME + [fname]
+            set DFPC = DFPC + [pc]
+            set DFPOFF = DFPOFF + [poff]
+            set DFBEG = DFBEG + [body]
+            set DFEND = DFEND + [j - 1]
+            set DF_FLT = DF_FLT + [0]
+            set i = j
+        else
+            set i = i + 1
+
+
+# return 表达式里只要出现小数点字面量、或调用一个已判定为浮点的函数，
+# 就把这个函数标成返回 double。迭代几轮到不动点，处理互相调用。
+def isstmt(s) -> int
+    if s == "return"
+        return 1
+    if s == "if"
+        return 1
+    if s == "elif"
+        return 1
+    if s == "else"
+        return 1
+    if s == "while"
+        return 1
+    if s == "var"
+        return 1
+    if s == "set"
+        return 1
+    if s == "print"
+        return 1
+    if s == "def"
+        return 1
+    return 0
+
+
+# 把函数 fi 的参数 nm 标成 float（调用方会负责把整数实参提升成 double）
+def setpflt(fi, nm)
+    var po = DFPOFF[fi]
+    var pc = DFPC[fi]
+    var out = []
+    var idx = 0
+    while idx < len(DFPLAT)
+        var v = DFPLAT[idx]
+        if idx >= po
+            if idx < po + pc
+                if DFPNAME[idx] == nm
+                    set v = 1
+        set out = out + [v]
+        set idx = idx + 1
+    set DFPLAT = out
+
+
+# 扫一遍 return 表达式窗口，把其中出现的参数名标成 float。
+# 单独成函数是因为 Impor 的 var 只能出现在块首，内联会解析错位。
+def mark_params(fi, st, en)
+    var k2 = st
+    var go2 = 1
+    while go2 == 1 and k2 < en
+        var kk2 = TKS[k2]
+        var tx3 = TTS[k2]
+        if kk2 == "id"
+            if isstmt(tx3) == 1
+                set go2 = 0
+            else
+                setpflt(fi, tx3)
+        elif tx3 == "}"
+            set go2 = 0
+        elif tx3 == ";"
+            set go2 = 0
+        if go2 == 1
+            set k2 = k2 + 1
+
+
+# 按参数序号标 float（第 ai 个参数）
+def setp_at(fi, ai)
+    var po = DFPOFF[fi]
+    var out = []
+    var idx = 0
+    while idx < len(DFPLAT)
+        var v = DFPLAT[idx]
+        if idx == po + ai
+            set v = 1
+        set out = out + [v]
+        set idx = idx + 1
+    set DFPLAT = out
+
+
+# 调用点传播：某个实参是小数，就把被调的那个参数标成 float。
+# 这样 def f(p, q) { return p + q } 里 f(2.5, 3) 也能推出来。
+def mark_call_args()
+    var n = len(TKS)
+    var i = 0
+    while i < n
+        if TKS[i] == "id"
+            var fi = dffind(TTS[i])
+            if fi >= 0
+                if i + 1 < n
+                    if TTS[i + 1] == "("
+                        var ai = 0
+                        var dep = 1
+                        var atstart = 1
+                        var j = i + 2
+                        while j < n and dep > 0
+                            var tj = TTS[j]
+                            var kj = TKS[j]
+                            if tj == "("
+                                set dep = dep + 1
+                            elif tj == ")"
+                                set dep = dep - 1
+                            elif tj == ","
+                                if dep == 1
+                                    set ai = ai + 1
+                                    set atstart = 1
+                            elif dep == 1
+                                if atstart == 1
+                                    set atstart = 0
+                                    if kj == "fnum"
+                                        setp_at(fi, ai)
+                            if dep > 0
+                                set j = j + 1
+        set i = i + 1
+
+
+# 函数 fi 的参数 nm 是不是 float；不是参数或不是 float 返回 0
+def pflt_of(fi, nm) -> int
+    var po = DFPOFF[fi]
+    var pc = DFPC[fi]
+    var t = 0
+    while t < pc
+        if DFPNAME[po + t] == nm
+            return DFPLAT[po + t]
+        set t = t + 1
+    return 0
+
+
+# 判断 [st,en) 这段表达式是不是浮点：有小数点字面量、调用了返回 double
+# 的函数、或者用到了 float 参数，三者任一成立就算浮点。
+def expr_flt(fi, st, en) -> int
+    var k = st
+    var out = 0
+    while k < en
+        var kk = TKS[k]
+        var tx2 = TTS[k]
+        if kk == "id"
+            if isstmt(tx2) == 1
+                return out
+            if pflt_of(fi, tx2) == 1
+                set out = 1
+            if k + 1 < en
+                if TTS[k + 1] == "("
+                    var fi2 = dffind(tx2)
+                    if fi2 >= 0
+                        if DF_FLT[fi2] == 1
+                            set out = 1
+        elif kk == "fnum"
+            set out = 1
+        elif tx2 == "}"
+            return out
+        elif tx2 == ";"
+            return out
+        set k = k + 1
+    return out
+
+
+def infer_rets()
+    var rounds = 0
+    var changed = 1
+    while changed == 1 and rounds < 8
+        set changed = 0
+        var i = 0
+        while i < len(DFNAME)
+            var en = DFEND[i]
+            var j = DFBEG[i]
+            while j < en
+                if TKS[j] == "id" and TTS[j] == "return"
+                    var fe = expr_flt(i, j + 1, en)
+                    if fe == 1
+                        if DF_FLT[i] == 0
+                            set DF_FLT[i] = 1
+                            set changed = 1
+                        # 返回值是浮点：参与它的参数也当浮点，
+                        # 调用方会把整数实参提升成 double，两边才对得上
+                        mark_params(i, j + 1, en)
+                set j = j + 1
+            set i = i + 1
+        set rounds = rounds + 1
+
+
+# ============ 代码缓冲 ============
+
+var CODE = []
+
+
+def em(b)
+    set CODE = CODE + [by(b)]
+
+
+def emq(bs)
+    var r = []
+    var i = 0
+    while i < len(bs)
+        var x = by(bs[i])
+        set r = r + [x]
+        set i = i + 1
+    set CODE = CODE + r
+
+
+def here() -> int
+    return len(CODE)
+
+
+def patch32(pos, v)
+    var u = v
+    if u < 0
+        set u = u + 4294967296
+    var b0 = by(u)
+    var b1 = by(int(u / 256))
+    var b2 = by(int(u / 65536))
+    var b3 = by(int(u / 16777216))
+    set CODE[pos] = b0
+    var p1 = pos + 1
+    set CODE[p1] = b1
+    var p2 = pos + 2
+    set CODE[p2] = b2
+    var p3 = pos + 3
+    set CODE[p3] = b3
+
+
+def patch64(pos, v)
+    var u = v
+    if u < 0
+        set u = u + 4294967296
+    var b0 = by(u)
+    var b1 = by(int(u / 256))
+    var b2 = by(int(u / 65536))
+    var b3 = by(int(u / 16777216))
+    var b4 = by(int(u / 4294967296))
+    set CODE[pos] = b0
+    var p1 = pos + 1
+    set CODE[p1] = b1
+    var p2 = pos + 2
+    set CODE[p2] = b2
+    var p3 = pos + 3
+    set CODE[p3] = b3
+    var p4 = pos + 4
+    set CODE[p4] = b4
+    var p5 = pos + 5
+    set CODE[p5] = 0
+    var p6 = pos + 6
+    set CODE[p6] = 0
+    var p7 = pos + 7
+    set CODE[p7] = 0
+
+
+# ============ 变量表 ============
+#
+# 每个槽 8 字节，一律 [rbp-8*(slot+1)]。VSTR 和 VN 平行：
+# 存字符串常量偏移（-1 表示这个槽是普通整数）。字符串是编译期常量，
+# 所以不用在运行时带长度，print 时查 slen_at 拿到就行。
+
+var VN = []
+var NVAR = 0
+var VSTR = []
+
+# 数组放在栈帧里（节内没有可写空间）。变量槽固定占前 ARRBASE 字节，
+# 数组数据从 [rbp-ARRBASE] 往下长，所以偏移在编译期就是常量，
+# 不用在运行时存长度或基址指针。
+var VARR = []
+var VFLT = []
+var ARRBASE = 256
+var ARROFF = 256
+
+
+def vslot(name) -> int
+    var i = 0
+    while i < len(VN)
+        if VN[i] == name
+            return i
+        set i = i + 1
+    return -1
+
+
+def vdecl(name) -> int
+    var r = vslot(name)
+    if r >= 0
+        return r
+    set VN = VN + [name]
+    set VSTR = VSTR + [-1]
+    set VARR = VARR + [-1]
+    set VFLT = VFLT + [0]
+    set NVAR = NVAR + 1
+    var k = NVAR - 1
+    return k
+
+
+# 声明一个参数：带类型，和普通 var 分开，避免浮点参数被当整数读
+def vdeclt(name, t) -> int
+    var r = vdecl(name)
+    set VFLT[r] = t
+    return r
+
+
+# ============ 节内布局：代码区占前 6144 字节 ============
+#
+# 一节 4096 字节，文件 512 + 4096 = 4608。代码区原来只有 1536，
+# 加了字符串变量、数组和多参数之后很容易顶到上限（一个 print 约 100 字节），
+# 所以整体后移一倍，数据区从 3072 起。
+
+var OFF_FMT = 6144
+var OFF_DESC = 7168
+var OFF_IAT = 7248
+var OFF_ILT = 7280
+var OFF_DLL = 7312
+var OFF_H1 = 7328
+var OFF_H2 = 7344
+var OFF_H3 = 7360
+var OFF_IAT_GET = 7248
+var OFF_IAT_WRITE = 7256
+var OFF_IAT_EXIT = 7264
+var OFF_ILT_GET = 7280
+var OFF_ILT_WRITE = 7288
+var OFF_ILT_EXIT = 7296
+var SECT_SIZE = 8192
+
+# PE 规范里导入表的所有指针（导入描述符的 Name / FirstThunk /
+# OriginalFirstThunk、IAT 和 ILT 里的 hint/name 指针、以及 call [rip+d]
+# 的目标）填的都是 RVA，不是节内偏移。节 VA 固定 4096，所以要统一 +4096。
+var RVA_IAT = 11344
+var RVA_IAT_GET = 11344
+var RVA_IAT_WRITE = 11352
+var RVA_IAT_EXIT = 11360
+var RVA_ILT = 11376
+var RVA_DLL = 11408
+var RVA_H1 = 11424
+var RVA_H2 = 11440
+var RVA_H3 = 11456
+
+var TI = 0
+
+
+def kd() -> str
+    return TKS[TI]
+
+
+def tx() -> str
+    return TTS[TI]
+
+
+def adv()
+    set TI = TI + 1
+
+
+def eat(t)
+    if TTS[TI] != t
+        print("语法错误：期望 ", t, "，实际 ", TTS[TI], "（第 ", TI, " 个记号）")
+    set TI = TI + 1
+
+
+def store(slot)
+    var off = 8 * (slot + 1)
+    var d = 256 - off
+    emq([72, 137, 69])
+    em(d)
+
+
+def load(slot)
+    var off = 8 * (slot + 1)
+    var d = 256 - off
+    emq([72, 139, 69])
+    em(d)
+
+
+# lea <reg>, [rbp - aoff]：数组基址。aoff 是编译期常量，
+# 所以整个数组的生命周期都绑在栈帧上，离开函数自动回收。
+def lea_arr_rax(aoff)
+    emq([72, 141, 133])
+    var p = here()
+    emq([0, 0, 0, 0])
+    patch32(p, 0 - aoff)
+
+
+def lea_arr_rdx(aoff)
+    emq([72, 141, 149])
+    var p = here()
+    emq([0, 0, 0, 0])
+    patch32(p, 0 - aoff)
+
+
+def lea_arr_rsi(aoff)
+    emq([72, 141, 181])
+    var p = here()
+    emq([0, 0, 0, 0])
+    patch32(p, 0 - aoff)
+
+
+def reljump(fieldpos, target)
+    var nxt = fieldpos + 4
+    var d = target - nxt
+    patch32(fieldpos, d)
+
+
+# 把 rax（无符号）的十进制倒着写到 [rdi] 往前，rdi 递减。不加符号、不加换行。
+def gen_udigits()
+    emq([72, 199, 193, 10, 0, 0, 0])
+    var lstart = here()
+    emq([72, 49, 210])
+    emq([72, 247, 241])
+    emq([128, 194, 48])
+    emq([72, 255, 207])
+    emq([136, 23])
+    emq([72, 133, 192])
+    emq([15, 133, 0, 0, 0, 0])
+    var jnz = here() - 4
+    reljump(jnz, lstart)
+
+
+# rax 有符号：先记标志、neg 成绝对值，数字写完后在更靠前的字节补 '-'
+def gen_sdigits()
+    emq([49, 219])
+    emq([72, 133, 192])
+    emq([15, 137, 0, 0, 0, 0])
+    var jns = here() - 4
+    emq([72, 247, 216])
+    emq([187, 1, 0, 0, 0])
+    var lno = here()
+    reljump(jns, lno)
+    gen_udigits()
+    emq([133, 219])
+    emq([15, 132, 0, 0, 0, 0])
+    var jz2 = here() - 4
+    emq([72, 255, 207])
+    emq([198, 7, 45])
+    var ldone = here()
+    reljump(jz2, ldone)
+
+
+# 把 [rdi, r10) 这段加上换行写进 stdout。r10 是"下一个可写位置"，
+# 换行落在 [r10]，长度算到 r10+1。
+def gen_flush()
+    emq([65, 198, 2, 10])
+    emq([185, 245, 255, 255, 255])
+    emq([255, 21])
+    var q1 = here()
+    emq([0, 0, 0, 0])
+    reljump(q1, OFF_IAT_GET)
+    emq([72, 137, 193])
+    emq([72, 137, 250])
+    emq([77, 137, 208])
+    emq([73, 41, 248])
+    emq([73, 255, 192])
+    emq([76, 141, 76, 36, 40])
+    emq([72, 199, 68, 36, 32, 0, 0, 0, 0])
+    emq([255, 21])
+    var q2 = here()
+    emq([0, 0, 0, 0])
+    reljump(q2, OFF_IAT_WRITE)
+
+
+def gen_printf()
+    # rax 里是要输出的整数
+    emq([72, 141, 124, 36, 64])
+    emq([76, 141, 84, 36, 64])
+    gen_sdigits()
+    gen_flush()
+
+
+# double 输出：rax 里是 IEEE754 位模式 → "整数.小数"。
+#
+# 不用 msvcrt，全靠 SSE 自己拆：
+#   1. 抹掉符号位得到 |x|，符号单独记在 ebx
+#   2. cvttsd2si 取整数部分 → r11
+#   3. |x| - 整数 = 小数部分，乘 1e9 取整 → 9 位十进制 → rsi
+#   4. 9 位倒着写进缓冲区，去尾部零，还有剩才补 '.'
+#   5. 整数部分用 gen_udigits 接着往低地址写，最后补 '-' 和换行
+def gen_printf_fixed()
+    emq([72, 141, 124, 36, 64])
+    emq([76, 141, 84, 36, 64])
+    # 取绝对值：and rax, 0x7FFFFFFFFFFFFFFF
+    emq([72, 185, 255, 255, 255, 255, 255, 255, 255, 127])
+    emq([72, 137, 194])
+    emq([72, 33, 202])
+    emq([49, 219])
+    emq([72, 133, 192])
+    emq([15, 137, 0, 0, 0, 0])
+    var jns = here() - 4
+    emq([187, 1, 0, 0, 0])
+    var lno = here()
+    reljump(jns, lno)
+    # rax 已被清成 |x| 位模式？不，rdx 才是。搬到 rax 再进 xmm0
+    emq([72, 137, 208])
+    emq([102, 72, 15, 110, 192])
+    emq([242, 72, 15, 44, 192])
+    emq([73, 137, 195])
+    # 小数 = |x| - 整数
+    emq([242, 72, 15, 42, 200])
+    emq([242, 15, 92, 193])
+    # 乘 1e9
+    emq([72, 185, 0, 202, 154, 59, 0, 0, 0, 0])
+    emq([242, 72, 15, 42, 201])
+    emq([242, 15, 89, 193])
+    emq([242, 72, 15, 44, 240])
+    # rsi = 9 位小数
+    emq([72, 133, 246])
+    emq([15, 132, 0, 0, 0, 0])
+    var jz0 = here() - 4
+    emq([73, 199, 194, 9, 0, 0, 0])
+    var lsex = here()
+    emq([72, 199, 193, 10, 0, 0, 0])
+    emq([72, 137, 240])
+    emq([72, 49, 210])
+    emq([72, 247, 241])
+    emq([128, 194, 48])
+    emq([72, 255, 207])
+    emq([136, 23])
+    emq([72, 137, 198])
+    emq([73, 255, 202])
+    emq([15, 133, 0, 0, 0, 0])
+    var jnzsex = here() - 4
+    reljump(jnzsex, lsex)
+    # 去尾部零：rax 从 rsp+64 往回退到最后一个非零之后
+    emq([72, 141, 68, 36, 64])
+    var lz = here()
+    emq([72, 57, 248])
+    emq([15, 134, 0, 0, 0, 0])
+    var jzedge = here() - 4
+    emq([128, 120, 255, 48])
+    emq([15, 133, 0, 0, 0, 0])
+    var jznz = here() - 4
+    emq([72, 255, 200])
+    emq([233, 0, 0, 0, 0])
+    var jloop = here() - 4
+    reljump(jloop, lz)
+    var lnz = here()
+    reljump(jznz, lnz)
+    reljump(jzedge, lnz)
+    emq([76, 141, 16])
+    # 还有小数才补 '.'
+    emq([72, 57, 248])
+    emq([15, 134, 0, 0, 0, 0])
+    var jbe2 = here() - 4
+    emq([72, 255, 207])
+    emq([198, 7, 46])
+    emq([233, 0, 0, 0, 0])
+    var jskip = here() - 4
+    emq([72, 137, 199])
+    var ldot = here()
+    reljump(jbe2, ldot)
+    reljump(jskip, here())
+    var lint = here()
+    reljump(jz0, lint)
+    emq([76, 137, 216])
+    gen_udigits()
+    emq([133, 219])
+    emq([15, 132, 0, 0, 0, 0])
+    var jz2 = here() - 4
+    emq([72, 255, 207])
+    emq([198, 7, 45])
+    var ldone = here()
+    reljump(jz2, ldone)
+    gen_flush()
+
+
+# ============ 字符串常量池 ============
+#
+# print("...") 里的字面量在生成期就展开成字节，追加到节内 1542 起的空闲区
+# （"%lld\n\0" 之后、导入描述符 1792 之前）。运行时只做一次 WriteFile，
+# 换行直接拼进常量里，省掉额外的写入调用。
+
+var STRPOOL = []
+var STRBASE = 6150
+var STRMAX = 1000
+
+# 已登记字符串的偏移与长度（含末尾换行）。字符串变量存的是偏移，
+# print 的时候靠这张表把长度找回来，不用在运行时存长度字段。
+var STROFFS = []
+var STRLENS = []
+
+# 不能用 ord()：在当前文件规模下 Impor 会把 ord 从符号表里丢掉
+# （报"变量 ord 未定义"，小文件里却正常）。所以拿可打印 ASCII 表 + strfind
+# 反查字符码。ASC1 覆盖 32..91，ASC2 覆盖 93..126，反斜杠(92)不支持。
+var ASC1 = " !" + "\"" + "#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ["
+var ASC2 = "]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+
+
+def chcode(c) -> int
+    var p = strfind(ASC1, c)
+    if p >= 0
+        return p + 32
+    var q = strfind(ASC2, c)
+    if q >= 0
+        return q + 93
+    return 63
+
+
+def addstr(s) -> int
+    var off = STRBASE + len(STRPOOL)
+    var i = 0
+    while i < len(s)
+        var c = strcut(s, i, i + 1)
+        var b = chcode(c)
+        set STRPOOL = STRPOOL + [b]
+        set i = i + 1
+    set STRPOOL = STRPOOL + [10]
+    if len(STRPOOL) > STRMAX
+        print("字符串常量池溢出：", len(STRPOOL), " > ", STRMAX)
+    set STROFFS = STROFFS + [off]
+    set STRLENS = STRLENS + [len(s) + 1]
+    return off
+
+
+def slen_at(off) -> int
+    var i = 0
+    while i < len(STROFFS)
+        if STROFFS[i] == off
+            return STRLENS[i]
+        set i = i + 1
+    return 1
+
+
+# 按节内偏移写出一个字符串。长度不是常量表达式也没关系，运行时直接
+# 喂给 WriteFile 的 r8d。
+def gen_write_off(off, n)
+    emq([185, 245, 255, 255, 255])
+    emq([255, 21])
+    var q1 = here()
+    emq([0, 0, 0, 0])
+    reljump(q1, OFF_IAT_GET)
+    emq([72, 137, 193])
+    emq([72, 141, 21])
+    var lp = here()
+    emq([0, 0, 0, 0])
+    reljump(lp, off)
+    emq([65, 184])
+    em(n)
+    em(0)
+    em(0)
+    em(0)
+    emq([76, 141, 76, 36, 40])
+    emq([72, 199, 68, 36, 32, 0, 0, 0, 0])
+    emq([255, 21])
+    var q2 = here()
+    emq([0, 0, 0, 0])
+    reljump(q2, OFF_IAT_WRITE)
+
+
+def gen_print_str(s)
+    # WriteFile(GetStdHandle(-11), riprel(常量), len+1, &written, 0)
+    var off = addstr(s)
+    var n = len(s) + 1
+    gen_write_off(off, n)
+
+
+# ============ 函数调用 ============
+#
+# 自己定的调用约定：实参从左到右求值、逐个 push，再按从右到左的顺序弹进
+# rdi/rsi/rdx/rcx/r8/r9（最多 6 个），返回值走 rax。call 用 E8 + rel32
+# 直接相对调用，目标偏移要等所有函数体生成完才能回填。
+
+var CALLP = []
+var CALLN = []
+var FNADDR = []
+var FNADDRV = []
+
+
+# 实参提升：被调函数该参数是 float 而实参是整数时，就地 cvtsi2sd。
+# 不做这一步，函数体里把实参当 double 读会得到 1.5e-323 这类垃圾值。
+def cvt_arg(fname, idx)
+    if ET == 0
+        var fi = dffind(fname)
+        if fi >= 0
+            var po = DFPOFF[fi]
+            if po + idx < len(DFPLAT)
+                if DFPLAT[po + idx] == 1
+                    emq([242, 72, 15, 42, 192])
+                    emq([102, 72, 15, 126, 192])
+                    set ET = 1
+
+
+def gen_call(fname)
+    eat("(")
+    # 两阶段：前 6 个算完 push 再弹进寄存器；第 7 个起算完就留在栈上。
+    # 不能"全部 push 再弹 6 个"——参数超过 6 个时栈顶是最后一个实参，
+    # 弹出来的寄存器会全部错位。
+    var cnt = 0
+    var more = 1
+    while more and cnt < 6
+        if tx() == ")"
+            set more = 0
+        else
+            gen_rel()
+            cvt_arg(fname, cnt)
+            em(80)
+            set cnt = cnt + 1
+            if tx() == ","
+                adv()
+                if tx() == ")"
+                    set more = 0
+            else
+                set more = 0
+    if cnt == 6
+        emq([65, 89])
+    if cnt >= 5
+        emq([65, 88])
+    if cnt >= 4
+        em(89)
+    if cnt >= 3
+        em(90)
+    if cnt >= 2
+        em(94)
+    if cnt >= 1
+        em(95)
+    # 阶段二：多余的实参直接 push，arg(N-1) 落在栈顶。
+    # 每个函数入口都 and rsp,-16，所以不关心个数奇偶，不用补填充。
+    var extra = 0
+    var more2 = more
+    while more2
+        if tx() == ")"
+            set more2 = 0
+        else
+            gen_rel()
+            var ax2 = 6 + extra
+            cvt_arg(fname, ax2)
+            em(80)
+            set extra = extra + 1
+            if tx() == ","
+                adv()
+                if tx() == ")"
+                    set more2 = 0
+            else
+                set more2 = 0
+    eat(")")
+    em(232)
+    var p = here()
+    emq([0, 0, 0, 0])
+    set CALLP = CALLP + [p]
+    set CALLN = CALLN + [fname]
+    if extra > 0
+        # add rsp, 8*extra：把调用方压上去的栈参数收回来
+        var cb = 8 * extra
+        emq([72, 129, 196])
+        em(cb)
+        em(0)
+        em(0)
+        em(0)
+    # 调用的类型由被调函数决定，必须在所有实参生成之后才设
+    set ET = 0
+    var fii = dffind(fname)
+    if fii >= 0
+        if fii < len(DF_FLT)
+            set ET = DF_FLT[fii]
+
+
+def store_args(pc)
+    # 把入口寄存器里的实参落到 [rbp-8*(n+1)]，和普通局部变量同一套寻址。
+    # ModRM 必须是 mod=01（disp8），写成 mod=10 会变成 disp32，
+    # 把紧跟着的 3 条指令当成偏移量吞掉，运行时直接 0xC0000005。
+    # 第 7 个起在调用方的栈帧上：[rbp+16+8*(i-6)]（[rbp+8] 是返回地址）。
+    var i = 0
+    while i < pc
+        if i < 6
+            var d = 256 - 8 * (i + 1)
+            if i == 0
+                emq([72, 137, 125])
+            elif i == 1
+                emq([72, 137, 117])
+            elif i == 2
+                emq([72, 137, 85])
+            elif i == 3
+                emq([72, 137, 77])
+            elif i == 4
+                emq([76, 137, 69])
+            else
+                emq([76, 137, 77])
+            em(d)
+        else
+            # 阶段二把 arg(N-1) 压在了最低地址，所以栈上是倒序的：
+            # arg(i) 在 [rbp+16+8*(pc-1-i)]。
+            var disp = 16 + 8 * (pc - 1 - i)
+            emq([72, 139, 133])
+            em(disp)
+            em(0)
+            em(0)
+            em(0)
+            store(i)
+        set i = i + 1
+
+
+def gen_func(fi)
+    # 每个函数独立一套变量表：参数先占前几个槽，函数内 var 的往后排。
+    var fname = DFNAME[fi]
+    set FRT = 0
+    set CFI = fi
+    var saveVN = VN
+    var saveN = NVAR
+    var saveVS = VSTR
+    var saveVA = VARR
+    var saveVF = VFLT
+    var saveARR = ARROFF
+    set VN = []
+    set VSTR = []
+    set VARR = []
+    set VFLT = []
+    set NVAR = 0
+    set ARROFF = ARRBASE
+    var pc = DFPC[fi]
+    var poff = DFPOFF[fi]
+    var k = 0
+    while k < pc
+        vdeclt(DFPNAME[poff + k], DFPLAT[poff + k])
+        set k = k + 1
+    set FNADDR = FNADDR + [fname]
+    set FNADDRV = FNADDRV + [here()]
+    em(85)
+    emq([72, 137, 229])
+    emq([72, 131, 228, 240])
+    emq([72, 129, 236, 0, 0, 0, 0])
+    var subpos = here() - 4
+    store_args(pc)
+    set TI = DFBEG[fi]
+    var go = 1
+    while go and kd() != "eof" and tx() != "}"
+        gen_stmt()
+    emq([201, 195])
+    # 帧要同时容下变量槽区和数组区，两者取大
+    var need = 8 * NVAR
+    if ARROFF > need
+        set need = ARROFF
+    set need = need + 64
+    var slots = int(need / 16)
+    var n16 = slots * 16
+    if need > n16
+        set n16 = n16 + 16
+    patch32(subpos, n16)
+    set VN = saveVN
+    set VSTR = saveVS
+    set VARR = saveVA
+    set VFLT = saveVF
+    set ARROFF = saveARR
+    set NVAR = saveN
+
+
+# ============ 浮点：真 IEEE754 ============
+#
+# 值就是 double 的 8 字节位模式，放在普通寄存器里传。运算走 SSE2
+# （addsd/subsd/mulsd/divsd），整数与浮点混算时用 cvtsi2sd 把整数提升。
+# 字面量"编译期不算 bits"——运行时用 cvtsi2sd 把整数除出来，天生正确舍入。
+# ET 仍是 0 = 整数，1 = double。
+var ET = 0
+
+
+def dotpos(s) -> int
+    var i = 0
+    while i < len(s)
+        if strcut(s, i, i + 1) == "."
+            return i
+        set i = i + 1
+    return -1
+
+
+# "3.14" → [314, 100]；整数部分和小数部分拼成一个整数，再配一个 10^k 当分母
+def decon(s) -> list
+    var dot = dotpos(s)
+    var ip = s
+    var fp = ""
+    if dot >= 0
+        set ip = strcut(s, 0, dot)
+        set fp = strcut(s, dot + 1, len(s))
+    var m = 0
+    var i = 0
+    while i < len(ip)
+        set m = m * 10 + int(strcut(ip, i, i + 1))
+        set i = i + 1
+    var k = 0
+    var j = 0
+    while j < len(fp)
+        set m = m * 10 + int(strcut(fp, j, j + 1))
+        set k = k + 1
+        set j = j + 1
+    var p = 1
+    var q = 0
+    while q < k
+        set p = p * 10
+        set q = q + 1
+    return [m, p]
+
+
+def gen_atom()
+    if kd() == "num"
+        var v = int(tx())
+        adv()
+        emq([72, 184])
+        var p = here()
+        emq([0, 0, 0, 0, 0, 0, 0, 0])
+        patch64(p, v)
+        set ET = 0
+    elif kd() == "fnum"
+        # 3.14 → mov rax,314; cvtsi2sd xmm0,rax;
+        #        mov rcx,100; cvtsi2sd xmm1,rcx; divsd xmm0,xmm1; movq rax,xmm0
+        var mp = decon(tx())
+        adv()
+        emq([72, 184])
+        var p1 = here()
+        emq([0, 0, 0, 0, 0, 0, 0, 0])
+        patch64(p1, mp[0])
+        emq([242, 72, 15, 42, 192])
+        emq([72, 185])
+        var p2 = here()
+        emq([0, 0, 0, 0, 0, 0, 0, 0])
+        patch64(p2, mp[1])
+        emq([242, 72, 15, 42, 201])
+        emq([242, 15, 94, 193])
+        emq([102, 72, 15, 126, 192])
+        set ET = 1
+    elif kd() == "id"
+        var name = tx()
+        adv()
+        if tx() == "("
+            gen_call(name)
+        elif tx() == "["
+            # a[i]：索引算到 rax，再 mov rax,[rdx+rcx*8]
+            adv()
+            gen_rel()
+            if tx() == "]"
+                adv()
+            emq([72, 137, 193])
+            var si = vslot(name)
+            var ao = -1
+            if si >= 0
+                set ao = VARR[si]
+            if ao < 0
+                print("不是数组：", name)
+                set ao = ARRBASE
+            lea_arr_rdx(ao)
+            emq([72, 139, 4, 202])
+            set ET = 0
+        else
+            var s = vslot(name)
+            if s < 0
+                print("未定义变量：", name)
+                set s = 0
+            load(s)
+            set ET = 0
+            if s >= 0 and s < len(VFLT)
+                set ET = VFLT[s]
+    elif kd() == "op" and tx() == "("
+        adv()
+        gen_rel()
+        eat(")")
+
+
+def gen_unary()
+    if kd() == "op" and tx() == "-"
+        adv()
+        gen_unary()
+        if ET == 1
+            # double 取负是翻符号位，不能 neg
+            emq([72, 185, 0, 0, 0, 0, 0, 0, 0, 128])
+            emq([72, 49, 200])
+        else
+            emq([72, 247, 216])
+    else
+        gen_atom()
+
+
+def gen_mul()
+    gen_unary()
+    var lt = ET
+    var go = 1
+    while go and kd() == "op"
+        var op = tx()
+        if op != "*" and op != "/" and op != "%"
+            set go = 0
+        else
+            adv()
+            em(80)
+            gen_unary()
+            var rt = ET
+            emq([72, 137, 193])
+            em(88)
+            var fl = 0
+            if lt == 1
+                set fl = 1
+            if rt == 1
+                set fl = 1
+            if op == "%"
+                # 取模只对整数有意义
+                emq([72, 153])
+                emq([72, 247, 249])
+                emq([72, 137, 208])
+                set fl = 0
+            else
+                if fl == 1
+                    # 左 → xmm0，右 → xmm1；整数侧用 cvtsi2sd 提升
+                    if lt == 1
+                        emq([102, 72, 15, 110, 192])
+                    else
+                        emq([242, 72, 15, 42, 192])
+                    if rt == 1
+                        emq([102, 72, 15, 110, 201])
+                    else
+                        emq([242, 72, 15, 42, 201])
+                    if op == "*"
+                        emq([242, 15, 89, 193])
+                    else
+                        emq([242, 15, 94, 193])
+                    emq([102, 72, 15, 126, 192])
+                else
+                    if op == "*"
+                        emq([72, 15, 175, 193])
+                    else
+                        emq([72, 153])
+                        emq([72, 247, 249])
+            set lt = fl
+            set ET = lt
+
+
+def gen_add()
+    gen_mul()
+    var lt = ET
+    var go = 1
+    while go and kd() == "op"
+        var op = tx()
+        if op != "+" and op != "-"
+            set go = 0
+        else
+            adv()
+            em(80)
+            gen_mul()
+            var rt = ET
+            emq([72, 137, 193])
+            em(88)
+            var fl = 0
+            if lt == 1
+                set fl = 1
+            if rt == 1
+                set fl = 1
+            if fl == 1
+                if lt == 1
+                    emq([102, 72, 15, 110, 192])
+                else
+                    emq([242, 72, 15, 42, 192])
+                if rt == 1
+                    emq([102, 72, 15, 110, 201])
+                else
+                    emq([242, 72, 15, 42, 201])
+                if op == "+"
+                    emq([242, 15, 88, 193])
+                else
+                    emq([242, 15, 92, 193])
+                emq([102, 72, 15, 126, 192])
+            else
+                if op == "+"
+                    emq([72, 1, 200])
+                else
+                    emq([72, 41, 200])
+            set lt = fl
+            set ET = lt
+
+
+def gen_rel()
+    gen_add()
+    var isrel = 0
+    if kd() == "op"
+        var t = tx()
+        if t == "<" or t == ">" or t == "==" or t == "!=" or t == "<=" or t == ">="
+            set isrel = 1
+    if isrel
+        var op = tx()
+        adv()
+        em(80)
+        gen_add()
+        emq([72, 137, 193])
+        em(88)
+        emq([72, 57, 200])
+        if op == "<"
+            emq([15, 156, 192])
+        elif op == ">"
+            emq([15, 159, 192])
+        elif op == "=="
+            emq([15, 148, 192])
+        elif op == "!="
+            emq([15, 149, 192])
+        elif op == "<="
+            emq([15, 158, 192])
+        else
+            emq([15, 157, 192])
+        emq([72, 15, 182, 192])
+        set ET = 0
+
+
+def gen_stmt()
+    if kd() == "id" and tx() == "var"
+        adv()
+        var name = tx()
+        adv()
+        eat("=")
+        var slot = vdecl(name)
+        if kd() == "str"
+            # 字符串字面量：登记进常量池，槽里存偏移
+            var sv = tx()
+            adv()
+            var off = addstr(sv)
+            emq([72, 184])
+            var pp = here()
+            emq([0, 0, 0, 0, 0, 0, 0, 0])
+            patch64(pp, off)
+            store(slot)
+            set VSTR[slot] = off
+            set VARR[slot] = -1
+            set VFLT[slot] = 0
+        elif kd() == "op" and tx() == "["
+            # 数组字面量：元素只支持整数字面量，数据开在栈帧里
+            adv()
+            var elems = []
+            var goe = 1
+            while goe
+                if kd() == "eof" or tx() == "]"
+                    set goe = 0
+                else
+                    if kd() == "num"
+                        set elems = elems + [int(tx())]
+                    else
+                        set elems = elems + [0]
+                    adv()
+                    if tx() == ","
+                        adv()
+            if tx() == "]"
+                adv()
+            var elen = len(elems)
+            set ARROFF = ARROFF + 8 * elen
+            var aoff = ARROFF
+            set VARR[slot] = aoff
+            set VSTR[slot] = -1
+            set VFLT[slot] = 0
+            lea_arr_rax(aoff)
+            var ek = 0
+            while ek < elen
+                var ev = elems[ek]
+                emq([72, 199, 128])
+                var dv = here()
+                emq([0, 0, 0, 0])
+                patch32(dv, 8 * ek)
+                var iv = here()
+                emq([0, 0, 0, 0])
+                patch32(iv, ev)
+                set ek = ek + 1
+            store(slot)
+        else
+            gen_rel()
+            store(slot)
+            set VSTR[slot] = -1
+            set VARR[slot] = -1
+            set VFLT[slot] = 0
+            if ET == 1
+                set VFLT[slot] = 1
+    elif kd() == "id" and tx() == "set"
+        adv()
+        var name2 = tx()
+        adv()
+        var s2 = vslot(name2)
+        if s2 < 0
+            print("未定义变量：", name2)
+            set s2 = 0
+        if kd() == "op" and tx() == "["
+            # set a[i] = expr：索引先存栈，算完值再取回来当变址
+            adv()
+            gen_rel()
+            emq([72, 137, 193])
+            em(81)
+            if tx() == "]"
+                adv()
+            eat("=")
+            gen_rel()
+            em(90)
+            var ao3 = VARR[s2]
+            if ao3 < 0
+                print("不是数组：", name2)
+                set ao3 = ARRBASE
+            lea_arr_rsi(ao3)
+            emq([72, 137, 4, 214])
+        else
+            eat("=")
+            if kd() == "str"
+                var sv2 = tx()
+                adv()
+                var off2 = addstr(sv2)
+                emq([72, 184])
+                var pp2 = here()
+                emq([0, 0, 0, 0, 0, 0, 0, 0])
+                patch64(pp2, off2)
+                store(s2)
+                set VSTR[s2] = off2
+                set VARR[s2] = -1
+                set VFLT[s2] = 0
+            else
+                gen_rel()
+                store(s2)
+                set VSTR[s2] = -1
+                set VARR[s2] = -1
+                set VFLT[s2] = 0
+                if ET == 1
+                    set VFLT[s2] = 1
+    elif kd() == "id" and tx() == "print"
+        adv()
+        eat("(")
+        if kd() == "str"
+            var sv3 = tx()
+            adv()
+            eat(")")
+            gen_print_str(sv3)
+        else
+            var pi = TI
+            var pn = ""
+            var pso = -1
+            if kd() == "id"
+                set pn = tx()
+                var psl = vslot(pn)
+                if psl >= 0
+                    set pso = VSTR[psl]
+            if pso >= 0
+                adv()
+                eat(")")
+                gen_write_off(pso, slen_at(pso))
+            else
+                gen_rel()
+                eat(")")
+                if ET == 1
+                    gen_printf_fixed()
+                else
+                    gen_printf()
+    elif kd() == "id" and tx() == "while"
+        adv()
+        var lstart = here()
+        gen_rel()
+        emq([72, 133, 192])
+        emq([15, 132, 0, 0, 0, 0])
+        var jz = here() - 4
+        eat("{")
+        gen_block()
+        eat("}")
+        em(233)
+        var jmp = here()
+        emq([0, 0, 0, 0])
+        reljump(jmp, lstart)
+        var lout = here()
+        reljump(jz, lout)
+    elif kd() == "id" and tx() == "if"
+        adv()
+        gen_rel()
+        emq([72, 133, 192])
+        emq([15, 132, 0, 0, 0, 0])
+        var jz2 = here() - 4
+        eat("{")
+        gen_block()
+        eat("}")
+        var lout2 = here()
+        reljump(jz2, lout2)
+    elif kd() == "id" and tx() == "return"
+        adv()
+        gen_rel()
+        # 推断该函数返回 double：整数结果就地提升成 double 位模式，
+        # 保证调用方按 double 解释 rax 时拿到的是正确值。
+        if DF_FLT[CFI] == 1
+            if ET == 0
+                emq([242, 72, 15, 42, 192])
+                emq([102, 72, 15, 126, 192])
+                set FRT = 1
+            else
+                set FRT = 1
+        else
+            set FRT = ET
+        emq([201, 195])
+    elif kd() == "id" and tx() == "def"
+        # 顶层函数的体由 gen_func 单独补到代码区后面，这里整块跳过。
+        adv()
+        while kd() != "eof" and tx() != "{"
+            adv()
+        var d = 1
+        if kd() != "eof"
+            adv()
+        while d > 0 and kd() != "eof"
+            if tx() == "{"
+                set d = d + 1
+            elif tx() == "}"
+                set d = d - 1
+            if kd() != "eof"
+                adv()
+
+
+def gen_block()
+    var go = 1
+    var guard = 0
+    while go and kd() != "eof" and tx() != "}"
+        gen_stmt()
+        set guard = guard + 1
+        if guard > 4000
+            print("死循环保护：TI=", TI, " kind=", kd(), " text=", tx())
+            set go = 0
+
+
+def compile(src) -> list
+    tokenize(src)
+    scan_defs()
+    infer_rets()
+    mark_call_args()
+    infer_rets()
+    mark_call_args()
+    set TI = 0
+    set CODE = []
+    set VN = []
+    set VSTR = []
+    set VARR = []
+    set VFLT = []
+    set NVAR = 0
+    set ARROFF = ARRBASE
+    set STRPOOL = []
+    set STROFFS = []
+    set STRLENS = []
+    set CALLP = []
+    set CALLN = []
+    set FNADDR = []
+    set FNADDRV = []
+    em(85)
+    emq([72, 137, 229])
+    # 用 and rsp,-16 把栈强制拉回 16 对齐再开帧。实测加载器给入口点的
+    # rsp 不保证是 16 的倍数（有的机器上 ≡8），只靠"push rbp 之后再减固定
+    # 值"会让 call 时错位，kernel32 里的 SSE 指令随即 0xC0000005。
+    emq([72, 131, 228, 240])
+    emq([72, 129, 236, 0, 0, 0, 0])
+    var subpos = here() - 4
+    gen_block()
+    emq([49, 201])
+    emq([255, 21])
+    var q = here()
+    emq([0, 0, 0, 0])
+    reljump(q, OFF_IAT_EXIT)
+    em(204)
+    var need = 8 * NVAR
+    if ARROFF > need
+        set need = ARROFF
+    set need = need + 96
+    var slots = int(need / 16)
+    var n16 = slots * 16
+    if need > n16
+        set n16 = n16 + 16
+    patch32(subpos, n16)
+    # main 生成完，接着把每个顶层 def 的体补上去，再统一回填 call。
+    var fi = 0
+    while fi < len(DFNAME)
+        gen_func(fi)
+        set fi = fi + 1
+    var ci = 0
+    while ci < len(CALLP)
+        var tp = CALLP[ci]
+        var fn = CALLN[ci]
+        var slot = dffind(fn)
+        if slot >= 0
+            var tgt = FNADDRV[slot]
+            reljump(tp, tgt)
+        else
+            print("未定义函数：", fn)
+        set ci = ci + 1
+    return CODE
+
+
+# ============ 组装 PE ============
+
+def build(code) -> list
+    if len(code) > OFF_FMT
+        print("代码超出预留区：", len(code), " > ", OFF_FMT)
+        return []
+
+    var h = []
+    var sec = code
+    set sec = padto(sec, OFF_FMT)
+    # "%lld\n\0"
+    set sec = sec + [37, 108, 108, 100, 10, 0]
+    set sec = sec + STRPOOL
+    set sec = padto(sec, OFF_DESC)
+
+    # 导入描述符
+    set sec = push32(sec, RVA_ILT)
+    set sec = push32(sec, 0)
+    set sec = push32(sec, 0)
+    set sec = push32(sec, RVA_DLL)
+    set sec = push32(sec, RVA_IAT)
+    var iatend = OFF_IAT
+    set sec = padto(sec, iatend)
+
+    # IAT：GetStdHandle, WriteFile, ExitProcess, 0
+    set sec = push64(sec, RVA_H1)
+    set sec = push64(sec, RVA_H2)
+    set sec = push64(sec, RVA_H3)
+    set sec = push64(sec, 0)
+    set sec = padto(sec, OFF_ILT)
+    # ILT 同形
+    set sec = push64(sec, RVA_H1)
+    set sec = push64(sec, RVA_H2)
+    set sec = push64(sec, RVA_H3)
+    set sec = push64(sec, 0)
+    set sec = padto(sec, OFF_DLL)
+
+    # "kernel32.dll"
+    set sec = sec + [107, 101, 114, 110, 101, 108, 51, 50, 46, 100, 108, 108]
+    set sec = sec + [0]
+    set sec = padto(sec, OFF_H1)
+    set sec = sec + [0, 0]
+    set sec = sec + [71, 101, 116, 83, 116, 100, 72, 97, 110, 100, 108, 101]
+    set sec = sec + [0]
+    set sec = padto(sec, OFF_H2)
+    set sec = sec + [0, 0]
+    set sec = sec + [87, 114, 105, 116, 101, 70, 105, 108, 101]
+    set sec = sec + [0]
+    set sec = padto(sec, OFF_H3)
+    set sec = sec + [0, 0]
+    set sec = sec + [69, 120, 105, 116, 80, 114, 111, 99, 101, 115, 115]
+    set sec = sec + [0]
+    set sec = padto(sec, SECT_SIZE)
+
+    set h = h + [77, 90]
+    set h = padto(h, 60)
+    set h = push32(h, 64)
+
+    set h = h + [80, 69, 0, 0]
+
+    set h = push16(h, 34404)
+    set h = push16(h, 1)
+    set h = push32(h, 0)
+    set h = push32(h, 0)
+    set h = push32(h, 0)
+    set h = push16(h, 240)
+    set h = push16(h, 34)
+
+    set h = push16(h, 523)
+    set h = h + [0, 0]
+    set h = push32(h, 512)
+    set h = push32(h, 0)
+    set h = push32(h, 0)
+    set h = push32(h, 4096)
+    set h = push32(h, 4096)
+    set h = push64(h, 5368709120)
+    set h = push32(h, 4096)
+    set h = push32(h, 512)
+    set h = push16(h, 6)
+    set h = push16(h, 0)
+    set h = push16(h, 0)
+    set h = push16(h, 0)
+    set h = push16(h, 6)
+    set h = push16(h, 0)
+    set h = push32(h, 0)
+    set h = push32(h, 12288)
+    set h = push32(h, 512)
+    set h = push32(h, 0)
+    set h = push16(h, 3)
+    set h = push16(h, 0)
+    set h = push64(h, 1048576)
+    set h = push64(h, 4096)
+    set h = push64(h, 1048576)
+    set h = push64(h, 4096)
+    set h = push32(h, 0)
+    set h = push32(h, 16)
+    set h = push32(h, 0)
+    set h = push32(h, 0)
+    var impva = 4096 + OFF_DESC
+    set h = push32(h, impva)
+    set h = push32(h, 40)
+    var hend = 328
+    while len(h) < hend
+        set h = h + [0]
+
+    set h = h + [46, 116, 101, 120, 116]
+    set h = h + [0, 0, 0]
+    set h = push32(h, SECT_SIZE)
+    set h = push32(h, 4096)
+    set h = push32(h, SECT_SIZE)
+    set h = push32(h, 512)
+    set h = push32(h, 0)
+    set h = push32(h, 0)
+    set h = push16(h, 0)
+    set h = push16(h, 0)
+    set h = push32(h, 1610612768)
+
+    set h = padto(h, 512)
+    set h = h + sec
+    return h
+
+
+# ============ 入口 ============
+#
+# 用法：impor run pe_gen.impor <源文件.impor>
+# args() 里还会混进 --no-native 这类开关，所以取第一个不以 '-' 开头的
+# 参数当源文件名；输出名把结尾的 .impor 换成 .exe。
+
+var srcname = "fib.impor"
+var outname = "fib.exe"
+var av = args()
+var ai = 0
+while ai < len(av)
+    var a1 = av[ai]
+    var c0 = strcut(a1, 0, 1)
+    if c0 != "-"
+        set srcname = a1
+        set ai = len(av)
+    else
+        set ai = ai + 1
+var dot = strfind(srcname, ".impor")
+if dot >= 0
+    var base = strcut(srcname, 0, dot)
+    set outname = base + ".exe"
+
+var src = fileread(srcname)
+var code = compile(src)
+if len(code) > 0
+    var exe = build(code)
+    filewritebytes(outname, exe)
+    print("生成 ", outname, "：代码 ", len(code), " 字节，文件 ", len(exe), " 字节")

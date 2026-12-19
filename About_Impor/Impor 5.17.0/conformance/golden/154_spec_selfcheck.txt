@@ -1,0 +1,18 @@
+pow 8.0 float
+sqrt 1.4142135623730951
+num 3 int
+abs 4
+round 3
+expect-ok True
+args 0
+env-nil nil
+env-dflt dflt
+arr [7, 8] 2
+arrdup [7, 8]
+list3 [1, 2, 3]
+clock-type float
+now-type str
+trim Impor
+upper AB
+strcut bc
+json [1, 2, 3]

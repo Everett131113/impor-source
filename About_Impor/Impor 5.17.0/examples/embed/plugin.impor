@@ -1,0 +1,14 @@
+# plugin.impor —— 嵌入模式下的最小插件示例
+#
+# 约定（v1.0）：脚本把结果 print 成一行 JSON，宿主自己解析。
+# 为什么不做"脚本反向调用宿主函数"：v1.0 是子进程模型，没有共享地址空间。
+# 需要双向调用时，用文件或命名管道；或者等进程内 VM（v2）。
+#
+# 参数来自宿主的 argv，对应 CLI 的 `impor run script.impor -- 参数...`。
+
+var a = args()
+var mode = "default"
+if len(a) > 0
+    set mode = a[0]
+
+print("{\"plugin\":\"demo\",\"mode\":\"" + mode + "\",\"argc\":" + to_str(len(a)) + ",\"ok\":true}")

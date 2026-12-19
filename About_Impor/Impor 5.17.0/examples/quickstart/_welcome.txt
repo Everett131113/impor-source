@@ -1,0 +1,4 @@
+If you see "你好，Impor！", the environment works.
+Next: double-click examples\quickstart\1-你好.bat
+
+（中文：看到“你好，Impor！”即环境正常；下一步双击 1-你好.bat。）

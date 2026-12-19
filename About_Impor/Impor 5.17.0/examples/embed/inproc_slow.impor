@@ -1,0 +1,8 @@
+# inproc_slow.impor —— 死循环，验"进程内也能停得下来"
+#
+# 在子进程后端里这叫 TerminateProcess；在进程内后端里没有这招，
+# 只能靠 VM 在指令边界扣预算。扣不住就是宿主挂死，所以这条必须单独验。
+
+var i = 0
+while 1 == 1
+    set i = i + 1

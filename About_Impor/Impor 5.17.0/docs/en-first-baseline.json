@@ -1,0 +1,2945 @@
+{
+  "generated_at": "2026-12-14T14:32:27",
+  "root": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\About_Impor\\Impor 5.17.0",
+  "areas": {
+    "readme": {
+      "files_with_cjk": 4,
+      "cjk_chars": 24379,
+      "cjk_lines": 849
+    },
+    "cli": {
+      "files_with_cjk": 6,
+      "cjk_chars": 18237,
+      "cjk_lines": 1488
+    },
+    "editor": {
+      "files_with_cjk": 5,
+      "cjk_chars": 12534,
+      "cjk_lines": 1337
+    },
+    "docs": {
+      "files_with_cjk": 188,
+      "cjk_chars": 212519,
+      "cjk_lines": 12932
+    },
+    "playground": {
+      "files_with_cjk": 117,
+      "cjk_chars": 49316,
+      "cjk_lines": 4101
+    },
+    "site": {
+      "files_with_cjk": 10,
+      "cjk_chars": 56022,
+      "cjk_lines": 632
+    },
+    "apps": {
+      "files_with_cjk": 57,
+      "cjk_chars": 12959,
+      "cjk_lines": 1143
+    },
+    "stdlib": {
+      "files_with_cjk": 60,
+      "cjk_chars": 12212,
+      "cjk_lines": 925
+    },
+    "compiler": {
+      "files_with_cjk": 6,
+      "cjk_chars": 11491,
+      "cjk_lines": 792
+    },
+    "tools": {
+      "files_with_cjk": 28,
+      "cjk_chars": 9127,
+      "cjk_lines": 655
+    }
+  },
+  "files": [
+    {
+      "cjk_chars": 45248,
+      "cjk_lines": 49,
+      "lines": 389,
+      "path": "site/Impor社区.html"
+    },
+    {
+      "cjk_chars": 23895,
+      "cjk_lines": 785,
+      "lines": 1102,
+      "path": "README.zh-CN.md"
+    },
+    {
+      "cjk_chars": 17764,
+      "cjk_lines": 969,
+      "lines": 1557,
+      "path": "docs/性能-压到10ms-20261212.md"
+    },
+    {
+      "cjk_chars": 14136,
+      "cjk_lines": 803,
+      "lines": 1538,
+      "path": "docs/语言规范.md"
+    },
+    {
+      "cjk_chars": 13425,
+      "cjk_lines": 1028,
+      "lines": 8872,
+      "path": "examples/底层/05_运算.c"
+    },
+    {
+      "cjk_chars": 13405,
+      "cjk_lines": 1027,
+      "lines": 8817,
+      "path": "examples/底层/ax_05.c"
+    },
+    {
+      "cjk_chars": 13404,
+      "cjk_lines": 1028,
+      "lines": 8834,
+      "path": "examples/底层/out2.c"
+    },
+    {
+      "cjk_chars": 9960,
+      "cjk_lines": 847,
+      "lines": 4402,
+      "path": "impor/cli.py"
+    },
+    {
+      "cjk_chars": 9674,
+      "cjk_lines": 735,
+      "lines": 1241,
+      "path": "docs/spec-5.17.md"
+    },
+    {
+      "cjk_chars": 9539,
+      "cjk_lines": 1044,
+      "lines": 7272,
+      "path": "impor/editor.py"
+    },
+    {
+      "cjk_chars": 9206,
+      "cjk_lines": 469,
+      "lines": 1777,
+      "path": "site/Impor官网.html"
+    },
+    {
+      "cjk_chars": 4415,
+      "cjk_lines": 292,
+      "lines": 2776,
+      "path": "impor/native64.py"
+    },
+    {
+      "cjk_chars": 4288,
+      "cjk_lines": 182,
+      "lines": 279,
+      "path": "docs/正式语言规范.md"
+    },
+    {
+      "cjk_chars": 4022,
+      "cjk_lines": 254,
+      "lines": 514,
+      "path": "impor/diagnostics.py"
+    },
+    {
+      "cjk_chars": 3508,
+      "cjk_lines": 332,
+      "lines": 2979,
+      "path": "launcher/impor_cli.impor"
+    },
+    {
+      "cjk_chars": 3019,
+      "cjk_lines": 124,
+      "lines": 235,
+      "path": "docs/Impor逼近底层速度-5.17.4.md"
+    },
+    {
+      "cjk_chars": 2999,
+      "cjk_lines": 168,
+      "lines": 339,
+      "path": "docs/内核-页表粒度-5.32.md"
+    },
+    {
+      "cjk_chars": 2859,
+      "cjk_lines": 159,
+      "lines": 248,
+      "path": "docs/原生CLI.md"
+    },
+    {
+      "cjk_chars": 2790,
+      "cjk_lines": 200,
+      "lines": 1754,
+      "path": "impor/parser.py"
+    },
+    {
+      "cjk_chars": 2762,
+      "cjk_lines": 298,
+      "lines": 651,
+      "path": "docs/新手教程.md"
+    },
+    {
+      "cjk_chars": 2490,
+      "cjk_lines": 151,
+      "lines": 239,
+      "path": "docs/Impor解释器第二轮-5.17.7.md"
+    },
+    {
+      "cjk_chars": 2487,
+      "cjk_lines": 83,
+      "lines": 137,
+      "path": "docs/路线图-补四块短板.md"
+    },
+    {
+      "cjk_chars": 2456,
+      "cjk_lines": 111,
+      "lines": 190,
+      "path": "docs/性能报告-v6.7.md"
+    },
+    {
+      "cjk_chars": 2430,
+      "cjk_lines": 122,
+      "lines": 207,
+      "path": "docs/替代路线图-4.1.md"
+    },
+    {
+      "cjk_chars": 2357,
+      "cjk_lines": 114,
+      "lines": 176,
+      "path": "docs/rfc/0007-nvm-coverage-roadmap.md"
+    },
+    {
+      "cjk_chars": 2181,
+      "cjk_lines": 100,
+      "lines": 141,
+      "path": "docs/对比-其他编程语言.md"
+    },
+    {
+      "cjk_chars": 2074,
+      "cjk_lines": 136,
+      "lines": 209,
+      "path": "docs/优化进展_20261206.md"
+    },
+    {
+      "cjk_chars": 2056,
+      "cjk_lines": 34,
+      "lines": 204,
+      "path": "docs/CAPABILITIES.json"
+    },
+    {
+      "cjk_chars": 1970,
+      "cjk_lines": 156,
+      "lines": 288,
+      "path": "docs/原生x64后端-自举闭环.md"
+    },
+    {
+      "cjk_chars": 1922,
+      "cjk_lines": 71,
+      "lines": 137,
+      "path": "docs/安全等级-与Rust的差距与路线.md"
+    },
+    {
+      "cjk_chars": 1915,
+      "cjk_lines": 84,
+      "lines": 133,
+      "path": "docs/系统语言五轴路线图-4.2.md"
+    },
+    {
+      "cjk_chars": 1860,
+      "cjk_lines": 71,
+      "lines": 127,
+      "path": "docs/性能报告-v6.5.md"
+    },
+    {
+      "cjk_chars": 1754,
+      "cjk_lines": 98,
+      "lines": 128,
+      "path": "docs/rfc/0011-ssa-machine-independent-optimization.md"
+    },
+    {
+      "cjk_chars": 1734,
+      "cjk_lines": 56,
+      "lines": 98,
+      "path": "apps/impor_focus/README.md"
+    },
+    {
+      "cjk_chars": 1718,
+      "cjk_lines": 77,
+      "lines": 184,
+      "path": "docs/系统语言-S2-裸内存边界.md"
+    },
+    {
+      "cjk_chars": 1708,
+      "cjk_lines": 105,
+      "lines": 180,
+      "path": "docs/回归-Ink九条实测契约.md"
+    },
+    {
+      "cjk_chars": 1698,
+      "cjk_lines": 153,
+      "lines": 261,
+      "path": "docs/脱离CPython-5.17.11.md"
+    },
+    {
+      "cjk_chars": 1680,
+      "cjk_lines": 73,
+      "lines": 132,
+      "path": "docs/稳定-4.0.md"
+    },
+    {
+      "cjk_chars": 1678,
+      "cjk_lines": 129,
+      "lines": 244,
+      "path": "docs/底层能力.md"
+    },
+    {
+      "cjk_chars": 1672,
+      "cjk_lines": 74,
+      "lines": 108,
+      "path": "docs/编辑器-3.2.3.md"
+    },
+    {
+      "cjk_chars": 1651,
+      "cjk_lines": 76,
+      "lines": 131,
+      "path": "docs/性能报告-v6.6.md"
+    },
+    {
+      "cjk_chars": 1535,
+      "cjk_lines": 48,
+      "lines": 98,
+      "path": "docs/Impor解释器100ms-5.17.6.md"
+    },
+    {
+      "cjk_chars": 1483,
+      "cjk_lines": 69,
+      "lines": 114,
+      "path": "docs/后端语义对齐-v4.1.md"
+    },
+    {
+      "cjk_chars": 1473,
+      "cjk_lines": 97,
+      "lines": 177,
+      "path": "docs/系统语言-S5-加载器.md"
+    },
+    {
+      "cjk_chars": 1455,
+      "cjk_lines": 96,
+      "lines": 205,
+      "path": "docs/单态化.md"
+    },
+    {
+      "cjk_chars": 1453,
+      "cjk_lines": 103,
+      "lines": 166,
+      "path": "docs/Impor性能优化第二批-5.17.3.md"
+    },
+    {
+      "cjk_chars": 1452,
+      "cjk_lines": 77,
+      "lines": 110,
+      "path": "docs/语言能力差距与路线图-3.7.8.md"
+    },
+    {
+      "cjk_chars": 1420,
+      "cjk_lines": 88,
+      "lines": 161,
+      "path": "docs/Impor 3.6.15 发布说明.md"
+    },
+    {
+      "cjk_chars": 1419,
+      "cjk_lines": 137,
+      "lines": 1357,
+      "path": "tools/fastc/fastc.c"
+    },
+    {
+      "cjk_chars": 1407,
+      "cjk_lines": 101,
+      "lines": 160,
+      "path": "docs/编译管线-IR-4.6.md"
+    },
+    {
+      "cjk_chars": 1396,
+      "cjk_lines": 84,
+      "lines": 198,
+      "path": "docs/Impor解释器第四轮-内置进快速计划.md"
+    },
+    {
+      "cjk_chars": 1395,
+      "cjk_lines": 93,
+      "lines": 711,
+      "path": "impor/optc.py"
+    },
+    {
+      "cjk_chars": 1380,
+      "cjk_lines": 80,
+      "lines": 1037,
+      "path": "impor/std/httpdbin.impor"
+    },
+    {
+      "cjk_chars": 1373,
+      "cjk_lines": 82,
+      "lines": 114,
+      "path": "docs/教师讲义.md"
+    },
+    {
+      "cjk_chars": 1369,
+      "cjk_lines": 50,
+      "lines": 85,
+      "path": "docs/编辑器-3.1.md"
+    },
+    {
+      "cjk_chars": 1358,
+      "cjk_lines": 52,
+      "lines": 88,
+      "path": "docs/Impor性能优化第三批-5.17.3.md"
+    },
+    {
+      "cjk_chars": 1347,
+      "cjk_lines": 12,
+      "lines": 2498,
+      "path": "tools/_hl_new.json"
+    },
+    {
+      "cjk_chars": 1347,
+      "cjk_lines": 12,
+      "lines": 3458,
+      "path": "tools/_hl_old.json"
+    },
+    {
+      "cjk_chars": 1336,
+      "cjk_lines": 75,
+      "lines": 122,
+      "path": "docs/3.13-硬伤整改对照.md"
+    },
+    {
+      "cjk_chars": 1318,
+      "cjk_lines": 69,
+      "lines": 102,
+      "path": "docs/rfc/0012-implementation-independence-self-hosting.md"
+    },
+    {
+      "cjk_chars": 1272,
+      "cjk_lines": 64,
+      "lines": 111,
+      "path": "docs/Impor解释器第三轮-5.17.8.md"
+    },
+    {
+      "cjk_chars": 1251,
+      "cjk_lines": 91,
+      "lines": 180,
+      "path": "docs/Impor第四批-启动与数组原生.md"
+    },
+    {
+      "cjk_chars": 1244,
+      "cjk_lines": 63,
+      "lines": 75,
+      "path": "docs/能力矩阵.md"
+    },
+    {
+      "cjk_chars": 1239,
+      "cjk_lines": 90,
+      "lines": 158,
+      "path": "docs/编译管线-IR-4.4.md"
+    },
+    {
+      "cjk_chars": 1214,
+      "cjk_lines": 73,
+      "lines": 98,
+      "path": "docs/rfc/0010-native64-maturation.md"
+    },
+    {
+      "cjk_chars": 1208,
+      "cjk_lines": 82,
+      "lines": 135,
+      "path": "docs/patch8b-验收.md"
+    },
+    {
+      "cjk_chars": 1201,
+      "cjk_lines": 73,
+      "lines": 290,
+      "path": "site/Impor官网-4.0.0.html"
+    },
+    {
+      "cjk_chars": 1191,
+      "cjk_lines": 92,
+      "lines": 128,
+      "path": "docs/Impor启动优化报告.md"
+    },
+    {
+      "cjk_chars": 1189,
+      "cjk_lines": 83,
+      "lines": 126,
+      "path": "docs/测试矩阵-3.1.md"
+    },
+    {
+      "cjk_chars": 1179,
+      "cjk_lines": 83,
+      "lines": 127,
+      "path": "docs/编辑器工作区2.0与内核3.0-3.8.0.md"
+    },
+    {
+      "cjk_chars": 1167,
+      "cjk_lines": 74,
+      "lines": 162,
+      "path": "docs/系统语言-S4-std-os.md"
+    },
+    {
+      "cjk_chars": 1143,
+      "cjk_lines": 84,
+      "lines": 428,
+      "path": "impor/lexer.py"
+    },
+    {
+      "cjk_chars": 1137,
+      "cjk_lines": 60,
+      "lines": 108,
+      "path": "docs/性能报告-v6.4.md"
+    },
+    {
+      "cjk_chars": 1124,
+      "cjk_lines": 76,
+      "lines": 147,
+      "path": "docs/编辑器-7.2.md"
+    },
+    {
+      "cjk_chars": 1116,
+      "cjk_lines": 70,
+      "lines": 111,
+      "path": "docs/imporc-自举编译器边界.md"
+    },
+    {
+      "cjk_chars": 1087,
+      "cjk_lines": 83,
+      "lines": 1275,
+      "path": "impor/std/httpd.impor"
+    },
+    {
+      "cjk_chars": 1084,
+      "cjk_lines": 60,
+      "lines": 85,
+      "path": "docs/性能优化_20261206.md"
+    },
+    {
+      "cjk_chars": 1052,
+      "cjk_lines": 56,
+      "lines": 102,
+      "path": "docs/Impor 3.6.17 发布说明.md"
+    },
+    {
+      "cjk_chars": 1045,
+      "cjk_lines": 63,
+      "lines": 107,
+      "path": "docs/asm-layer-5.16.0.md"
+    },
+    {
+      "cjk_chars": 1033,
+      "cjk_lines": 44,
+      "lines": 74,
+      "path": "docs/类型注解边界.md"
+    },
+    {
+      "cjk_chars": 1016,
+      "cjk_lines": 56,
+      "lines": 87,
+      "path": "docs/类型系统承诺.md"
+    },
+    {
+      "cjk_chars": 1014,
+      "cjk_lines": 97,
+      "lines": 164,
+      "path": "docs/写法规范.md"
+    },
+    {
+      "cjk_chars": 1014,
+      "cjk_lines": 42,
+      "lines": 64,
+      "path": "docs/编辑器-3.2.1.md"
+    },
+    {
+      "cjk_chars": 1004,
+      "cjk_lines": 57,
+      "lines": 103,
+      "path": "docs/第二个后端-WASM-4.8.0.md"
+    },
+    {
+      "cjk_chars": 1004,
+      "cjk_lines": 58,
+      "lines": 93,
+      "path": "docs/编辑器-3.2.2.md"
+    },
+    {
+      "cjk_chars": 1003,
+      "cjk_lines": 51,
+      "lines": 91,
+      "path": "docs/系统语言-S0-ELF闭环.md"
+    },
+    {
+      "cjk_chars": 1002,
+      "cjk_lines": 38,
+      "lines": 67,
+      "path": "docs/releases/v5.17.4.md"
+    },
+    {
+      "cjk_chars": 992,
+      "cjk_lines": 82,
+      "lines": 94,
+      "path": "docs/保留字兑现表.md"
+    },
+    {
+      "cjk_chars": 962,
+      "cjk_lines": 74,
+      "lines": 107,
+      "path": "docs/全量测试现状_20261206.md"
+    },
+    {
+      "cjk_chars": 956,
+      "cjk_lines": 46,
+      "lines": 82,
+      "path": "docs/编译管线-IR-4.7-优化.md"
+    },
+    {
+      "cjk_chars": 948,
+      "cjk_lines": 55,
+      "lines": 89,
+      "path": "docs/编译速度_25600行_20261206.md"
+    },
+    {
+      "cjk_chars": 937,
+      "cjk_lines": 55,
+      "lines": 83,
+      "path": "docs/三端能力矩阵-3.6.6.md"
+    },
+    {
+      "cjk_chars": 914,
+      "cjk_lines": 52,
+      "lines": 87,
+      "path": "docs/Impor 4.8.0 发布说明.md"
+    },
+    {
+      "cjk_chars": 913,
+      "cjk_lines": 55,
+      "lines": 73,
+      "path": "docs/稳定性对照-4.0.md"
+    },
+    {
+      "cjk_chars": 909,
+      "cjk_lines": 57,
+      "lines": 100,
+      "path": "docs/Impor 4.9.0 发布说明.md"
+    },
+    {
+      "cjk_chars": 902,
+      "cjk_lines": 70,
+      "lines": 166,
+      "path": "docs/原生四项-进展-20261214.md"
+    },
+    {
+      "cjk_chars": 899,
+      "cjk_lines": 47,
+      "lines": 80,
+      "path": "docs/Impor 3.6.6 发布说明.md"
+    },
+    {
+      "cjk_chars": 899,
+      "cjk_lines": 47,
+      "lines": 93,
+      "path": "docs/nanboxing-design.md"
+    },
+    {
+      "cjk_chars": 899,
+      "cjk_lines": 58,
+      "lines": 73,
+      "path": "docs/rfc/0009-native-x64-aot-backend.md"
+    },
+    {
+      "cjk_chars": 897,
+      "cjk_lines": 59,
+      "lines": 929,
+      "path": "impor/typecheck.py"
+    },
+    {
+      "cjk_chars": 889,
+      "cjk_lines": 49,
+      "lines": 76,
+      "path": "docs/Impor手感优化报告-5.17.2.md"
+    },
+    {
+      "cjk_chars": 887,
+      "cjk_lines": 58,
+      "lines": 171,
+      "path": "docs/语言-3.2.1.md"
+    },
+    {
+      "cjk_chars": 882,
+      "cjk_lines": 69,
+      "lines": 231,
+      "path": "docs/快速上手.md"
+    },
+    {
+      "cjk_chars": 882,
+      "cjk_lines": 62,
+      "lines": 134,
+      "path": "docs/第二个后端-WASM-4.9.0.md"
+    },
+    {
+      "cjk_chars": 879,
+      "cjk_lines": 59,
+      "lines": 116,
+      "path": "docs/errors.md"
+    },
+    {
+      "cjk_chars": 866,
+      "cjk_lines": 68,
+      "lines": 101,
+      "path": "docs/Impor启动优化报告2-秒级到亚秒.md"
+    },
+    {
+      "cjk_chars": 863,
+      "cjk_lines": 65,
+      "lines": 94,
+      "path": "docs/native64-5.15.0.md"
+    },
+    {
+      "cjk_chars": 861,
+      "cjk_lines": 54,
+      "lines": 89,
+      "path": "docs/inline-rules.md"
+    },
+    {
+      "cjk_chars": 861,
+      "cjk_lines": 69,
+      "lines": 122,
+      "path": "apps/impor_httpd/README.md"
+    },
+    {
+      "cjk_chars": 857,
+      "cjk_lines": 125,
+      "lines": 970,
+      "path": "impor/editor_panels.py"
+    },
+    {
+      "cjk_chars": 851,
+      "cjk_lines": 64,
+      "lines": 1197,
+      "path": "impor/nvm.py"
+    },
+    {
+      "cjk_chars": 841,
+      "cjk_lines": 45,
+      "lines": 68,
+      "path": "docs/fastc现状_20261206.md"
+    },
+    {
+      "cjk_chars": 835,
+      "cjk_lines": 71,
+      "lines": 182,
+      "path": "docs/C-ABI与LSP-DAP原生-5.17.12.md"
+    },
+    {
+      "cjk_chars": 833,
+      "cjk_lines": 51,
+      "lines": 81,
+      "path": "docs/安全-3.2.1.md"
+    },
+    {
+      "cjk_chars": 830,
+      "cjk_lines": 57,
+      "lines": 103,
+      "path": "docs/脱离CPython-状态复核-20261212.md"
+    },
+    {
+      "cjk_chars": 829,
+      "cjk_lines": 47,
+      "lines": 73,
+      "path": "docs/整数语义.md"
+    },
+    {
+      "cjk_chars": 827,
+      "cjk_lines": 49,
+      "lines": 132,
+      "path": "docs/第二个后端-WASM-4.9.1.md"
+    },
+    {
+      "cjk_chars": 813,
+      "cjk_lines": 71,
+      "lines": 941,
+      "path": "impor/studio_ext.py"
+    },
+    {
+      "cjk_chars": 804,
+      "cjk_lines": 50,
+      "lines": 75,
+      "path": "docs/全量测试现状_20261208.md"
+    },
+    {
+      "cjk_chars": 803,
+      "cjk_lines": 44,
+      "lines": 58,
+      "path": "docs/rfc/0008-optimizing-compiler-backend.md"
+    },
+    {
+      "cjk_chars": 802,
+      "cjk_lines": 47,
+      "lines": 475,
+      "path": "impor/std/netbin.impor"
+    },
+    {
+      "cjk_chars": 801,
+      "cjk_lines": 56,
+      "lines": 92,
+      "path": "docs/fastc快速前端_20261206.md"
+    },
+    {
+      "cjk_chars": 799,
+      "cjk_lines": 66,
+      "lines": 105,
+      "path": "docs/测试矩阵-3.0.md"
+    },
+    {
+      "cjk_chars": 798,
+      "cjk_lines": 47,
+      "lines": 116,
+      "path": "docs/系统语言-S3-freestanding.md"
+    },
+    {
+      "cjk_chars": 792,
+      "cjk_lines": 48,
+      "lines": 100,
+      "path": "docs/5.17.15-自举编译提速-原生strfind.md"
+    },
+    {
+      "cjk_chars": 789,
+      "cjk_lines": 130,
+      "lines": 380,
+      "path": "docs/教学练习.md"
+    },
+    {
+      "cjk_chars": 787,
+      "cjk_lines": 46,
+      "lines": 82,
+      "path": "docs/系统语言-S1-内存模型.md"
+    },
+    {
+      "cjk_chars": 786,
+      "cjk_lines": 51,
+      "lines": 511,
+      "path": "impor/std/browser.impor"
+    },
+    {
+      "cjk_chars": 772,
+      "cjk_lines": 44,
+      "lines": 82,
+      "path": "docs/内存回收现状.md"
+    },
+    {
+      "cjk_chars": 768,
+      "cjk_lines": 49,
+      "lines": 65,
+      "path": "examples/底层/说明.txt"
+    },
+    {
+      "cjk_chars": 766,
+      "cjk_lines": 54,
+      "lines": 132,
+      "path": "docs/语言-3.0.md"
+    },
+    {
+      "cjk_chars": 766,
+      "cjk_lines": 54,
+      "lines": 132,
+      "path": "docs/语言-3.1.md"
+    },
+    {
+      "cjk_chars": 761,
+      "cjk_lines": 49,
+      "lines": 352,
+      "path": "impor/std/ui.impor"
+    },
+    {
+      "cjk_chars": 759,
+      "cjk_lines": 40,
+      "lines": 74,
+      "path": "docs/干净机器重建-5.36.md"
+    },
+    {
+      "cjk_chars": 748,
+      "cjk_lines": 57,
+      "lines": 541,
+      "path": "impor/std/lowlevel.impor"
+    },
+    {
+      "cjk_chars": 734,
+      "cjk_lines": 58,
+      "lines": 98,
+      "path": "docs/Impor 3.6.16 发布说明.md"
+    },
+    {
+      "cjk_chars": 733,
+      "cjk_lines": 57,
+      "lines": 93,
+      "path": "docs/语义诚实-P0-3.11.md"
+    },
+    {
+      "cjk_chars": 732,
+      "cjk_lines": 59,
+      "lines": 91,
+      "path": "docs/加速器实测_20261206.md"
+    },
+    {
+      "cjk_chars": 716,
+      "cjk_lines": 46,
+      "lines": 96,
+      "path": "docs/Impor 3.6.14 发布说明.md"
+    },
+    {
+      "cjk_chars": 715,
+      "cjk_lines": 50,
+      "lines": 75,
+      "path": "examples/驱动/说明.txt"
+    },
+    {
+      "cjk_chars": 701,
+      "cjk_lines": 59,
+      "lines": 501,
+      "path": "impor/editor_dialogs.py"
+    },
+    {
+      "cjk_chars": 701,
+      "cjk_lines": 36,
+      "lines": 61,
+      "path": "docs/路线图-v5.6.md"
+    },
+    {
+      "cjk_chars": 696,
+      "cjk_lines": 51,
+      "lines": 89,
+      "path": "docs/native64-ffi.md"
+    },
+    {
+      "cjk_chars": 691,
+      "cjk_lines": 48,
+      "lines": 494,
+      "path": "tools/impor-fast.c"
+    },
+    {
+      "cjk_chars": 688,
+      "cjk_lines": 50,
+      "lines": 89,
+      "path": "docs/imporc平方项分析_20261206.md"
+    },
+    {
+      "cjk_chars": 660,
+      "cjk_lines": 43,
+      "lines": 96,
+      "path": "docs/原生LSP-性能与诊断-20261214.md"
+    },
+    {
+      "cjk_chars": 651,
+      "cjk_lines": 38,
+      "lines": 77,
+      "path": "docs/编辑器-3.0.md"
+    },
+    {
+      "cjk_chars": 649,
+      "cjk_lines": 34,
+      "lines": 53,
+      "path": "docs/性能说明-3.7.0.md"
+    },
+    {
+      "cjk_chars": 640,
+      "cjk_lines": 33,
+      "lines": 59,
+      "path": "docs/性能报告-v6.3.md"
+    },
+    {
+      "cjk_chars": 636,
+      "cjk_lines": 33,
+      "lines": 62,
+      "path": "docs/n64c-perf-2026-12-03.md"
+    },
+    {
+      "cjk_chars": 636,
+      "cjk_lines": 57,
+      "lines": 109,
+      "path": "docs/std-bytes.md"
+    },
+    {
+      "cjk_chars": 624,
+      "cjk_lines": 38,
+      "lines": 794,
+      "path": "impor/editor_widgets.py"
+    },
+    {
+      "cjk_chars": 621,
+      "cjk_lines": 36,
+      "lines": 61,
+      "path": "docs/路线图-v6.0.md"
+    },
+    {
+      "cjk_chars": 620,
+      "cjk_lines": 38,
+      "lines": 65,
+      "path": "docs/wasm-dom-plan.md"
+    },
+    {
+      "cjk_chars": 618,
+      "cjk_lines": 38,
+      "lines": 56,
+      "path": "docs/rfc/0013-std-bytes-and-ui.md"
+    },
+    {
+      "cjk_chars": 607,
+      "cjk_lines": 58,
+      "lines": 120,
+      "path": "docs/去Python-完成报告.md"
+    },
+    {
+      "cjk_chars": 604,
+      "cjk_lines": 29,
+      "lines": 47,
+      "path": "docs/rfc/0015-httpdbin-browser.md"
+    },
+    {
+      "cjk_chars": 600,
+      "cjk_lines": 41,
+      "lines": 90,
+      "path": "docs/std-httpdbin.md"
+    },
+    {
+      "cjk_chars": 598,
+      "cjk_lines": 124,
+      "lines": 294,
+      "path": "impor/std/tl.impor"
+    },
+    {
+      "cjk_chars": 591,
+      "cjk_lines": 30,
+      "lines": 53,
+      "path": "apps/impor_frontend/README.md"
+    },
+    {
+      "cjk_chars": 590,
+      "cjk_lines": 44,
+      "lines": 82,
+      "path": "docs/原生前端-20261214.md"
+    },
+    {
+      "cjk_chars": 587,
+      "cjk_lines": 31,
+      "lines": 46,
+      "path": "docs/宽度预算.md"
+    },
+    {
+      "cjk_chars": 582,
+      "cjk_lines": 30,
+      "lines": 66,
+      "path": "docs/包管理与-vendor.md"
+    },
+    {
+      "cjk_chars": 572,
+      "cjk_lines": 29,
+      "lines": 47,
+      "path": "docs/生产化/README.md"
+    },
+    {
+      "cjk_chars": 558,
+      "cjk_lines": 22,
+      "lines": 39,
+      "path": "docs/审计整改-3.6.17.md"
+    },
+    {
+      "cjk_chars": 555,
+      "cjk_lines": 33,
+      "lines": 252,
+      "path": "impor/std/bytes.impor"
+    },
+    {
+      "cjk_chars": 550,
+      "cjk_lines": 31,
+      "lines": 53,
+      "path": "docs/性能报告-v6.2.md"
+    },
+    {
+      "cjk_chars": 546,
+      "cjk_lines": 34,
+      "lines": 65,
+      "path": "apps/impor_browser_dom/README.md"
+    },
+    {
+      "cjk_chars": 546,
+      "cjk_lines": 71,
+      "lines": 1373,
+      "path": "tools/front_core.h"
+    },
+    {
+      "cjk_chars": 528,
+      "cjk_lines": 41,
+      "lines": 67,
+      "path": "playground/README.md"
+    },
+    {
+      "cjk_chars": 525,
+      "cjk_lines": 34,
+      "lines": 53,
+      "path": "docs/Impor 4.9.1 发布说明.md"
+    },
+    {
+      "cjk_chars": 518,
+      "cjk_lines": 66,
+      "lines": 1395,
+      "path": "tools/impor_lsp.c"
+    },
+    {
+      "cjk_chars": 510,
+      "cjk_lines": 41,
+      "lines": 62,
+      "path": "docs/versioning.md"
+    },
+    {
+      "cjk_chars": 505,
+      "cjk_lines": 37,
+      "lines": 49,
+      "path": "docs/claims.md"
+    },
+    {
+      "cjk_chars": 502,
+      "cjk_lines": 36,
+      "lines": 68,
+      "path": "docs/测试基线分类-3.6.7.md"
+    },
+    {
+      "cjk_chars": 494,
+      "cjk_lines": 39,
+      "lines": 75,
+      "path": "docs/4.9.2-have高亮修复.md"
+    },
+    {
+      "cjk_chars": 490,
+      "cjk_lines": 31,
+      "lines": 47,
+      "path": "docs/Impor 3.6.5 发布说明.md"
+    },
+    {
+      "cjk_chars": 489,
+      "cjk_lines": 41,
+      "lines": 68,
+      "path": "docs/交叉编译-4.7.2.md"
+    },
+    {
+      "cjk_chars": 486,
+      "cjk_lines": 32,
+      "lines": 54,
+      "path": "docs/std-mem-netbin.md"
+    },
+    {
+      "cjk_chars": 480,
+      "cjk_lines": 26,
+      "lines": 41,
+      "path": "docs/CAPABILITIES.md"
+    },
+    {
+      "cjk_chars": 464,
+      "cjk_lines": 29,
+      "lines": 52,
+      "path": "docs/rfc/0014-binary-netbin-wasmdom.md"
+    },
+    {
+      "cjk_chars": 463,
+      "cjk_lines": 51,
+      "lines": 106,
+      "path": "docs/Impor 3.6.3 发布说明.md"
+    },
+    {
+      "cjk_chars": 462,
+      "cjk_lines": 24,
+      "lines": 37,
+      "path": "docs/版本对齐与语法冻结-3.6.6.md"
+    },
+    {
+      "cjk_chars": 460,
+      "cjk_lines": 37,
+      "lines": 64,
+      "path": "docs/rfc/0001-stdlib-3.12.md"
+    },
+    {
+      "cjk_chars": 455,
+      "cjk_lines": 38,
+      "lines": 68,
+      "path": "examples/native_ffi_win32/README.md"
+    },
+    {
+      "cjk_chars": 453,
+      "cjk_lines": 36,
+      "lines": 55,
+      "path": "docs/rfc/0004-ord-chr.md"
+    },
+    {
+      "cjk_chars": 451,
+      "cjk_lines": 27,
+      "lines": 76,
+      "path": "impor/errors.py"
+    },
+    {
+      "cjk_chars": 451,
+      "cjk_lines": 32,
+      "lines": 65,
+      "path": "docs/std-browser.md"
+    },
+    {
+      "cjk_chars": 447,
+      "cjk_lines": 39,
+      "lines": 55,
+      "path": "docs/测试矩阵-3.2.1.md"
+    },
+    {
+      "cjk_chars": 446,
+      "cjk_lines": 56,
+      "lines": 107,
+      "path": "docs/ci-evidence.md"
+    },
+    {
+      "cjk_chars": 442,
+      "cjk_lines": 32,
+      "lines": 138,
+      "path": "docs/claims.yaml"
+    },
+    {
+      "cjk_chars": 438,
+      "cjk_lines": 34,
+      "lines": 64,
+      "path": "apps/impor_binhttp/README.md"
+    },
+    {
+      "cjk_chars": 434,
+      "cjk_lines": 32,
+      "lines": 54,
+      "path": "docs/Impor 3.6.13 发布说明.md"
+    },
+    {
+      "cjk_chars": 431,
+      "cjk_lines": 36,
+      "lines": 73,
+      "path": "apps/impor_wasm_dom/README.md"
+    },
+    {
+      "cjk_chars": 424,
+      "cjk_lines": 33,
+      "lines": 48,
+      "path": "docs/rfc/0005-int64-single-tier.md"
+    },
+    {
+      "cjk_chars": 423,
+      "cjk_lines": 22,
+      "lines": 35,
+      "path": "docs/Impor 5.1.0 说明.md"
+    },
+    {
+      "cjk_chars": 420,
+      "cjk_lines": 24,
+      "lines": 34,
+      "path": "docs/Impor 3.6.4 发布说明.md"
+    },
+    {
+      "cjk_chars": 420,
+      "cjk_lines": 31,
+      "lines": 67,
+      "path": "docs/wasm-dom.md"
+    },
+    {
+      "cjk_chars": 411,
+      "cjk_lines": 37,
+      "lines": 178,
+      "path": "apps/impor_todo/todo.impor"
+    },
+    {
+      "cjk_chars": 411,
+      "cjk_lines": 25,
+      "lines": 277,
+      "path": "impor/std/heap.impor"
+    },
+    {
+      "cjk_chars": 407,
+      "cjk_lines": 37,
+      "lines": 168,
+      "path": "examples/驱动/01_写驱动.impor"
+    },
+    {
+      "cjk_chars": 402,
+      "cjk_lines": 39,
+      "lines": 86,
+      "path": "docs/语法查询.md"
+    },
+    {
+      "cjk_chars": 401,
+      "cjk_lines": 31,
+      "lines": 187,
+      "path": "apps/impor_supervise/supervisor.impor"
+    },
+    {
+      "cjk_chars": 392,
+      "cjk_lines": 42,
+      "lines": 163,
+      "path": "playground/index.html"
+    },
+    {
+      "cjk_chars": 385,
+      "cjk_lines": 30,
+      "lines": 39,
+      "path": "tools/standalone_editor/templates/使用说明.txt"
+    },
+    {
+      "cjk_chars": 383,
+      "cjk_lines": 42,
+      "lines": 59,
+      "path": "docs/rfc/0002-error-codes.md"
+    },
+    {
+      "cjk_chars": 382,
+      "cjk_lines": 28,
+      "lines": 46,
+      "path": "apps/impor_ui/README.md"
+    },
+    {
+      "cjk_chars": 378,
+      "cjk_lines": 29,
+      "lines": 43,
+      "path": "docs/compatibility.md"
+    },
+    {
+      "cjk_chars": 377,
+      "cjk_lines": 30,
+      "lines": 330,
+      "path": "impor/std/decimal.impor"
+    },
+    {
+      "cjk_chars": 372,
+      "cjk_lines": 26,
+      "lines": 41,
+      "path": "docs/community.md"
+    },
+    {
+      "cjk_chars": 371,
+      "cjk_lines": 30,
+      "lines": 42,
+      "path": "docs/替代记分牌.md"
+    },
+    {
+      "cjk_chars": 370,
+      "cjk_lines": 32,
+      "lines": 75,
+      "path": "apps/impor_sqlite_report/README.md"
+    },
+    {
+      "cjk_chars": 365,
+      "cjk_lines": 18,
+      "lines": 26,
+      "path": "docs/3.13-后端能力边界.md"
+    },
+    {
+      "cjk_chars": 365,
+      "cjk_lines": 30,
+      "lines": 87,
+      "path": "docs/部署-nginx-TLS.md"
+    },
+    {
+      "cjk_chars": 361,
+      "cjk_lines": 23,
+      "lines": 47,
+      "path": "apps/impor_todo/README.md"
+    },
+    {
+      "cjk_chars": 359,
+      "cjk_lines": 24,
+      "lines": 45,
+      "path": "docs/性能报告-v6.1.md"
+    },
+    {
+      "cjk_chars": 357,
+      "cjk_lines": 23,
+      "lines": 39,
+      "path": "docs/同步说明-4.9.1.md"
+    },
+    {
+      "cjk_chars": 352,
+      "cjk_lines": 26,
+      "lines": 35,
+      "path": "docs/教学大纲.md"
+    },
+    {
+      "cjk_chars": 352,
+      "cjk_lines": 21,
+      "lines": 155,
+      "path": "impor/std/mem.impor"
+    },
+    {
+      "cjk_chars": 346,
+      "cjk_lines": 32,
+      "lines": 132,
+      "path": "tools/fixpoint.impor"
+    },
+    {
+      "cjk_chars": 342,
+      "cjk_lines": 18,
+      "lines": 27,
+      "path": "docs/生产化/01-原生后端.md"
+    },
+    {
+      "cjk_chars": 339,
+      "cjk_lines": 55,
+      "lines": 1038,
+      "path": "README.md"
+    },
+    {
+      "cjk_chars": 335,
+      "cjk_lines": 76,
+      "lines": 601,
+      "path": "apps/impor_focus/focus.impor"
+    },
+    {
+      "cjk_chars": 334,
+      "cjk_lines": 29,
+      "lines": 90,
+      "path": "examples/c_abi/README.md"
+    },
+    {
+      "cjk_chars": 333,
+      "cjk_lines": 30,
+      "lines": 44,
+      "path": "docs/rfc/0003-div-runtime.md"
+    },
+    {
+      "cjk_chars": 329,
+      "cjk_lines": 39,
+      "lines": 143,
+      "path": "tools/standalone_editor/build_standalone_editor.ps1"
+    },
+    {
+      "cjk_chars": 326,
+      "cjk_lines": 26,
+      "lines": 51,
+      "path": "docs/Impor 5.0.0 发布说明.md"
+    },
+    {
+      "cjk_chars": 325,
+      "cjk_lines": 27,
+      "lines": 36,
+      "path": "docs/系统编程/README.md"
+    },
+    {
+      "cjk_chars": 318,
+      "cjk_lines": 20,
+      "lines": 62,
+      "path": "docs/库-atlas-3.1.md"
+    },
+    {
+      "cjk_chars": 317,
+      "cjk_lines": 28,
+      "lines": 239,
+      "path": "apps/impor_sqlite_report/report.impor"
+    },
+    {
+      "cjk_chars": 316,
+      "cjk_lines": 18,
+      "lines": 197,
+      "path": "tools/_new_highlight.txt"
+    },
+    {
+      "cjk_chars": 303,
+      "cjk_lines": 25,
+      "lines": 102,
+      "path": "examples/底层/03_内核.impor"
+    },
+    {
+      "cjk_chars": 298,
+      "cjk_lines": 32,
+      "lines": 251,
+      "path": "apps/impor_httpbin/selftest.impor"
+    },
+    {
+      "cjk_chars": 297,
+      "cjk_lines": 31,
+      "lines": 192,
+      "path": "apps/impor_frontend/app.impor"
+    },
+    {
+      "cjk_chars": 296,
+      "cjk_lines": 32,
+      "lines": 154,
+      "path": "apps/impor_wasm_dom/emit.impor"
+    },
+    {
+      "cjk_chars": 293,
+      "cjk_lines": 25,
+      "lines": 39,
+      "path": "docs/Impor 3.6.7 发布说明.md"
+    },
+    {
+      "cjk_chars": 293,
+      "cjk_lines": 48,
+      "lines": 376,
+      "path": "apps/impor_httpd/verify.impor"
+    },
+    {
+      "cjk_chars": 289,
+      "cjk_lines": 26,
+      "lines": 307,
+      "path": "tools/impor-serve-client.c"
+    },
+    {
+      "cjk_chars": 287,
+      "cjk_lines": 21,
+      "lines": 40,
+      "path": "docs/compare.md"
+    },
+    {
+      "cjk_chars": 286,
+      "cjk_lines": 22,
+      "lines": 34,
+      "path": "docs/生产化/02-生态与服务.md"
+    },
+    {
+      "cjk_chars": 284,
+      "cjk_lines": 27,
+      "lines": 46,
+      "path": "docs/Impor 5.2.0 说明.md"
+    },
+    {
+      "cjk_chars": 284,
+      "cjk_lines": 21,
+      "lines": 39,
+      "path": "docs/同步说明-4.8.0.md"
+    },
+    {
+      "cjk_chars": 283,
+      "cjk_lines": 32,
+      "lines": 77,
+      "path": "examples/底层/旧_FFI版/overview.impor"
+    },
+    {
+      "cjk_chars": 281,
+      "cjk_lines": 22,
+      "lines": 53,
+      "path": "docs/同步说明-4.9.0.md"
+    },
+    {
+      "cjk_chars": 281,
+      "cjk_lines": 23,
+      "lines": 47,
+      "path": "examples/ffi/README.md"
+    },
+    {
+      "cjk_chars": 273,
+      "cjk_lines": 32,
+      "lines": 171,
+      "path": "examples/驱动/02_装驱动.impor"
+    },
+    {
+      "cjk_chars": 272,
+      "cjk_lines": 27,
+      "lines": 184,
+      "path": "launcher/impor_boot.c"
+    },
+    {
+      "cjk_chars": 272,
+      "cjk_lines": 42,
+      "lines": 191,
+      "path": "apps/impor_frontend/cover.impor"
+    },
+    {
+      "cjk_chars": 271,
+      "cjk_lines": 18,
+      "lines": 35,
+      "path": "apps/impor_supervise/README.md"
+    },
+    {
+      "cjk_chars": 266,
+      "cjk_lines": 17,
+      "lines": 129,
+      "path": "apps/impor_httpbin/server.impor"
+    },
+    {
+      "cjk_chars": 266,
+      "cjk_lines": 21,
+      "lines": 153,
+      "path": "impor/std/retry.impor"
+    },
+    {
+      "cjk_chars": 265,
+      "cjk_lines": 23,
+      "lines": 37,
+      "path": "docs/meeting/2026-11.md"
+    },
+    {
+      "cjk_chars": 265,
+      "cjk_lines": 28,
+      "lines": 75,
+      "path": "apps/impor_ui/demo.impor"
+    },
+    {
+      "cjk_chars": 261,
+      "cjk_lines": 49,
+      "lines": 169,
+      "path": "examples/game_2048.impor"
+    },
+    {
+      "cjk_chars": 256,
+      "cjk_lines": 19,
+      "lines": 28,
+      "path": "docs/生产化/03-治理与发布.md"
+    },
+    {
+      "cjk_chars": 256,
+      "cjk_lines": 33,
+      "lines": 324,
+      "path": "apps/impor_httpd/features_selftest.impor"
+    },
+    {
+      "cjk_chars": 255,
+      "cjk_lines": 23,
+      "lines": 43,
+      "path": "examples/native_ffi_win32/native_win32_demo.impor"
+    },
+    {
+      "cjk_chars": 254,
+      "cjk_lines": 32,
+      "lines": 142,
+      "path": "apps/impor_browser_dom/read_dom.impor"
+    },
+    {
+      "cjk_chars": 254,
+      "cjk_lines": 26,
+      "lines": 107,
+      "path": "tools/rebuild_imporc.impor"
+    },
+    {
+      "cjk_chars": 249,
+      "cjk_lines": 22,
+      "lines": 58,
+      "path": "docs/p1-overview.html"
+    },
+    {
+      "cjk_chars": 247,
+      "cjk_lines": 38,
+      "lines": 388,
+      "path": "docs/稳定性对照-4.0.json"
+    },
+    {
+      "cjk_chars": 247,
+      "cjk_lines": 22,
+      "lines": 83,
+      "path": "examples/底层/05_原生运算.impor"
+    },
+    {
+      "cjk_chars": 232,
+      "cjk_lines": 17,
+      "lines": 27,
+      "path": "docs/性能补测-斐波那契0到20.md"
+    },
+    {
+      "cjk_chars": 229,
+      "cjk_lines": 28,
+      "lines": 117,
+      "path": "tools/five_minute_check.ps1"
+    },
+    {
+      "cjk_chars": 227,
+      "cjk_lines": 17,
+      "lines": 195,
+      "path": "impor/std/ipc.impor"
+    },
+    {
+      "cjk_chars": 225,
+      "cjk_lines": 17,
+      "lines": 249,
+      "path": "apps/impor_bench/bench.impor"
+    },
+    {
+      "cjk_chars": 221,
+      "cjk_lines": 23,
+      "lines": 50,
+      "path": "apps/impor_ssg/README.md"
+    },
+    {
+      "cjk_chars": 218,
+      "cjk_lines": 14,
+      "lines": 155,
+      "path": "impor/std/trie.impor"
+    },
+    {
+      "cjk_chars": 217,
+      "cjk_lines": 13,
+      "lines": 201,
+      "path": "impor/std/channel.impor"
+    },
+    {
+      "cjk_chars": 211,
+      "cjk_lines": 14,
+      "lines": 75,
+      "path": "impor/std/nfs.impor"
+    },
+    {
+      "cjk_chars": 208,
+      "cjk_lines": 15,
+      "lines": 214,
+      "path": "impor/std/socket.impor"
+    },
+    {
+      "cjk_chars": 206,
+      "cjk_lines": 19,
+      "lines": 43,
+      "path": "examples/cabi_demo/README.md"
+    },
+    {
+      "cjk_chars": 193,
+      "cjk_lines": 16,
+      "lines": 33,
+      "path": "docs/Impor 3.6.12 发布说明.md"
+    },
+    {
+      "cjk_chars": 192,
+      "cjk_lines": 18,
+      "lines": 28,
+      "path": "docs/rfc/0006-sci-and-builtins.md"
+    },
+    {
+      "cjk_chars": 191,
+      "cjk_lines": 26,
+      "lines": 41,
+      "path": "docs/rfc/0000-template.md"
+    },
+    {
+      "cjk_chars": 189,
+      "cjk_lines": 17,
+      "lines": 52,
+      "path": "examples/底层/旧_FFI版/disk.impor"
+    },
+    {
+      "cjk_chars": 186,
+      "cjk_lines": 20,
+      "lines": 392,
+      "path": "impor/std/graph.impor"
+    },
+    {
+      "cjk_chars": 185,
+      "cjk_lines": 14,
+      "lines": 186,
+      "path": "impor/std/http.impor"
+    },
+    {
+      "cjk_chars": 181,
+      "cjk_lines": 22,
+      "lines": 70,
+      "path": "examples/底层/旧_FFI版/machine.impor"
+    },
+    {
+      "cjk_chars": 171,
+      "cjk_lines": 19,
+      "lines": 27,
+      "path": "examples/cn_demo.impor"
+    },
+    {
+      "cjk_chars": 169,
+      "cjk_lines": 10,
+      "lines": 92,
+      "path": "impor/std/thread.impor"
+    },
+    {
+      "cjk_chars": 167,
+      "cjk_lines": 23,
+      "lines": 42,
+      "path": "apps/impor_httpbin/README.md"
+    },
+    {
+      "cjk_chars": 166,
+      "cjk_lines": 14,
+      "lines": 125,
+      "path": "tools/standalone_editor/ImporEditorLauncher.cs"
+    },
+    {
+      "cjk_chars": 163,
+      "cjk_lines": 16,
+      "lines": 250,
+      "path": "impor/std/nstr.impor"
+    },
+    {
+      "cjk_chars": 162,
+      "cjk_lines": 17,
+      "lines": 169,
+      "path": "impor/std/ncollections.impor"
+    },
+    {
+      "cjk_chars": 162,
+      "cjk_lines": 11,
+      "lines": 185,
+      "path": "impor/std/text.impor"
+    },
+    {
+      "cjk_chars": 158,
+      "cjk_lines": 19,
+      "lines": 77,
+      "path": "apps/impor_frontend/selftest.impor"
+    },
+    {
+      "cjk_chars": 157,
+      "cjk_lines": 16,
+      "lines": 29,
+      "path": "docs/Impor 5.0.1 修复说明.md"
+    },
+    {
+      "cjk_chars": 156,
+      "cjk_lines": 11,
+      "lines": 17,
+      "path": "docs/Impor 5.1.1 说明.md"
+    },
+    {
+      "cjk_chars": 154,
+      "cjk_lines": 17,
+      "lines": 64,
+      "path": "examples/底层/02_机器码.impor"
+    },
+    {
+      "cjk_chars": 150,
+      "cjk_lines": 11,
+      "lines": 65,
+      "path": "impor/std/sync.impor"
+    },
+    {
+      "cjk_chars": 147,
+      "cjk_lines": 16,
+      "lines": 45,
+      "path": "examples/底层/04_磁盘.impor"
+    },
+    {
+      "cjk_chars": 138,
+      "cjk_lines": 9,
+      "lines": 87,
+      "path": "impor/std/pool.impor"
+    },
+    {
+      "cjk_chars": 136,
+      "cjk_lines": 19,
+      "lines": 103,
+      "path": "examples/底层/01_CPU.impor"
+    },
+    {
+      "cjk_chars": 128,
+      "cjk_lines": 13,
+      "lines": 44,
+      "path": "apps/impor_ssg/_site/index.html"
+    },
+    {
+      "cjk_chars": 127,
+      "cjk_lines": 15,
+      "lines": 144,
+      "path": "apps/impor_binhttp/server.impor"
+    },
+    {
+      "cjk_chars": 127,
+      "cjk_lines": 12,
+      "lines": 67,
+      "path": "tools/bench_startup.ps1"
+    },
+    {
+      "cjk_chars": 125,
+      "cjk_lines": 11,
+      "lines": 44,
+      "path": "apps/impor_ssg/_site/errors.html"
+    },
+    {
+      "cjk_chars": 124,
+      "cjk_lines": 7,
+      "lines": 78,
+      "path": "impor/std/vlist.impor"
+    },
+    {
+      "cjk_chars": 123,
+      "cjk_lines": 8,
+      "lines": 35,
+      "path": "site/demos/demo_词频统计.impor"
+    },
+    {
+      "cjk_chars": 123,
+      "cjk_lines": 9,
+      "lines": 40,
+      "path": "apps/impor_ssg/_site/compat.html"
+    },
+    {
+      "cjk_chars": 117,
+      "cjk_lines": 20,
+      "lines": 184,
+      "path": "examples/snake.impor"
+    },
+    {
+      "cjk_chars": 116,
+      "cjk_lines": 8,
+      "lines": 164,
+      "path": "impor/std/eventbus.impor"
+    },
+    {
+      "cjk_chars": 113,
+      "cjk_lines": 8,
+      "lines": 40,
+      "path": "impor/std/process.impor"
+    },
+    {
+      "cjk_chars": 112,
+      "cjk_lines": 13,
+      "lines": 35,
+      "path": "apps/impor_action/README.md"
+    },
+    {
+      "cjk_chars": 108,
+      "cjk_lines": 14,
+      "lines": 101,
+      "path": "apps/impor_httpd/server.impor"
+    },
+    {
+      "cjk_chars": 108,
+      "cjk_lines": 11,
+      "lines": 17,
+      "path": "apps/impor_ssg/content/index.md"
+    },
+    {
+      "cjk_chars": 107,
+      "cjk_lines": 4,
+      "lines": 8,
+      "path": "docs/库-atlas-3.0.md"
+    },
+    {
+      "cjk_chars": 107,
+      "cjk_lines": 6,
+      "lines": 75,
+      "path": "impor/std/sort.impor"
+    },
+    {
+      "cjk_chars": 105,
+      "cjk_lines": 14,
+      "lines": 43,
+      "path": "playground/manifest.json"
+    },
+    {
+      "cjk_chars": 103,
+      "cjk_lines": 9,
+      "lines": 18,
+      "path": "apps/impor_ssg/content/errors.md"
+    },
+    {
+      "cjk_chars": 101,
+      "cjk_lines": 7,
+      "lines": 11,
+      "path": "apps/impor_ssg/content/compat.md"
+    },
+    {
+      "cjk_chars": 97,
+      "cjk_lines": 9,
+      "lines": 49,
+      "path": "apps/impor_sqlite_report/gen_csv.impor"
+    },
+    {
+      "cjk_chars": 96,
+      "cjk_lines": 7,
+      "lines": 132,
+      "path": "impor/std/stats.impor"
+    },
+    {
+      "cjk_chars": 93,
+      "cjk_lines": 9,
+      "lines": 340,
+      "path": "tools/api_baseline.json"
+    },
+    {
+      "cjk_chars": 90,
+      "cjk_lines": 14,
+      "lines": 43,
+      "path": "site/demos/demo_成绩报告.impor"
+    },
+    {
+      "cjk_chars": 90,
+      "cjk_lines": 8,
+      "lines": 46,
+      "path": "apps/impor_todo/index.html"
+    },
+    {
+      "cjk_chars": 82,
+      "cjk_lines": 6,
+      "lines": 7,
+      "path": "START_HERE.txt"
+    },
+    {
+      "cjk_chars": 82,
+      "cjk_lines": 9,
+      "lines": 50,
+      "path": "tools/install_native.ps1"
+    },
+    {
+      "cjk_chars": 81,
+      "cjk_lines": 6,
+      "lines": 71,
+      "path": "examples/condvar.impor"
+    },
+    {
+      "cjk_chars": 81,
+      "cjk_lines": 7,
+      "lines": 142,
+      "path": "impor/std/image.impor"
+    },
+    {
+      "cjk_chars": 80,
+      "cjk_lines": 6,
+      "lines": 124,
+      "path": "tools/native/itest.impor"
+    },
+    {
+      "cjk_chars": 79,
+      "cjk_lines": 10,
+      "lines": 75,
+      "path": "examples/ai_train.impor"
+    },
+    {
+      "cjk_chars": 79,
+      "cjk_lines": 5,
+      "lines": 47,
+      "path": "apps/impor_bench/rss_sample.ps1"
+    },
+    {
+      "cjk_chars": 79,
+      "cjk_lines": 9,
+      "lines": 33,
+      "path": "apps/impor_frontend/cover.html"
+    },
+    {
+      "cjk_chars": 77,
+      "cjk_lines": 12,
+      "lines": 92,
+      "path": "examples/驱动/03_卸驱动.impor"
+    },
+    {
+      "cjk_chars": 77,
+      "cjk_lines": 7,
+      "lines": 47,
+      "path": "apps/impor_ssg/_site/stdlib.html"
+    },
+    {
+      "cjk_chars": 76,
+      "cjk_lines": 9,
+      "lines": 32,
+      "path": "apps/impor_wasm_dom/index.html"
+    },
+    {
+      "cjk_chars": 76,
+      "cjk_lines": 6,
+      "lines": 72,
+      "path": "impor/std/atomic.impor"
+    },
+    {
+      "cjk_chars": 75,
+      "cjk_lines": 6,
+      "lines": 76,
+      "path": "apps/impor_bench/soak.impor"
+    },
+    {
+      "cjk_chars": 75,
+      "cjk_lines": 6,
+      "lines": 119,
+      "path": "impor/std/store.impor"
+    },
+    {
+      "cjk_chars": 74,
+      "cjk_lines": 6,
+      "lines": 155,
+      "path": "impor/std/collections.impor"
+    },
+    {
+      "cjk_chars": 73,
+      "cjk_lines": 4,
+      "lines": 106,
+      "path": "tools/_new_lineno.txt"
+    },
+    {
+      "cjk_chars": 73,
+      "cjk_lines": 8,
+      "lines": 25,
+      "path": "tools/standalone_editor/templates/卸载 Impor 编辑器.bat"
+    },
+    {
+      "cjk_chars": 72,
+      "cjk_lines": 11,
+      "lines": 37,
+      "path": "apps/impor_browser_dom/index.html"
+    },
+    {
+      "cjk_chars": 71,
+      "cjk_lines": 11,
+      "lines": 95,
+      "path": "apps/impor_action/main.impor"
+    },
+    {
+      "cjk_chars": 71,
+      "cjk_lines": 11,
+      "lines": 148,
+      "path": "apps/impor_ssg/ssg.impor"
+    },
+    {
+      "cjk_chars": 69,
+      "cjk_lines": 9,
+      "lines": 130,
+      "path": "tools/native/iedit.impor"
+    },
+    {
+      "cjk_chars": 68,
+      "cjk_lines": 10,
+      "lines": 42,
+      "path": "apps/impor_frontend/index.html"
+    },
+    {
+      "cjk_chars": 68,
+      "cjk_lines": 8,
+      "lines": 87,
+      "path": "tools/native/ipm.impor"
+    },
+    {
+      "cjk_chars": 66,
+      "cjk_lines": 4,
+      "lines": 14,
+      "path": "examples/c_abi/build.bat"
+    },
+    {
+      "cjk_chars": 65,
+      "cjk_lines": 3,
+      "lines": 29,
+      "path": "tools/std_scan.ps1"
+    },
+    {
+      "cjk_chars": 63,
+      "cjk_lines": 3,
+      "lines": 4,
+      "path": "RELEASE_NOTES.txt"
+    },
+    {
+      "cjk_chars": 63,
+      "cjk_lines": 8,
+      "lines": 43,
+      "path": "examples/ffi/sqlite_demo.impor"
+    },
+    {
+      "cjk_chars": 62,
+      "cjk_lines": 15,
+      "lines": 34,
+      "path": "examples/game.impor"
+    },
+    {
+      "cjk_chars": 59,
+      "cjk_lines": 9,
+      "lines": 22,
+      "path": "examples/guess.impor"
+    },
+    {
+      "cjk_chars": 56,
+      "cjk_lines": 5,
+      "lines": 61,
+      "path": "examples/channels.impor"
+    },
+    {
+      "cjk_chars": 56,
+      "cjk_lines": 9,
+      "lines": 35,
+      "path": "examples/grade.impor"
+    },
+    {
+      "cjk_chars": 56,
+      "cjk_lines": 5,
+      "lines": 17,
+      "path": "apps/impor_httpd/public/index.html"
+    },
+    {
+      "cjk_chars": 56,
+      "cjk_lines": 7,
+      "lines": 56,
+      "path": "tools/lsp_probe.ps1"
+    },
+    {
+      "cjk_chars": 55,
+      "cjk_lines": 5,
+      "lines": 21,
+      "path": "apps/impor_ssg/content/stdlib.md"
+    },
+    {
+      "cjk_chars": 55,
+      "cjk_lines": 3,
+      "lines": 105,
+      "path": "impor/std/config.impor"
+    },
+    {
+      "cjk_chars": 55,
+      "cjk_lines": 3,
+      "lines": 171,
+      "path": "impor/std/encoding.impor"
+    },
+    {
+      "cjk_chars": 55,
+      "cjk_lines": 3,
+      "lines": 89,
+      "path": "impor/std/json.impor"
+    },
+    {
+      "cjk_chars": 54,
+      "cjk_lines": 12,
+      "lines": 36,
+      "path": "examples/errors.impor"
+    },
+    {
+      "cjk_chars": 53,
+      "cjk_lines": 9,
+      "lines": 14,
+      "path": "tools/bench_baseline.json"
+    },
+    {
+      "cjk_chars": 52,
+      "cjk_lines": 6,
+      "lines": 87,
+      "path": "apps/impor_ui/index.html"
+    },
+    {
+      "cjk_chars": 51,
+      "cjk_lines": 6,
+      "lines": 54,
+      "path": "impor/std/__pkg__.impor"
+    },
+    {
+      "cjk_chars": 49,
+      "cjk_lines": 10,
+      "lines": 27,
+      "path": "examples/stdlib.impor"
+    },
+    {
+      "cjk_chars": 48,
+      "cjk_lines": 2,
+      "lines": 42,
+      "path": "impor/std/bench.impor"
+    },
+    {
+      "cjk_chars": 46,
+      "cjk_lines": 5,
+      "lines": 17,
+      "path": "site/community/猜数字.impor"
+    },
+    {
+      "cjk_chars": 45,
+      "cjk_lines": 3,
+      "lines": 66,
+      "path": "impor/std/log.impor"
+    },
+    {
+      "cjk_chars": 45,
+      "cjk_lines": 4,
+      "lines": 42,
+      "path": "impor/std/random.impor"
+    },
+    {
+      "cjk_chars": 45,
+      "cjk_lines": 2,
+      "lines": 83,
+      "path": "tools/native/_text.impor"
+    },
+    {
+      "cjk_chars": 44,
+      "cjk_lines": 3,
+      "lines": 36,
+      "path": "examples/threads.impor"
+    },
+    {
+      "cjk_chars": 44,
+      "cjk_lines": 6,
+      "lines": 47,
+      "path": "examples/cabi_demo/host_c_dyn.c"
+    },
+    {
+      "cjk_chars": 43,
+      "cjk_lines": 4,
+      "lines": 7,
+      "path": "examples/icon_demo.impor"
+    },
+    {
+      "cjk_chars": 42,
+      "cjk_lines": 13,
+      "lines": 31,
+      "path": "examples/hello.impor"
+    },
+    {
+      "cjk_chars": 41,
+      "cjk_lines": 5,
+      "lines": 9,
+      "path": "apps/impor_sqlite_report/report.html"
+    },
+    {
+      "cjk_chars": 39,
+      "cjk_lines": 3,
+      "lines": 52,
+      "path": "impor/std/csv.impor"
+    },
+    {
+      "cjk_chars": 39,
+      "cjk_lines": 3,
+      "lines": 108,
+      "path": "impor/std/path.impor"
+    },
+    {
+      "cjk_chars": 39,
+      "cjk_lines": 2,
+      "lines": 46,
+      "path": "impor/std/time.impor"
+    },
+    {
+      "cjk_chars": 38,
+      "cjk_lines": 4,
+      "lines": 101,
+      "path": "apps/impor_httpd/features.impor"
+    },
+    {
+      "cjk_chars": 38,
+      "cjk_lines": 4,
+      "lines": 17,
+      "path": "apps/impor_wasm_dom/glue.js"
+    },
+    {
+      "cjk_chars": 38,
+      "cjk_lines": 3,
+      "lines": 49,
+      "path": "tools/wasm_run.js"
+    },
+    {
+      "cjk_chars": 36,
+      "cjk_lines": 2,
+      "lines": 64,
+      "path": "impor/std/diff.impor"
+    },
+    {
+      "cjk_chars": 35,
+      "cjk_lines": 2,
+      "lines": 17,
+      "path": "examples/struct.impor"
+    },
+    {
+      "cjk_chars": 34,
+      "cjk_lines": 6,
+      "lines": 20,
+      "path": "site/community/石头剪刀布.impor"
+    },
+    {
+      "cjk_chars": 33,
+      "cjk_lines": 2,
+      "lines": 82,
+      "path": "impor/std/cache.impor"
+    },
+    {
+      "cjk_chars": 31,
+      "cjk_lines": 2,
+      "lines": 7,
+      "path": "playground/demos/sum.impor"
+    },
+    {
+      "cjk_chars": 31,
+      "cjk_lines": 2,
+      "lines": 55,
+      "path": "examples/asm_demo.impor"
+    },
+    {
+      "cjk_chars": 31,
+      "cjk_lines": 3,
+      "lines": 110,
+      "path": "impor/std/algo.impor"
+    },
+    {
+      "cjk_chars": 31,
+      "cjk_lines": 5,
+      "lines": 76,
+      "path": "impor/std/test.impor"
+    },
+    {
+      "cjk_chars": 30,
+      "cjk_lines": 2,
+      "lines": 111,
+      "path": "impor/std/metrics.impor"
+    },
+    {
+      "cjk_chars": 30,
+      "cjk_lines": 2,
+      "lines": 58,
+      "path": "impor/std/template.impor"
+    },
+    {
+      "cjk_chars": 29,
+      "cjk_lines": 5,
+      "lines": 128,
+      "path": "docs/impor-hljs.js"
+    },
+    {
+      "cjk_chars": 29,
+      "cjk_lines": 2,
+      "lines": 16,
+      "path": "examples/generics.impor"
+    },
+    {
+      "cjk_chars": 29,
+      "cjk_lines": 2,
+      "lines": 38,
+      "path": "impor/std/regex.impor"
+    },
+    {
+      "cjk_chars": 28,
+      "cjk_lines": 5,
+      "lines": 34,
+      "path": "examples/closures.impor"
+    },
+    {
+      "cjk_chars": 28,
+      "cjk_lines": 7,
+      "lines": 10,
+      "path": "examples/demo_03_strings.impor"
+    },
+    {
+      "cjk_chars": 27,
+      "cjk_lines": 4,
+      "lines": 56,
+      "path": "playground/demo/fib.html"
+    },
+    {
+      "cjk_chars": 27,
+      "cjk_lines": 4,
+      "lines": 56,
+      "path": "playground/demo/floats.html"
+    },
+    {
+      "cjk_chars": 27,
+      "cjk_lines": 4,
+      "lines": 56,
+      "path": "playground/demo/gcd.html"
+    },
+    {
+      "cjk_chars": 27,
+      "cjk_lines": 4,
+      "lines": 56,
+      "path": "playground/demo/grid.html"
+    },
+    {
+      "cjk_chars": 27,
+      "cjk_lines": 4,
+      "lines": 56,
+      "path": "playground/demo/power.html"
+    },
+    {
+      "cjk_chars": 27,
+      "cjk_lines": 4,
+      "lines": 56,
+      "path": "playground/demo/primes.html"
+    },
+    {
+      "cjk_chars": 27,
+      "cjk_lines": 4,
+      "lines": 56,
+      "path": "playground/demo/strings.html"
+    },
+    {
+      "cjk_chars": 27,
+      "cjk_lines": 4,
+      "lines": 56,
+      "path": "playground/demo/sum.html"
+    },
+    {
+      "cjk_chars": 27,
+      "cjk_lines": 7,
+      "lines": 10,
+      "path": "examples/demo_15_array_stats.impor"
+    },
+    {
+      "cjk_chars": 27,
+      "cjk_lines": 4,
+      "lines": 52,
+      "path": "site/wasm-fib25.html"
+    },
+    {
+      "cjk_chars": 27,
+      "cjk_lines": 2,
+      "lines": 18,
+      "path": "apps/impor_action/action.yml"
+    },
+    {
+      "cjk_chars": 26,
+      "cjk_lines": 6,
+      "lines": 11,
+      "path": "examples/demo_20_inventory_dict.impor"
+    },
+    {
+      "cjk_chars": 26,
+      "cjk_lines": 9,
+      "lines": 29,
+      "path": "examples/oop.impor"
+    },
+    {
+      "cjk_chars": 26,
+      "cjk_lines": 1,
+      "lines": 1,
+      "path": "site/update.json"
+    },
+    {
+      "cjk_chars": 25,
+      "cjk_lines": 1,
+      "lines": 6,
+      "path": "docs/能力矩阵基线.json"
+    },
+    {
+      "cjk_chars": 25,
+      "cjk_lines": 6,
+      "lines": 21,
+      "path": "examples/demo_25_bank_account.impor"
+    },
+    {
+      "cjk_chars": 25,
+      "cjk_lines": 5,
+      "lines": 18,
+      "path": "examples/cabi_demo/host_c.c"
+    },
+    {
+      "cjk_chars": 25,
+      "cjk_lines": 4,
+      "lines": 10,
+      "path": "examples/quickstart/call_dll.impor"
+    },
+    {
+      "cjk_chars": 24,
+      "cjk_lines": 1,
+      "lines": 23,
+      "path": "impor/version.py"
+    },
+    {
+      "cjk_chars": 24,
+      "cjk_lines": 3,
+      "lines": 23,
+      "path": "examples/fib.impor"
+    },
+    {
+      "cjk_chars": 24,
+      "cjk_lines": 2,
+      "lines": 48,
+      "path": "examples/std_demo.impor"
+    },
+    {
+      "cjk_chars": 23,
+      "cjk_lines": 7,
+      "lines": 155,
+      "path": "tools/impor_front.c"
+    },
+    {
+      "cjk_chars": 22,
+      "cjk_lines": 5,
+      "lines": 10,
+      "path": "examples/demo_01_variables.impor"
+    },
+    {
+      "cjk_chars": 22,
+      "cjk_lines": 5,
+      "lines": 17,
+      "path": "examples/demo_29_exceptions.impor"
+    },
+    {
+      "cjk_chars": 22,
+      "cjk_lines": 3,
+      "lines": 7,
+      "path": "examples/quickstart/read_file.impor"
+    },
+    {
+      "cjk_chars": 22,
+      "cjk_lines": 2,
+      "lines": 76,
+      "path": "impor/std/cli.impor"
+    },
+    {
+      "cjk_chars": 21,
+      "cjk_lines": 6,
+      "lines": 10,
+      "path": "examples/demo_22_dict_stats.impor"
+    },
+    {
+      "cjk_chars": 21,
+      "cjk_lines": 3,
+      "lines": 19,
+      "path": "examples/cabi_demo/logic.impor"
+    },
+    {
+      "cjk_chars": 21,
+      "cjk_lines": 3,
+      "lines": 39,
+      "path": "site/demos/demo_曼德博分形.impor"
+    },
+    {
+      "cjk_chars": 21,
+      "cjk_lines": 3,
+      "lines": 25,
+      "path": "apps/impor_binhttp/deploy/make-cert.ps1"
+    },
+    {
+      "cjk_chars": 20,
+      "cjk_lines": 8,
+      "lines": 13,
+      "path": "examples/demo_02_arithmetic.impor"
+    },
+    {
+      "cjk_chars": 20,
+      "cjk_lines": 6,
+      "lines": 22,
+      "path": "examples/demo_28_inheritance.impor"
+    },
+    {
+      "cjk_chars": 20,
+      "cjk_lines": 1,
+      "lines": 67,
+      "path": "impor/std/table.impor"
+    },
+    {
+      "cjk_chars": 19,
+      "cjk_lines": 1,
+      "lines": 6,
+      "path": "playground/demos/power.impor"
+    },
+    {
+      "cjk_chars": 19,
+      "cjk_lines": 3,
+      "lines": 5,
+      "path": "examples/quickstart/hello.impor"
+    },
+    {
+      "cjk_chars": 19,
+      "cjk_lines": 2,
+      "lines": 3,
+      "path": "examples/quickstart/_welcome.txt"
+    },
+    {
+      "cjk_chars": 18,
+      "cjk_lines": 3,
+      "lines": 21,
+      "path": "examples/demo_13_binary_search.impor"
+    },
+    {
+      "cjk_chars": 17,
+      "cjk_lines": 1,
+      "lines": 17,
+      "path": "examples/demo_11_gcd_lcm.impor"
+    },
+    {
+      "cjk_chars": 17,
+      "cjk_lines": 3,
+      "lines": 10,
+      "path": "examples/demo_32_digit_sum.impor"
+    },
+    {
+      "cjk_chars": 17,
+      "cjk_lines": 6,
+      "lines": 19,
+      "path": "examples/demo_35_bmi.impor"
+    },
+    {
+      "cjk_chars": 17,
+      "cjk_lines": 2,
+      "lines": 9,
+      "path": "examples/demo_40_assertions.impor"
+    },
+    {
+      "cjk_chars": 17,
+      "cjk_lines": 1,
+      "lines": 28,
+      "path": "examples/_selfhost_demo.impor"
+    },
+    {
+      "cjk_chars": 16,
+      "cjk_lines": 1,
+      "lines": 132,
+      "path": "docs/posix-audit.json"
+    },
+    {
+      "cjk_chars": 16,
+      "cjk_lines": 3,
+      "lines": 10,
+      "path": "examples/demo_19_split_join.impor"
+    },
+    {
+      "cjk_chars": 16,
+      "cjk_lines": 3,
+      "lines": 9,
+      "path": "examples/demo_36_interest.impor"
+    },
+    {
+      "cjk_chars": 16,
+      "cjk_lines": 1,
+      "lines": 83,
+      "path": "impor/std/semver.impor"
+    },
+    {
+      "cjk_chars": 16,
+      "cjk_lines": 1,
+      "lines": 95,
+      "path": "impor/std/validate.impor"
+    },
+    {
+      "cjk_chars": 15,
+      "cjk_lines": 2,
+      "lines": 16,
+      "path": "examples/demo_18_vowel_count.impor"
+    },
+    {
+      "cjk_chars": 15,
+      "cjk_lines": 4,
+      "lines": 13,
+      "path": "examples/demo_30_closures.impor"
+    },
+    {
+      "cjk_chars": 15,
+      "cjk_lines": 3,
+      "lines": 13,
+      "path": "examples/fib_0_20.impor"
+    },
+    {
+      "cjk_chars": 15,
+      "cjk_lines": 2,
+      "lines": 3,
+      "path": "examples/quickstart/sample.txt"
+    },
+    {
+      "cjk_chars": 15,
+      "cjk_lines": 1,
+      "lines": 33,
+      "path": "impor/std/color.impor"
+    },
+    {
+      "cjk_chars": 15,
+      "cjk_lines": 2,
+      "lines": 116,
+      "path": "impor/std/mathx.impor"
+    },
+    {
+      "cjk_chars": 14,
+      "cjk_lines": 3,
+      "lines": 8,
+      "path": "examples/demo_05_loops.impor"
+    },
+    {
+      "cjk_chars": 14,
+      "cjk_lines": 4,
+      "lines": 23,
+      "path": "examples/demo_24_queue.impor"
+    },
+    {
+      "cjk_chars": 14,
+      "cjk_lines": 1,
+      "lines": 33,
+      "path": "apps/impor_ssg/templates/layout.html"
+    },
+    {
+      "cjk_chars": 14,
+      "cjk_lines": 1,
+      "lines": 34,
+      "path": "impor/std/uuid.impor"
+    },
+    {
+      "cjk_chars": 13,
+      "cjk_lines": 1,
+      "lines": 11,
+      "path": "playground/demos/gcd.impor"
+    },
+    {
+      "cjk_chars": 13,
+      "cjk_lines": 4,
+      "lines": 20,
+      "path": "examples/demo_23_stack.impor"
+    },
+    {
+      "cjk_chars": 13,
+      "cjk_lines": 4,
+      "lines": 12,
+      "path": "examples/demo_26_struct_point.impor"
+    },
+    {
+      "cjk_chars": 13,
+      "cjk_lines": 3,
+      "lines": 25,
+      "path": "examples/demo_31_higher_order.impor"
+    },
+    {
+      "cjk_chars": 13,
+      "cjk_lines": 1,
+      "lines": 4,
+      "path": "examples/test_fail_demo.impor"
+    },
+    {
+      "cjk_chars": 13,
+      "cjk_lines": 1,
+      "lines": 18,
+      "path": "examples/c_abi/ci_lib.impor"
+    },
+    {
+      "cjk_chars": 12,
+      "cjk_lines": 1,
+      "lines": 80,
+      "path": "docs/EN-FIRST.md"
+    },
+    {
+      "cjk_chars": 12,
+      "cjk_lines": 2,
+      "lines": 18,
+      "path": "examples/demo_04_conditions.impor"
+    },
+    {
+      "cjk_chars": 12,
+      "cjk_lines": 5,
+      "lines": 14,
+      "path": "examples/demo_27_enum.impor"
+    },
+    {
+      "cjk_chars": 12,
+      "cjk_lines": 2,
+      "lines": 6,
+      "path": "examples/demo_38_dice.impor"
+    },
+    {
+      "cjk_chars": 11,
+      "cjk_lines": 1,
+      "lines": 5,
+      "path": "playground/demos/grid.impor"
+    },
+    {
+      "cjk_chars": 11,
+      "cjk_lines": 2,
+      "lines": 16,
+      "path": "examples/demo_33_binary_convert.impor"
+    },
+    {
+      "cjk_chars": 11,
+      "cjk_lines": 4,
+      "lines": 9,
+      "path": "examples/demo_39_json.impor"
+    },
+    {
+      "cjk_chars": 11,
+      "cjk_lines": 2,
+      "lines": 52,
+      "path": "impor/std/fs.impor"
+    },
+    {
+      "cjk_chars": 11,
+      "cjk_lines": 1,
+      "lines": 37,
+      "path": "impor/std/units.impor"
+    },
+    {
+      "cjk_chars": 10,
+      "cjk_lines": 1,
+      "lines": 8,
+      "path": "playground/demos/fib.impor"
+    },
+    {
+      "cjk_chars": 10,
+      "cjk_lines": 2,
+      "lines": 18,
+      "path": "examples/demo_10_primes.impor"
+    },
+    {
+      "cjk_chars": 10,
+      "cjk_lines": 3,
+      "lines": 13,
+      "path": "examples/demo_12_bubble_sort.impor"
+    },
+    {
+      "cjk_chars": 10,
+      "cjk_lines": 2,
+      "lines": 9,
+      "path": "examples/test_math.impor"
+    },
+    {
+      "cjk_chars": 10,
+      "cjk_lines": 1,
+      "lines": 6,
+      "path": "apps/impor_focus/运行专注计时器.bat"
+    },
+    {
+      "cjk_chars": 9,
+      "cjk_lines": 3,
+      "lines": 15,
+      "path": "examples/demo_16_reverse_string.impor"
+    },
+    {
+      "cjk_chars": 9,
+      "cjk_lines": 1,
+      "lines": 12,
+      "path": "examples/demo_34_temperature.impor"
+    },
+    {
+      "cjk_chars": 8,
+      "cjk_lines": 1,
+      "lines": 16,
+      "path": "playground/demos/primes.impor"
+    },
+    {
+      "cjk_chars": 8,
+      "cjk_lines": 2,
+      "lines": 18,
+      "path": "examples/demo_17_palindrome.impor"
+    },
+    {
+      "cjk_chars": 8,
+      "cjk_lines": 2,
+      "lines": 8,
+      "path": "examples/demo_37_compound_interest.impor"
+    },
+    {
+      "cjk_chars": 7,
+      "cjk_lines": 2,
+      "lines": 11,
+      "path": "examples/demo_21_word_frequency.impor"
+    },
+    {
+      "cjk_chars": 7,
+      "cjk_lines": 1,
+      "lines": 26,
+      "path": "examples/std_v39_demo.impor"
+    },
+    {
+      "cjk_chars": 6,
+      "cjk_lines": 1,
+      "lines": 10,
+      "path": "examples/demo_09_fibonacci.impor"
+    },
+    {
+      "cjk_chars": 6,
+      "cjk_lines": 2,
+      "lines": 12,
+      "path": "examples/demo_14_matrix_add.impor"
+    },
+    {
+      "cjk_chars": 5,
+      "cjk_lines": 1,
+      "lines": 8,
+      "path": "examples/demo_07_multiplication_table.impor"
+    },
+    {
+      "cjk_chars": 4,
+      "cjk_lines": 1,
+      "lines": 10,
+      "path": "examples/demo_08_factorial.impor"
+    },
+    {
+      "cjk_chars": 3,
+      "cjk_lines": 3,
+      "lines": 18,
+      "path": "examples/enum_demo.impor"
+    },
+    {
+      "cjk_chars": 2,
+      "cjk_lines": 1,
+      "lines": 9,
+      "path": "playground/demos/strings.impor"
+    },
+    {
+      "cjk_chars": 2,
+      "cjk_lines": 2,
+      "lines": 9,
+      "path": "examples/err_demo.impor"
+    }
+  ],
+  "total_cjk_chars": 418796
+}

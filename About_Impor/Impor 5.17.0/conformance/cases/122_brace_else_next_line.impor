@@ -1,0 +1,11 @@
+# 花括号块 `}` 之后换行写 else，必须正常执行。
+# 注意与 errors/001 的区别：那条是"单行块"跨行 else，必须拒绝；
+# 这条是"多行花括号块"后换行 else，必须接受。
+# 来源：tests/test_ink_regressions.py::TestPit01BraceBlockThenNewline
+var c = true
+if c {
+    print("in")
+}
+else {
+    print("out")
+}

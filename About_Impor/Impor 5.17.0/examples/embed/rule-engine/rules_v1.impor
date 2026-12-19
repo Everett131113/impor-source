@@ -1,0 +1,38 @@
+# rules_v1.impor —— 产线 A 的设备判定规则（客户自己维护的那份）
+#
+# 部署形态：
+#   采集在 C 宿主里（真实环境是 Modbus / OPC-UA 取数，这里由宿主模拟），
+#   判定逻辑在这个文件里。客户改阈值、加条件，只改这个文件，
+#   宿主不用重编、不用重启。改错了宿主拿到的是带行号的报错，不是崩溃。
+#
+# 约定：
+#   宿主通过 host_call("cfg", "键") 把当前配置给脚本，参数与返回值都是字符串
+#   （宿主不猜类型，脚本自己 to_num 转 —— "007" 这种坑只能这么躲）。
+#   判定返回四个词之一：OK / WARN / TRIP / ALARM，宿主按它决定亮灯与停机。
+
+def read_cfg(key)
+    return float(host_call("cfg", key))
+
+def judge(t, v, a)
+    var temp = float(t)
+    var vib = float(v)
+    var amp = float(a)
+
+    var tmax = read_cfg("temp_max")
+    var vmax = read_cfg("vib_max")
+    var amax = read_cfg("amp_max")
+
+    # 超上限直接跳闸；超过两倍上限按"已经烧了"处理
+    if temp >= tmax * 2.0 or vib >= vmax * 2.0 or amp >= amax * 2.0
+        return "ALARM"
+    if temp >= tmax or vib >= vmax or amp >= amax
+        return "TRIP"
+
+    # 九成上限就预警，留出处置时间
+    if temp >= tmax * 0.9 or vib >= vmax * 0.9 or amp >= amax * 0.9
+        return "WARN"
+    return "OK"
+
+# 宿主也会调这个：告诉它这版规则是哪一版、改了什么
+def ruleset_info()
+    return "plant-A rules v1 | temp_max=" + host_call("cfg", "temp_max") + " vib_max=" + host_call("cfg", "vib_max")

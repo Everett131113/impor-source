@@ -1,0 +1,163 @@
+// std/eventbus.impor —— 事件总线 / 发布订阅（Impor 0.1）
+// 一个总线就是一个 dict：订阅表 + 自增 id。函数是一等值，直接存进订阅表。
+// 注意：Impor 没有 lambda，订阅者要写成具名 def 再把名字传进来。
+//
+// 用法：
+//   import std.eventbus
+//   def on_ready(p) { print("收到", p) }
+//   var bus = std.eventbus.new_bus()
+//   std.eventbus.on(bus, "ready", on_ready)
+//   std.eventbus.emit(bus, "ready", 42)
+
+def new_bus() {
+    return { "subs": [], "next_id": 1 }
+}
+
+def _subscribe(bus, topic, cb, is_once) {
+    var id = bus["next_id"]
+    bus["next_id"] = id + 1
+    arrappend(bus["subs"], {
+        "id": id,
+        "topic": topic,
+        "cb": cb,
+        "once": is_once,
+        "fired": 0
+    })
+    return id
+}
+
+def on(bus, topic, cb) {
+    return _subscribe(bus, topic, cb, false)
+}
+
+def once(bus, topic, cb) {
+    return _subscribe(bus, topic, cb, true)
+}
+
+def off(bus, id) {
+    var list = bus["subs"]
+    var keep = []
+    var removed = false
+    var i = 0
+    while i < len(list) {
+        if list[i]["id"] == id {
+            set removed = true
+        } else {
+            arrappend(keep, list[i])
+        }
+        i += 1
+    }
+    bus["subs"] = keep
+    return removed
+}
+
+def clear(bus) {
+    bus["subs"] = []
+    return bus
+}
+
+def listener_count(bus, topic) {
+    var list = bus["subs"]
+    var n = 0
+    var i = 0
+    while i < len(list) {
+        if list[i]["topic"] == topic {
+            set n = n + 1
+        }
+        i += 1
+    }
+    return n
+}
+
+def topics(bus) {
+    var out = []
+    var list = bus["subs"]
+    var i = 0
+    while i < len(list) {
+        var t = list[i]["topic"]
+        var hit = false
+        var j = 0
+        while j < len(out) {
+            if out[j] == t {
+                set hit = true
+            }
+            j += 1
+        }
+        if not hit {
+            arrappend(out, t)
+        }
+        i += 1
+    }
+    return out
+}
+
+// 精确匹配发布，返回被调用的订阅者数量
+def emit(bus, topic, payload) {
+    var list = bus["subs"]
+    var keep = []
+    var fired = 0
+    var i = 0
+    while i < len(list) {
+        var sub = list[i]
+        if sub["topic"] == topic {
+            var f = sub["cb"]
+            f(payload)
+            set fired = fired + 1
+            sub["fired"] = sub["fired"] + 1
+            if not sub["once"] {
+                arrappend(keep, sub)
+            }
+        } else {
+            arrappend(keep, sub)
+        }
+        i += 1
+    }
+    bus["subs"] = keep
+    return fired
+}
+
+// 前缀发布：订阅 "net.*" 之类用这个（Impor 没有正则通配，用前缀最省事）
+def emit_prefix(bus, prefix, payload) {
+    var list = bus["subs"]
+    var keep = []
+    var fired = 0
+    var i = 0
+    while i < len(list) {
+        var sub = list[i]
+        var t = sub["topic"]
+        var hit = false
+        if len(prefix) <= len(t) {
+            if strcut(t, 0, len(prefix)) == prefix {
+                set hit = true
+            }
+        }
+        if hit {
+            var f = sub["cb"]
+            f(payload)
+            set fired = fired + 1
+            sub["fired"] = sub["fired"] + 1
+            if not sub["once"] {
+                arrappend(keep, sub)
+            }
+        } else {
+            arrappend(keep, sub)
+        }
+        i += 1
+    }
+    bus["subs"] = keep
+    return fired
+}
+
+// 统计某个主题被触发过多少次（测试与埋点用）
+def fired_count(bus, topic) {
+    var list = bus["subs"]
+    var n = 0
+    var i = 0
+    while i < len(list) {
+        if list[i]["topic"] == topic {
+            set n = n + list[i]["fired"]
+        }
+        i += 1
+    }
+    return n
+}

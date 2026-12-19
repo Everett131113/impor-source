@@ -1,0 +1,537 @@
+// std/regex.impor — 正则：ASCII 走运行时里的 C 正则，非 ASCII 走本文件里的一台回溯机
+// 语法跟随宿主（Python re 语法）：字面量 . * + ? [] [^] | () ^ $ \d \w \s \n \t。
+// 只报区间，不抽子匹配：() 只用来定优先级。要子匹配的话这里给不了，别假装能给。
+//
+// 导出分两层，参数顺序统一 (pattern, text)，replace 一族是 (pattern, repl, text)：
+//   字符串层（老的，调用方在用）：is_match / find_all / find_first / replace_all / count / contains
+//       find_all 给的是"匹配到的子串"，不是位置。lib 里那份同名函数给的是 [start,end]，
+//       两个语义不能共用一个名字，所以区间版改叫 span / spans。
+//   区间层（新并进来的）：span / spans / full_match / replace_first / split / matches
+//
+// 为什么要自己写一台机：C 那份正则按字节吃，中文、全角引号一进去就可能切在字符中间。
+// 非 ASCII 的输入一律不进 C，走下面的纯 Impor 实现，位置按字符算。
+
+def is_match(pattern, text) {
+    return regex_match(pattern, text)
+}
+
+def matches(pattern, text) {
+    return regex_match(pattern, text)
+}
+
+def contains(pattern, text) {
+    return regex_match(pattern, text)
+}
+
+def find_all(pattern, text) {
+    if str_is_ascii(pattern) and str_is_ascii(text) {
+        return regex_find_all(pattern, text)
+    }
+    var sp = rx_spans(pattern, text)
+    var out = []
+    var i = 0
+    while i < len(sp) {
+        out = arrappend(out, strcut(text, sp[i][0], sp[i][1]))
+        i = i + 1
+    }
+    return out
+}
+
+def find_first(pattern, text) {
+    var xs = find_all(pattern, text)
+    if len(xs) == 0 {
+        return ""
+    }
+    return xs[0]
+}
+
+def count(pattern, text) {
+    return len(find_all(pattern, text))
+}
+
+def replace_all(pattern, repl, text) {
+    if str_is_ascii(pattern) and str_is_ascii(text) and str_is_ascii(repl) {
+        return regex_replace(pattern, text, repl)
+    }
+    return rx_splice(pattern, repl, text, true)
+}
+
+def replace_first(pattern, repl, text) {
+    if str_is_ascii(pattern) and str_is_ascii(text) and str_is_ascii(repl) {
+        return regex_replace(pattern, text, repl, 1)
+    }
+    return rx_splice(pattern, repl, text, false)
+}
+
+def span(pattern, text) {
+    if str_is_ascii(pattern) and str_is_ascii(text) {
+        var sp = regex_spans(pattern, text, 1)
+        if len(sp) == 0 {
+            return []
+        }
+        return sp[0]
+    }
+    var ast = rx_parse(pattern)
+    var i = 0
+    var n = len(text)
+    while i <= n {
+        var e = rx_match_at(ast, text, i)
+        if e >= 0 {
+            return [i, e]
+        }
+        i = i + 1
+    }
+    return []
+}
+
+def spans(pattern, text) {
+    if str_is_ascii(pattern) and str_is_ascii(text) {
+        return regex_spans(pattern, text)
+    }
+    return rx_spans(pattern, text)
+}
+
+def full_match(pattern, text) {
+    if str_is_ascii(pattern) and str_is_ascii(text) {
+        var sp = regex_spans(pattern, text, 1)
+        if len(sp) == 0 {
+            return false
+        }
+        return sp[0][0] == 0 and sp[0][1] == len(text)
+    }
+    var ast = rx_parse(pattern)
+    return rx_match_at(ast, text, 0) == len(text)
+}
+
+def split(pattern, text) {
+    if str_is_ascii(pattern) and str_is_ascii(text) {
+        return regex_split(pattern, text)
+    }
+    var sp = rx_spans(pattern, text)
+    var out = []
+    var at = 0
+    var i = 0
+    while i < len(sp) {
+        out = arrappend(out, strcut(text, at, sp[i][0]))
+        at = sp[i][1]
+        i = i + 1
+    }
+    out = arrappend(out, strcut(text, at, len(text)))
+    return out
+}
+
+// ---- 下面是非 ASCII 的兜底实现：解析成 dict 语法树，再按位置做回溯 ----
+
+def rx_ranges_d() {
+    return [[48, 57]]
+}
+
+def rx_ranges_w() {
+    return [[48, 57], [65, 90], [97, 122], [95, 95]]
+}
+
+def rx_ranges_s() {
+    return [[9, 13], [32, 32]]
+}
+
+def rx_peek(st) {
+    if st["i"] >= len(st["src"]) {
+        return ""
+    }
+    return st["src"][st["i"]]
+}
+
+def rx_parse(pattern) {
+    var st = {"src": pattern, "i": 0}
+    return rx_alt(st)
+}
+
+def rx_alt(st) {
+    var first = rx_seq(st)
+    var xs = arrappend([], first)
+    while rx_peek(st) == "|" {
+        st["i"] = st["i"] + 1
+        xs = arrappend(xs, rx_seq(st))
+    }
+    if len(xs) == 1 {
+        return first
+    }
+    return {"t": "alt", "xs": xs}
+}
+
+def rx_seq(st) {
+    var items = []
+    while st["i"] < len(st["src"]) {
+        var c = rx_peek(st)
+        if c == "|" or c == ")" {
+            break
+        }
+        items = arrappend(items, rx_repeat(st))
+    }
+    if len(items) == 1 {
+        return items[0]
+    }
+    return {"t": "seq", "xs": items}
+}
+
+def rx_repeat(st) {
+    var atom = rx_atom(st)
+    while st["i"] < len(st["src"]) {
+        var c = rx_peek(st)
+        if c == "*" {
+            st["i"] = st["i"] + 1
+            atom = {"t": "star", "x": atom, "min": 0}
+        } else if c == "+" {
+            st["i"] = st["i"] + 1
+            atom = {"t": "star", "x": atom, "min": 1}
+        } else if c == "?" {
+            st["i"] = st["i"] + 1
+            atom = {"t": "opt", "x": atom}
+        } else {
+            break
+        }
+    }
+    return atom
+}
+
+def rx_atom(st) {
+    var c = rx_peek(st)
+    if c == "(" {
+        st["i"] = st["i"] + 1
+        var node = rx_alt(st)
+        if rx_peek(st) == ")" {
+            st["i"] = st["i"] + 1
+        }
+        return node
+    }
+    if c == "[" {
+        st["i"] = st["i"] + 1
+        return rx_class(st)
+    }
+    if c == "." {
+        st["i"] = st["i"] + 1
+        return {"t": "any"}
+    }
+    if c == "^" {
+        st["i"] = st["i"] + 1
+        return {"t": "bol"}
+    }
+    if c == "$" {
+        st["i"] = st["i"] + 1
+        return {"t": "eol"}
+    }
+    if c == "\\" {
+        st["i"] = st["i"] + 1
+        var e = rx_peek(st)
+        st["i"] = st["i"] + 1
+        if e == "d" {
+            return {"t": "class", "ranges": rx_ranges_d(), "neg": false}
+        }
+        if e == "D" {
+            return {"t": "class", "ranges": rx_ranges_d(), "neg": true}
+        }
+        if e == "w" {
+            return {"t": "class", "ranges": rx_ranges_w(), "neg": false}
+        }
+        if e == "W" {
+            return {"t": "class", "ranges": rx_ranges_w(), "neg": true}
+        }
+        if e == "s" {
+            return {"t": "class", "ranges": rx_ranges_s(), "neg": false}
+        }
+        if e == "S" {
+            return {"t": "class", "ranges": rx_ranges_s(), "neg": true}
+        }
+        if e == "n" {
+            return {"t": "char", "c": 10}
+        }
+        if e == "t" {
+            return {"t": "char", "c": 9}
+        }
+        return {"t": "char", "c": ord(e)}
+    }
+    st["i"] = st["i"] + 1
+    return {"t": "char", "c": ord(c)}
+}
+
+def rx_class(st) {
+    var neg = false
+    if rx_peek(st) == "^" {
+        neg = true
+        st["i"] = st["i"] + 1
+    }
+    var ranges = []
+    var first = true
+    while st["i"] < len(st["src"]) {
+        var c = rx_peek(st)
+        if c == "]" and not first {
+            st["i"] = st["i"] + 1
+            break
+        }
+        first = false
+        if c == "\\" {
+            st["i"] = st["i"] + 1
+            var e = rx_peek(st)
+            st["i"] = st["i"] + 1
+            if e == "d" {
+                ranges = arrappend(ranges, [48, 57])
+            } else if e == "w" {
+                ranges = arrappend(ranges, [48, 57])
+                ranges = arrappend(ranges, [65, 90])
+                ranges = arrappend(ranges, [97, 122])
+            } else if e == "s" {
+                ranges = arrappend(ranges, [9, 13])
+                ranges = arrappend(ranges, [32, 32])
+            } else if e == "n" {
+                ranges = arrappend(ranges, [10, 10])
+            } else if e == "t" {
+                ranges = arrappend(ranges, [9, 9])
+            } else {
+                ranges = arrappend(ranges, [ord(e), ord(e)])
+            }
+            continue
+        }
+        var lo = ord(c)
+        st["i"] = st["i"] + 1
+        if rx_peek(st) == "-" and st["i"] + 1 < len(st["src"]) {
+            st["i"] = st["i"] + 1
+            var hi = ord(rx_peek(st))
+            st["i"] = st["i"] + 1
+            ranges = arrappend(ranges, [lo, hi])
+        } else {
+            ranges = arrappend(ranges, [lo, lo])
+        }
+    }
+    return {"t": "class", "ranges": ranges, "neg": neg}
+}
+
+def rx_in_ranges(ranges, ch) {
+    var i = 0
+    while i < len(ranges) {
+        var r = ranges[i]
+        if ch >= r[0] and ch <= r[1] {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// 返回"吃到这里之后所有可能的位置"。正则的第一版就是这三十行，够用比快重要。
+def rx_step(node, s, pos) {
+    var t = node.get("t")
+    var n = len(s)
+    if t == "char" {
+        if pos < n and ord(s[pos]) == node.get("c") {
+            return [pos + 1]
+        }
+        return []
+    }
+    if t == "any" {
+        if pos < n and s[pos] != "\n" {
+            return [pos + 1]
+        }
+        return []
+    }
+    if t == "class" {
+        if pos >= n {
+            return []
+        }
+        var hit = rx_in_ranges(node.get("ranges"), ord(s[pos]))
+        if node.get("neg") {
+            hit = not hit
+        }
+        if hit {
+            return [pos + 1]
+        }
+        return []
+    }
+    if t == "bol" {
+        if pos == 0 {
+            return [pos]
+        }
+        return []
+    }
+    if t == "eol" {
+        if pos == n {
+            return [pos]
+        }
+        return []
+    }
+    if t == "seq" {
+        var states = [pos]
+        var xs = node.get("xs")
+        var k = 0
+        while k < len(xs) {
+            var nxt = []
+            var a = 0
+            while a < len(states) {
+                var rs = rx_step(xs[k], s, states[a])
+                var b = 0
+                while b < len(rs) {
+                    nxt = arrappend(nxt, rs[b])
+                    b = b + 1
+                }
+                a = a + 1
+            }
+            states = rx_dedup(nxt)
+            if len(states) == 0 {
+                return []
+            }
+            k = k + 1
+        }
+        return states
+    }
+    if t == "alt" {
+        var out = []
+        var xs2 = node.get("xs")
+        var k2 = 0
+        while k2 < len(xs2) {
+            var rs2 = rx_step(xs2[k2], s, pos)
+            var b2 = 0
+            while b2 < len(rs2) {
+                out = arrappend(out, rs2[b2])
+                b2 = b2 + 1
+            }
+            k2 = k2 + 1
+        }
+        return rx_dedup(out)
+    }
+    if t == "opt" {
+        var out2 = [pos]
+        var rs3 = rx_step(node.get("x"), s, pos)
+        var b3 = 0
+        while b3 < len(rs3) {
+            out2 = arrappend(out2, rs3[b3])
+            b3 = b3 + 1
+        }
+        return rx_dedup(out2)
+    }
+    if t == "star" {
+        var out3 = []
+        var seen = {}
+        var frontier = []
+        if node.get("min") == 0 {
+            frontier = arrappend(frontier, pos)
+            out3 = arrappend(out3, pos)
+            seen[to_str(pos)] = 1
+        } else {
+            var fs = rx_step(node.get("x"), s, pos)
+            var f = 0
+            while f < len(fs) {
+                var key = to_str(fs[f])
+                if not seen.has(key) {
+                    seen[key] = 1
+                    frontier = arrappend(frontier, fs[f])
+                    out3 = arrappend(out3, fs[f])
+                }
+                f = f + 1
+            }
+        }
+        while len(frontier) > 0 {
+            var nxt2 = []
+            var a2 = 0
+            while a2 < len(frontier) {
+                var rs4 = rx_step(node.get("x"), s, frontier[a2])
+                var b4 = 0
+                while b4 < len(rs4) {
+                    var k3 = to_str(rs4[b4])
+                    if not seen.has(k3) {
+                        seen[k3] = 1
+                        nxt2 = arrappend(nxt2, rs4[b4])
+                        out3 = arrappend(out3, rs4[b4])
+                    }
+                    b4 = b4 + 1
+                }
+                a2 = a2 + 1
+            }
+            frontier = nxt2
+        }
+        return rx_dedup(out3)
+    }
+    return []
+}
+
+def rx_dedup(xs) {
+    var seen = {}
+    var out = []
+    var i = 0
+    while i < len(xs) {
+        var k = to_str(xs[i])
+        if not seen.has(k) {
+            seen[k] = 1
+            out = arrappend(out, xs[i])
+        }
+        i = i + 1
+    }
+    return out
+}
+
+// 同一起点上可能有多条成功路径，取走得最远的那个（贪婪）
+def rx_match_at(ast, s, start) {
+    var ends = rx_step(ast, s, start)
+    if len(ends) == 0 {
+        return -1
+    }
+    var best = -1
+    var i = 0
+    while i < len(ends) {
+        if ends[i] > best {
+            best = ends[i]
+        }
+        i = i + 1
+    }
+    return best
+}
+
+def rx_spans(pattern, text) {
+    var ast = rx_parse(pattern)
+    var out = []
+    var i = 0
+    var n = len(text)
+    while i <= n {
+        var e = rx_match_at(ast, text, i)
+        if e >= 0 {
+            out = arrappend(out, [i, e])
+            if e == i {
+                i = i + 1
+            } else {
+                i = e
+            }
+        } else {
+            i = i + 1
+        }
+    }
+    return out
+}
+
+def rx_splice(pattern, repl, text, all_of_them) {
+    var sp = rx_spans(pattern, text)
+    if not all_of_them and len(sp) > 1 {
+        sp = [sp[0]]
+    }
+    var out = ""
+    var at = 0
+    var i = 0
+    while i < len(sp) {
+        out = out + strcut(text, at, sp[i][0]) + repl
+        at = sp[i][1]
+        i = i + 1
+    }
+    out = out + strcut(text, at, len(text))
+    return out
+}
+
+export is_match
+export matches
+export contains
+export find_all
+export find_first
+export count
+export replace_all
+export replace_first
+export span
+export spans
+export full_match
+export split
+

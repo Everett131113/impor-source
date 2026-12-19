@@ -1,0 +1,4 @@
+# exit(0) 之前的输出不能被吞掉。
+# 来源：tests/test_ink_regressions.py::TestPit08NativeExitKeepsOutput
+print("before")
+exit(0)

@@ -1,0 +1,24 @@
+class 盒 {
+    var x = 1
+    def hi() -> str {
+        return "box"
+    }
+}
+var a = new 盒
+print(a.x)
+print(a.hi())
+var b = new 盒()
+print(b.x)
+
+class 父 {
+    def name() -> str {
+        return "p"
+    }
+}
+class 子(父) {
+    def name() -> str {
+        return super.name() + "c"
+    }
+}
+var s = new 子
+print(s.name())

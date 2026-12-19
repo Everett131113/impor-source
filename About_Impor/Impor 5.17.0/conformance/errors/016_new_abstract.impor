@@ -1,0 +1,5 @@
+abstract class Base
+    abstract def hi()
+
+var b = new Base()
+print(1)

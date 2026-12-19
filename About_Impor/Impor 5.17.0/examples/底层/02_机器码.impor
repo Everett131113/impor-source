@@ -1,0 +1,64 @@
+# 02_机器码.impor —— 让 CPU 执行你写的字节
+#
+# 两条路都行：
+#   1) asm { ... }   写汇编助记符，编译器编成字节（推荐）
+#   2) machine_run(字节数组, 参数)  直接扔一段 x64 机器码，参数进 rcx
+
+print("========== 让 CPU 干活 ==========")
+
+# ---- 1. asm 块：1 加到 100 ----
+def sum100()
+    var s = 0
+    asm {
+        mov rax, 0
+        mov rcx, 1
+    loop:
+        cmp rcx, 100
+        jg done
+        add rax, rcx
+        inc rcx
+        jmp loop
+    done:
+        set s, rax
+    }
+    return s
+
+print("[1] asm 块算 1..100 =", sum100())
+
+# ---- 2. machine_run：mov eax,12345 ; ret ----
+var ret = machine_run([184,57,48,0,0,195], 0)
+print("[2] machine_run 返回 =", ret)
+
+# ---- 3. machine_run：把参数写回参数指向的地址（mov [rcx], rcx ; ret）----
+var buf = mem_alloc(64)
+machine_run([72,137,9,195], buf)
+print("[3] 机器码把参数写进了内存：", mem_get64(buf), "（返回的 eax 是参数的低 32 位）")
+
+# ---- 4. 裸内存：自己造一个"结构体" ----
+var obj = mem_alloc(32)
+mem_set64(obj, 100)
+mem_set64(obj + 8, 200)
+mem_set64(obj + 16, 300)
+print("[4] 结构体三字段 =", mem_get64(obj), mem_get64(obj + 8), mem_get64(obj + 16))
+
+# ---- 5. 用 asm 的 [reg] 直接翻这块内存（不用 mem_get64）----
+var first = 0
+var second = 0
+asm {
+    mov rbx, obj
+    mov rax, [rbx]
+    set first, rax
+    add rbx, 8
+    mov rax, [rbx]
+    set second, rax
+}
+print("[5] [rbx] 与 [rbx+8] =", first, second, "（要偏移就先 add rbx, 8）")
+
+# ---- 6. 整段字节：写进去再读出来（这时前两个字段被 "Impor\0" 覆盖）----
+mem_set_bytes(obj, [73,109,112,111,114,0])
+print("[6] 字节 ->", mem_bytes(obj, 6), " 当 64 位数看是", mem_get64(obj), "（'Impor' 的 ASCII）")
+
+mem_free(obj)
+mem_free(buf)
+
+print("========== 完 ==========")

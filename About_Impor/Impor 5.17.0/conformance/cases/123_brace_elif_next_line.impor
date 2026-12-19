@@ -1,0 +1,12 @@
+# 花括号块后换行写 elif / else 的完整三分支。
+# 来源：tests/test_ink_regressions.py::test_elif_on_next_line_should_run
+var n = 2
+if n == 1 {
+    print("a")
+}
+elif n == 2 {
+    print("b")
+}
+else {
+    print("c")
+}

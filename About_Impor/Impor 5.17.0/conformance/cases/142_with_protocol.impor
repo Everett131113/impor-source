@@ -1,0 +1,46 @@
+class Res {
+    var name: str = "a"
+    def close(self) {
+        print("close " + self.name)
+    }
+}
+with new Res() as r {
+    print("body " + r.name)
+}
+
+class Ctx {
+    var v: int = 0
+    def __enter__(self) {
+        print("enter")
+        return 42
+    }
+    def __exit__(self, t, m, x) {
+        print("exit " + to_str(t))
+        return true
+    }
+}
+with new Ctx() as v {
+    print(v)
+}
+
+with 1 as v:
+    print(v)
+
+def early() -> int {
+    with new Res() as q {
+        return 7
+    }
+    return 0
+}
+print(early())
+
+exception Boom
+try {
+    with new Ctx() as c {
+        raise Boom("x")
+    }
+    print("swallowed")
+} catch Boom e {
+    print("caught")
+}
+print("end")

@@ -1,0 +1,13 @@
+// Impor 调试演示：可用于验证断点、单步、变量面板与调用栈
+def fib(n: int) -> int
+    if n < 2
+        return n
+    return fib(n - 1) + fib(n - 2)
+
+var total = 0
+for i in range(5)
+    var f = fib(i)
+    total = total + f
+    print("fib", i, "=", f)
+
+print("total =", total)
