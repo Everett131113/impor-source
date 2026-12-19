@@ -1,0 +1,10 @@
+// T24 简易键值配置解析
+var conf = "host=127.0.0.1;port=8080;debug=true"
+var conf_map = {}
+for p in strsplit(conf, ";") {
+    var kv = strsplit(p, "=")
+    conf_map[kv[0]] = kv[1]
+}
+print("host:", conf_map["host"])
+print("port + 1:", int(conf_map["port"]) + 1)
+print("debug:", conf_map["debug"] == "true")

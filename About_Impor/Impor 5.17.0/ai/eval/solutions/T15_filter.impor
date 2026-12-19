@@ -1,0 +1,10 @@
+// T15 CSV 行筛选
+var csv = "小明,92\n小红,58\n小刚,79\n小丽,95\n小强,61"
+var lines = strsplit(csv, "\n")
+var names = []
+for line in lines {
+    var p = strsplit(line, ",")
+    if int(p[1]) >= 70 { arrappend(names, p[0]) }
+}
+print("达标人数:", len(names))
+print("名单:", names)

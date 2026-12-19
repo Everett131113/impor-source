@@ -1,0 +1,18 @@
+// 异常：先声明类型，消息字段是 .msg
+exception 余额不足
+
+def 取款(bal, amt) {
+    if amt > bal {
+        raise 余额不足("余额 " + str(bal) + "，要取 " + str(amt))
+    }
+    return bal - amt
+}
+
+try {
+    print("正常:", 取款(100, 30))
+    print("超额:", 取款(100, 300))
+} catch 余额不足 e {
+    print("捕获:", e.msg)
+} finally {
+    print("结束")
+}

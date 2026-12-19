@@ -1,0 +1,19 @@
+// T16 CSV 按班级分组求和
+var csv = "一班,小明,92\n一班,小红,88\n二班,小刚,79\n二班,小丽,95\n一班,小强,61"
+var groups = {}
+for line in strsplit(csv, "\n") {
+    var p = strsplit(line, ",")
+    var g = p[0]
+    if g in groups {
+        arrappend(groups[g], int(p[2]))
+    } else {
+        groups[g] = [int(p[2])]
+    }
+}
+var total = 0
+for g in groups {
+    var scores = groups[g]
+    print(g, "总分", sum_arr(scores), "人数", len(scores))
+    total += len(scores)
+}
+print("总人数:", total)

@@ -1,0 +1,5 @@
+// T1 折扣计算
+var price = 199
+var discount = 0.75
+print("原价:", price)
+print("折后:", price * discount)

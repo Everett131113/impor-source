@@ -1,0 +1,13 @@
+// T2 成绩分级
+def grade(s) -> str {
+    if s >= 90 { return "A" }
+    if s >= 80 { return "B" }
+    if s >= 70 { return "C" }
+    if s >= 60 { return "D" }
+    return "F"
+}
+
+var scores = [95, 83, 71, 60, 42]
+for s in scores {
+    print(s, "=>", grade(s))
+}

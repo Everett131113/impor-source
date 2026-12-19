@@ -1,0 +1,13 @@
+var people = json_decode("[{\"name\":\"甲\",\"score\":80},{\"name\":\"乙\"},{\"name\":\"丙\",\"score\":90}]")
+var total = 0
+for p in people {
+    var s = 0
+    for k in p {
+        if k == "score" {
+            s = p["score"]
+        }
+    }
+    print(p["name"] + ": " + str(s))
+    total += s
+}
+print("总分: {total}")

@@ -1,0 +1,33 @@
+var a = json_decode("{\"host\": \"localhost\", \"port\": 80, \"debug\": false}")
+var b = json_decode("{\"port\": 8080, \"debug\": true}")
+var ks = []
+var vs = []
+for k in a {
+    arrappend(ks, k)
+    arrappend(vs, a[k])
+}
+for k in b {
+    var idx = -1
+    for i in range(len(ks)) {
+        if ks[i] == k {
+            idx = i
+        }
+    }
+    if idx == -1 {
+        arrappend(ks, k)
+        arrappend(vs, b[k])
+    } else {
+        vs[idx] = b[k]
+    }
+}
+var sorted = arrdup(ks)
+arrsort(sorted)
+for k in sorted {
+    var idx = -1
+    for i in range(len(ks)) {
+        if ks[i] == k {
+            idx = i
+        }
+    }
+    print(k + "=" + str(vs[idx]))
+}

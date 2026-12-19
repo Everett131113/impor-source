@@ -1,0 +1,19 @@
+// 参考解：词频排序后写文件
+var f = "C:/Users/41482/AppData/Local/Temp/impor_ai/ab3.txt"
+var text = "red blue red green blue red"
+var counts = {}
+for w in strsplit(text, " ") {
+    if w in counts {
+        counts[w] += 1
+    } else {
+        counts[w] = 1
+    }
+}
+var keys = []
+for k in counts { arrappend(keys, k) }
+arrsort(keys)
+var rows = []
+for k in keys { arrappend(rows, k + "=" + str(counts[k])) }
+filewrite(f, strjoin(rows, "\n"))
+print(fileread(f))
+print("不同词数:", len(keys))

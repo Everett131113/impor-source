@@ -1,0 +1,1460 @@
+{
+  "meta": {
+    "schema_version": "1.0",
+    "purpose": "Machine-readable keyword reference for AI spec retrieval and the docs site. Derived from textbook prose only; verify against the runtime before using as a conformance assertion.",
+    "status_legend": {
+      "available": "可用 -- works on the current backend",
+      "partial": "半可用 -- works in one shape / backend only",
+      "unimplemented": "未实现 -- not implemented; use the recorded workaround"
+    },
+    "bucket_legend": {
+      "direct": "卷末表：能直接用",
+      "rewrite": "卷末表：换个写法就能用",
+      "conditional": "卷末表：要看情况",
+      "avoid": "卷末表：现在别碰"
+    },
+    "source": {
+      "book": "Impor从入门到精通-高亮版.md",
+      "runtime_root": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\About_Impor\\Impor 5.17.0"
+    },
+    "field_notes": {
+      "status": "章标题【】实测状态；bucket 是卷末四档汇总，两套口径不同，均保留并溯源。",
+      "workaround": "教材『替代方案』小节原文；partial 关键字的受限形状与绕行见 summary 与 pitfalls。",
+      "observed_outputs": "教材记载的输出/诊断，可能滞后于现行后端；作为 conformance 断言前必须用 impor_native.exe run 复核。",
+      "pitfalls": "本章陷阱清单原文，已结构化供 AI 规格检索；现行行为对照见 conformance/pitfalls.json。"
+    }
+  },
+  "keywords": [
+    {
+      "chapter": 1,
+      "keyword": "var",
+      "status": "available",
+      "status_zh": "可用",
+      "headline": "开一个变量",
+      "summary": "给一个名字绑上一个值，这个名字之后就能当值用。",
+      "syntax": "var 名字 = 值",
+      "example_code": "var name = \"Impor\"\nvar n = 42\nprint(name)\nprint(n)",
+      "observed_outputs": [
+        "Impor\n42"
+      ],
+      "pitfalls": [
+        "重复 `var` 同一个名字会报错。 想改值用 `set`，不要再来一个 `var`。这是 Impor 和 Python 最大的手感差别之一——Python 里 `x = 1; x = 2` 天经地义，Impor 里第二句必须写 `set x = 2`。",
+        "`var` 后面不能空着。 `var x` 不合法，必须当场给值。想先占个位就写 `var x = nil`。",
+        "`var` 是语句，不是表达式。 不能写 `print(var x = 1)`，也不能写 `var a = var b = 1` 这种链式。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "set",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 6484
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 2,
+      "keyword": "set",
+      "status": "available",
+      "status_zh": "可用",
+      "headline": "改一个已有的变量",
+      "summary": "把已经存在的名字指到新值上。",
+      "syntax": "set 名字 = 新值\nset 对象.字段 = 新值",
+      "example_code": "var a = 1\nset a = 2\nprint(a)\nprint(\"---\")\nvar total = 0\nset total = total + 10\nset total = total + 5\nprint(total)",
+      "observed_outputs": [
+        "2\n---\n15"
+      ],
+      "pitfalls": [
+        "`set` 不创建变量。 名字从来没 `var` 过，直接 `set` 会报\"变量不存在\"。这条限制看着烦，其实是保护——打错一个字母，立刻就知道，而不是悄悄造了个新变量让你查半天。",
+        "`set` 左边可以带点。 `set self.hp = 100` 是合法写法，改对象字段就靠它。这是 `set` 比 `var` 多出来的能力。",
+        "`global` 和 `nonlocal` 必须写成 `global set`、`nonlocal set`。 只写 `global x = 1` 不行。这一点第 50、51 章细讲。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "var",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 6520
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 3,
+      "keyword": "const",
+      "status": "available",
+      "status_zh": "可用",
+      "headline": "钉死的值",
+      "summary": "声明一个之后不许改的常量。",
+      "syntax": "const 名字 = 值",
+      "example_code": "const A = 10\nconst PI = 3.14\nprint(A)\nprint(PI)",
+      "observed_outputs": [
+        "10\n3.14"
+      ],
+      "pitfalls": [
+        "`const` 之后用 `set` 改会报错。 这是它唯一的作用，也是最值钱的作用。写配置、写上限、写魔法数字，用它。",
+        "整数和浮点都行，字符串也行。 没有类型限制，`const NAME = \"Impor\"` 一样合法。",
+        "`const` 是\"不许再赋值\"，不是\"编译期常量\"。 别指望它在编译时被折叠进代码里——它挡的是人，不是优化器。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "var",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 6560
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 4,
+      "keyword": "true",
+      "status": "available",
+      "status_zh": "可用",
+      "headline": "真",
+      "summary": "布尔值里的\"是\"。",
+      "syntax": "true",
+      "example_code": "var ok = true\nif ok:\n    print(\"进来了\")\nprint(true)",
+      "observed_outputs": [
+        "进来了\nTrue"
+      ],
+      "pitfalls": [
+        "打印出来是大写 `True`。 你写 `true`，它打 `True`。做字符串比对的时候别拿 `\"true\"` 去比。",
+        "`true` 不是 1。 虽然很多语言里它们能互换，Impor 里别指望 `true + 1`。要做计数就老老实实用整数。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "false",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 6594
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 5,
+      "keyword": "false",
+      "status": "available",
+      "status_zh": "可用",
+      "headline": "假",
+      "summary": "布尔值里的\"否\"。",
+      "syntax": "false",
+      "example_code": "var ok = false\nif ok:\n    print(\"这行不会执行\")\nelse:\n    print(\"走这里\")\nprint(false)",
+      "observed_outputs": [
+        "走这里\nFalse"
+      ],
+      "pitfalls": [
+        "打印同样是大写 `False`。",
+        "`false` 不等于 `nil`。 `false` 是\"明确知道是否定的\"，`nil` 是\"什么都没有\"。判断\"有没有值\"用 `== nil`，判断\"是不是真\"直接 `if x:`。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "nil",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 6627
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 6,
+      "keyword": "nil",
+      "status": "available",
+      "status_zh": "可用",
+      "headline": "什么都没有",
+      "summary": "表示\"没有值\"。",
+      "syntax": "nil",
+      "example_code": "var x = nil\nif x == nil:\n    print(\"是空的\")\nprint(x)",
+      "observed_outputs": [
+        "是空的\nNone"
+      ],
+      "pitfalls": [
+        "打出来是 `None`。 写 `nil`，显示 `None`。这是历史遗留的显示方式，改不了，记住就行。",
+        "`nil` 和 `0`、`\"\"` 不是一回事。 `x == nil` 只在真的是空的时候成立，`x = 0` 之后它就不等于 `nil` 了。",
+        "对 `nil` 做运算会炸。 `nil + 1` 直接报错，不会悄悄当 0。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "none",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 6662
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 7,
+      "keyword": "none",
+      "status": "available",
+      "status_zh": "可用",
+      "headline": "什么都没有（别名）",
+      "summary": "和 `nil` 完全是同一个值，只是换了个词。",
+      "syntax": "none",
+      "example_code": "var x = nil\nprint(x == none)\nprint(none)",
+      "observed_outputs": [
+        "True\nNone"
+      ],
+      "pitfalls": [
+        "`nil`、`none`、`null` 三个词指向同一个值，`==` 互相成立。 这是 Impor 少数几个\"三写一\"的地方，为了照顾从 Python、C、Go 过来的人。",
+        "别在一个项目里三个混着用。 能跑，但读的人会以为它们是不同的东西。挑一个，全书统一。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "nil",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 6696
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 8,
+      "keyword": "null",
+      "status": "available",
+      "status_zh": "可用",
+      "headline": "什么都没有（别名）",
+      "summary": "还是那个空值，C 系写法。",
+      "syntax": "null",
+      "example_code": "var x = null\nprint(x == nil)\nprint(x == none)\nprint(null)",
+      "observed_outputs": [
+        "True\nTrue\nNone"
+      ],
+      "pitfalls": [
+        "三个词完全等价。 上面三行 `True`、`True` 就是证据。",
+        "`null` 不会变成 C 的 `NULL`。 它不参与指针运算，就是那个唯一的空值。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "nil",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 6728
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 9,
+      "keyword": "and",
+      "status": "available",
+      "status_zh": "可用",
+      "headline": "两边都真才真",
+      "summary": "逻辑与。",
+      "syntax": "a and b",
+      "example_code": "print(true and true)\nprint(true and false)\nprint(false and false)",
+      "observed_outputs": [
+        "True\nFalse\nFalse"
+      ],
+      "pitfalls": [
+        "会短路。 左边已经假了，右边根本不执行。所以 `if x != nil and x.hp > 0:` 是安全的写法——左边挡不住的话，右边会炸。",
+        "`and` 不是 `&&`。 写 `&&` 是语法错误。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "or",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 6762
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 10,
+      "keyword": "or",
+      "status": "available",
+      "status_zh": "可用",
+      "headline": "一边真就真",
+      "summary": "逻辑或。",
+      "syntax": "a or b",
+      "example_code": "print(true or false)\nprint(false or false)\nprint(false or true)",
+      "observed_outputs": [
+        "True\nFalse\nTrue"
+      ],
+      "pitfalls": [
+        "同样短路。 左边真了，右边不执行。",
+        "`or` 不做\"取默认值\"。 Python 里 `x or 5` 在 `x` 为空时给 5，Impor 里别这么写，老老实实 `if x == nil:`。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "and",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 6795
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 11,
+      "keyword": "not",
+      "status": "available",
+      "status_zh": "可用",
+      "headline": "取反",
+      "summary": "真变假，假变真。",
+      "syntax": "not 表达式",
+      "example_code": "print(not true)\nprint(not false)\nvar ok = false\nif not ok:\n    print(\"反着来\")",
+      "observed_outputs": [
+        "False\nTrue\n反着来"
+      ],
+      "pitfalls": [
+        "`not` 的优先级比比较运算低。 `not a == b` 的意思是 `not (a == b)`，不是 `(not a) == b`。拿不准就加括号。",
+        "`not` 和 `!=` 分工不同。 `not a == b` 和 `a != b` 结果一样，但后者更像人话，优先用 `!=`。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "!=",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 6828
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 12,
+      "keyword": "if",
+      "status": "available",
+      "status_zh": "可用",
+      "headline": "条件成立就走进去",
+      "summary": "条件为真时执行缩进块，为假整块跳过。",
+      "syntax": "if 条件:\n    语句",
+      "example_code": "var a = 1\nif a > 0:\n    print(\"正数\")\nif a > 99:\n    print(\"这行不会出现\")\nprint(\"不管怎样都打印\")",
+      "observed_outputs": [
+        "正数\n不管怎样都打印"
+      ],
+      "pitfalls": [
+        "冒号漏了报错很难看懂。 报的是\"无法识别的语句 [ : ]\"或者缩进相关的错，不会直接告诉你\"缺冒号\"。养成写完条件先敲冒号的手感。",
+        "缩进不一致会炸。 同一块里用一个 Tab，下一行用四个空格，编译器会认为你开了新块。",
+        "`if` 的条件不要求是布尔。 写 `if 1:` 能跑，但读的人会懵。条件写成能一眼看出真假的表达式。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "while",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 6862
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 13,
+      "keyword": "else",
+      "status": "available",
+      "status_zh": "可用",
+      "headline": "条件不成立时走这里",
+      "summary": "给 `if` 兜底。",
+      "syntax": "if 条件:\n    语句\nelse:\n    语句",
+      "example_code": "var a = 0\nif a > 0:\n    print(\"正\")\nelse:\n    print(\"非正\")",
+      "observed_outputs": [
+        "非正"
+      ],
+      "pitfalls": [
+        "`else` 不能单独用。 前面必须有一个 `if` 或 `elif`，否则报语法错。",
+        "`else` 后面不能接条件。 写 `else a > 0:` 是错的，条件只能挂在 `elif` 上。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "elif",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 6901
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 14,
+      "keyword": "elif",
+      "status": "available",
+      "status_zh": "可用",
+      "headline": "多分支的第一个写法",
+      "summary": "前面的条件都不成立时，再试这个。",
+      "syntax": "if 条件1:\n    语句\nelif 条件2:\n    语句\nelse:\n    语句",
+      "example_code": "var n = 2\nif n == 1:\n    print(\"一\")\nelif n == 2:\n    print(\"二\")\nelse:\n    print(\"其他\")",
+      "observed_outputs": [
+        "二"
+      ],
+      "pitfalls": [
+        "从上往下试，命中一个就停。 后面的 `elif` 不再判断。所以顺序有讲究：范围窄的放前面。",
+        "`elif` 不是\"再来一个 if\"。 独立的 `if` 会各自判断，`elif` 是一条链，只走一个分支。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "elseif",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 6937
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 15,
+      "keyword": "elseif",
+      "status": "available",
+      "status_zh": "可用",
+      "headline": "多分支的另一个拼法",
+      "summary": "和 `elif` 一模一样，只是拼写不同。",
+      "syntax": "elseif 条件:\n    语句",
+      "example_code": "var n = 2\nif n == 1:\n    print(\"一\")\nelseif n == 2:\n    print(\"elseif 也能到\")\nelse:\n    print(\"其他\")",
+      "observed_outputs": [
+        "elseif 也能到"
+      ],
+      "pitfalls": [
+        "两种拼法可以在同一个文件里混用，都能跑。 但别这么干，同一个链里挑一种写到底。",
+        "`elseif` 是两个词粘在一起的，中间没有空格。 写 `else if` 是另一种结构（`else` 里套 `if`），缩进层级会变。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "elif",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 6977
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 16,
+      "keyword": "switch",
+      "status": "partial",
+      "status_zh": "半可用",
+      "headline": "按值分岔",
+      "summary": "拿一个值去和一堆候选比，命中哪个走哪个。",
+      "syntax": "switch 值\n    case 候选1:\n        语句\n    case 候选2:\n        语句\n    default:\n        语句",
+      "example_code": "var n = 2\nswitch n\n    case 1:\n        print(\"一\")\n    case 2:\n        print(\"二\")\nprint(\"switch 结束\")",
+      "observed_outputs": [
+        "二\nswitch 结束"
+      ],
+      "pitfalls": [
+        "`switch n:` 带冒号跑不通。 报\"无法识别的语句 [ : ]\"。记住：`if` 要冒号，`switch` 不要。",
+        "不穿透，不需要 `break`。 命中 `case 2` 就只执行那一段，不会像 C 那样掉进 `case 3`。这是 Impor 和 C 最大的行为差异，也是它比 C 省事的地方。",
+        "`case 1, 2:` 这种多值写法不支持。 报\"无法识别的语句 [ , ]\"。要匹配多个值就写多个 `case`，或者退回去用 `elif` 链。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "if",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 7013
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 17,
+      "keyword": "case",
+      "status": "partial",
+      "status_zh": "半可用",
+      "headline": "switch 里的一个候选",
+      "summary": "`switch` 的一个分支标签。",
+      "syntax": "case 值:\n    语句",
+      "example_code": "var s = \"b\"\nswitch s\n    case \"a\":\n        print(\"A\")\n    case \"b\":\n        print(\"B\")\n    default:\n        print(\"其他\")",
+      "observed_outputs": [
+        "B"
+      ],
+      "pitfalls": [
+        "`case` 后面要冒号。 注意和 `switch` 相反——`switch` 不带，`case` 带。",
+        "字符串也能匹配。 上面那个例子就是字符串 `switch`，跑得通。",
+        "一个 `case` 只能写一个值。 逗号分隔的写法不支持。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "default",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 7058
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 18,
+      "keyword": "default",
+      "status": "partial",
+      "status_zh": "半可用",
+      "headline": "switch 的兜底",
+      "summary": "所有 `case` 都没命中时走这里。",
+      "syntax": "default:\n    语句",
+      "example_code": "var n = 9\nswitch n\n    case 1:\n        print(\"一\")\n    default:\n        print(\"其他\")",
+      "observed_outputs": [
+        "其他"
+      ],
+      "pitfalls": [
+        "`default` 放在最后。 放中间也能编译，但读的人会以为后面还有分支。",
+        "不写 `default` 就什么都不做。 没有兜底也不报错，值不匹配就整块跳过。该兜底的地方记得写。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "case",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 7096
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 19,
+      "keyword": "for",
+      "status": "partial",
+      "status_zh": "半可用",
+      "headline": "遍历一堆东西",
+      "summary": "把一个序列里的元素挨个取出来跑一遍。",
+      "syntax": "for 变量 in 序列:\n    语句",
+      "example_code": "var arr = [10, 20, 30]\nfor v in arr:\n    print(v)\nprint(\"---\")\nfor i in range(0, 3):\n    print(i)\nprint(\"---\")\nvar s = \"abc\"\nfor c in s:\n    print(c)",
+      "observed_outputs": [
+        "10\n20\n30\n---\n0\n1\n2\n---\na\nb\nc"
+      ],
+      "pitfalls": [
+        "`0..3` 这种范围写法在 5.17 原生后端跑不通。 `impor syntax for` 里写着 `for i in 0..3`，但真跑会报 `out2.c: invalid number`，C 编译失败。要数数用 `range(0, 3)`，这一条是本章最值钱的一句。",
+        "`for v of arr` 不认。 报\"for/each 需要 in\"。`of` 这个词在词法表里，但 `for` 只接 `in`。",
+        "遍历时改数组长度，行为不确定。 要边遍历边删，先复制一份再删。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "while",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 7131
+      },
+      "bucket": "rewrite"
+    },
+    {
+      "chapter": 20,
+      "keyword": "in",
+      "status": "available",
+      "status_zh": "可用",
+      "headline": "把变量和序列连起来",
+      "summary": "`for` 里的连接词，本身不做事。",
+      "syntax": "for 变量 in 序列:",
+      "example_code": "for ch in [\"x\", \"y\"]:\n    print(ch)",
+      "observed_outputs": [
+        "x\ny"
+      ],
+      "pitfalls": [
+        "`in` 只在 `for` 里有意义。 别指望 `if x in arr:` 这种成员判断——5.17 没这个语法。",
+        "`in` 不能换成 `of`。 前面说过，`of` 会报\"需要 in\"。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "of",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 7181
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 21,
+      "keyword": "while",
+      "status": "available",
+      "status_zh": "可用",
+      "headline": "条件真就一直转",
+      "summary": "只要条件成立，就重复执行。",
+      "syntax": "while 条件:\n    语句",
+      "example_code": "var i = 0\nwhile i < 3:\n    print(i)\n    set i = i + 1\nprint(\"结束\")",
+      "observed_outputs": [
+        "0\n1\n2\n结束"
+      ],
+      "pitfalls": [
+        "忘了 `set i = i + 1` 就是死循环。 而且 Impor 不会帮你检测，它真的一直转。写 `while` 的第一件事是把\"什么时候退出\"写出来。",
+        "条件是每轮开头判断的。 条件一开始就假，循环体一次都不执行——这一点和 `until` 正好相反（不过 `until` 现在跑不了，见第 24 章）。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "for",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 7212
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 22,
+      "keyword": "break",
+      "status": "available",
+      "status_zh": "可用",
+      "headline": "立刻跳出整个循环",
+      "summary": "不管还剩几轮，马上不转了。",
+      "syntax": "break",
+      "example_code": "var arr = [10, 20, 30, 40]\nfor v in arr:\n    if v == 40:\n        break\n    print(v)",
+      "observed_outputs": [
+        "10\n20\n30"
+      ],
+      "pitfalls": [
+        "`break` 只跳出最里面那一层。 两层循环里写 `break`，外层的还在转。",
+        "`break` 后面不能再写语句。 写了也永远执行不到，纯属误导读代码的人。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "continue",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 7249
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 23,
+      "keyword": "continue",
+      "status": "available",
+      "status_zh": "可用",
+      "headline": "跳过这轮剩下的",
+      "summary": "当前这轮到此为止，直接进下一轮。",
+      "syntax": "continue",
+      "example_code": "var arr = [10, 20, 30]\nfor v in arr:\n    if v == 20:\n        continue\n    print(v)",
+      "observed_outputs": [
+        "10\n30"
+      ],
+      "pitfalls": [
+        "`continue` 不是\"跳过后面所有轮\"。 它只跳当前这一轮，`20` 跳过了，`30` 照常。",
+        "`while` 里用 `continue` 要格外小心。 如果 `set i = i + 1` 写在 `continue` 后面，那行永远不执行，循环立刻卡死。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "break",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 7284
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 24,
+      "keyword": "until",
+      "status": "unimplemented",
+      "status_zh": "未实现",
+      "headline": "先做一次再判断",
+      "summary": "设计上是 do-until 的收尾条件——先执行一次循环体，条件成立才停。",
+      "syntax": "do {\n    语句\n} until 条件",
+      "example_code": "var i = 0\ndo {\n    print(i)\n    set i = i + 1\n} until i >= 3",
+      "observed_outputs": [
+        "out2.c:9288: error: 'g_do' undeclared\n第 5 行: C 编译失败，未生成产物",
+        "0\n1\n2"
+      ],
+      "pitfalls": [
+        "别被字典骗了。 `impor syntax until` 里明明白白写着用法和例子，跑起来是 C 编译错误。这一章就是提醒你：字典写的是意图，编译器才是事实。",
+        "`do { }` 用的是花括号，Impor 其它块都用缩进。 这种不一致本身就说明它是没走完的半成品。"
+      ],
+      "workaround": "用 `while` 手动模拟\"至少执行一次\"。",
+      "workaround_code": "var i = 0\nvar 第一次 = true\nwhile 第一次 or i < 3:\n    第一次 = false\n    print(i)\n    set i = i + 1",
+      "see_also": "while",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 7318
+      },
+      "bucket": "avoid"
+    },
+    {
+      "chapter": 25,
+      "keyword": "def",
+      "status": "available",
+      "status_zh": "可用",
+      "headline": "定义一个函数",
+      "summary": "把一段代码打包，起个名字，之后按名字调用。",
+      "syntax": "def 名字(参数1, 参数2):\n    语句",
+      "example_code": "def add(a, b):\n    return a + b\ndef greet(name):\n    print(\"你好，\" + name)\nprint(add(2, 3))\ngreet(\"Impor\")",
+      "observed_outputs": [
+        "5\n你好，Impor"
+      ],
+      "pitfalls": [
+        "`func` 和 `fn` 都不认。 `impor syntax def` 会告诉你\"func、fn 是 def 的别名\"，但实测 `func mul(a, b)` 报\"意外的缩进开始\"，带冒号报\"无法识别的语句 [ : ]\"。5.17 只有 `def` 这一种写法。",
+        "冒号要写。 `def add(a, b)` 后面必须有 `:`，否则报缩进错。",
+        "参数不写类型也能跑。 写 `a: int` 是给编译器和人看的门禁，不影响调用。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "class",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 7370
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 26,
+      "keyword": "return",
+      "status": "available",
+      "status_zh": "可用",
+      "headline": "把结果交出去",
+      "summary": "结束函数，把值送回去。",
+      "syntax": "return 值",
+      "example_code": "def f(x):\n    return x * 2\n    print(\"这行永远不执行\")\nprint(f(3))\nprint(\"---\")\ndef g()\n    print(\"没有 return\")\nprint(g())",
+      "observed_outputs": [
+        "6\n---\n没有 return\nNone"
+      ],
+      "pitfalls": [
+        "`return` 后面的语句是死代码。 写了不报错，但永远跑不到。",
+        "不写 `return`，函数返回 `None`。 上面 `g()` 就是证据。别指望它返回\"最后一个表达式的值\"。",
+        "`return` 只能回一个值。 要带多个值回来，打包成数组 `return [a, b]`。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "exit",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 7407
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 27,
+      "keyword": "exit",
+      "status": "partial",
+      "status_zh": "半可用",
+      "headline": "整个程序立刻收工",
+      "summary": "不管在哪一层，直接结束进程。",
+      "syntax": "exit(退出码)",
+      "example_code": "print(\"开始\")\nexit(0)\nprint(\"不会执行\")",
+      "observed_outputs": [
+        "开始"
+      ],
+      "pitfalls": [
+        "裸写 `exit` 跑不通。 单独一句 `exit` 会报 `out2.c: 'g_exit' undeclared`，C 编译失败。必须写成 `exit(0)`。",
+        "括号里的数字是退出码。 `exit(0)` 表示正常结束，非 0 表示出错。脚本被别的程序调用时，这个数字是唯一的信号。",
+        "`exit` 不做清理。 文件没关、缓冲没刷，它不管。要收尾就在 `exit` 之前做完。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "return",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 7447
+      },
+      "bucket": "rewrite"
+    },
+    {
+      "chapter": 28,
+      "keyword": "assert",
+      "status": "available",
+      "status_zh": "可用",
+      "headline": "这里必须成立",
+      "summary": "条件不成立就当场报错停下。",
+      "syntax": "assert 条件",
+      "example_code": "var x = 2\nassert x == 2\nprint(\"通过了\")\nassert x == 3\nprint(\"这行不会执行\")",
+      "observed_outputs": [
+        "通过了\nImporAssertionError: 断言失败"
+      ],
+      "pitfalls": [
+        "失败时抛的是 `ImporAssertionError`，退出码 1。 报错里只有\"断言失败\"四个字，不告诉你是哪个条件、在第几行——所以一个 `assert` 最好配一句 `print` 当路标。",
+        "`assert` 是给\"不该发生的事\"用的。 用户输入错了用 `if` 处理，程序自己的假设被打破了才用 `assert`。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "raise",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 7481
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 29,
+      "keyword": "cls",
+      "status": "unimplemented",
+      "status_zh": "未实现",
+      "headline": "清屏",
+      "summary": "设计上是清空终端画面。",
+      "syntax": "cls",
+      "example_code": "print(\"第一行\")\ncls\nprint(\"清屏后\")",
+      "observed_outputs": [
+        "out2.c:9299: error: 'g_cls' undeclared\n第 13 行: C 编译失败，未生成产物"
+      ],
+      "pitfalls": [
+        "`cls` 不是\"当前类\"的意思。 Python 里 `cls` 是类方法的第一个参数，Impor 里它被占用来清屏了。从 Python 过来的人第一次看到必定误判。",
+        "词在表里，编译器不认。 `impor syntax cls` 给的例子能抄，跑起来是 C 编译错误。"
+      ],
+      "workaround": "现在没有干净的跨平台清屏。真需要就把输出刷成一片空行：",
+      "workaround_code": "var i = 0\nwhile i < 30:\n    print(\"\")\n    set i = i + 1\nprint(\"清屏后\")",
+      "see_also": "cls",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 7515
+      },
+      "bucket": "avoid"
+    },
+    {
+      "chapter": 30,
+      "keyword": "class",
+      "status": "available",
+      "status_zh": "可用",
+      "headline": "定义一个类",
+      "summary": "把数据和行为打包成一个模板。",
+      "syntax": "class 类名\n    语句\nclass 子类(父类)\n    语句",
+      "example_code": "class Dog\n    var name = \"旺财\"\n    def bark()\n        print(\"汪\")\nvar d = new Dog()\nprint(d.name)\nd.bark()",
+      "observed_outputs": [
+        "旺财\n汪"
+      ],
+      "pitfalls": [
+        "`class Dog:` 带冒号跑不通。 报\"无法识别的语句 [ : ]\"。`if`、`while`、`for`、`def` 要冒号，`class`、`switch` 不要——这是 Impor 最容易记混的一处，单独列在下面这张表里。",
+        "类体里可以写 `var` 声明字段。 上例的 `name` 就是字段，实例化后每个对象一份。",
+        "继承写在小括号里。 `class Dog(Animal)` 表示 Dog 继承 Animal。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "interface",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 7555
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 31,
+      "keyword": "new",
+      "status": "available",
+      "status_zh": "可用",
+      "headline": "造一个实例",
+      "summary": "按类的模板在内存里造一个真实对象。",
+      "syntax": "new 类名(参数)",
+      "example_code": "class Point\n    var x = 0\n    var y = 0\nvar p = new Point()\nprint(p.x)\nset p.x = 5\nprint(p.x)",
+      "observed_outputs": [
+        "0\n5"
+      ],
+      "pitfalls": [
+        "抽象类不能 `new`。 报\"Base 是抽象类，不能 new；new 它的具体子类\"。这是设计，不是 bug。",
+        "`new` 造出来的是引用。 赋给两个变量时它们指向同一个对象，改一个另一个也变。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "class",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 7605
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 32,
+      "keyword": "abstract",
+      "status": "available",
+      "status_zh": "可用",
+      "headline": "抽象类，只能被继承",
+      "summary": "标一个类\"不许直接造对象，只能当爹\"。",
+      "syntax": "abstract class 类名\n    语句",
+      "example_code": "abstract class Shape\n    def area()\n        return 0\nclass Square(Shape)\n    def area()\n        return 4\nvar s = new Square()\nprint(s.area())",
+      "observed_outputs": [
+        "4"
+      ],
+      "pitfalls": [
+        "`abstract` 写在 `class` 前面。 顺序反了不认。",
+        "`new` 抽象类会当场报错。 这是 `abstract` 唯一真正生效的地方——它把\"不该实例化\"从口头约定变成了编译错误。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "interface",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 7641
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 33,
+      "keyword": "sealed",
+      "status": "unimplemented",
+      "status_zh": "未实现",
+      "headline": "不许再继承",
+      "summary": "设计上表示\"这个类是终点，谁也别想继承它\"。",
+      "syntax": "sealed class 类名\n    语句",
+      "example_code": "sealed class FinalBox\n    var n = 1\nvar f = new FinalBox()\nprint(f.n)",
+      "observed_outputs": [
+        "out2.c:9292: error: 'g_sealed' undeclared\n第 5 行: C 编译失败，未生成产物",
+        "1"
+      ],
+      "pitfalls": [
+        "旧教程里有一节专门演示\"sealed 禁止继承\"报错。 那一节现在连编译都过不去，报的错和\"禁止继承\"完全无关。",
+        "词在表里不等于能用。 这一条在这一卷里出现很多次了，别再被词表骗。"
+      ],
+      "workaround": "写注释当约定，别指望编译器拦。",
+      "workaround_code": "class FinalBox\n    var n = 1\nvar f = new FinalBox()\nprint(f.n)",
+      "see_also": "abstract",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 7678
+      },
+      "bucket": "avoid"
+    },
+    {
+      "chapter": 34,
+      "keyword": "interface",
+      "status": "available",
+      "status_zh": "可用",
+      "headline": "只写签名不写实现",
+      "summary": "定义一组合约，谁实现谁就得把这些方法写出来。",
+      "syntax": "interface 接口名\n    def 方法()",
+      "example_code": "interface Greet\n    def hello()\nclass A implements Greet\n    def hello()\n        print(\"hi\")\nvar a = new A()\na.hello()",
+      "observed_outputs": [
+        "hi"
+      ],
+      "pitfalls": [
+        "接口成员绝对不能带缩进块。 `def hello()` 后面跟 `return 0` 立刻报错。这一点和字典里的例子相反——字典写错了。",
+        "`interface` 后面不带冒号。 和 `class` 一样。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "abstract class",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 7725
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 35,
+      "keyword": "implements",
+      "status": "available",
+      "status_zh": "可用",
+      "headline": "声明实现某个接口",
+      "summary": "告诉编译器\"我这个类认这份合约\"。",
+      "syntax": "class 类名 implements 接口名\n    语句",
+      "example_code": "interface Runner\n    def run()\nclass Cat implements Runner\n    def run()\n        print(\"猫在跑\")\nvar c = new Cat()\nc.run()",
+      "observed_outputs": [
+        "猫在跑"
+      ],
+      "pitfalls": [
+        "`implements` 写在类名后面、父类后面。 别放错位置。",
+        "实现了接口但漏写方法，会在编译期报错。 这是接口最实用的地方——不用等运行才发现少了一个方法。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "override",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 7763
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 36,
+      "keyword": "override",
+      "status": "unimplemented",
+      "status_zh": "未实现",
+      "headline": "覆盖父类方法",
+      "summary": "设计上标记\"这个方法故意盖掉父类的同名方法\"。",
+      "syntax": "override def 方法():\n    语句",
+      "example_code": "class A\n    def f()\n        print(\"A\")\nclass B(A)\n    override def f()\n        print(\"B\")\nvar b = new B()\nb.f()",
+      "observed_outputs": [
+        "第 5 行: class 体内未知语句 [ override ]\n第 5 行: 编译失败，不生成产物",
+        "B\n---\nA"
+      ],
+      "pitfalls": [
+        "不写 `override` 也能覆盖。 子类里重名方法自动盖掉父类，这是 `override` 想标记却没标记成功的行为。",
+        "代价是没有保护。 你手滑把父类方法名打错一个字母，编译器不会提醒你\"这不是覆盖，是新增\"，只能自己看出来。"
+      ],
+      "workaround": "直接重写同名方法就行，5.17 天然支持覆盖，不需要任何标记。",
+      "workaround_code": "class A\n    def f()\n        print(\"A\")\nclass B(A)\n    def f()\n        print(\"B\")\nvar b = new B()\nb.f()\nprint(\"---\")\nvar a = new A()\na.f()",
+      "see_also": "implements",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 7799
+      },
+      "bucket": "avoid"
+    },
+    {
+      "chapter": 37,
+      "keyword": "super",
+      "status": "unimplemented",
+      "status_zh": "未实现",
+      "headline": "拿到父类那份实现",
+      "summary": "在子类里调到父类被覆盖掉的那个方法。",
+      "syntax": "var 父 = super()\n父.方法()",
+      "example_code": "class A\n    def hi()\n        print(\"A\")\nclass B(A)\n    def hi()\n        var p = super()\n        p.hi()\n        print(\"B\")\nvar b = new B()\nb.hi()",
+      "observed_outputs": [
+        "out2.c:9294: error: cannot cast 'struct Obj *' to 'struct <anonymous>'\n第 11 行: C 编译失败，未生成产物",
+        "公共部分\nB"
+      ],
+      "pitfalls": [
+        "字典里还提醒\"不能直接写 `super().hi()`\"。 现在连 `super()` 本身都不行，这条提醒已经没意义了。",
+        "报错信息完全不指向 `super`。 它说的是 `cannot cast 'struct Obj *'`，看着像编译器的内存问题，实际上是 `super()` 生成的代码不对。遇到这个错先查 `super`。"
+      ],
+      "workaround": "把要复用的逻辑抽成普通函数，父子都调它。",
+      "workaround_code": "def common()\n    print(\"公共部分\")\nclass A\n    def hi()\n        common()\n        print(\"A\")\nclass B(A)\n    def hi()\n        common()\n        print(\"B\")\nvar b = new B()\nb.hi()",
+      "see_also": "override",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 7859
+      },
+      "bucket": "avoid"
+    },
+    {
+      "chapter": 38,
+      "keyword": "public",
+      "status": "unimplemented",
+      "status_zh": "未实现",
+      "headline": "公开成员",
+      "summary": "设计上标记\"这个成员外面能访问\"。",
+      "syntax": "public def 方法()",
+      "example_code": "class C\n    private var secret = 1\n    public def get()\n        return 1",
+      "observed_outputs": [
+        "第 2 行: class 体内未知语句 [ private ]\n第 2 行: 编译失败，不生成产物",
+        "1\n2"
+      ],
+      "pitfalls": [
+        "报错先撞 `private`。 三个词里只要出现一个就报\"class 体内未知语句\"，`public` 单独写也一样。",
+        "方法里改字段必须写 `self.字段`。 只写 `set _hidden = ...` 会报\"变量 _hidden 未声明\"——编译器不认为你在指那个字段。这一条是这一章最容易栽的坑，比可见性本身更容易踩。",
+        "下划线只是约定，编译器不管。 外部照样能 `c._hidden` 读到，这是现在唯一的现实。"
+      ],
+      "workaround": "5.17 里所有成员都是公开的，靠命名约定表达私有——前缀下划线。注意改字段必须带 `self.`。",
+      "workaround_code": "class Counter\n    var _hidden = 0\n    def add()\n        set self._hidden = self._hidden + 1\n        return self._hidden\nvar c = new Counter()\nprint(c.add())\nprint(c.add())",
+      "see_also": "private",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 7921
+      },
+      "bucket": "avoid"
+    },
+    {
+      "chapter": 39,
+      "keyword": "private",
+      "status": "unimplemented",
+      "status_zh": "未实现",
+      "headline": "私有成员",
+      "summary": "设计上表示\"只有类自己能用\"。",
+      "syntax": "private var 字段 = 值",
+      "example_code": null,
+      "observed_outputs": [],
+      "pitfalls": [
+        "旧教程有一节演示\"私有字段越界访问报错\"。 那一节现在编译都过不去，报的是\"未知语句\"，不是\"越界\"。",
+        "别指望它保护数据。 现阶段想守住一个字段，只能不提供写它的方法。"
+      ],
+      "workaround": "同上，用 `_` 前缀当约定。",
+      "workaround_code": null,
+      "see_also": "public",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 7973
+      },
+      "bucket": "avoid"
+    },
+    {
+      "chapter": 40,
+      "keyword": "protected",
+      "status": "unimplemented",
+      "status_zh": "未实现",
+      "headline": "家族内部可见",
+      "summary": "设计上表示\"自己和子类能用，外面不行\"。",
+      "syntax": "protected def 方法()",
+      "example_code": null,
+      "observed_outputs": [],
+      "pitfalls": [
+        "三个可见性词是一条报错。 看到\"class 体内未知语句 [ xxx ]\"，先想是不是写了 `public`/`private`/`protected`。",
+        "删掉就能跑。 这是最快的修法，别去查什么权限配置。"
+      ],
+      "workaround": "没有任何运行期手段，只能靠命名和文档。",
+      "workaround_code": null,
+      "see_also": "public",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 7996
+      },
+      "bucket": "avoid"
+    },
+    {
+      "chapter": 41,
+      "keyword": "namespace",
+      "status": "unimplemented",
+      "status_zh": "未实现",
+      "headline": "给一堆东西套个前缀",
+      "summary": "设计上把若干函数收到一个名字下面，调用时带前缀。",
+      "syntax": "namespace 名字\n    def 函数(x)\n        return x",
+      "example_code": "namespace Util\n    def twice(x)\n        return x * 2\nprint(Util.twice(3))",
+      "observed_outputs": [
+        "第 2 行: 意外的缩进开始\n第 2 行: 编译失败，不生成产物",
+        "第 1 行: 无法识别的语句 [ : ]",
+        "6\n9"
+      ],
+      "pitfalls": [
+        "两种写法都失败，说明不是拼写问题。 带不带冒号都报错，是这个特性整体没接上。",
+        "`util_twice` 这种命名不优雅，但它现在真的能跑。 等 `import` 的跨文件调用修好，再换成真正的模块前缀。"
+      ],
+      "workaround": "设计上是用文件名代替命名空间——把一组函数写进 `util.impor`，`import util` 加前缀调用。但跨文件调用这个功能现在有缺口（实测报 E1099，第 42 章细说），所以眼下最实在的办法是给函数名加前缀。",
+      "workaround_code": "def util_twice(x)\n    return x * 2\ndef util_triple(x)\n    return x * 3\nprint(util_twice(3))\nprint(util_triple(3))",
+      "see_also": "import",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 8019
+      },
+      "bucket": "avoid"
+    },
+    {
+      "chapter": 42,
+      "keyword": "import",
+      "status": "available",
+      "status_zh": "可用",
+      "headline": "把别的文件拿进来",
+      "summary": "加载另一个 `.impor` 文件，用文件名当前缀调用其中的东西。",
+      "syntax": "import 模块名\n模块名.函数()",
+      "example_code": "// 文件名：工具.impor\ndef 打招呼(名)\n    return \"你好，\" + 名\n\nexport 打招呼",
+      "observed_outputs": [
+        "你好，小明"
+      ],
+      "pitfalls": [
+        "E1099 是运行期错误，编译是成功的。 命令行先打印\"已生成 xxx.exe\"，然后才报错。看到\"已生成\"别以为万事大吉。",
+        "同一个模块只准用一种导入方式。 同文件里既 `import 工具` 又 `from 工具 import 打招呼`，会炸成 `g_imx____打招呼 undeclared`，见第 43 章。",
+        "别混用\"前缀\"和\"裸名\"。 `import 工具` 之后必须写 `工具.打招呼(...)`；写成 `打招呼(...)` 找不到名字。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "from",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 8075
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 43,
+      "keyword": "export",
+      "status": "available",
+      "status_zh": "可用",
+      "headline": "把函数交给外面用",
+      "summary": "声明这个模块里哪些名字允许被别的文件 import 到。",
+      "syntax": "export 名字",
+      "example_code": "def hi()\n    return \"hi\"\nexport hi",
+      "observed_outputs": [
+        "hi"
+      ],
+      "pitfalls": [
+        "`export` 写在定义之后，单独一行。 不是 `export def hi()`，是先把函数写完，再 `export hi`。",
+        "不 export 的名字，外面真的拿不到，而且报的错不指向 export——所以写完库第一件事是检查每个要用到的名字都 export 了。",
+        "一个模块里可以 `export` 多个名字，每个名字一行。",
+        "同一个模块别同时用 `import` 和 `from` 导入。 会炸成 `g_imx____打招呼 undeclared`（四个下划线），这是两套绑定各生一个符号撞在一起。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "import",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 8133
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 44,
+      "keyword": "from",
+      "status": "available",
+      "status_zh": "可用",
+      "headline": "从模块里挑几个名字",
+      "summary": "`from 模块 import 名字`，把某个名字直接拿到当前作用域，调用时不写前缀。",
+      "syntax": "from 模块 import 名字\nfrom 模块 import 名字 as 别名",
+      "example_code": "from 工具 import 打招呼\nprint(打招呼(\"小明\"))",
+      "observed_outputs": [
+        "你好，小明",
+        "你好，小红",
+        "out2.c:9380: error: 'g_imx____打招呼' undeclared\n第 13 行: C 编译失败，未生成产物"
+      ],
+      "pitfalls": [
+        "一个模块只选一种导入方式。 要么全程 `import 工具` 加前缀，要么全程 `from`，不要两边都写。",
+        "`from` 拿到的名字会跟本地变量抢地盘。 本文件里再 `var 打招呼 = ...` 就覆盖了导入的名字。",
+        "标准库的纯 Impor 函数仍然调不到（`from std.mathx import sq` → `g_imx_std_mathx_sq undeclared`）。这是库的问题，不是 `from` 的问题。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "import",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 8177
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 45,
+      "keyword": "use",
+      "status": "available",
+      "status_zh": "可用",
+      "headline": "把名字倒进当前作用域",
+      "summary": "`use 模块` 把模块导出的名字直接倒进当前作用域，调用时不写前缀。",
+      "syntax": "use 模块\n函数()",
+      "example_code": "use std.mathx\nprint(gcd(12, 18))\nprint(is_prime(7))",
+      "observed_outputs": [
+        "6\nTrue",
+        "out2.c:9580: error: 'g_mathx' undeclared\n第 110 行: C 编译失败，未生成产物"
+      ],
+      "pitfalls": [
+        "`use` 不能配 `as`。 `use std.channel as ch` 报 `'g_ch' undeclared`。",
+        "\"只写一行 use、不调用\"能编译过。 真的调到成员才炸，所以别拿\"能跑起来\"当验收。",
+        "倒进来的名字会撞车。 两个模块都有同名函数时，后 `use` 的盖掉先 `use` 的，不报警。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "import",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 8227
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 46,
+      "keyword": "as",
+      "status": "partial",
+      "status_zh": "半可用",
+      "headline": "起个别名",
+      "summary": "给导入的东西换个短名字。",
+      "syntax": "import std.mathx as m\nprint(m.gcd(12, 18))",
+      "example_code": "import mathx as m\nprint(m.sq(5))",
+      "observed_outputs": [
+        "6",
+        "out2.c:9286: error: 'g_m' undeclared\n第 2 行: C 编译失败，未生成产物"
+      ],
+      "pitfalls": [
+        "报错是 `'g_m' undeclared`。 这里的 `g_m` 是编译器内部给变量生成的 C 名字，看着莫名其妙，其实是\"你说的 `m` 这个模块根本不存在\"。",
+        "`as` 在别的地方也不认。 类型转换 `x as int` 之类的写法，5.17 没有。",
+        "同一个项目里两种写法混用会疯。 要么统一 `import std.xxx as xxx`，要么统一 `import xxx` 加全名，别一半一半。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "import",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 8275
+      },
+      "bucket": "conditional"
+    },
+    {
+      "chapter": 47,
+      "keyword": "try",
+      "status": "partial",
+      "status_zh": "半可用",
+      "headline": "把可能出事的代码包起来",
+      "summary": "标出\"这一段可能抛错\"，交给后面的 `catch` 处理。",
+      "syntax": "try:\n    语句\ncatch 错误类型:\n    语句",
+      "example_code": "try:\n    raise Exception(\"自定义错误\")\ncatch Exception e:\n    print(\"抓到了\", e)",
+      "observed_outputs": [
+        "抓到了 Exception: 自定义错误"
+      ],
+      "pitfalls": [
+        "`try` 后面要冒号。 它属于\"要冒号\"那一类。",
+        "`try` 必须配 `catch` 或 `finally`。 光有 `try` 不合法。",
+        "`try` 只能接住 `raise` 出来的错误。 这是这一卷里最反直觉的一条——除零、断言失败这些\"运行时自己炸的\"，`catch Exception` 一律接不住，程序照样退出。详见下一章。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "catch",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 8327
+      },
+      "bucket": "conditional"
+    },
+    {
+      "chapter": 48,
+      "keyword": "catch",
+      "status": "partial",
+      "status_zh": "半可用",
+      "headline": "接住错误",
+      "summary": "错误抛出后在这里处理，程序不会崩。",
+      "syntax": "catch 错误类型 变量名:\n    语句",
+      "example_code": "try:\n    var a = 1\n    var b = 0\n    print(a / b)\ncatch Exception e:\n    print(\"出错了\", e)\nprint(\"程序还在跑\")",
+      "observed_outputs": [
+        "运行错误: 第0行: ZeroDivisionError: division by zero [E1001]",
+        "ImporAssertionError: 断言失败"
+      ],
+      "pitfalls": [
+        "别把 `catch` 当防弹衣。 想防除零，就在除法前自己判断 `if b != 0:`，别指望 `catch` 兜住。",
+        "变量名可以省。 不关心错误内容就写 `catch Exception:`。",
+        "`catch` 后面的类型现在基本只有 `Exception`。 别的类型名写了也不一定能接。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "exception",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 8365
+      },
+      "bucket": "conditional"
+    },
+    {
+      "chapter": 49,
+      "keyword": "finally",
+      "status": "available",
+      "status_zh": "可用",
+      "headline": "不管出没出错都执行",
+      "summary": "收尾块，`try` 之后一定要跑的那段。",
+      "syntax": "try:\n    语句\nfinally:\n    语句",
+      "example_code": "try:\n    print(\"干活\")\nfinally:\n    print(\"收尾\")\nprint(\"---\")\ntry:\n    raise Exception(\"炸了\")\ncatch Exception e:\n    print(\"抓到\", e)\nfinally:\n    print(\"照样收尾\")",
+      "observed_outputs": [
+        "干活\n收尾\n---\n抓到 Exception: 炸了\n照样收尾"
+      ],
+      "pitfalls": [
+        "`finally` 里别 `return`。 它会盖掉 `try` 里的返回值，这种 bug 极难查。",
+        "`finally` 接不住运行时错误。 上面那个\"除零\"的例子，`catch` 没接住，`finally` 也一样不会执行——进程是直接退出的。",
+        "收尾只能靠它。 `with` 没实现（第 54 章），手动 `try`/`finally` 是唯一的写法。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "catch",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 8421
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 50,
+      "keyword": "raise",
+      "status": "partial",
+      "status_zh": "半可用",
+      "headline": "主动抛一个错误",
+      "summary": "自己造一个错误往外扔。",
+      "syntax": "raise Exception(\"错误信息\")",
+      "example_code": "def check(n):\n    if n < 0:\n        raise Exception(\"不能是负数\")\n    return n\ntry:\n    check(-1)\ncatch Exception e:\n    print(\"拦住了\", e)\nprint(check(5))",
+      "observed_outputs": [
+        "拦住了 Exception: 不能是负数\n5"
+      ],
+      "pitfalls": [
+        "`raise \"不能是负数\"` 不行。 报的是\"raise 后需要异常类型名\"，编译期就拦下。必须写 `raise Exception(\"不能是负数\")`。字典里给的裸字符串写法是错的。",
+        "`raise` 之后那一行不会执行。 它是\"抛出即中断\"，直接跳到 `catch`。",
+        "没人 `catch` 就整个程序崩。 报错信息就是括号里那句话，这是它最实用的场景——让错误信息说人话。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "assert",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 8470
+      },
+      "bucket": "conditional"
+    },
+    {
+      "chapter": 51,
+      "keyword": "exception",
+      "status": "available",
+      "status_zh": "可用",
+      "headline": "错误类型名",
+      "summary": "内置的\"通用错误\"类型，`raise` 和 `catch` 都用它。",
+      "syntax": "catch Exception e:\n    ...",
+      "example_code": "try:\n    raise Exception(\"我造的错误\")\ncatch Exception e:\n    print(e.msg)\n    print(e)",
+      "observed_outputs": [
+        "我造的错误\nException: 我造的错误"
+      ],
+      "pitfalls": [
+        "断言失败不能被它接住。 第 48 章演示过，`assert 1 == 2` 抛的是 `ImporAssertionError`，`catch Exception` 拦不住。别指望 `Exception` 是万能的父类。",
+        "`e.type` 不存在。 报 E1006\"Error 的实例没有属性 type\"。只有 `.msg` 能用。",
+        "`e` 不能直接拼字符串。 `\"抓到\" + e` 报 E1002，得用 `e.msg` 或逗号分隔。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "raise",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 8511
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 52,
+      "keyword": "global",
+      "status": "available",
+      "status_zh": "可用",
+      "headline": "声明\"我用的是外面的那个\"",
+      "summary": "在函数里改模块级变量，必须先声明。",
+      "syntax": "global set 变量 = 值",
+      "example_code": "var total = 0\ndef add(n)\n    global set total = total + n\nadd(3)\nadd(4)\nprint(total)",
+      "observed_outputs": [
+        "7"
+      ],
+      "pitfalls": [
+        "必须写成 `global set`。 单独一个 `global total` 后面再用 `set total = ...` 不一定生效，`global set` 是实测能跑的写法。",
+        "能不用就不用。 全局变量让函数变得不可预测——同一个输入，输出可能不一样。真要共享状态，用类的字段。",
+        "`global` 只能在函数里用。 在顶层写 `global set x = 1` 没有意义。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "nonlocal",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 8549
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 53,
+      "keyword": "nonlocal",
+      "status": "available",
+      "status_zh": "可用",
+      "headline": "声明\"我用的是外面那层函数的\"",
+      "summary": "嵌套函数里改外层函数的变量，用它。",
+      "syntax": "nonlocal set 变量 = 值",
+      "example_code": "def outer()\n    var x = 10\n    def inner()\n        nonlocal set x = x + 1\n        return x\n    return inner()\nprint(outer())",
+      "observed_outputs": [
+        "11"
+      ],
+      "pitfalls": [
+        "`nonlocal` 找的是\"外层函数\"，不是\"全局\"。 用错了报变量不存在。",
+        "层数别太深。 三层嵌套再加 `nonlocal`，读的人基本要画图才看得懂。超过两层就考虑改成传参数、返值。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "global",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 8586
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 54,
+      "keyword": "with",
+      "status": "available",
+      "status_zh": "可用",
+      "headline": "自动收尾的块",
+      "summary": "进块时调 `__enter__`，出块时调 `__exit__`——正常走完、中途 `return`、块里抛异常，三种情况都收尾。",
+      "syntax": "with 表达式 as 名字\n    语句",
+      "example_code": "class 文件袋\n    var 名 = \"\"\n\n    def __init__(名字)\n        set self.名 = 名字\n\n    def __enter__()\n        print(\"打开 \" + self.名)\n        return self\n\n    def __exit__()\n        print(\"关上 \" + self.名)\n\n    def 写(内容)\n        print(\"写入 \" + 内容)\n\nwith new 文件袋(\"作业.txt\") as f\n    f.写(\"第一行\")\nprint(\"结束\")",
+      "observed_outputs": [
+        "打开 作业.txt\n写入 第一行\n关上 作业.txt\n结束",
+        "abc"
+      ],
+      "pitfalls": [
+        "别用 `fs.open`。 那套旧 API 报 `AttributeError: File 的实例没有属性 _err` [E1006]，看着像 `with` 的问题，其实是 `fs.open` 自己坏。内建 `open` 是好的，`fs.open` 是坏的——同一个功能两个名字，只有一个是活的。这一条最容易把人误导成\"with 没实现\"。",
+        "`__exit__` 收到的参数会被忽略。 写 `def __exit__()` 或 `def __exit__(a, b, c)` 都能跑，但异常信息传不进去。想知道\"是不是出错才退出来的\"，只能自己在块里 `try`。",
+        "`__enter__` 必须 `return self`，否则 `as f` 拿到的是空值，块里一调就报属性不存在。",
+        "别把 `with` 当 `try`。 它只管\"收尾\"，不接异常——块里 `raise` 出去的错，照样往上冒。"
+      ],
+      "workaround": null,
+      "workaround_code": null,
+      "see_also": "try",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 8623
+      },
+      "bucket": "direct"
+    },
+    {
+      "chapter": 55,
+      "keyword": "yield",
+      "status": "unimplemented",
+      "status_zh": "未实现",
+      "headline": "做成生成器",
+      "summary": "设计上让函数变成一个\"能中途停下、下次接着跑\"的生成器。",
+      "syntax": "def gen():\n    yield 1\n    yield 2",
+      "example_code": "def gen():\n    yield 1\n    yield 2",
+      "observed_outputs": [
+        "第 2 行: imporc 暂不支持 yield 生成器（参考实现的 coroutine 尚未移植），本脚本请用 impor run / impor build / --py 跑\n第 2 行: 编译失败，不生成产物",
+        "1\n2"
+      ],
+      "pitfalls": [
+        "`yield` 缺席的代价是内存。 数组必须一次性全造出来，几百万条就爆了。现在没有懒加载的写法，数据量大要靠分页手动切。",
+        "别指望 `--py` 能救。 帮助里没有这个开关，加上去也一样报错。",
+        "这条提示语值得提个 issue。 如果哪天修好了，这一章就能从\"未实现\"变成\"可用\"。"
+      ],
+      "workaround": "要\"一批一批给\"，先造数组再遍历。",
+      "workaround_code": "def gen()\n    return [1, 2]\nfor v in gen():\n    print(v)",
+      "see_also": "return",
+      "source": {
+        "file": "Impor从入门到精通-高亮版.md",
+        "line": 8695
+      },
+      "bucket": "avoid"
+    }
+  ],
+  "coverage": {
+    "total": 55,
+    "by_status": {
+      "available": 36,
+      "partial": 9,
+      "unimplemented": 10
+    },
+    "by_bucket": {
+      "direct": 39,
+      "rewrite": 2,
+      "avoid": 10,
+      "conditional": 4
+    },
+    "rollup_mismatches": {
+      "in_textbook_not_in_rollup": [],
+      "in_rollup_not_in_textbook": []
+    }
+  }
+}

@@ -1,0 +1,7 @@
+var text = "{\"name\": \"李雷\", \"age\": 17, \"score\": 88.5, \"ok\": true}"
+var d = json_decode(text)
+print(d["name"])
+print(d["age"])
+print(d["score"])
+print(d["ok"])
+print(type(d))

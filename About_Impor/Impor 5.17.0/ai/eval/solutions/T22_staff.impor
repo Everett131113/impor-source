@@ -1,0 +1,31 @@
+// T22 继承与多态发薪
+class 员工 {
+    def __init__(self, name, base) {
+        self.name = name
+        self.base = base
+    }
+    def pay(self) {
+        return self.base
+    }
+    def desc(self) {
+        return self.name + " 实发 " + str(self.pay())
+    }
+}
+
+class 销售(员工) {
+    def __init__(self, name, base, bonus) {
+        super.__init__(name, base)
+        self.bonus = bonus
+    }
+    def pay(self) {
+        return self.base + self.bonus
+    }
+}
+
+var team = [new 员工("小王", 6000), new 销售("小李", 5000, 1200), new 销售("小张", 5000, 800)]
+var total = 0
+for e in team {
+    print(e.desc())
+    total += e.pay()
+}
+print("合计:", total)

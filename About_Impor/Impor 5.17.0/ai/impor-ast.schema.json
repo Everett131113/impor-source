@@ -1,0 +1,319 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://impor.dev/ast/v1/schema.json",
+  "title": "Impor AST v1（受约束执行入口）",
+  "description": "模型输出这棵树，Impor 校验后直接编译成字节码执行；不经过源码文本。字段是封闭集合：多写一个字段就是 E2208，写错节点类型就是 E2202。规范见 docs/AST-受约束执行.md。",
+  "type": "object",
+  "required": ["impor_ast", "body"],
+  "additionalProperties": false,
+  "properties": {
+    "impor_ast": { "const": 1, "description": "版本号，必须是 1" },
+    "meta": { "type": "object", "description": "元信息，不参与执行" },
+    "body": { "type": "array", "items": { "$ref": "#/definitions/stmt" } }
+  },
+  "definitions": {
+    "name": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$",
+      "description": "标识符：字母或下划线开头，只含字母数字下划线，最长 63 字节"
+    },
+    "stmts": { "type": "array", "items": { "$ref": "#/definitions/stmt" } },
+    "args": { "type": "array", "items": { "$ref": "#/definitions/expr" }, "maxItems": 255 },
+    "line": { "type": "integer", "minimum": 1, "description": "可选：只影响报错里的行号显示" },
+
+    "stmt": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["k", "name"],
+          "additionalProperties": false,
+          "properties": {
+            "k": { "const": "var" },
+            "line": { "$ref": "#/definitions/line" },
+            "name": { "$ref": "#/definitions/name" },
+            "v": { "$ref": "#/definitions/expr", "description": "缺省等于 nil" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["k", "name", "v"],
+          "additionalProperties": false,
+          "properties": {
+            "k": { "const": "assign" },
+            "line": { "$ref": "#/definitions/line" },
+            "name": { "$ref": "#/definitions/name" },
+            "v": { "$ref": "#/definitions/expr" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["k", "obj", "idx", "v"],
+          "additionalProperties": false,
+          "properties": {
+            "k": { "const": "setidx" },
+            "line": { "$ref": "#/definitions/line" },
+            "obj": { "$ref": "#/definitions/expr" },
+            "idx": { "$ref": "#/definitions/expr" },
+            "v": { "$ref": "#/definitions/expr" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["k", "c", "then"],
+          "additionalProperties": false,
+          "properties": {
+            "k": { "const": "if" },
+            "line": { "$ref": "#/definitions/line" },
+            "c": { "$ref": "#/definitions/expr" },
+            "then": { "$ref": "#/definitions/stmts" },
+            "else": { "$ref": "#/definitions/stmts" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["k", "c", "body"],
+          "additionalProperties": false,
+          "properties": {
+            "k": { "const": "while" },
+            "line": { "$ref": "#/definitions/line" },
+            "c": { "$ref": "#/definitions/expr" },
+            "body": { "$ref": "#/definitions/stmts" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["k", "name", "seq", "body"],
+          "additionalProperties": false,
+          "properties": {
+            "k": { "const": "for" },
+            "line": { "$ref": "#/definitions/line" },
+            "name": { "$ref": "#/definitions/name" },
+            "seq": { "$ref": "#/definitions/expr" },
+            "body": { "$ref": "#/definitions/stmts" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["k"],
+          "additionalProperties": false,
+          "properties": {
+            "k": { "const": "return" },
+            "line": { "$ref": "#/definitions/line" },
+            "v": { "$ref": "#/definitions/expr", "description": "缺省等于 nil" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["k"],
+          "additionalProperties": false,
+          "properties": { "k": { "const": "break" }, "line": { "$ref": "#/definitions/line" } }
+        },
+        {
+          "type": "object",
+          "required": ["k"],
+          "additionalProperties": false,
+          "properties": { "k": { "const": "continue" }, "line": { "$ref": "#/definitions/line" } }
+        },
+        {
+          "type": "object",
+          "required": ["k", "name", "body"],
+          "additionalProperties": false,
+          "properties": {
+            "k": { "const": "def" },
+            "line": { "$ref": "#/definitions/line" },
+            "name": { "$ref": "#/definitions/name" },
+            "params": {
+              "type": "array",
+              "items": { "$ref": "#/definitions/name" },
+              "maxItems": 16,
+              "description": "形参；不支持闭包捕获"
+            },
+            "body": { "$ref": "#/definitions/stmts" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["k", "v"],
+          "additionalProperties": false,
+          "properties": {
+            "k": { "const": "expr" },
+            "line": { "$ref": "#/definitions/line" },
+            "v": { "$ref": "#/definitions/expr" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["k"],
+          "additionalProperties": false,
+          "properties": { "k": { "const": "pass" }, "line": { "$ref": "#/definitions/line" } }
+        }
+      ]
+    },
+
+    "expr": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["k", "v"],
+          "additionalProperties": false,
+          "properties": { "k": { "const": "int" }, "v": { "type": "integer" } }
+        },
+        {
+          "type": "object",
+          "required": ["k", "v"],
+          "additionalProperties": false,
+          "properties": { "k": { "const": "float" }, "v": { "type": "number" } }
+        },
+        {
+          "type": "object",
+          "required": ["k", "v"],
+          "additionalProperties": false,
+          "properties": { "k": { "const": "str" }, "v": { "type": "string" } }
+        },
+        {
+          "type": "object",
+          "required": ["k", "v"],
+          "additionalProperties": false,
+          "properties": { "k": { "const": "bool" }, "v": { "type": "boolean" } }
+        },
+        {
+          "type": "object",
+          "required": ["k"],
+          "additionalProperties": false,
+          "properties": { "k": { "const": "nil" } }
+        },
+        {
+          "type": "object",
+          "required": ["k", "v"],
+          "additionalProperties": false,
+          "properties": { "k": { "const": "name" }, "v": { "$ref": "#/definitions/name" } }
+        },
+        {
+          "type": "object",
+          "required": ["k", "v"],
+          "additionalProperties": false,
+          "properties": {
+            "k": { "const": "list" },
+            "v": { "type": "array", "items": { "$ref": "#/definitions/expr" }, "maxItems": 65535 }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["k", "v"],
+          "additionalProperties": false,
+          "properties": {
+            "k": { "const": "dict" },
+            "v": { "type": "object", "additionalProperties": { "$ref": "#/definitions/expr" } }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["k", "op", "l", "r"],
+          "additionalProperties": false,
+          "properties": {
+            "k": { "const": "bin" },
+            "op": { "enum": ["+", "-", "*", "/", "%", "//", "**", "&", "|", "^", "<<", ">>"] },
+            "l": { "$ref": "#/definitions/expr" },
+            "r": { "$ref": "#/definitions/expr" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["k", "op", "l", "r"],
+          "additionalProperties": false,
+          "properties": {
+            "k": { "const": "cmp" },
+            "op": { "enum": ["==", "!=", "<", "<=", ">", ">=", "in"] },
+            "l": { "$ref": "#/definitions/expr" },
+            "r": { "$ref": "#/definitions/expr" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["k", "l", "r"],
+          "additionalProperties": false,
+          "properties": {
+            "k": { "const": "and" },
+            "l": { "$ref": "#/definitions/expr" },
+            "r": { "$ref": "#/definitions/expr" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["k", "l", "r"],
+          "additionalProperties": false,
+          "properties": {
+            "k": { "const": "or" },
+            "l": { "$ref": "#/definitions/expr" },
+            "r": { "$ref": "#/definitions/expr" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["k", "v"],
+          "additionalProperties": false,
+          "properties": { "k": { "const": "not" }, "v": { "$ref": "#/definitions/expr" } }
+        },
+        {
+          "type": "object",
+          "required": ["k", "v"],
+          "additionalProperties": false,
+          "properties": { "k": { "const": "neg" }, "v": { "$ref": "#/definitions/expr" } }
+        },
+        {
+          "type": "object",
+          "required": ["k", "v"],
+          "additionalProperties": false,
+          "properties": { "k": { "const": "bnot" }, "v": { "$ref": "#/definitions/expr" } }
+        },
+        {
+          "type": "object",
+          "required": ["k", "v"],
+          "additionalProperties": false,
+          "properties": { "k": { "const": "len" }, "v": { "$ref": "#/definitions/expr" } }
+        },
+        {
+          "type": "object",
+          "required": ["k", "fn"],
+          "additionalProperties": false,
+          "properties": {
+            "k": { "const": "call" },
+            "fn": { "$ref": "#/definitions/expr" },
+            "args": { "$ref": "#/definitions/args" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["k", "obj", "name"],
+          "additionalProperties": false,
+          "properties": {
+            "k": { "const": "method" },
+            "obj": { "$ref": "#/definitions/expr" },
+            "name": { "$ref": "#/definitions/name" },
+            "args": { "$ref": "#/definitions/args" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["k", "obj", "name"],
+          "additionalProperties": false,
+          "properties": {
+            "k": { "const": "attr" },
+            "obj": { "$ref": "#/definitions/expr" },
+            "name": { "$ref": "#/definitions/name" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["k", "obj", "idx"],
+          "additionalProperties": false,
+          "properties": {
+            "k": { "const": "index" },
+            "obj": { "$ref": "#/definitions/expr" },
+            "idx": { "$ref": "#/definitions/expr" }
+          }
+        }
+      ]
+    }
+  }
+}

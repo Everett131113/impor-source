@@ -1,0 +1,18 @@
+// T21 斐波那契与最大公约数
+def fib(n) {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+def gcd(a, b) {
+    while b != 0 {
+        var t = b
+        b = a % b
+        a = t
+    }
+    return a
+}
+var out = []
+for i in range(0, 10) { arrappend(out, fib(i)) }
+print("前10项:", out)
+print("gcd(84, 126):", gcd(84, 126))
+print("gcd(17, 5):", gcd(17, 5))

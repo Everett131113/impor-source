@@ -1,0 +1,113 @@
+# 两套后端的"数字"闸门（Gates）
+#
+# 为什么单独一个工作流：
+#   native.yml 的卖点是"零 CPython"，因此不能为了拿 imp.exe 去装 Python；
+#   但 parity / error_contract 必须同时有两套后端（imporc.exe + imp.exe）才跑得起来，
+#   而 imp.exe 的构建需要一张 16.6 MB 的 UCD 表（tools/gen_ucd.py 读 CPython 生成）。
+#   于是分成两个工作流，各自把话说清楚：
+#     native.yml  零 CPython，证明交付链路本身不需要 Python
+#     gates.yml   允许用 Python 生成表（只用一次，不进产物），证明两套后端说同一个语言
+#
+# 这个工作流存在的唯一目的，是把作者本机上那几个数字（parity 1/21、error_contract 11/11）
+# 变成"任何人 push 一次就能看到红绿"的门禁。
+name: Gates
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: gates-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  parity:
+    name: 两套后端一致性
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # 只为生成 src\ucd\ucd_tables.c（不进任何交付产物）
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: 构建原生 VM（build\imp.exe，默认 64 位）
+        shell: pwsh
+        run: |
+          # -NoTest：单元测试不在这里跑，这里只要一个能跑脚本的 imp.exe
+          # 2026-12-18 起默认架构是 x64（build.ps1 -Arch 64），产物仍在 build\，
+          # 下游 parity / error_contract 路径不用改。这里钉住 PE 头，防止哪天
+          # 退回 32 位而没人发现——32 位只有 2 GB 地址空间，实测连开 4 个 480 MB
+          # 的列表就撞 E1013。
+          $t64 = "impor\tcc\win32\x86_64-win32-tcc.exe"
+          if (-not (Test-Path -LiteralPath $t64)) { throw "缺少随包 64 位 tcc：$t64" }
+          & pwsh -NoProfile -File "imporc_core\build.ps1" -NoTest
+          if ($LASTEXITCODE -ne 0) { throw "imp.exe 构建失败（exit $LASTEXITCODE）" }
+          $imp = "imporc_core\build\imp.exe"
+          if (-not (Test-Path -LiteralPath $imp)) { throw "缺少 $imp" }
+          $b = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $imp))
+          $pe = [BitConverter]::ToInt32($b, 0x3C)
+          $m = [BitConverter]::ToUInt16($b, $pe + 4)
+          if ($m -ne 0x8664) { throw ("build\imp.exe 不是 x64：0x{0:X4}（默认发行架构必须是 64 位）" -f $m) }
+          Write-Host ("build\imp.exe {0:N0} B  PE machine=0x{1:X4}（x64）" -f $b.Length, $m)
+
+      - name: 32 位基线仍可构建（build32\imp.exe，仅对照用）
+        shell: pwsh
+        run: |
+          # 不删 32 位：2 GB 天花板那组对照数字（第 4 块 E1013）要靠它复现。
+          # 只 -NoTest 编出来并核对架构，不进主门禁。
+          & pwsh -NoProfile -File "imporc_core\build.ps1" -Arch 32 -NoTest
+          if ($LASTEXITCODE -ne 0) { throw "32 位基线构建失败（exit $LASTEXITCODE）" }
+          $p = "imporc_core\build32\imp.exe"
+          $b2 = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $p))
+          $pe2 = [BitConverter]::ToInt32($b2, 0x3C)
+          $m2 = [BitConverter]::ToUInt16($b2, $pe2 + 4)
+          if ($m2 -ne 0x014C) { throw ("build32\imp.exe 应为 i386：0x{0:X4}" -f $m2) }
+          Write-Host ("build32\imp.exe {0:N0} B  PE machine=0x{1:X4}（i386，基线）" -f $b2.Length, $m2)
+
+      - name: 一致性探针（白名单闸门）
+        shell: pwsh
+        run: |
+          # 规则：差异必须登记在 tools\parity_allow.txt（带账目号与到期版本）；
+          # 未登记的新差异 = 失败，已收口却没销账 = 也失败。
+          & ".\tools\parity_probe.ps1"
+          if ($LASTEXITCODE -ne 0) { throw "两套后端出现未登记的差异（exit $LASTEXITCODE）" }
+
+      - name: 错误码契约（两侧一致）
+        shell: pwsh
+        run: |
+          & ".\tools\error_contract.ps1"
+          if ($LASTEXITCODE -ne 0) { throw "错误码契约不一致（exit $LASTEXITCODE）" }
+
+      - name: JSON AST 入口与源码入口等价（逐字节）
+        shell: pwsh
+        run: |
+          # tests\ast\ 下每对 <名字>.impor / <名字>.json：源码路径当预言机，
+          # AST 路径的 stdout 必须逐字节相同。这条闸门守的是"换了前端，VM 行为没变"。
+          & ".\tools\ast_parity.ps1"
+          if ($LASTEXITCODE -ne 0) { throw "AST 入口与源码入口输出不一致（exit $LASTEXITCODE）" }
+
+      - name: 代际账本只追加、头对齐当前种子
+        shell: pwsh
+        run: |
+          # 账本的价值全在"没人能偷偷改"：这里核账本头 == impor\imporc.exe 的真实哈希、
+          # 回滚目标在案、verify_bootstrap.ps1 的常量与账本一致。
+          # 说明：脚本里那条"只追加"是拿工作区跟 git HEAD 那一版比，在 CI 里 HEAD 就是本次提交，
+          # 所以这一项在 CI 退化成自查——防改写实际靠 PR diff 被人看见 + 提交前本地跑一次。
+          & ".\tools\ledger_check.ps1"
+          if ($LASTEXITCODE -ne 0) { throw "代际账本校验不通过（exit $LASTEXITCODE）" }
+
+      - name: 上传证据
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gates-evidence
+          path: |
+            _lab/parity/parity.csv
+            _lab/errcontract/error_contract.csv
+          if-no-files-found: warn

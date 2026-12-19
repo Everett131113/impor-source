@@ -1,0 +1,14 @@
+var text = "[\{\"n\": \"a\", \"v\": 3\}, \{\"n\": \"b\", \"v\": 7\}, \{\"n\": \"c\", \"v\": 5\}]"
+var rows = json_decode(text)
+var total = 0
+for r in rows {
+    total = total + r["v"]
+}
+print("合计: " + str(total))
+var best = rows[0]
+for r in rows {
+    if r["v"] > best["v"] {
+        best = r
+    }
+}
+print("最高: " + best["n"])

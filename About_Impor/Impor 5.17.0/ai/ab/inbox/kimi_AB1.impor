@@ -1,0 +1,11 @@
+var price = 199
+var count = 3
+var total = price * count
+var pay = total
+if total >= 500 {
+    pay = div(total * 8, 10)
+}
+var saved = total - pay
+print("总价: {total}")
+print("折后: {pay}")
+print("省下: {saved}")

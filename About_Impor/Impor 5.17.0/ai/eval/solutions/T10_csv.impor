@@ -1,0 +1,23 @@
+// T10 CSV 文本统计
+var csv = "小明,92\n小红,88\n小刚,79"
+var lines = strsplit(csv, "\n")
+
+var total = 0
+var best_name = ""
+var best_score = 0
+
+for line in lines {
+    var parts = strsplit(line, ",")
+    var name = parts[0]
+    var score = int(parts[1])
+    total += score
+    if score > best_score {
+        best_score = score
+        best_name = name
+    }
+}
+
+print("人数:", len(lines))
+print("总分:", total)
+print("平均:", total / len(lines))
+print("最高:", best_name, best_score)

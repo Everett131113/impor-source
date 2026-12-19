@@ -1,0 +1,21 @@
+// 参考解：30..60 素数
+def is_prime(n) {
+    if n < 2 { return false }
+    var i = 2
+    while i * i <= n {
+        if n % i == 0 { return false }
+        i += 1
+    }
+    return true
+}
+var out = []
+var total = 0
+for n in range(30, 61) {
+    if is_prime(n) {
+        arrappend(out, n)
+        total += n
+    }
+}
+print(out)
+print("个数:", len(out))
+print("和:", total)

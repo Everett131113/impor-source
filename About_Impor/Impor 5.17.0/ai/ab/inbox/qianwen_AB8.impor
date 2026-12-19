@@ -1,0 +1,30 @@
+var L = chr(123)
+var R = chr(125)
+
+var raw = "[" + L + "\"n\": \"a\", \"v\": 3" + R + ", " + L + "\"n\": \"b\", \"v\": 7" + R + ", " + L + "\"n\": \"c\", \"v\": 5" + R + "]"
+
+var items = json_decode(raw)
+
+var total = 0
+var best_n = ""
+var best_v = 0
+var first = true
+
+for i in range(len(items)) {
+    var it = items[i]
+    var v = it["v"]
+
+    total = total + v
+
+    if first {
+        best_v = v
+        best_n = it["n"]
+        first = false
+    } elif v > best_v {
+        best_v = v
+        best_n = it["n"]
+    }
+}
+
+print("合计: " + str(total))
+print("最高: " + best_n)

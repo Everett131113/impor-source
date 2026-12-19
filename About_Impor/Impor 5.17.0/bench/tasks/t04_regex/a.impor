@@ -1,0 +1,11 @@
+import std.regex as regex
+var s = "mail bob@acme.com or eve@corp.io today"
+var hits = regex.find_all("[a-z]+@[a-z.]+", s)
+var out = ""
+var i = 0
+while i < len(hits)
+    if i > 0
+        set out = out + ","
+    set out = out + s[hits[i][0]:hits[i][1]]
+    set i = i + 1
+print(out)

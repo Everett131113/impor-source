@@ -1,0 +1,41 @@
+var text = "red blue red green blue red"
+var words = []
+var counts = []
+var parts = strsplit(text, " ")
+for word in parts {
+    var idx = -1
+    for i in range(len(words)) {
+        if words[i] == word {
+            idx = i
+        }
+    }
+    if idx == -1 {
+        arrappend(words, word)
+        arrappend(counts, 1)
+    } else {
+        counts[idx] = counts[idx] + 1
+    }
+}
+var asc = arrdup(words)
+arrsort(asc)
+var rows = []
+for word in asc {
+    var idx = -1
+    for i in range(len(words)) {
+        if words[i] == word {
+            idx = i
+        }
+    }
+    var row = word + "=" + str(counts[idx])
+    arrappend(rows, row)
+}
+var path = "C:/Users/41482/AppData/Local/Temp/impor_ai/ab3.txt"
+var content = strjoin(rows, chr(10))
+filewrite(path, content)
+var back = fileread(path)
+var lines = strlines(back)
+for line in lines {
+    print(line)
+}
+var n = len(words)
+print("不同词数: {n}")

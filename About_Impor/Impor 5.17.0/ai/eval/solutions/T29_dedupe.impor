@@ -1,0 +1,16 @@
+// T29 去重保序 + 排序
+def has(xs, v) {
+    for x in xs {
+        if x == v { return true }
+    }
+    return false
+}
+var xs = [5, 3, 5, 1, 3, 9]
+var uniq = []
+for x in xs {
+    if has(uniq, x) == false { arrappend(uniq, x) }
+}
+print("去重:", uniq)
+arrsort(uniq)
+print("排序后:", uniq)
+print("重复项:", len(xs) - len(uniq))

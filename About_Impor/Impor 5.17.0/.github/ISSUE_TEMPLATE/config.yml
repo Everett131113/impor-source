@@ -1,0 +1,14 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 先看 3 分钟上手
+    url: https://github.com/Everett131113/impor-lang#3-分钟上手陌生人路径
+    about: 解压、双击、看输出；卡住时先看常见问题。
+  - name: 在线跑几个 demo（不用装任何东西）
+    url: https://everett131113.github.io/impor-lang/playground/
+    about: 六个预编译好的 wasm 演示页，点开就能跑，看得到 Impor 长什么样。
+  - name: 提问与讨论
+    url: https://github.com/Everett131113/impor-lang/discussions
+    about: 不确定是不是 bug、想问怎么用，发到 Discussions。已开「公告 / 问答 / 想法」三个分类。
+  - name: 报 bug 前先自查
+    url: https://github.com/Everett131113/impor-lang/blob/main/docs/errors.md
+    about: 把错误码（如 E1099）丢进去查，多数报错都写了「为什么」和「怎么修」。

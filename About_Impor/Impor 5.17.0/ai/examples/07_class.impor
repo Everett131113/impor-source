@@ -1,0 +1,19 @@
+// 类：单继承、new 实例化、super 不带括号
+class Animal {
+    def __init__(self, name) {
+        self.name = name
+    }
+    def speak(self) -> str {
+        return self.name + " 发出声音"
+    }
+}
+
+class Dog(Animal) {
+    def speak(self) -> str {
+        return super.speak() + "：汪"
+    }
+}
+
+var d = new Dog("旺财")
+print(d.speak())
+print("名字:", d.name)

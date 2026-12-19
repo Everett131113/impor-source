@@ -1,0 +1,21 @@
+// T25 统计后写报告文件再读回
+var src = "C:/Users/41482/AppData/Local/Temp/impor_ai/eval_src.txt"
+var out = "C:/Users/41482/AppData/Local/Temp/impor_ai/eval_report.txt"
+filewrite(src, "apple banana apple\ncherry apple banana")
+var counts = {}
+for line in filelines(src) {
+    for w in strsplit(line, " ") {
+        if w in counts {
+            counts[w] += 1
+        } else {
+            counts[w] = 1
+        }
+    }
+}
+var keys = []
+for k in counts { arrappend(keys, k) }
+arrsort(keys)
+var rows = []
+for k in keys { arrappend(rows, k + "=" + str(counts[k])) }
+filewrite(out, strjoin(rows, "\n"))
+print(fileread(out))

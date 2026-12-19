@@ -1,0 +1,9 @@
+// T28 range 步长统计
+var total = 0
+var cnt = 0
+for i in range(0, 100, 7) {
+    total += i
+    cnt += 1
+}
+print("个数:", cnt)
+print("和:", total)

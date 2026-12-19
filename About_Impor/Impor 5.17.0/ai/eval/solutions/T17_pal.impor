@@ -1,0 +1,16 @@
+// T17 回文判断（忽略空格与大小写）
+def clean(s) {
+    return strreplace(lower(s), " ", "")
+}
+def is_pal(s) {
+    var t = clean(s)
+    var r = ""
+    var i = len(t) - 1
+    while i >= 0 {
+        r += t[i]
+        i -= 1
+    }
+    return t == r
+}
+print(is_pal("Never odd or even"))
+print(is_pal("impor"))

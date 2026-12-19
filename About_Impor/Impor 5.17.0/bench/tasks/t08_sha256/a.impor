@@ -1,0 +1,2 @@
+import std.crypto as crypto
+print(crypto.sha256_hex("hello"))

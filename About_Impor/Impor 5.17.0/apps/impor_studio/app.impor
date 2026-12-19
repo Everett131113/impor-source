@@ -1,0 +1,334 @@
+# apps/impor_studio/app.impor —— Impor 数据小站（单 exe 成品）
+#
+# 一个文件里同时做三件事：SQLite 建库/写数据、SQL 聚合、HTTP 服务。
+# 不依赖 Python / Node / sqlite3.exe / 任何 Web 框架：
+#   · SQLite 用 Windows 自带的 winsqlite3.dll（std.db）
+#   · HTTP 用 Impor 自己的 socket 绑定（std.socket），协议在 .impor 里手写
+#
+# 跑法：
+#   impor run apps/impor_studio/app.impor 8770
+#   impor build apps/impor_studio/app.impor -o apps/impor_studio/impor_studio.exe --sealed
+#
+# 页面：/ 总览 · /report?region=华东 明细 · /export.csv 导出 · /health 健康检查
+
+import std.socket as sock
+import std.db as db
+
+var REGIONS = ["华东", "华南", "华北", "西南", "东北"]
+var PRODUCTS = ["A型", "B型", "C型"]
+var DBFILE = "impor_studio.db"
+var SERVED = 0
+
+def esc(s)
+    var out = ""
+    var i = 0
+    while i < len(s)
+        var c = strcut(s, i, i + 1)
+        if c == "<"
+            set out = out + "&lt;"
+        else
+            if c == ">"
+                set out = out + "&gt;"
+            else
+                if c == "&"
+                    set out = out + "&amp;"
+                else
+                    set out = out + c
+        set i = i + 1
+    return out
+
+def seed(d)
+    var n = int(d.scalar("select count(*) from sales"))
+    if n > 0
+        return n
+    d.begin()
+    var i = 0
+    while i < 300
+        var rg = REGIONS[i % 5]
+        var pd = PRODUCTS[(i * 7) % 3]
+        var qty = (i * 13) % 40 + 1
+        var amt = qty * (10 + (i * 3) % 7)
+        var sql = "insert into sales(region, product, qty, amount) values("
+        set sql = sql + db.lit(rg) + ", " + db.lit(pd) + ", " + to_str(qty) + ", " + to_str(amt) + ")"
+        d.exec(sql)
+        set i = i + 1
+    d.commit()
+    return 300
+
+def head_html(title)
+    var h = "<!doctype html><html lang=\"zh\"><meta charset=\"utf-8\">"
+    set h = h + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+    set h = h + "<title>" + esc(title) + "</title>"
+    set h = h + "<style>body{font-family:system-ui,'Segoe UI',sans-serif;margin:0;background:#0f1115;color:#e6e8ee}"
+    set h = h + "header{padding:20px 24px;border-bottom:1px solid #23262e}h1{font-size:19px;margin:0 0 4px}"
+    set h = h + "small{color:#8b93a7}main{padding:20px 24px}"
+    set h = h + "table{border-collapse:collapse;width:100%;max-width:860px}"
+    set h = h + "th,td{padding:8px 12px;border-bottom:1px solid #23262e;text-align:left;font-size:14px}"
+    set h = h + "th{color:#8b93a7;font-weight:600;font-size:12px;letter-spacing:.04em}"
+    set h = h + "td.n{text-align:right}a{color:#7cc4ff;text-decoration:none}a:hover{text-decoration:underline}"
+    set h = h + ".kpi{display:flex;gap:28px;margin:16px 0 24px}.kpi div span{display:block;color:#8b93a7;font-size:12px}"
+    set h = h + ".kpi div b{font-size:24px}</style>"
+    set h = h + "<header><h1>Impor 数据小站</h1><small>SQLite 聚合 + Impor 手写 HTTP，全在一个 exe 里</small></header>"
+    set h = h + "<main>"
+    return h
+
+def page(title, inner)
+    return head_html(title) + inner + "</main></html>"
+
+def fmt_kpi(rows)
+    var tn = 0
+    var tq = 0
+    var ta = 0
+    for r in rows
+        set tn = tn + int(r["n"])
+        set tq = tq + int(r["q"])
+        set ta = ta + int(r["amt"])
+    var k = "<div class=\"kpi\"><div><span>明细行</span><b>" + to_str(tn) + "</b></div>"
+    set k = k + "<div><span>销售件数</span><b>" + to_str(tq) + "</b></div>"
+    set k = k + "<div><span>销售金额</span><b>" + to_str(ta) + "</b></div></div>"
+    return k
+
+def home(d)
+    var rows = d.query("select region, count(*) as n, sum(qty) as q, sum(amount) as amt from sales group by region order by amt desc")
+    var t = "<table><tr><th>大区</th><th>行数</th><th>件数</th><th>金额</th><th></th></tr>"
+    for r in rows
+        set t = t + "<tr><td>" + esc(r["region"]) + "</td><td class=\"n\">" + to_str(r["n"]) + "</td>"
+        set t = t + "<td class=\"n\">" + to_str(r["q"]) + "</td><td class=\"n\">" + to_str(r["amt"]) + "</td>"
+        set t = t + "<td><a href=\"/report?region=" + esc(r["region"]) + "\">明细</a></td></tr>"
+    set t = t + "</table><p><a href=\"/export.csv\">导出 CSV</a> · <a href=\"/health\">健康检查</a></p>"
+    return page("总览", fmt_kpi(rows) + t)
+
+def report(d, region)
+    var where = ""
+    if len(region) > 0
+        set where = " where region = " + db.lit(region)
+    var sql = "select id, region, product, qty, amount from sales" + where + " order by amount desc limit 20"
+    var rows = d.query(sql)
+    var t = "<p><a href=\"/\">← 返回总览</a></p><table><tr><th>#</th><th>大区</th><th>型号</th><th>件数</th><th>金额</th></tr>"
+    for r in rows
+        set t = t + "<tr><td class=\"n\">" + to_str(r["id"]) + "</td><td>" + esc(r["region"]) + "</td>"
+        set t = t + "<td>" + esc(r["product"]) + "</td><td class=\"n\">" + to_str(r["qty"]) + "</td>"
+        set t = t + "<td class=\"n\">" + to_str(r["amount"]) + "</td></tr>"
+    set t = t + "</table>"
+    var nm = "全部"
+    if len(region) > 0
+        set nm = region
+    return page("明细 · " + nm, t)
+
+def csv(d)
+    var rows = d.query("select region, count(*) as n, sum(qty) as q, sum(amount) as amt from sales group by region order by amt desc")
+    var out = "region,rows,qty,amount\r\n"
+    for r in rows
+        set out = out + r["region"] + "," + to_str(r["n"]) + "," + to_str(r["q"]) + "," + to_str(r["amt"]) + "\r\n"
+    return out
+
+def reply(c, code, ctype, body)
+    var head = "HTTP/1.1 " + code + "\r\nContent-Type: " + ctype + "\r\n"
+    set head = head + "Content-Length: " + to_str(sock.bytelen(body)) + "\r\nConnection: close\r\n\r\n"
+    sock.send(c, head + body)
+
+def hexval(c)
+    var b = c
+    if b >= "0"
+        if b <= "9"
+            return ord(c) - ord("0")
+    if b >= "a"
+        if b <= "f"
+            return ord(c) - ord("a") + 10
+    if b >= "A"
+        if b <= "F"
+            return ord(c) - ord("A") + 10
+    return -1
+
+# UTF-8 百分号解码：先攒字节，再按 UTF-8 规则拼成码点（chr 只吃码点，不吃字节）。
+def utf8_cp(bs)
+    var n = len(bs)
+    if n == 0
+        return ""
+    var b0 = bs[0]
+    if b0 < 128
+        return chr(b0)
+    if n >= 2
+        if b0 < 224
+            return chr((b0 % 32) * 64 + bs[1] % 64)
+    if n >= 3
+        if b0 < 240
+            return chr((b0 % 16) * 4096 + (bs[1] % 64) * 64 + bs[2] % 64)
+    if n >= 4
+        return chr((b0 % 8) * 262144 + (bs[1] % 64) * 4096 + (bs[2] % 64) * 64 + bs[3] % 64)
+    return ""
+
+def urldecode(s)
+    var out = ""
+    var bs = []
+    var i = 0
+    var n = len(s)
+    while i < n
+        var c = strcut(s, i, i + 1)
+        if c == "%"
+            if i + 2 < n
+                var h1 = hexval(strcut(s, i + 1, i + 2))
+                var h2 = hexval(strcut(s, i + 2, i + 3))
+                if h1 >= 0
+                    if h2 >= 0
+                        set bs = bs + [h1 * 16 + h2]
+                        set i = i + 3
+                    else
+                        set i = i + 1
+                else
+                    set i = i + 1
+            else
+                set i = i + 1
+        else
+            if c == "+"
+                set c = " "
+            if len(bs) > 0
+                var nbs = bs
+                var off = 0
+                while off < len(nbs)
+                    var need = 1
+                    var b0 = nbs[off]
+                    if b0 >= 240
+                        set need = 4
+                    else
+                        if b0 >= 224
+                            set need = 3
+                        else
+                            if b0 >= 192
+                                set need = 2
+                    var chunk = []
+                    var k = 0
+                    while k < need
+                        if off + k < len(nbs)
+                            set chunk = chunk + [nbs[off + k]]
+                        set k = k + 1
+                    set out = out + utf8_cp(chunk)
+                    set off = off + need
+                set bs = []
+            set out = out + c
+            set i = i + 1
+    if len(bs) > 0
+        var off2 = 0
+        while off2 < len(bs)
+            var need2 = 1
+            var c0 = bs[off2]
+            if c0 >= 240
+                set need2 = 4
+            else
+                if c0 >= 224
+                    set need2 = 3
+                else
+                    if c0 >= 192
+                        set need2 = 2
+            var ch2 = []
+            var k2 = 0
+            while k2 < need2
+                if off2 + k2 < len(bs)
+                    set ch2 = ch2 + [bs[off2 + k2]]
+                set k2 = k2 + 1
+            set out = out + utf8_cp(ch2)
+            set off2 = off2 + need2
+    return out
+
+def qget(line, key)
+    var q = ""
+    var p = strfind(line, "?")
+    if p >= 0
+        set q = strcut(line, p + 1, len(line))
+        var sp = strfind(q, " ")
+        if sp >= 0
+            set q = strcut(q, 0, sp)
+        set q = q + "&"
+    var out = ""
+    var k = key + "="
+    var at = 0
+    var n = len(q)
+    while at < n
+        var rest = strcut(q, at, n)
+        var amp = strfind(rest, "&")
+        var seg = rest
+        if amp >= 0
+            set seg = strcut(rest, 0, amp)
+            set at = at + amp + 1
+        else
+            set at = n
+        if strfind(seg, k) == 0
+            set out = urldecode(strcut(seg, len(k), len(seg)))
+    return out
+
+def main()
+    var port = 8770
+    var once = 0
+    var av = args()
+    var i = 0
+    while i < len(av)
+        if av[i] == "--once"
+            set once = 1
+        else
+            set port = int(av[i])
+        set i = i + 1
+
+    var d = db.Db(DBFILE)
+    d.exec("create table if not exists sales(id integer primary key, region text, product text, qty int, amount real)")
+    var rows = seed(d)
+    print("库：" + DBFILE + "  行数：" + to_str(rows) + "  SQLite：" + db.lib_path())
+
+    var srv = sock.listen("127.0.0.1", port)
+    if srv <= 0
+        print("监听失败：" + sock.last_error() + " / " + sock.why())
+        return 1
+    print("地址：http://127.0.0.1:" + to_str(sock.port(srv)) + "/  （Ctrl+C 结束）")
+
+    var go = 1
+    while go == 1
+        var c = sock.accept(srv, 2000)
+        if c <= 0
+            if once == 1
+                set go = 0
+        else
+            var req = ""
+            var w = sock.wait(c, 3000)
+            if w == 1
+                set req = sock.recv(c, 8192)
+            var line = req
+            var e = strfind(line, "\r\n")
+            if e < 0
+                set e = strfind(line, "\n")
+            if e >= 0
+                set line = strcut(line, 0, e)
+            var path = line
+            var sp2 = strfind(line, " ")
+            if sp2 >= 0
+                var rest = strcut(line, sp2 + 1, len(line))
+                var sp3 = strfind(rest, " ")
+                if sp3 >= 0
+                    set path = strcut(rest, 0, sp3)
+                else
+                    set path = rest
+            if strfind(path, "/export.csv") == 0
+                reply(c, "200 OK", "text/csv; charset=utf-8", csv(d))
+            else
+                if strfind(path, "/health") == 0
+                    var j = "{\"ok\":true,\"rows\":" + to_str(rows) + ",\"served\":" + to_str(SERVED) + "}"
+                    reply(c, "200 OK", "application/json; charset=utf-8", j)
+                else
+                    if strfind(path, "/report") == 0
+                        reply(c, "200 OK", "text/html; charset=utf-8", report(d, qget(line, "region")))
+                    else
+                        if path == "/"
+                            reply(c, "200 OK", "text/html; charset=utf-8", home(d))
+                        else
+                            reply(c, "404 Not Found", "text/html; charset=utf-8", page("404", "<p>没有这个页面。 <a href=\"/\">回总览</a></p>"))
+            sock.close(c)
+            set SERVED = SERVED + 1
+            print("[" + to_str(SERVED) + "] " + line)
+            if once == 1
+                set go = 0
+    sock.close_server(srv)
+    d.close()
+    print("已处理 " + to_str(SERVED) + " 个请求，退出")
+    return 0
+
+var rc = main()
+if rc != 0
+    exit(rc)

@@ -1,0 +1,25 @@
+// 函数：递归、无默认参数
+def fib(n) -> int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+
+def is_prime(n) -> bool {
+    if n < 2 { return false }
+    var i = 2
+    while i * i <= n {
+        if n % i == 0 { return false }
+        i += 1
+    }
+    return true
+}
+
+for i in range(0, 8) {
+    print("fib", i, "=", fib(i))
+}
+
+var primes = []
+for i in range(2, 21) {
+    if is_prime(i) { arrappend(primes, i) }
+}
+print("20 以内素数:", primes)

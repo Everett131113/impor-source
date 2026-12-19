@@ -1,0 +1,16 @@
+// T23 自定义异常做入参校验
+exception 年龄非法
+def check(age) {
+    if age < 0 or age > 150 {
+        raise 年龄非法("年龄超出范围: " + str(age))
+    }
+    return age
+}
+var tests = [18, -1, 200]
+for a in tests {
+    try {
+        print("通过:", check(a))
+    } catch 年龄非法 e {
+        print("拦截:", e.msg)
+    }
+}

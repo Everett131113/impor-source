@@ -1,0 +1,27 @@
+var L = chr(123)
+var R = chr(125)
+
+var base = json_decode(L + "\"host\": \"localhost\", \"port\": 80, \"debug\": false" + R)
+var over = json_decode(L + "\"port\": 8080, \"debug\": true" + R)
+
+var merged = {}
+var keys = list()
+
+for k in base {
+    arrappend(keys, k)
+    merged[k] = base[k]
+}
+
+for k in over {
+    if arrfind(keys, k) < 0 {
+        arrappend(keys, k)
+    }
+    merged[k] = over[k]
+}
+
+arrsort(keys)
+
+for i in range(len(keys)) {
+    var k = keys[i]
+    print(k + "=" + str(merged[k]))
+}

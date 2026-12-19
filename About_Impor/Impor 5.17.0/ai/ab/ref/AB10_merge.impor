@@ -1,0 +1,17 @@
+var a = json_decode("\{\"host\": \"localhost\", \"port\": 80, \"debug\": false\}")
+var b = json_decode("\{\"port\": 8080, \"debug\": true\}")
+var m = {}
+for k in a {
+    m[k] = a[k]
+}
+for k in b {
+    m[k] = b[k]
+}
+var keys = []
+for k in m {
+    arrappend(keys, k)
+}
+arrsort(keys)
+for k in keys {
+    print(k + "=" + str(m[k]))
+}
