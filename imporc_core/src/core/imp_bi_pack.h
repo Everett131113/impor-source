@@ -45,6 +45,12 @@ ImpV  imp_bi_pack_call(int id, ImpV *args, int argc);
 const char *imp_bi_pack_name(int id);
 int   imp_bi_pack_count(void);
 
+/* str / repr 口径（实现在 imp_vm.c，与 print 完全同一份）。
+ * 扩展包里要「照自举 to_str 的样子」处理元素时用它，不要自己再写一份 ——
+ * 浮点格式、-0.0、容器内引号都只有一处实现才不会再漂移。 */
+ImpV  imp_vm_str_of(ImpV v);
+ImpV  imp_vm_repr_of(ImpV v);
+
 #ifdef __cplusplus
 }
 #endif

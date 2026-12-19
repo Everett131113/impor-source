@@ -62,7 +62,9 @@ static const char *const g_pk_names[] = {
     /* 字符串 / 序列 14 */
     "lower", "upper", "trim", "pad_left", "pad_right",
     "split", "split_lines", "count_sub", "list_has",
-    "any", "all", "enumerate", "take", "drop"
+    "any", "all", "enumerate", "take", "drop",
+    /* 排序 / 查找 / 摘要 4 */
+    "sorted", "sorted_desc", "index_of", "hash"
 };
 
 #define PK_COUNT ((int)(sizeof(g_pk_names) / sizeof(g_pk_names[0])))
@@ -1813,6 +1815,12 @@ static ImpV pk_cpu_count(ImpV *a, int n)
 
 /* ---------------- 派发表 ---------------- */
 
+/* 排序 / 查找 / 摘要的实现放在「对外」段之前，派发表在它上面，先声明一下 */
+static ImpV pk_sorted(ImpV *a, int n);
+static ImpV pk_sorted_desc(ImpV *a, int n);
+static ImpV pk_index_of(ImpV *a, int n);
+static ImpV pk_hash(ImpV *a, int n);
+
 typedef ImpV (*PkFn)(ImpV *, int);
 
 static const PkFn g_pk_fn[] = {
@@ -1833,13 +1841,226 @@ static const PkFn g_pk_fn[] = {
     pk_m_sum_arr, pk_m_max_arr, pk_m_min_arr, pk_m_max_index, pk_m_min_index,
     pk_s_lower, pk_s_upper, pk_s_trim, pk_s_pad_left, pk_s_pad_right,
     pk_s_split, pk_s_split_lines, pk_s_count_sub, pk_s_list_has,
-    pk_s_any, pk_s_all, pk_s_enumerate, pk_s_take, pk_s_drop
+    pk_s_any, pk_s_all, pk_s_enumerate, pk_s_take, pk_s_drop,
+    pk_sorted, pk_sorted_desc, pk_index_of, pk_hash
 };
 
 /* 两张表必须一样长：错位一项就等于把 filemv 当 strcount 跑，且不报错。
  * 用 sizeof 比，编译期就能拦住。 */
 typedef char g_pk_fn_count_check[(sizeof(g_pk_fn) / sizeof(g_pk_fn[0]) ==
                                   sizeof(g_pk_names) / sizeof(g_pk_names[0])) ? 1 : -1];
+
+/* ---------------- 排序 / 查找 / 摘要（4 个） ----------------
+ *
+ * 对齐 impor/c_runtime.c：
+ *   sorted / sorted_desc → rt_arrsort（返回**新数组**，稳定归并，不动入参）
+ *   index_of             → rt_ex_index_of（字符串给码点索引，数组给值相等索引，找不到 -1）
+ *   hash                 → rt_hash（MD5(str(v)) 的小写十六进制 32 位）
+ *
+ * 比较口径照 rt_cmp_sort，不用本地 pk_cmp：
+ *   自举的 rt_cmp_i 里 bool 一律不可比（连两个 bool 都不可比），落到
+ *   to_str 之后按字节比 —— 也就是 sorted([true, 1]) 里 true 当成 "true"。
+ *   pk_cmp 是「bool 当 0/1」，两者对混排数组给出不同顺序，所以另写一份。
+ */
+
+static int pk_cmp_sort(ImpV x, ImpV y)
+{
+    /* 1. 自举 rt_cmp_i 能直接比的三类：str/str、num/num、nil/nil（其余都不可比） */
+    if (!imp_v_is_bool(x) && !imp_v_is_bool(y)) {
+        if (pk_is_str(x) && pk_is_str(y)) {
+            size_t lx = imp_str_bytes(x), ly = imp_str_bytes(y);
+            size_t m = lx < ly ? lx : ly;
+            int c = m ? memcmp(imp_str_data(x), imp_str_data(y), m) : 0;
+            if (c) return c < 0 ? -1 : 1;
+            return (lx < ly) ? -1 : (lx > ly ? 1 : 0);
+        }
+        if (imp_v_is_number(x) && imp_v_is_number(y)) {
+            int64_t a = 0, b = 0;
+            if (imp_int_fits_i64(x, &a) && imp_int_fits_i64(y, &b))
+                return a < b ? -1 : (a > b ? 1 : 0);
+            {
+                double da = imp_v_as_double(x), db = imp_v_as_double(y);
+                return da < db ? -1 : (da > db ? 1 : 0);
+            }
+        }
+        if (imp_v_is_nil(x) && imp_v_is_nil(y)) return 0;
+    }
+    /* 2. 兜底：rt_cmp_sort 的 strcmp(rt_tostr(a), rt_tostr(b)) */
+    {
+        ImpV sx = imp_vm_str_of(x), sy = imp_vm_str_of(y);
+        const char *sa = imp_str_data(sx), *sb = imp_str_data(sy);
+        int d = strcmp(sa ? sa : "", sb ? sb : "");
+        return d < 0 ? -1 : (d > 0 ? 1 : 0);
+    }
+}
+
+static void pk_msort2(ImpV *buf, ImpV *tmp, size_t lo, size_t hi)
+{
+    size_t mid, i, j, k;
+    if (hi - lo < 2) return;
+    mid = lo + (hi - lo) / 2;
+    pk_msort2(buf, tmp, lo, mid);
+    pk_msort2(buf, tmp, mid, hi);
+    i = lo; j = mid; k = lo;
+    while (i < mid && j < hi) {
+        if (pk_cmp_sort(buf[j], buf[i]) < 0) tmp[k++] = buf[j++];
+        else tmp[k++] = buf[i++];
+    }
+    while (i < mid) tmp[k++] = buf[i++];
+    while (j < hi) tmp[k++] = buf[j++];
+    for (k = lo; k < hi; k++) buf[k] = tmp[k];
+}
+
+static ImpV pk_sorted_impl(ImpV *a, int n, int desc)
+{
+    size_t cnt, k;
+    ImpV out;
+    ImpV *buf, *tmp;
+    if (n < 1) return imp_list_obj_new(0);
+    if (!pk_is_list(a[0])) {
+        PK_TYPE_ERR("sorted 要一个数组。", "传数组，例如 sorted([3, 1, 2])。",
+                    "sorted() 拿到的是 %s，不是数组", imp_obj_type_name(a[0]));
+        return imp_v_nil();
+    }
+    cnt = imp_list_obj_len(a[0]);
+    out = imp_list_obj_new(cnt);
+    if (cnt == 0) return out;
+    buf = (ImpV *)malloc(sizeof(ImpV) * cnt);
+    tmp = (ImpV *)malloc(sizeof(ImpV) * cnt);
+    if (!buf || !tmp) {
+        free(buf); free(tmp);
+        pk_err("MemoryError", "E1013", "内存不足。", "分块排序，或把 --max-alloc 调大。",
+               "sorted: 申请 %lld 字节失败", (long long)(sizeof(ImpV) * cnt * 2));
+        return imp_v_nil();
+    }
+    for (k = 0; k < cnt; k++) buf[k] = imp_list_obj_get(a[0], k);
+    pk_msort2(buf, tmp, 0, cnt);
+    if (desc) for (k = cnt; k > 0; k--) imp_list_obj_push(out, buf[k - 1]);
+    else      for (k = 0; k < cnt; k++) imp_list_obj_push(out, buf[k]);
+    free(buf);
+    free(tmp);
+    return out;
+}
+
+static ImpV pk_sorted(ImpV *a, int n)      { return pk_sorted_impl(a, n, 0); }
+static ImpV pk_sorted_desc(ImpV *a, int n) { return pk_sorted_impl(a, n, 1); }
+
+/* index_of(a, x)：字符串给**码点**索引（不是字节），数组给值相等索引，找不到 -1 */
+static ImpV pk_index_of(ImpV *a, int n)
+{
+    if (n < 2) return imp_int_from_i64(-1);
+    if (pk_is_str(a[0])) {
+        size_t lc, nl, k, bl;
+        const char *nd, *body;
+        if (!pk_is_str(a[1])) return imp_int_from_i64(-1);
+        lc = imp_str_len_cp(a[0]);
+        nl = imp_str_bytes(a[1]);
+        bl = imp_str_bytes(a[0]);
+        nd = imp_str_data(a[1]);
+        body = imp_str_data(a[0]);
+        if (nl == 0) return imp_int_from_i64(0);   /* strstr("") 返回串首 */
+        for (k = 0; k < lc; k++) {
+            size_t off = imp_str_byte_off(a[0], k);
+            if (off + nl > bl) break;
+            if (memcmp(body + off, nd, nl) == 0) return imp_int_from_i64((long long)k);
+        }
+        return imp_int_from_i64(-1);
+    }
+    if (pk_is_list(a[0])) {
+        size_t cnt = imp_list_obj_len(a[0]), k;
+        for (k = 0; k < cnt; k++)
+            if (imp_v_equal(imp_list_obj_get(a[0], k), a[1]))
+                return imp_int_from_i64((long long)k);
+    }
+    return imp_int_from_i64(-1);
+}
+
+/* hash(v)：MD5(str(v)) 的 32 位小写十六进制，与自举 rt_hash / hashlib.md5 一致。
+ * K 表现算（floor(|sin(i+1)| * 2^32)），不手抄常量。 */
+typedef struct { unsigned int st[4]; unsigned long long len; } PkMd5;
+static unsigned int pk_md5_K[64];
+static int pk_md5_K_ready = 0;
+
+static unsigned int pk_md5_rotl(unsigned int x, int c)
+{
+    return (unsigned int)((x << c) | (x >> (32 - c)));
+}
+
+static void pk_md5_block(PkMd5 *m, const unsigned char *p)
+{
+    static const int S[64] = {
+        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+        5,  9, 14, 20, 5,  9, 14, 20, 5,  9, 14, 20, 5,  9, 14, 20,
+        4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+        6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21
+    };
+    unsigned int a = m->st[0], b = m->st[1], c = m->st[2], d = m->st[3];
+    unsigned int M[16];
+    int i;
+    for (i = 0; i < 16; i++)
+        M[i] = (unsigned int)p[i * 4] | ((unsigned int)p[i * 4 + 1] << 8) |
+               ((unsigned int)p[i * 4 + 2] << 16) | ((unsigned int)p[i * 4 + 3] << 24);
+    for (i = 0; i < 64; i++) {
+        unsigned int f;
+        int g;
+        if (i < 16)      { f = (b & c) | (~b & d);           g = i; }
+        else if (i < 32) { f = (d & b) | (~d & c);           g = (5 * i + 1) % 16; }
+        else if (i < 48) { f = b ^ c ^ d;                    g = (3 * i + 5) % 16; }
+        else             { f = c ^ (b | ~d);                 g = (7 * i) % 16; }
+        {
+            unsigned int t = d;
+            d = c; c = b;
+            b = b + pk_md5_rotl(a + f + pk_md5_K[i] + M[g], S[i]);
+            a = t;
+        }
+    }
+    m->st[0] += a; m->st[1] += b; m->st[2] += c; m->st[3] += d;
+}
+
+static ImpV pk_hash(ImpV *a, int n)
+{
+    const unsigned char *p;
+    unsigned long long total, remain, bits;
+    PkMd5 m;
+    unsigned char pad[128];
+    size_t rest, padlen, off;
+    char out[33];
+    static const char *hexd = "0123456789abcdef";
+    int i, j;
+    ImpV sv;
+    if (n < 1) return imp_str_new("", 0);
+    sv = imp_vm_str_of(a[0]);
+    p = (const unsigned char *)imp_str_data(sv);
+    if (!p) p = (const unsigned char *)"";
+    /* 与自举 rt_hash 同一口径：按 C 串长度算（遇到 \0 就截断） */
+    total = (unsigned long long)strlen((const char *)p);
+    if (!pk_md5_K_ready) {
+        for (i = 0; i < 64; i++)
+            pk_md5_K[i] = (unsigned int)(4294967296.0 * fabs(sin((double)(i + 1))));
+        pk_md5_K_ready = 1;
+    }
+    m.st[0] = 0x67452301u; m.st[1] = 0xefcdab89u;
+    m.st[2] = 0x98badcfeu; m.st[3] = 0x10325476u;
+    m.len = total;
+    remain = total;
+    while (remain >= 64) { pk_md5_block(&m, p); p += 64; remain -= 64; }
+    rest = (size_t)remain;
+    memset(pad, 0, sizeof(pad));
+    memcpy(pad, p, rest);
+    pad[rest] = 0x80;
+    padlen = (rest + 9 <= 64) ? 64 : 128;
+    bits = total * 8ULL;
+    for (j = 0; j < 8; j++) pad[padlen - 8 + j] = (unsigned char)((bits >> (8 * j)) & 0xFF);
+    for (off = 0; off < padlen; off += 64) pk_md5_block(&m, pad + off);
+    for (i = 0; i < 4; i++)
+        for (j = 0; j < 4; j++) {
+            unsigned char byte = (unsigned char)((m.st[i] >> (8 * j)) & 0xFF);
+            out[i * 8 + j * 2] = hexd[byte >> 4];
+            out[i * 8 + j * 2 + 1] = hexd[byte & 15];
+        }
+    out[32] = '\0';
+    return imp_str_new(out, 32);
+}
 
 /* ---------------- 对外 ---------------- */
 

@@ -7400,7 +7400,11 @@ static void rt_md5_block(RtMd5 *m, const unsigned char *p) {
 }
 
 static Val rt_hash(Val v) {
-    const unsigned char *p = (const unsigned char *)rt_str_of(v);
+    /* 5.19：原来直接 rt_str_of(v)，非字符串拿到的是 NULL，于是 hash(123) /
+     * hash(nil) / hash(true) 全都变成 MD5("") = d41d8cd9…，是静默算错。
+     * 改成先 rt_tostr：hash 对任何值都有意义，VM 侧同口径。 */
+    Val sv = rt_tostr(v);
+    const unsigned char *p = (const unsigned char *)(sv.s ? sv.s : "");
     unsigned long long total = (unsigned long long)strlen((const char *)p);
     unsigned long long remain = total;
     RtMd5 m;
@@ -7438,6 +7442,7 @@ static Val rt_hash(Val v) {
         }
     }
     out[32] = '\0';
+    rt_val_free(sv);
     return v_str(out);
 }
 /* ---------- 5.18：几何 / 插值内建（纯数值，语义同 builtins.py） ---------- */

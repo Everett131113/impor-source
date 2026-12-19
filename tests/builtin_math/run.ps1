@@ -16,7 +16,7 @@ $seed = Join-Path $root 'impor\imporc.exe'
 if (-not (Test-Path $vm))   { throw "缺少 $vm（先跑 imporc_core\build.ps1 -NoTest）" }
 if (-not (Test-Path $seed)) { throw "缺少 $seed" }
 
-$cases = @('math42', 'numfmt', 'neg_zero', 'strseq')
+$cases = @('math42', 'numfmt', 'neg_zero', 'strseq', 'sortfind')
 $tmp = Join-Path $env:TEMP ("impor-bi-math-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 

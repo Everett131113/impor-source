@@ -4720,3 +4720,8 @@ void imp_vm_shutdown(void)
     free(g_frames);
     g_frames = NULL;
 }
+
+/* 给扩展包复用的 str / repr 口径：就是 print 用的那两个函数，
+ * 不另复制一套 —— 否则浮点格式和容器引号会第二次漂移。 */
+ImpV imp_vm_str_of(ImpV v)  { return to_str(v); }
+ImpV imp_vm_repr_of(ImpV v) { return to_repr(v); }
