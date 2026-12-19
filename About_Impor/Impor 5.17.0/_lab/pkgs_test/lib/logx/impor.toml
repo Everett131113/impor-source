@@ -1,0 +1,8 @@
+[project]
+name = "logx"
+version = "0.1.0"
+description = "文件日志：分级追加写入、按行尾读、日志行格式化"
+tags = ["log", "file", "ops"]
+entry = "logx.impor"
+
+[dependencies]

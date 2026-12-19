@@ -1,0 +1,7 @@
+var x = 0.0
+print(copysign(1, x))
+print(copysign(1, -x))
+var y = -0.0
+print(copysign(1, y))
+print(copysign(1, 0.0 - x))
+print(copysign(1, x * -1))

@@ -1,0 +1,14 @@
+import std.chart as chart
+print(chart.hbar(["一月", "二月", "三月"], [12, 45, 30]))
+print("")
+print(chart.sparkline([1, 5, 3, 8, 2, 9, 4]))
+print("")
+print(chart.gauge("CPU", 72, 100))
+
+@@rt:388464
+@@dep:std.chart:11837:import strfmt
+
+# std/chart —— 终端图表：柱状、横条、折线、散点、饼:"  "
+        si += 1
+    return out + leg + "\n"
+@@dep:strfmt:0:

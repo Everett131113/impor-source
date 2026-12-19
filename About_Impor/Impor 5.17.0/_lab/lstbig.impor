@@ -1,0 +1,13 @@
+var b = range(20000)
+print("range(20000):", type(b), len(b), b[19999])
+var c = range(30000)
+print("range(30000):", type(c), len(c), c[29999])
+var d = []
+set d = d + range(20000)
+print("空 + range(20000):", type(d), len(d))
+var e = range(16000) + range(16000)
+print("16000 + 16000:", type(e), len(e), e[31999])
+var f = range(16384) + [1]
+print("16384 + [1]:", type(f), len(f))
+var g = range(16385) + [1]
+print("16385 + [1]:", type(g), len(g))

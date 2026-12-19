@@ -1,0 +1,5 @@
+import std.crypto as crypto
+var bs = crypto._bytes_of("中文")
+print("len", len(bs))
+print("bytes", bs)
+print("py-expected", "72726d8818f693066ceb69afa364218b692e62ea92b385782363780f47529c21")

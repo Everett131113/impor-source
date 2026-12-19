@@ -1,0 +1,7 @@
+filewrite("_lab/f1.txt", "hello\nworld\n")
+print("read:", fileread("_lab/f1.txt"))
+print("exists:", fileexists("_lab/f1.txt"))
+var ls = filelist("_lab")
+print("list n:", len(ls))
+print("list head:", ls[0], ls[1])
+@@rt:408416

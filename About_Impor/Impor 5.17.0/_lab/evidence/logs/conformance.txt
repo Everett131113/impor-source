@@ -1,0 +1,4 @@
+check mode: 160 cases, no python involved
+error cases: 17 (must fail to compile)
+
+pass 177 / 177

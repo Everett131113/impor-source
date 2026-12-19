@@ -1,0 +1,133 @@
+# std/b64 —— Base64 编解码（ASCII/字节值，逐位拼装，不建查找表）
+
+def alphabet() -> str
+    return "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+def index_of(c: str) -> int
+    ab = alphabet()
+    i = 0
+    while i < 64
+        if ab.slice(i, i + 1) == c
+            return i
+        i += 1
+    return -1
+
+def encode(s: str) -> str
+    ab = alphabet()
+    out = ""
+    i = 0
+    n = len(s)
+    while i < n
+        b0 = ord(s.slice(i, i + 1))
+        b1 = 0
+        b2 = 0
+        if i + 1 < n
+            b1 = ord(s.slice(i + 1, i + 2))
+        if i + 2 < n
+            b2 = ord(s.slice(i + 2, i + 3))
+        out = out + ab.slice(int(b0 / 4), int(b0 / 4) + 1)
+        out = out + ab.slice((b0 % 4) * 16 + int(b1 / 16), (b0 % 4) * 16 + int(b1 / 16) + 1)
+        if i + 1 < n
+            out = out + ab.slice((b1 % 16) * 4 + int(b2 / 64), (b1 % 16) * 4 + int(b2 / 64) + 1)
+        else
+            out = out + "="
+        if i + 2 < n
+            out = out + ab.slice(b2 % 64, b2 % 64 + 1)
+        else
+            out = out + "="
+        i += 3
+    return out
+
+def decode(s: str) -> str
+    out = ""
+    i = 0
+    while i < len(s)
+        c0 = 0
+        c1 = 0
+        c2 = -1
+        c3 = -1
+        if i < len(s)
+            c0 = index_of(s.slice(i, i + 1))
+        if i + 1 < len(s)
+            c1 = index_of(s.slice(i + 1, i + 2))
+        if i + 2 < len(s)
+            c2 = index_of(s.slice(i + 2, i + 3))
+        if i + 3 < len(s)
+            c3 = index_of(s.slice(i + 3, i + 4))
+        if c0 < 0 or c1 < 0
+            i += 4
+            continue
+        out = out + chr(c0 * 4 + int(c1 / 16))
+        if c2 >= 0
+            out = out + chr((c1 % 16) * 16 + int(c2 / 4))
+        if c3 >= 0
+            out = out + chr((c2 % 4) * 64 + c3)
+        i += 4
+    return out
+
+def encode_bytes(bs: list) -> str
+    ab = alphabet()
+    out = ""
+    i = 0
+    n = len(bs)
+    while i < n
+        b0 = bs.get(i)
+        b1 = 0
+        b2 = 0
+        if i + 1 < n
+            b1 = bs.get(i + 1)
+        if i + 2 < n
+            b2 = bs.get(i + 2)
+        out = out + ab.slice(int(b0 / 4), int(b0 / 4) + 1)
+        out = out + ab.slice((b0 % 4) * 16 + int(b1 / 16), (b0 % 4) * 16 + int(b1 / 16) + 1)
+        if i + 1 < n
+            out = out + ab.slice((b1 % 16) * 4 + int(b2 / 64), (b1 % 16) * 4 + int(b2 / 64) + 1)
+        else
+            out = out + "="
+        if i + 2 < n
+            out = out + ab.slice(b2 % 64, b2 % 64 + 1)
+        else
+            out = out + "="
+        i += 3
+    return out
+
+def decode_bytes(s: str) -> list
+    out = []
+    i = 0
+    while i < len(s)
+        c0 = 0
+        c1 = 0
+        c2 = -1
+        c3 = -1
+        if i < len(s)
+            c0 = index_of(s.slice(i, i + 1))
+        if i + 1 < len(s)
+            c1 = index_of(s.slice(i + 1, i + 2))
+        if i + 2 < len(s)
+            c2 = index_of(s.slice(i + 2, i + 3))
+        if i + 3 < len(s)
+            c3 = index_of(s.slice(i + 3, i + 4))
+        if c0 < 0 or c1 < 0
+            i += 4
+            continue
+        out.append(c0 * 4 + int(c1 / 16))
+        if c2 >= 0
+            out.append((c1 % 16) * 16 + int(c2 / 4))
+        if c3 >= 0
+            out.append((c2 % 4) * 64 + c3)
+        i += 4
+    return out
+
+def to_bytes(s: str) -> list
+    out = []
+    i = 0
+    while i < len(s)
+        out.append(ord(s.slice(i, i + 1)) % 256)
+        i += 1
+    return out
+
+def from_bytes(bs: list) -> str
+    out = ""
+    for b in bs
+        out = out + chr(b)
+    return out

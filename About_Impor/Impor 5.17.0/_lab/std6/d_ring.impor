@@ -1,0 +1,3 @@
+use ring
+var r = demo()
+print(len(r))

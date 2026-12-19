@@ -1,0 +1,34 @@
+// probe.impor —— 写报告生成器前先测清楚几个 API 的真实行为
+print("--- strreplace / strfind ---")
+// 注意：字符串里的 { 是活的插值符，写 "a{b}c" 会去求变量 b。必须用 chr(123)。
+var LB = chr(123)
+var RB = chr(125)
+print(strreplace("a" + LB + "b" + RB + "c", LB, "<"))
+print(strreplace("X@LB@Y", "@LB@", LB))
+print(len(strsplit("a,b,c", ",")))
+print(arrfind(["x", "y"], "y"))
+print(arrfind(["x", "y"], "z"))
+
+print("--- to_num ---")
+var v = to_num("72.4")
+print(v, type(v))
+print(to_num("60"), type(to_num("60")))
+
+print("--- round / div ---")
+print(round(72.456 * 100), type(round(72.456 * 100)))
+print(div(72, 5))
+
+print("--- sleep 单位 ---")
+var t0 = clock()
+sleep(1)
+var d = clock() - t0
+print("sleep(1) 后 clock 差值 =", d)
+
+print("--- dict 与 list 引用 ---")
+var m = {}
+var ks = []
+arrappend(ks, "A")
+set m["A"] = 1
+var got = m["A"]
+print(got)
+print(len(ks))

@@ -1,0 +1,9 @@
+import std.lowlevel as ll
+var p = ll.alloc(32)
+ll.zero(p, 32)
+print("zero-ok b0=" + to_str(ll.rd8(p)))
+var q = ll.alloc(8)
+ll.wr8(q, 65)
+var r = ll.alloc(8)
+ll.copy(r, q, 1)
+print("copy-ok b=" + to_str(ll.rd8(r)))

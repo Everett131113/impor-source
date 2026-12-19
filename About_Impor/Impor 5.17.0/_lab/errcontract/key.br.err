@@ -1,0 +1,6 @@
+运行错误: 第2行: KeyError: 字典键不存在 [E1004]
+  为什么： 字典里没有这个键；读取前应先确认键存在。
+  修复： 先用 if key in dict 判断，或改用 dict.get(key, 默认值)。
+  文档： docs/errors.md#E1004
+调用栈（自顶向下）:
+  <main>

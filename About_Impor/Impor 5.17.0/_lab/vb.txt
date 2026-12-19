@@ -1,0 +1,33 @@
+
+== 前置 ====================================================================
+  种子编译器                 C:\Users\41482\Desktop\Impor_Master_Files\About_Impor\Impor 5.17.0\impor\imporc.exe (3407872 字节)
+  自举源码                  C:\Users\41482\Desktop\Impor_Master_Files\About_Impor\Impor 5.17.0\bootstrap\imporc.impor (336060 字节)
+
+== 第一代：G0 编译 imporc.impor ================================================
+  C:\Users\41482\Desktop\Impor_Master_Files\About_Impor\Impor 5.17.0\bootstrap\imporc.impor : 已生成  C:\Users\41482\AppData\Local\Temp\impor-boot-c3e8c5cb\G1.exe
+  G1                    3409408 字节
+  耗时                    2.5 秒
+
+== 第二代：G1 编译 imporc.impor ================================================
+  C:\Users\41482\Desktop\Impor_Master_Files\About_Impor\Impor 5.17.0\bootstrap\imporc.impor : 已生成  C:\Users\41482\AppData\Local\Temp\impor-boot-c3e8c5cb\G2.exe
+  G2                    3409408 字节
+  耗时                    2.8 秒
+
+== 哈希 ====================================================================
+  G0 种子                 D89C26597843723D3FF543B68F70202245A2B0A2253419750612473B720CE952
+  G1                    D309EF127F950C3D03D766BDCEA984FD2C0A9FE22F18F09C7A7D7F138B8152FF
+  G2                    D309EF127F950C3D03D766BDCEA984FD2C0A9FE22F18F09C7A7D7F138B8152FF
+
+== 结论 ====================================================================
+  固定点                   G1 == G2，自举收敛
+  种子                    G0 != G1（种子是旧版源码编的，不影响自举成立）
+  已知固定点                 变了（当前 D309EF127F95…，记录的是 D89C26597843…）
+  改了编译器源码之后固定点本来就会变，记得同步更新本脚本里的 expectedFixedPoint。
+
+== 功能验证（G2 编译真实脚本并运行） ====================================================
+  C:\Users\41482\AppData\Local\Temp\impor-boot-c3e8c5cb\hello.impor : 已生成  C:\Users\41482\AppData\Local\Temp\impor-boot-c3e8c5cb\hello.exe
+  产物输出                  bootstrap-ok / 0123
+  判定                    通过
+
+自举成立：imporc.impor 编译出的二进制，等于编译它的那个二进制。
+整条链不经过 Python。

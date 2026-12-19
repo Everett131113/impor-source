@@ -1,0 +1,55 @@
+默认发行架构改成 64 位：build.ps1 出 build\imp.exe (PE 0x8664)
+
+为什么
+  imporc_core/build/imp.exe 原来是 32 位 i386（tcc.exe 只出 i386），一个进程
+  地址空间约 2 GB。实测连开 5 个 480 MB 的列表，第 4 块就撞 E1013 —— 长循环
+  累积大容器的用户会先撞墙，再怀疑语言本身。仓库里一直躺着 64 位后端
+  impor\tcc\win32\x86_64-win32-tcc.exe（155 KB，tcc 0.9.27 x86_64），只是没有
+  构建脚本用它。
+
+怎么改
+  - build.ps1 新增 -Arch 64|32，默认 64；-Compiler tcc|zig，默认 tcc。
+    64 位产物仍落 build\（路径一个字没改，dist / 密封包 / CI / parity /
+    error_contract 全部自动跟着走），32 位基线挪到 build32\。
+    链完立刻读 PE 头，架构不对就 throw。
+  - obj 目录按「架构 + 编译器」分开：build\obj（tcc x64）/
+    build\obj-zig（zig）/ build32\obj（tcc i386）。混在一起会命中增量检查
+    （.o 比源码新就跳过编译）然后拿旧对象去链，zig 那条路实测直接挂。
+  - build64.ps1 收敛成转发脚本：2026-12-18 之前它独扛 64 位，现在只是
+    老命令的兼容层，逻辑一行不留。
+  - pack_compiler.ps1 打独立包前断言 impor\imporc.exe 是 0x8664，隔离试跑
+    编出来的 hello.exe 也必须是 0x8664，否则不出包；README 里写明产物是
+    64 位 exe、目标机要 64 位 Windows。
+  - gates.yml：主构建那步断言 0x8664（原来那条「额外构建 64 位」删掉），
+    另起一步只 -NoTest 编 32 位基线并断言 0x014C，保证基线没烂。
+  - parity_probe.ps1：证据文件按目标 exe 的真实架构命名（parity64.csv /
+    parity32.csv），不再按「传没传参数」——默认产物已经是 64 位，按参数
+    命名会把两份证据写成同一个文件。
+
+实测（本机 Ryzen 5 7520U / 15.2 GB / Windows 11，重复三次取最好）
+  默认 64 位全量 + 单测    16.6 / 12.8 s 全绿   build\imp.exe 10,339,840 B 0x8664
+  32 位基线全量 + 单测     17.0 s 全绿           build32\imp.exe 7,765,504 B 0x014C
+  zig -O1 全量 + 单测      35.7 s 全绿           build\imp.exe 10,348,032 B 0x8664
+  -Lib（静态库）           2.4 s               build\impcore.a（x64）
+  append 25000 次          0.066 s → 0.044 s
+  5 × 480 MB 列表          32 位第 4 块 E1013 / 64 位 5 块全成 exit 0，
+                           13.9–14.2 s（zig -O1 同一脚本 3.3 s —— 默认 tcc 解决的是
+                           地址空间，不是算力）
+  一致性                    parity64.csv 与 parity32.csv 均 1007 B，
+                           SHA-256 同为 0E2328E5…62BA7，判定通过，在册差异仍只有
+                           chain-method #24；error_contract exit 0
+  密封包                    dist\规则引擎-1.2.0-sealed.zip，包内 exe 419,840 B 0x8664
+  独立包                    dist\Impor编译器-独立版-5.17.4-x64.zip 1,579,249 B
+                           包哈希 745cdc8da4d749737e217cf6c100f08bba14f0dac68e34bb4c812d78c56d501c
+                           包内 imporc.exe 3,407,872 B 0x8664，隔离试跑产物 0x8664
+
+顺带记录一个事实（没改，写进文档）
+  verify_bootstrap.ps1 跑 7.3 s、exit 0：自举收敛成立（G1 == G2 =
+  D309EF12…），功能验证通过；但 G0 种子 impor\imporc.exe 还是
+  D89C2659…，说明种子比当前源码旧。也就是独立包里那颗编译器是老一版。
+  要不要把 G1 扶正成新种子是另一次决定，本轮只记录。
+
+还没做
+  - 随包 tcc 没有 -O；要速度用 -Compiler zig（或在发行包里放 zig，96 MB）。
+  - bootstrap\cc64.bat 的探测顺序（先 gcc 后 tcc）没动：独立包不受影响，
+    imporc 的 cc_cmd 先走随包 tcc，一个 shell 都不经过。

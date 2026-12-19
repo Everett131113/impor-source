@@ -1,0 +1,4 @@
+var a = list(range(100000))
+print(type(a), len(a), a[0], a[99999])
+var b = [0] * 5
+print(b, len(b))

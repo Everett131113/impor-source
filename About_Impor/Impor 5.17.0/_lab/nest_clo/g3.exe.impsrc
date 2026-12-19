@@ -1,0 +1,20 @@
+import std.netbin as nb
+def spin()
+    var junk = []
+    var i = 0
+    while i < 200
+        set junk = junk + [i]
+        set i = i + 1
+    return len(junk)
+print("g3=", spin(), nb.tick_ms() > 0)
+
+@@rt:416322
+@@dep:std.netbin:13155:// std/netbin.impor — 真·二进制 TCP（纯 .impor + ffi，v:send_file
+export recv_to_file
+export close_sock
+
+@@dep:std.mem:4418:// std/mem.impor — 原始内存（纯 .impor + ffi，v5.12.0）
+:_bytes
+export put32
+export put_text
+export zero

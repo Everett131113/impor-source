@@ -1,0 +1,3 @@
+print(strcut("abcdef", 1, 3))
+
+@@rt:421516

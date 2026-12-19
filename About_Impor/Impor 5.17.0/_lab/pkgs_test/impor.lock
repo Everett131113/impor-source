@@ -1,0 +1,125 @@
+[lock]
+version = "1.1"
+generated_by = "impor pkg"
+generated_at = "2026-12-19 13:12:38"
+registry = "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\About_Impor\\Impor 5.17.0\\dist\\registry"
+
+[arrx]
+version = "0.1.0"
+source = "registry:C:\\Users\\41482\\Desktop\\Impor_Master_Files\\About_Impor\\Impor 5.17.0\\dist\\registry#arrx@0.1.0"
+hash = "81c944e3f787"
+dir_sha256 = "81c944e3f78781a64edcab2cfaf26a396a511b029fd21e191ad8bfee09e9994b"
+sha256 = "72831dd9c4ef00500d0de3fd2048ef24003f5b5cc87a1d53f64f8d52748d5d63"
+requested = ">=0.1.0"
+installed_at = "2026-12-19 13:12:38"
+requires = []
+
+[csvx]
+version = "0.1.0"
+source = "registry:C:\\Users\\41482\\Desktop\\Impor_Master_Files\\About_Impor\\Impor 5.17.0\\dist\\registry#csvx@0.1.0"
+hash = "bc238e635f26"
+dir_sha256 = "bc238e635f26b77db0ffc466541e83b740c6a41154dbd841ed2a2fa4eeca8850"
+sha256 = "2c7c32ace74963b6ae4d5bd3c5939a89564d40697c126c847d5121992d5d3feb"
+requested = ">=0.1.0"
+installed_at = "2026-12-19 13:12:38"
+requires = []
+
+[datex]
+version = "0.1.0"
+source = "registry:C:\\Users\\41482\\Desktop\\Impor_Master_Files\\About_Impor\\Impor 5.17.0\\dist\\registry#datex@0.1.0"
+hash = "71433cb1141b"
+dir_sha256 = "71433cb1141b59349747fde305b4fce00c4fdd04e5f5d04adc21e19f44701385"
+sha256 = "43f37a03ee0c7d14fa2e7757a8c205a7ab14a6de47daebf781cd25fc0094e191"
+requested = ">=0.1.0"
+installed_at = "2026-12-19 13:12:38"
+requires = []
+
+[hashx]
+version = "0.1.0"
+source = "registry:C:\\Users\\41482\\Desktop\\Impor_Master_Files\\About_Impor\\Impor 5.17.0\\dist\\registry#hashx@0.1.0"
+hash = "ef2fb77fa851"
+dir_sha256 = "ef2fb77fa851a35c7c5f4f7f6a7c669c4e3000572ebb945a673879054596d829"
+sha256 = "465fd5250389f2ff95e17e0d7a32cc300e33c1bd8368c3fbda6bc8e857af489b"
+requested = ">=0.1.0"
+installed_at = "2026-12-19 13:12:38"
+requires = []
+
+[ini]
+version = "0.1.0"
+source = "registry:C:\\Users\\41482\\Desktop\\Impor_Master_Files\\About_Impor\\Impor 5.17.0\\dist\\registry#ini@0.1.0"
+hash = "570f4719f9aa"
+dir_sha256 = "570f4719f9aa3c491c7cbbd4c14ef0a93ec305a448dafe1c23a74c1397bbfc0b"
+sha256 = "48293c14d623be9862c88e9120af4df6a16c4a1a621799d9befa28eb70d801c8"
+requested = ">=0.1.0"
+installed_at = "2026-12-19 13:12:38"
+requires = []
+
+[jsonx]
+version = "0.1.0"
+source = "registry:C:\\Users\\41482\\Desktop\\Impor_Master_Files\\About_Impor\\Impor 5.17.0\\dist\\registry#jsonx@0.1.0"
+hash = "88d47081441c"
+dir_sha256 = "88d47081441cbe3b3be83a19abd305db9670f47b606a39eb822a9c8351329840"
+sha256 = "3bf91dbdbd4da38d7ec28f44520d33ae08fbac612ae8dff0b5a41acbcf61e955"
+requested = ">=0.1.0"
+installed_at = "2026-12-19 13:12:38"
+requires = []
+
+[logx]
+version = "0.1.0"
+source = "registry:C:\\Users\\41482\\Desktop\\Impor_Master_Files\\About_Impor\\Impor 5.17.0\\dist\\registry#logx@0.1.0"
+hash = "36e60407d7a7"
+dir_sha256 = "36e60407d7a7e8a55809f3b75c736b413d90e85db4656f313b9675bf643591ca"
+sha256 = "3f595a8ccc627b6da31088bf38a833904382e7dc1fbcaabcdeec21028dcff5fb"
+requested = ">=0.1.0"
+installed_at = "2026-12-19 13:12:38"
+requires = []
+
+[mathx]
+version = "0.1.0"
+source = "registry:C:\\Users\\41482\\Desktop\\Impor_Master_Files\\About_Impor\\Impor 5.17.0\\dist\\registry#mathx@0.1.0"
+hash = "1ed743e35116"
+dir_sha256 = "1ed743e351168e596900c564043c217a663267f062d455ca73686a7aa563a9e3"
+sha256 = "ed9e252c3a30c380862ca98845a2b3503cab5682718261412fa22aa40ec49035"
+requested = ">=0.1.0"
+installed_at = "2026-12-19 13:12:38"
+requires = []
+
+[retryx]
+version = "0.1.0"
+source = "registry:C:\\Users\\41482\\Desktop\\Impor_Master_Files\\About_Impor\\Impor 5.17.0\\dist\\registry#retryx@0.1.0"
+hash = "c81c0bfe2a4e"
+dir_sha256 = "c81c0bfe2a4ee20e10def1b8a38c39f64c81fafc2bbafd93422236cbfcf8010d"
+sha256 = "f0e0defd3b24786ba10ffb4339b111667aaf52f2a3748ac73936cd8b581f2908"
+requested = ">=0.1.0"
+installed_at = "2026-12-19 13:12:38"
+requires = []
+
+[strkit]
+version = "0.1.0"
+source = "registry:C:\\Users\\41482\\Desktop\\Impor_Master_Files\\About_Impor\\Impor 5.17.0\\dist\\registry#strkit@0.1.0"
+hash = "6052cb3862ee"
+dir_sha256 = "6052cb3862eea8c7411f529c17d1f6888581ce44c29672452c766022c857a5ed"
+sha256 = "e81a9f6b9b3eb12b38fdbe0bc35de0010ac2c59b06f20b4a11f381402f321354"
+requested = ">=0.1.0"
+installed_at = "2026-12-19 13:12:38"
+requires = []
+
+[urlx]
+version = "0.1.0"
+source = "registry:C:\\Users\\41482\\Desktop\\Impor_Master_Files\\About_Impor\\Impor 5.17.0\\dist\\registry#urlx@0.1.0"
+hash = "575bbac23384"
+dir_sha256 = "575bbac23384a06dcd3842a03d831f2ba9b08776371a483079eab06637c6c520"
+sha256 = "ebd0d2924452e9567334d68c0a1df9d1397c24910ef10d637263eee979057425"
+requested = ">=0.1.0"
+installed_at = "2026-12-19 13:12:38"
+requires = []
+
+[uuidx]
+version = "0.1.0"
+source = "registry:C:\\Users\\41482\\Desktop\\Impor_Master_Files\\About_Impor\\Impor 5.17.0\\dist\\registry#uuidx@0.1.0"
+hash = "cf76a84e18ba"
+dir_sha256 = "cf76a84e18bae11fd25ab2a42520dc105e0929124929060fe798c49708885689"
+sha256 = "328182b1b08530bc2498d2bc377d50ed2c4379e1617f7f2680ae182d62937e96"
+requested = ">=0.1.0"
+installed_at = "2026-12-19 13:12:38"
+requires = []

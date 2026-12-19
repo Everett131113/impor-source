@@ -1,0 +1,6 @@
+print('hi')
+print("a" + "b")
+print(chr(34))
+print(json_decode("[1,2]"))
+print(json_parse("[1,2]"))
+print(json_decode('{"k": 1}'))

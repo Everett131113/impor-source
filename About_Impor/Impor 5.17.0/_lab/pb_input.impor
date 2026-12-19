@@ -1,0 +1,2 @@
+var s = input("请输入: ")
+print("got:" + s)

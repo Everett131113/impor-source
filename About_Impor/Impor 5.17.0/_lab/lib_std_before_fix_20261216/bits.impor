@@ -1,0 +1,243 @@
+# std/bits —— 整数位运算工具（无符号语义靠 64 位掩码维持）
+
+def MASK64() -> int
+    return 9223372036854775807
+
+def is_even(n: int) -> bool
+    return n % 2 == 0
+
+def is_odd(n: int) -> bool
+    return n % 2 != 0
+
+def get_bit(n: int, i: int) -> int
+    if i < 0 or i > 62
+        return 0
+    return int(n / pow(2.0, float(i))) % 2
+
+def set_bit(n: int, i: int) -> int
+    if i < 0 or i > 62
+        return n
+    if get_bit(n, i) == 1
+        return n
+    return n + pow_int(2, i)
+
+def clear_bit(n: int, i: int) -> int
+    if i < 0 or i > 62
+        return n
+    if get_bit(n, i) == 0
+        return n
+    return n - pow_int(2, i)
+
+def toggle_bit(n: int, i: int) -> int
+    if get_bit(n, i) == 1
+        return clear_bit(n, i)
+    return set_bit(n, i)
+
+def pow_int(b: int, e: int) -> int
+    r = 1
+    while e > 0
+        if e % 2 == 1
+            r = r * b
+        b = b * b
+        e = int(e / 2)
+    return r
+
+def popcount(n: int) -> int
+    if n < 0
+        return 0
+    c = 0
+    while n > 0
+        c = c + n % 2
+        n = int(n / 2)
+    return c
+
+def bit_length(n: int) -> int
+    if n <= 0
+        return 0
+    c = 0
+    while n > 0
+        n = int(n / 2)
+        c += 1
+    return c
+
+def lowest_bit(n: int) -> int
+    if n == 0
+        return 0
+    i = 0
+    while n % 2 == 0
+        n = int(n / 2)
+        i += 1
+    return i
+
+def highest_bit(n: int) -> int
+    if n == 0
+        return -1
+    return bit_length(n) - 1
+
+def is_power_of_two(n: int) -> bool
+    if n <= 0
+        return false
+    return popcount(n) == 1
+
+def next_power_of_two(n: int) -> int
+    if n <= 1
+        return 1
+    return pow_int(2, bit_length(n - 1))
+
+def prev_power_of_two(n: int) -> int
+    if n <= 0
+        return 0
+    return pow_int(2, bit_length(n) - 1)
+
+def reverse_bits(n: int, width: int) -> int
+    out = 0
+    i = 0
+    while i < width
+        out = out * 2 + n % 2
+        n = int(n / 2)
+        i += 1
+    return out
+
+def rotate_left(n: int, k: int, width: int) -> int
+    if width <= 0
+        return n
+    k = k % width
+    m = pow_int(2, width)
+    return (n * pow_int(2, k)) % m + int(n / pow_int(2, width - k))
+
+def rotate_right(n: int, k: int, width: int) -> int
+    if width <= 0
+        return n
+    k = k % width
+    return rotate_left(n, width - k, width)
+
+def parity(n: int) -> int
+    return popcount(n) % 2
+
+def hamming_distance(a: int, b: int) -> int
+    return popcount(xor(a, b))
+
+def xor(a: int, b: int) -> int
+    out = 0
+    p = 1
+    while a > 0 or b > 0
+        if a % 2 != b % 2
+            out = out + p
+        a = int(a / 2)
+        b = int(b / 2)
+        p = p * 2
+    return out
+
+def band(a: int, b: int) -> int
+    out = 0
+    p = 1
+    while a > 0 and b > 0
+        if a % 2 == 1 and b % 2 == 1
+            out = out + p
+        a = int(a / 2)
+        b = int(b / 2)
+        p = p * 2
+    return out
+
+def bor(a: int, b: int) -> int
+    out = 0
+    p = 1
+    while a > 0 or b > 0
+        if a % 2 == 1 or b % 2 == 1
+            out = out + p
+        a = int(a / 2)
+        b = int(b / 2)
+        p = p * 2
+    return out
+
+def bnot(n: int, width: int) -> int
+    return pow_int(2, width) - 1 - n
+
+def shl(n: int, k: int) -> int
+    return n * pow_int(2, k)
+
+def shr(n: int, k: int) -> int
+    return int(n / pow_int(2, k))
+
+def swap_bytes16(n: int) -> int
+    hi = int(n / 256) % 256
+    lo = n % 256
+    return hi + lo * 256
+
+def swap_bytes32(n: int) -> int
+    b0 = n % 256
+    b1 = int(n / 256) % 256
+    b2 = int(n / 65536) % 256
+    b3 = int(n / 16777216) % 256
+    return b0 * 16777216 + b1 * 65536 + b2 * 256 + b3
+
+def gray(n: int) -> int
+    return xor(n, int(n / 2))
+
+def gray_decode(g: int) -> int
+    n = 0
+    while g > 0
+        n = xor(n, g)
+        g = int(g / 2)
+    return n
+
+def to_bin(n: int, width: int) -> str
+    if width <= 0
+        width = bit_length(n)
+    out = ""
+    i = width - 1
+    while i >= 0
+        if get_bit(n, i) == 1
+            out = out + "1"
+        else
+            out = out + "0"
+        i -= 1
+    return out
+
+def to_hex(n: int, width: int) -> str
+    digits = "0123456789abcdef"
+    if n == 0
+        out = "0"
+        while len(out) < width
+            out = "0" + out
+        return out
+    out = ""
+    while n > 0
+        out = digits.slice(n % 16, n % 16 + 1) + out
+        n = int(n / 16)
+    while len(out) < width
+        out = "0" + out
+    return out
+
+def set_bits_of(xs: list) -> int
+    n = 0
+    for x in xs
+        n = set_bit(n, x)
+    return n
+
+def bits_of(n: int) -> list
+    out = []
+    i = 0
+    while i < bit_length(n)
+        if get_bit(n, i) == 1
+            out.append(i)
+        i += 1
+    return out
+
+def align_up(n: int, a: int) -> int
+    if a <= 0
+        return n
+    r = n % a
+    if r == 0
+        return n
+    return n + (a - r)
+
+def align_down(n: int, a: int) -> int
+    if a <= 0
+        return n
+    return n - n % a
+
+def is_aligned(n: int, a: int) -> bool
+    if a <= 0
+        return false
+    return n % a == 0

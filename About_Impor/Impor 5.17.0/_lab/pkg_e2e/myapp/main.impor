@@ -1,0 +1,4 @@
+import demo_pkg
+
+print(demo_pkg.hello())
+print(demo_pkg.add2(3, 4))

@@ -1,0 +1,8 @@
+use seg
+var r = demo()
+print("RETLEN " + str(len(r)))
+
+@@rt:392861
+@@dep:seg:5517:# lib/std/seg.impor —— 区间结构
+# 迭代式线段树（区间和 / 区间最值）: r.append(range_sum_fast(ps, 1, 4))
+    return r

@@ -1,0 +1,9 @@
+use iter
+print("LOADED")
+
+@@rt:392861
+@@dep:iter:6139:# std/iter —— 列表上的惰性风格工具（全部返回新列表，不改入参）
+
+def take:x != ""
+            out.append(x)
+    return out

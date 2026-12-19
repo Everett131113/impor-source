@@ -1,0 +1,18 @@
+embed: Flask 形态实测通过 + 错误契约补 status（前端可纯数字分流）
+
+1) app.py 真跑起来了（Flask 3.1.3，本机 pip 装上的）
+   /judge  A100,2,99.5  -> 200  PASS 199.0   33 条指令
+   /judge  A999,3,10    -> 200  BLOCK A999   31 条指令
+   /judge  A100,abc,1   -> 422  ValueError  E1005  第13行
+   /judge  A100,2       -> 422  IndexError  E1003  第14行
+   /run/spin ""         -> 408  StepLimit   E1020  38 ms
+   GET /                -> 200  1367 字节（页面）
+   与零依赖 server_stdlib.py 同口径一致（指令数 33/31 逐位相同）：
+   同一份 rule.impor、同一份 imp_embed.dll，换 HTTP 框架不改行为。
+
+2) as_dict() 补 status
+   之前 422 里 ex.status 有值（app.py 靠它判 408/422），但 as_dict 没带出去，
+   前端只能看中文 kind 猜。现在输出 status: 0 OK / -3 编译 / -4 运行 / -5 超预算 / -6 急停。
+   实测 422 -> status=-4，408 -> status=-5。
+
+3) 文档：宿主嵌入.md 里「pip install flask 后可用」改成「已实测」并附上面五个数字。

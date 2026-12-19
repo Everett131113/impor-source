@@ -1,0 +1,13 @@
+var d = {"a": 1, "b": 2}
+var n = 0
+for k in d
+    print(k)
+    n += 1
+print(n)
+var l = [10, 20]
+for x in l
+    print(x)
+for c in "中文"
+    print(c)
+
+@@rt:421516

@@ -1,0 +1,491 @@
+import strfmt
+
+# std/chart —— 终端图表：柱状、横条、折线、散点、饼图、热力、直方、蜡烛
+# 全部返回字符串，可直接 print。中文标签靠 _ch_dw/_ch_pad 对齐。
+
+# 5.18.17：`"".join(row)` 是语法错误（字面量不能直接调方法，join 也不是内建）。
+# 图表每一行都要拼，这里给模块一份私有的无分隔拼接。
+def _ch_join(xs: list) -> str
+    var s = ""
+    var i = 0
+    var n = len(xs)
+    while i < n
+        s = s + xs[i]
+        i += 1
+    return s
+
+# 5.18.17：模块原来调 dwidth()/dpad() 对齐中文标签，但这两个名字
+# 全库没有定义、运行时也没有内建，一跑到就报 E1099「C 后端不认识这个内建函数」。
+# 改为本地实现：ASCII 记 1 列、非 ASCII（中文等）记 2 列。
+# 取字符用 s[i]、取码点用 ord()——这两个在自举后端和原生核心上行为一致
+# （strbyte/strcut 只在自举侧有，切片语法只在自举侧有，都不能用在这里）。
+def _ch_dw(s: str) -> int
+    var w = 0
+    var i = 0
+    while i < len(s)
+        if ord(s[i]) > 127
+            w = w + 2
+        else
+            w = w + 1
+        i += 1
+    return w
+
+def _ch_pad(s: str, w: int) -> str
+    var cur = _ch_dw(s)
+    if cur >= w
+        return s
+    return s + rpt(" ", w - cur)
+
+def rpt(s: str, n: int) -> str
+    if n <= 0
+        return ""
+    var out = ""
+    var i = 0
+    while i < n
+        out = out + s
+        i += 1
+    return out
+
+def nums_of(xs: list) -> list
+    var out = []
+    for x in xs
+        out.append(x * 1.0)
+    return out
+
+def max_of(xs: list)
+    if len(xs) == 0
+        return 0
+    var m = xs.get(0)
+    for x in xs
+        if x > m
+            m = x
+    return m
+
+def min_of(xs: list)
+    if len(xs) == 0
+        return 0
+    var m = xs.get(0)
+    for x in xs
+        if x < m
+            m = x
+    return m
+
+def fmt_num(v) -> str
+    var r = round(v)
+    if abs(v - r) < 0.0001
+        return to_str(int(r))
+    return strfmt.fixed(v, 2)
+
+def bar_chart(labels: list, values: list, width: int) -> str
+    if len(values) == 0
+        return ""
+    var mx = max_of(values)
+    if mx == 0
+        mx = 1
+    var out = ""
+    var i = 0
+    var lab_w = 0
+    for l in labels
+        var w = _ch_dw(l)
+        if w > lab_w
+            lab_w = w
+    while i < len(values)
+        var v = values.get(i)
+        var n = int(round(v * width / mx))
+        if n < 1 and v > 0
+            n = 1
+        var lab = ""
+        if i < len(labels)
+            lab = labels.get(i)
+        out = out + _ch_pad(lab, lab_w) + " | " + rpt("█", n) + " " + fmt_num(v) + "\n"
+        i += 1
+    return out
+
+def hbar(labels: list, values: list) -> str
+    return bar_chart(labels, values, 40)
+
+def sparkline(values: list) -> str
+    var blocks = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"]
+    if len(values) == 0
+        return ""
+    var lo = min_of(values)
+    var hi = max_of(values)
+    var span = hi - lo
+    if span == 0
+        span = 1
+    var out = ""
+    for v in values
+        var k = int((v - lo) * 7 / span)
+        if k < 0
+            k = 0
+        if k > 7
+            k = 7
+        out = out + blocks.get(k)
+    return out
+
+def line_chart(values: list, height: int, width_mark: str) -> str
+    var n = len(values)
+    if n == 0 or height < 2
+        return ""
+    var lo = min_of(values)
+    var hi = max_of(values)
+    var span = hi - lo
+    if span == 0
+        span = 1
+    var grid = []
+    var r = 0
+    while r < height
+        var row = []
+        var c = 0
+        while c < n
+            row.append(" ")
+            c += 1
+        grid.append(row)
+        r += 1
+    c = 0
+    while c < n
+        var v = values.get(c)
+        var k = int(round((v - lo) * (height - 1) / span))
+        if k < 0
+            k = 0
+        if k > height - 1
+            k = height - 1
+        grid.get(height - 1 - k).set(c, width_mark)
+        c += 1
+    var out = ""
+    r = 0
+    while r < height
+        var val = hi - r * span / (height - 1)
+        out = out + pad_left(fmt_num(val), 8) + " │" + _ch_join(grid.get(r)) + "\n"
+        r += 1
+    out = out + "         └" + rpt("─", n) + "\n"
+    return out
+
+def area_chart(values: list, height: int) -> str
+    var n = len(values)
+    if n == 0 or height < 2
+        return ""
+    var lo = min_of(values)
+    var hi = max_of(values)
+    var span = hi - lo
+    if span == 0
+        span = 1
+    var grid = []
+    var r = 0
+    while r < height
+        var row = []
+        var c = 0
+        while c < n
+            row.append(" ")
+            c += 1
+        grid.append(row)
+        r += 1
+    c = 0
+    while c < n
+        var v = values.get(c)
+        var k = int(round((v - lo) * (height - 1) / span))
+        var rr = 0
+        while rr <= k
+            grid.get(height - 1 - rr).set(c, "▒")
+            rr += 1
+        c += 1
+    var out = ""
+    r = 0
+    while r < height
+        out = out + _ch_join(grid.get(r)) + "\n"
+        r += 1
+    return out
+
+def scatter(xs: list, ys: list, w: int, h: int) -> str
+    if len(xs) == 0 or w < 4 or h < 2
+        return ""
+    var x0 = min_of(xs)
+    var x1 = max_of(xs)
+    var y0 = min_of(ys)
+    var y1 = max_of(ys)
+    var sx = x1 - x0
+    var sy = y1 - y0
+    if sx == 0
+        sx = 1
+    if sy == 0
+        sy = 1
+    var grid = []
+    var r = 0
+    while r < h
+        var row = []
+        var c = 0
+        while c < w
+            row.append(" ")
+            c += 1
+        grid.append(row)
+        r += 1
+    var i = 0
+    while i < len(xs)
+        var cx = int((xs.get(i) - x0) * (w - 1) / sx)
+        var cy = int((ys.get(i) - y0) * (h - 1) / sy)
+        if cx < 0
+            cx = 0
+        if cx > w - 1
+            cx = w - 1
+        if cy < 0
+            cy = 0
+        if cy > h - 1
+            cy = h - 1
+        grid.get(h - 1 - cy).set(cx, "•")
+        i += 1
+    var out = ""
+    r = 0
+    while r < h
+        out = out + _ch_join(grid.get(r)) + "\n"
+        r += 1
+    return out
+
+def pie(labels: list, values: list, radius: int) -> str
+    var total = 0.0
+    for v in values
+        total = total + v
+    if total <= 0
+        return ""
+    var marks = ["░", "▒", "▓", "█", "▚", "▞", "▙", "▟"]
+    var buckets = []
+    for v in values
+        buckets.append(int(v / total * 100))
+    var size = radius * 2 + 1
+    var out = ""
+    var ry = 0
+    while ry < size
+        var row = ""
+        var rx = 0
+        while rx < size
+            var dx = (rx - radius) * 1.0
+            var dy = (ry - radius) * 2.0
+            if dx * dx + dy * dy <= radius * radius
+                var ang = atan2(dy, dx)
+                if ang < 0
+                    ang = ang + 6.283185307
+                var frac = ang / 6.283185307
+                var acc = 0.0
+                var idx = 0
+                var hit = 0
+                for b in buckets
+                    acc = acc + b / 100.0
+                    if frac <= acc
+                        hit = idx
+                        break
+                    idx += 1
+                row = row + marks.get(hit % 8)
+            else
+                row = row + " "
+            rx += 1
+        out = out + row + "\n"
+        ry += 1
+    var legend = ""
+    var i = 0
+    while i < len(labels)
+        legend = legend + marks.get(i % 8) + " " + labels.get(i) + " " + to_str(buckets.get(i)) + "%\n"
+        i += 1
+    return out + legend
+
+def heatmap(rows: list, cols: list, matrix: list) -> str
+    var shades = [" ", "░", "▒", "▓", "█"]
+    var flat = []
+    for r in matrix
+        for v in r
+            flat.append(v)
+    var lo = min_of(flat)
+    var hi = max_of(flat)
+    var span = hi - lo
+    if span == 0
+        span = 1
+    var out = ""
+    var i = 0
+    while i < len(matrix)
+        var lab = ""
+        if i < len(rows)
+            lab = rows.get(i)
+        var line = _ch_pad(lab, 6) + " "
+        for v in matrix.get(i)
+            var k = int((v - lo) * 4 / span)
+            if k < 0
+                k = 0
+            if k > 4
+                k = 4
+            line = line + shades.get(k) + shades.get(k)
+        out = out + line + "\n"
+        i += 1
+    return out
+
+def histogram(values: list, bins: int, width: int) -> str
+    if len(values) == 0 or bins < 1
+        return ""
+    var lo = min_of(values)
+    var hi = max_of(values)
+    if hi == lo
+        hi = lo + 1
+    var counts = []
+    var i = 0
+    while i < bins
+        counts.append(0)
+        i += 1
+    var step = (hi - lo) / bins
+    for v in values
+        var k = int((v - lo) / step)
+        if k >= bins
+            k = bins - 1
+        if k < 0
+            k = 0
+        counts.set(k, counts.get(k) + 1)
+    var mx = max_of(counts)
+    var out = ""
+    i = 0
+    while i < bins
+        var a = lo + i * step
+        var b = a + step
+        var cnt = counts.get(i)
+        var n = int(cnt * width / mx)
+        out = out + "[" + fmt_num(a) + "," + fmt_num(b) + ") " + rpt("█", n) + " " + to_str(cnt) + "\n"
+        i += 1
+    return out
+
+def candle(opens: list, highs: list, lows: list, closes: list, height: int) -> str
+    var n = len(closes)
+    if n == 0 or height < 3
+        return ""
+    var lo = min_of(lows)
+    var hi = max_of(highs)
+    var span = hi - lo
+    if span == 0
+        span = 1
+    var grid = []
+    var r = 0
+    while r < height
+        var row = []
+        var c = 0
+        while c < n
+            row.append(" ")
+            c += 1
+        grid.append(row)
+        r += 1
+    def to_row(v)
+        var k = int(round((v - lo) * (height - 1) / span))
+        if k < 0
+            k = 0
+        if k > height - 1
+            k = height - 1
+        return height - 1 - k
+    var i = 0
+    while i < n
+        var o = opens.get(i)
+        var c2 = closes.get(i)
+        var hi2 = highs.get(i)
+        var lo2 = lows.get(i)
+        var ch = "│"
+        if c2 > o
+            ch = "┃"
+        elif c2 < o
+            ch = "╻"
+        var r = to_row(hi2)
+        var r2 = to_row(lo2)
+        grid.get(r).set(i, ch)
+        grid.get(r2).set(i, ch)
+        var rr = r + 1
+        while rr < r2
+            grid.get(rr).set(i, ch)
+            rr += 1
+        i += 1
+    var out = ""
+    r = 0
+    while r < height
+        out = out + _ch_join(grid.get(r)) + "\n"
+        r += 1
+    return out
+
+def pad_left(s: str, w: int) -> str
+    var cur = _ch_dw(s)
+    if cur >= w
+        return s
+    return rpt(" ", w - cur) + s
+
+def gauge(label: str, value, total: int) -> str
+    if total <= 0
+        total = 1
+    var pct = value / total
+    if pct > 1
+        pct = 1
+    var n = int(pct * 20)
+    return _ch_pad(label, 12) + " [" + rpt("█", n) + rpt("░", 20 - n) + "] " + to_str(int(pct * 100)) + "%"
+
+def align_series(series: list, fill)
+    var n = 0
+    for s in series
+        if len(s) > n
+            n = len(s)
+    var out = []
+    for s in series
+        var row = []
+        var i = 0
+        while i < n
+            if i < len(s)
+                row.append(s.get(i))
+            else
+                row.append(fill)
+            i += 1
+        out.append(row)
+    return out
+
+def multi_line(series: list, names: list, height: int) -> str
+    if len(series) == 0
+        return ""
+    var marks = ["•", "×", "○", "□", "△"]
+    var rows = align_series(series, 0)
+    var flat = []
+    for r in rows
+        for v in r
+            flat.append(v)
+    var lo = min_of(flat)
+    var hi = max_of(flat)
+    var span = hi - lo
+    if span == 0
+        span = 1
+    var w = len(rows.get(0))
+    var grid = []
+    r = 0
+    while r < height
+        var row = []
+        var c = 0
+        while c < w
+            row.append(" ")
+            c += 1
+        grid.append(row)
+        r += 1
+    var si = 0
+    while si < len(rows)
+        row = rows.get(si)
+        var mk = marks.get(si % 5)
+        c = 0
+        while c < w
+            v = row.get(c)
+            var k = int(round((v - lo) * (height - 1) / span))
+            if k < 0
+                k = 0
+            if k > height - 1
+                k = height - 1
+            grid.get(height - 1 - k).set(c, mk)
+            c += 1
+        si += 1
+    var out = ""
+    r = 0
+    while r < height
+        out = out + _ch_join(grid.get(r)) + "\n"
+        r += 1
+    var leg = ""
+    si = 0
+    while si < len(names)
+        leg = leg + marks.get(si % 5) + " " + names.get(si) + "  "
+        si += 1
+    return out + leg + "\n"
+@@rt:388464
+@@dep:strfmt:5928:# std/strfmt —— 数值与文本格式化：定点小数、千分位、百分比、罗马数字、中文数字
+: = cur + cw
+        i += 1
+    return out + tail

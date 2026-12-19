@@ -1,0 +1,6 @@
+var d = {"a": 1}
+print("idx", d["a"])
+print("has", d.has("a"))
+print("has2", d.has("zzz"))
+
+@@rt:386895

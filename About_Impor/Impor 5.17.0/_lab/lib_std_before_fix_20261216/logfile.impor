@@ -1,0 +1,94 @@
+# std/logfile —— 文件日志：等级、时间戳、缓冲批量落盘、大小滚动
+# 时间戳用 tick 计数当序号（没有挂钟内置时也能保证单调），日期部分交给调用方传入。
+
+class Logger
+    def __init__(self, path: str)
+        self.path = path
+        self.buf = []
+        self.level = 2
+        self.seq = 0
+        self.max_bytes = 1048576
+
+    def set_level(self, lv: int)
+        self.level = lv
+
+    def flush(self) -> bool
+        if len(self.buf) == 0
+            return true
+        text = ""
+        for l in self.buf
+            text = text + l
+        self.buf = []
+        return append_file(self.path, text)
+
+    def _emit(self, lv: int, tag: str, msg: str)
+        if lv < self.level
+            return
+        self.seq += 1
+        line = "#" + to_str(self.seq) + " [" + tag + "] " + msg + "\n"
+        self.buf.append(line)
+        if len(self.buf) >= 64
+            self.flush()
+
+    def debug(self, msg: str)
+        self._emit(0, "DEBUG", msg)
+
+    def info(self, msg: str)
+        self._emit(1, "INFO", msg)
+
+    def warn(self, msg: str)
+        self._emit(2, "WARN", msg)
+
+    def error(self, msg: str)
+        self._emit(3, "ERROR", msg)
+
+    def fatal(self, msg: str)
+        self._emit(4, "FATAL", msg)
+        self.flush()
+
+    def rotate_if_needed(self) -> bool
+        sz = file_size(self.path)
+        if sz < 0 or sz < self.max_bytes
+            return false
+        self.flush()
+        old = read_file(self.path)
+        if old == nil
+            return false
+        keep = old.slice(len(old) - int(self.max_bytes / 2), len(old))
+        return write_file(self.path, keep)
+
+    def tail(self, n: int) -> list
+        self.flush()
+        t = read_file(self.path)
+        if t == nil
+            return []
+        lines = t.split("\n")
+        out = []
+        i = len(lines) - 1
+        c = 0
+        while i >= 0 and c < n
+            if len(lines.get(i)) > 0
+                out.insert(0, lines.get(i))
+                c += 1
+            i -= 1
+        return out
+
+def count_lines(path: str) -> int
+    t = read_file(path)
+    if t == nil
+        return 0
+    n = 0
+    for l in t.split("\n")
+        if len(l) > 0
+            n += 1
+    return n
+
+def grep_file(path: str, needle: str) -> list
+    out = []
+    t = read_file(path)
+    if t == nil
+        return out
+    for l in t.split("\n")
+        if l.find(needle) >= 0
+            out.append(l)
+    return out

@@ -1,0 +1,8 @@
+use lru
+var r = demo()
+print("RETLEN " + str(len(r)))
+
+@@rt:392861
+@@dep:lru:5628:# lib/std/lru.impor —— 缓存淘汰策略
+# LRU（最近最少使用）、LFU（:_sim(["a", "b", "a", "c", "a"], 2))
+    return r

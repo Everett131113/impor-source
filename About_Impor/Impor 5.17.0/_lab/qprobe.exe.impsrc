@@ -1,0 +1,30 @@
+import std.db as db
+var d = db.Db("_lab/q.db")
+d.exec("drop table if exists t")
+d.exec("create table t(a int, b text)")
+d.exec("insert into t values(1,'x')")
+d.exec("insert into t values(2,'y')")
+var slot = ffi_alloc(8)
+var g = db.lib_path()
+var rc = ffi_call(g, "sqlite3_prepare_v2", [d.h, "select a,b from t", -1, slot, 0], "int", ["addr","cstr","int","addr","addr"], "cdecl")
+print("prepare rc", rc)
+var st = ffi_read_i64(slot)
+print("stmt", st)
+var n = ffi_call(g, "sqlite3_column_count", [st], "int", ["addr"], "cdecl")
+print("ncol", n)
+var nm = ffi_call(g, "sqlite3_column_name", [st, 0], "cstr", ["addr","int"], "cdecl")
+print("col0", nm)
+var s1 = ffi_call(g, "sqlite3_step", [st], "int", ["addr"], "cdecl")
+print("step1", s1)
+var v = ffi_call(g, "sqlite3_column_int64", [st, 0], "int64", ["addr","int"], "cdecl")
+print("val1", v)
+var s2 = ffi_call(g, "sqlite3_step", [st], "int", ["addr"], "cdecl")
+print("step2", s2)
+var s3 = ffi_call(g, "sqlite3_step", [st], "int", ["addr"], "cdecl")
+print("step3", s3)
+@@rt:407659
+@@dep:std.db:5272:# std/db —— SQLite 访问层（用系统自带的库，不需要下载任何东西）
+#
+# 为什:l")
+            set self.h = 0
+        return 0

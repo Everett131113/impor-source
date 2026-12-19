@@ -1,0 +1,40 @@
+VM 再补 42 个数值内建，顺手把浮点打印的两套规则并成一套
+
+内建差集 180 -> 138（VM 侧 145 -> 187 个可调用名）。这批全是「纯函数、不碰 OS」：
+fabs fmod trunc copysign degrees radians ldexp nextafter remainder ulp modf frexp
+gcd lcm factorial comb perm isqrt
+sinh cosh tanh asinh acosh atanh log1p expm1
+isfinite isinf isnan isclose
+prod fsum sum_arr max_arr min_arr max_index min_index
+dist distance lerp clamp sign
+
+做法：仍然走 imp_bi_pack 的 id 偏移表（基线 20000），不动主表 g_bi_names 与那个 switch。
+tcc 的 math.h 缺 acosh/asinh/atanh/log1p/expm1/remainder/nextafter，按自举 c_runtime.c
+的手写实现抄了一份（同一公式、同一分支），不指望编译器补符号。
+
+三条「照名字实现必错」的点按自举对齐：
+  sum_arr 整值返回 int          sum_arr([1,2,3]) -> 6（不是 6.0）
+  prod 只有出现浮点才变 float    prod([1,2,3,4]) -> 24
+  clamp 全整数保持 int          clamp(15,0,10) -> 10
+max_arr/min_arr 空数组：自举是 rt_abort 直接死进程，VM 侧给 ValueError + 三段式，
+方向是向干净报错收敛。
+
+顺带修掉两处打印口径（这轮对拍时才暴露，不是算错）：
+  1) fmt_double_short 原来走 %.*g —— 指数位数与切换阈值由 CRT 定，Windows 打
+     1e+016、Linux 打 1e+16，同一份脚本换平台换样子；1e15 在自举是定点
+     1000000000000000.0，VM 是 1e+015。整段换成自举 rt_fmt_double 的算法：
+     自己组串，阈值统一 exp10 < -4 || exp10 >= 16，不再经过 %g。
+  2) to_str 的整数快路 d == (long long)d 把 -0.0 收进 "%lld.0"，符号丢了。
+     加 d != 0.0 让它走格式化路径。copysign(1,-x) 两侧都是 -1.0，说明丢的
+     只是显示，但显示也得对。
+
+实测（新增 tests/builtin_math/run.ps1，两后端各自对期望输出 + 互相比较）：
+  math42     VM=OK 自举=OK 互等=OK 62 行
+  numfmt     VM=OK 自举=OK 互等=OK 11 行
+  neg_zero   VM=OK 自举=OK 互等=OK  5 行
+六道闸门：conformance / 两后端一致性 / 错误码契约 / JSON AST 四道通过；
+固定点与账本两道红，但与本次改动无关（把这两个 C 文件回退到 HEAD 后
+G1/G2 哈希完全相同，是工作区里别人那条未提交线改了 bootstrap/imporc.impor
+与 c_runtime.c 导致的）。本次不碰换代、不碰 release-ledger。
+
+文档：docs/后端一致表-20261216.md 新增 §16（含修前/修后打印对照与 138 的构成）。

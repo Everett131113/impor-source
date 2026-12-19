@@ -1,0 +1,256 @@
+# std/graph —— 邻接表图：BFS/DFS、连通分量、最短路、拓扑排序、并查集、最小生成树
+
+
+class Graph
+    def __init__(self, directed: bool)
+        self.adj = {}
+        self.directed = directed
+        self.names = []
+
+    def add_node(self, v)
+        var k = to_str(v)
+        if not self.adj.has(k)
+            self.adj.set(k, [])
+            self.names.append(v)
+
+    def add_edge(self, a, b, w: float)
+        self.add_node(a)
+        self.add_node(b)
+        var entry = [to_str(b), w]
+        self.adj.get(to_str(a)).append(entry)
+        if not self.directed
+            var back = [to_str(a), w]
+            self.adj.get(to_str(b)).append(back)
+
+    def nodes(self) -> list
+        return self.names
+
+    def edge_count(self) -> int
+        var c = 0
+        for k in self.adj.keys()
+            c = c + len(self.adj.get(k))
+        if self.directed
+            return c
+        return int(c / 2)
+
+    def neighbors(self, v) -> list
+        var out = []
+        var k = to_str(v)
+        if not self.adj.has(k)
+            return out
+        for e in self.adj.get(k)
+            out.append(e.get(0))
+        return out
+
+    def weights_of(self, v) -> list
+        var out = []
+        var k = to_str(v)
+        if not self.adj.has(k)
+            return out
+        for e in self.adj.get(k)
+            out.append([e.get(0), e.get(1)])
+        return out
+
+def bfs(g: Graph, start) -> list
+    var out = []
+    var seen = {}
+    var q = [to_str(start)]
+    seen.set(to_str(start), 1)
+    var head = 0
+    while head < len(q)
+        var cur = q.get(head)
+        head += 1
+        out.append(cur)
+        for e in g.weights_of(cur)
+            var nxt = e.get(0)
+            if not seen.has(nxt)
+                seen.set(nxt, 1)
+                q.append(nxt)
+    return out
+
+def dfs(g: Graph, start) -> list
+    var out = []
+    var seen = {}
+    var stack = [to_str(start)]
+    while len(stack) > 0
+        var cur = stack.pop()
+        if seen.has(cur)
+            continue
+        seen.set(cur, 1)
+        out.append(cur)
+        var nb = g.neighbors(cur)
+        var i = len(nb) - 1
+        while i >= 0
+            if not seen.has(nb.get(i))
+                stack.append(nb.get(i))
+            i -= 1
+    return out
+
+def bfs_dist(g: Graph, start) -> dict
+    var d = {}
+    d.set(to_str(start), 0)
+    var q = [to_str(start)]
+    var head = 0
+    while head < len(q)
+        var cur = q.get(head)
+        head += 1
+        var dv = d.get(cur)
+        for e in g.weights_of(cur)
+            var nxt = e.get(0)
+            if not d.has(nxt)
+                d.set(nxt, dv + 1)
+                q.append(nxt)
+    return d
+
+def dijkstra(g: Graph, start) -> dict
+    # 5.18.18：这里原来用 heapx.MinHeap 做优先队列。但 `use std.heapx` 写在模块内部
+    # 不会被递归展开，dijkstra 一跑到 MinHeap() 就报「不认识内建函数」。
+    # 图规模本来就小，改成「取当前未访问的最短点」的线性扫描，模块自包含。
+    var dist = {}
+    for n in g.nodes()
+        dist.set(to_str(n), 1000000000.0)
+    dist.set(to_str(start), 0.0)
+    var done = {}
+    var names = g.nodes()
+    while len(done) < len(names)
+        var pick = nil
+        var best = 1000000000.0
+        for n in names
+            var k = to_str(n)
+            if not done.has(k) and dist.get(k) <= best
+                set best = dist.get(k)
+                set pick = k
+        if pick == nil
+            break
+        done.set(pick, 1)
+        var dv = dist.get(pick)
+        for e in g.weights_of(pick)
+            var nd = dv + e.get(1)
+            if nd < dist.get(e.get(0))
+                dist.set(e.get(0), nd)
+    return dist
+
+def components(g: Graph) -> list
+    var out = []
+    var seen = {}
+    for n in g.nodes()
+        var k = to_str(n)
+        if seen.has(k)
+            continue
+        var comp = bfs(g, k)
+        for c in comp
+            seen.set(c, 1)
+        out.append(comp)
+    return out
+
+def topo_sort(g: Graph) -> list
+    var indeg = {}
+    for n in g.nodes()
+        indeg.set(to_str(n), 0)
+    for n in g.nodes()
+        for nb in g.neighbors(n)
+            indeg.set(nb, indeg.get(nb) + 1)
+    var q = []
+    for n in g.nodes()
+        if indeg.get(to_str(n)) == 0
+            q.append(to_str(n))
+    var out = []
+    var head = 0
+    while head < len(q)
+        var cur = q.get(head)
+        head += 1
+        out.append(cur)
+        for nb in g.neighbors(cur)
+            indeg.set(nb, indeg.get(nb) - 1)
+            if indeg.get(nb) == 0
+                q.append(nb)
+    if len(out) < len(g.nodes())
+        return []
+    return out
+
+class DSU
+    def __init__(self)
+        self.parent = {}
+        self.rank = {}
+
+    def add(self, v)
+        var k = to_str(v)
+        if not self.parent.has(k)
+            self.parent.set(k, k)
+            self.rank.set(k, 0)
+
+    def find(self, v) -> str
+        var k = to_str(v)
+        self.add(k)
+        var root = k
+        while self.parent.get(root) != root
+            root = self.parent.get(root)
+        var cur = k
+        while self.parent.get(cur) != cur
+            var nxt = self.parent.get(cur)
+            self.parent.set(cur, root)
+            cur = nxt
+        return root
+
+    def union(self, a, b) -> bool
+        var ra = self.find(a)
+        var rb = self.find(b)
+        if ra == rb
+            return false
+        var ka = self.rank.get(ra)
+        var kb = self.rank.get(rb)
+        if ka < kb
+            self.parent.set(ra, rb)
+        elif ka > kb
+            self.parent.set(rb, ra)
+        else
+            self.parent.set(rb, ra)
+            self.rank.set(ra, ka + 1)
+        return true
+
+def kruskal(g: Graph) -> list
+    var edges = []
+    for n in g.nodes()
+        for e in g.weights_of(n)
+            edges.append([e.get(1), to_str(n), e.get(0)])
+    var i = 0
+    while i < len(edges)
+        var j = i + 1
+        while j < len(edges)
+            if edges.get(j).get(0) < edges.get(i).get(0)
+                var t = edges.get(i)
+                edges.set(i, edges.get(j))
+                edges.set(j, t)
+            j += 1
+        i += 1
+    var d = DSU()
+    for n in g.nodes()
+        d.add(n)
+    var out = []
+    for e in edges
+        if d.union(e.get(1), e.get(2))
+            out.append(e)
+    return out
+
+def build(edges: list, directed: bool) -> Graph
+    var g = Graph(directed)
+    for e in edges
+        var w = 1.0
+        if len(e) > 2
+            w = e.get(2)
+        g.add_edge(e.get(0), e.get(1), w)
+    return g
+
+def degree_map(g: Graph) -> dict
+    var d = {}
+    for n in g.nodes()
+        d.set(to_str(n), len(g.neighbors(n)))
+    return d
+
+def max_degree(g: Graph) -> int
+    var m = 0
+    for k in degree_map(g).keys()
+        var v = degree_map(g).get(k)
+        if v > m
+            m = v
+    return m

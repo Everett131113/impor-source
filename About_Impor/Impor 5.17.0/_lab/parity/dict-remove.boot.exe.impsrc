@@ -1,0 +1,6 @@
+var d = {"a": 1, "b": 2}
+d.remove("a")
+print(d)
+print(len(d))
+
+@@rt:421516

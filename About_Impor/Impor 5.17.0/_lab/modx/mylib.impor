@@ -1,0 +1,6 @@
+class Foo
+    def __init__(self, s: str)
+        self.s = s
+        self.n = len(s)
+    def size(self)
+        return self.n

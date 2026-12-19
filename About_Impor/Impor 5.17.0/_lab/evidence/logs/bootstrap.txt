@@ -1,0 +1,32 @@
+
+== 前置 ====================================================================
+  种子编译器                 C:\Users\41482\Desktop\Impor_Master_Files\About_Impor\Impor 5.17.0\impor\imporc.exe (3478016 字节)
+  自举源码                  C:\Users\41482\Desktop\Impor_Master_Files\About_Impor\Impor 5.17.0\bootstrap\imporc.impor (353625 字节)
+
+== 第一代：G0 编译 imporc.impor ================================================
+  C:\Users\41482\Desktop\Impor_Master_Files\About_Impor\Impor 5.17.0\bootstrap\imporc.impor : 已生成  C:\Users\41482\AppData\Local\Temp\impor-boot-d2f413c6\G1.exe
+  G1                    3478016 字节
+  耗时                    2.4 秒
+
+== 第二代：G1 编译 imporc.impor ================================================
+  C:\Users\41482\Desktop\Impor_Master_Files\About_Impor\Impor 5.17.0\bootstrap\imporc.impor : 已生成  C:\Users\41482\AppData\Local\Temp\impor-boot-d2f413c6\G2.exe
+  G2                    3478016 字节
+  耗时                    2.6 秒
+
+== 哈希 ====================================================================
+  G0 种子                 8DBD57B141E68609475276F11B81832A37A37DFDE9F5CB002B27E318ABEA1557
+  G1                    8DBD57B141E68609475276F11B81832A37A37DFDE9F5CB002B27E318ABEA1557
+  G2                    8DBD57B141E68609475276F11B81832A37A37DFDE9F5CB002B27E318ABEA1557
+
+== 结论 ====================================================================
+  固定点                   G1 == G2，自举收敛
+  种子                    G0 == G1，种子本身就在固定点上
+  已知固定点                 与脚本记录的 8DBD57B141E6… 一致
+
+== 功能验证（G2 编译真实脚本并运行） ====================================================
+  C:\Users\41482\AppData\Local\Temp\impor-boot-d2f413c6\hello.impor : 已生成  C:\Users\41482\AppData\Local\Temp\impor-boot-d2f413c6\hello.exe
+  产物输出                  bootstrap-ok / 0123
+  判定                    通过
+
+自举成立：imporc.impor 编译出的二进制，等于编译它的那个二进制。
+整条链不经过 Python。

@@ -1,0 +1,5 @@
+var d = {}
+print(d.set("k", 1))
+print(d)
+
+@@rt:421516

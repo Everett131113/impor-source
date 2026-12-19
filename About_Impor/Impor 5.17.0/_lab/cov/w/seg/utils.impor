@@ -1,0 +1,249 @@
+# std/utils —— 断言、日志、计时、路径、编码、随机数、常用小工具
+
+def assert_eq(a, b, msg: str) -> bool
+    if a != b
+        print("断言失败：" + msg)
+        print("  实际：" + to_str(a))
+        print("  期望：" + to_str(b))
+        return false
+    return true
+
+def assert_true(v, msg: str) -> bool
+    if not v
+        print("断言失败：" + msg)
+        return false
+    return true
+
+def log(level: str, msg: str)
+    print("[" + level + "] " + msg)
+
+def info(msg: str)
+    log("信息", msg)
+
+def warn(msg: str)
+    log("警告", msg)
+
+def error(msg: str)
+    log("错误", msg)
+
+def debug(msg: str)
+    log("调试", msg)
+
+def basename(p: str) -> str
+    var i = p.rfind("/")
+    if i < 0
+        return p
+    return p.slice(i + 1)
+
+def dirname(p: str) -> str
+    var i = p.rfind("/")
+    if i < 0
+        return "."
+    if i == 0
+        return "/"
+    return p[0:i]
+
+def extname(p: str) -> str
+    var b = basename(p)
+    var i = b.rfind(".")
+    if i <= 0
+        return ""
+    return b.slice(i)
+
+def stem(p: str) -> str
+    var b = basename(p)
+    var e = extname(b)
+    if len(e) == 0
+        return b
+    return b[0:len(b) - len(e)]
+
+def join_path(a: str, b: str) -> str
+    if len(a) == 0
+        return b
+    if a.cp_at(len(a) - 1) == 47
+        return a + b
+    return a + "/" + b
+
+def hex_of(n: int, width: int) -> str
+    var digits = "0123456789abcdef"
+    if n == 0
+        # 5.18.16：原来写 `"0".zfill(width)`——字面量调方法在 Impor 里是语法错误。
+        var zs = "0"
+        while len(zs) < width
+            zs = "0" + zs
+        return zs
+    var neg = false
+    if n < 0
+        neg = true
+        n = -n
+    var s = ""
+    while n > 0
+        var d = n % 16
+        s = digits[d:d + 1] + s
+        n = int(n / 16)
+    if neg
+        s = "-" + s
+    return s.zfill(width)
+
+def bin_of(n: int, width: int) -> str
+    if n == 0
+        # 5.18.16：原来写 `"0".zfill(width)`——字面量调方法在 Impor 里是语法错误。
+        var zs = "0"
+        while len(zs) < width
+            zs = "0" + zs
+        return zs
+    var neg = false
+    if n < 0
+        neg = true
+        n = -n
+    var s = ""
+    while n > 0
+        if n % 2 == 1
+            s = "1" + s
+        else
+            s = "0" + s
+        n = int(n / 2)
+    if neg
+        s = "-" + s
+    return s.zfill(width)
+
+def clamp(v: int, lo: int, hi: int) -> int
+    if v < lo
+        return lo
+    if v > hi
+        return hi
+    return v
+
+def lerp(a: float, b: float, t: float) -> float
+    return a + (b - a) * t
+
+def sign(v: int) -> int
+    if v > 0
+        return 1
+    if v < 0
+        return -1
+    return 0
+
+def between(v: int, lo: int, hi: int) -> bool
+    return v >= lo and v <= hi
+
+def chunk(xs: list, size: int) -> list
+    var out = []
+    if size <= 0
+        return out
+    var i = 0
+    var n = len(xs)
+    while i < n
+        out.append(xs[i:i + size])
+        i += size
+    return out
+
+def flatten(xs: list) -> list
+    var out = []
+    for x in xs
+        if type(x) == "list"
+            for y in x
+                out.append(y)
+        else
+            out.append(x)
+    return out
+
+def uniq(xs: list) -> list
+    var seen = {}
+    var out = []
+    for x in xs
+        var k = to_str(x)
+        if not seen.has(k)
+            seen.set(k, 1)
+            out.append(x)
+    return out
+
+def zip2(a: list, b: list) -> list
+    var out = []
+    var n = len(a)
+    if len(b) < n
+        n = len(b)
+    var i = 0
+    while i < n
+        out.append([a.get(i), b.get(i)])
+        i += 1
+    return out
+
+def enumerate2(xs: list) -> list
+    var out = []
+    var i = 0
+    while i < len(xs)
+        out.append([i, xs.get(i)])
+        i += 1
+    return out
+
+def any_true(xs: list) -> bool
+    for x in xs
+        if x
+            return true
+    return false
+
+def all_true(xs: list) -> bool
+    for x in xs
+        if not x
+            return false
+    return true
+
+def count_if(xs: list, pred) -> int
+    var n = 0
+    for x in xs
+        if pred(x)
+            n += 1
+    return n
+
+def min_by(xs: list, key)
+    if len(xs) == 0
+        return nil
+    var best = xs.get(0)
+    var bk = key(best)
+    var i = 1
+    while i < len(xs)
+        var v = xs.get(i)
+        var k = key(v)
+        if k < bk
+            bk = k
+            best = v
+        i += 1
+    return best
+
+def max_by(xs: list, key)
+    if len(xs) == 0
+        return nil
+    var best = xs.get(0)
+    var bk = key(best)
+    var i = 1
+    while i < len(xs)
+        var v = xs.get(i)
+        var k = key(v)
+        if k > bk
+            bk = k
+            best = v
+        i += 1
+    return best
+
+def sum_by(xs: list, key) -> int
+    var s = 0
+    for x in xs
+        s += key(x)
+    return s
+
+def partition(xs: list, pred) -> list
+    var yes = []
+    var no = []
+    for x in xs
+        if pred(x)
+            yes.append(x)
+        else
+            no.append(x)
+    return [yes, no]
+
+def take(xs: list, n: int) -> list
+    return xs[0:n]
+
+def drop(xs: list, n: int) -> list
+    return xs[n:len(xs)]

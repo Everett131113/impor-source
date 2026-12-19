@@ -1,0 +1,4 @@
+def f(if):
+    return 1
+
+@@rt:423061

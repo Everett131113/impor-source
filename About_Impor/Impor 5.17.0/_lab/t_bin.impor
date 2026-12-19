@@ -1,0 +1,4 @@
+var p = fileread("C:/Users/41482/Desktop/Impor_Master_Files/About_Impor/Impor 5.17.0/apps/impor_binhttp/_shot.png")
+print(len(p))
+print(strlen_bytes(p))
+print(filesize("C:/Users/41482/Desktop/Impor_Master_Files/About_Impor/Impor 5.17.0/apps/impor_binhttp/_shot.png"))

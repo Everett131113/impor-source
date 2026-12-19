@@ -1,0 +1,27 @@
+import strkit
+import mathx
+import arrx
+import datex
+
+print("strkit.repeat=" + strkit.repeat("ab", 3))
+print("strkit.center=[" + strkit.center("ab", 6, "-") + "]")
+print("strkit.truncate=" + strkit.truncate("abcdefgh", 5, "..."))
+print("strkit.word_count=" + str(strkit.word_count("  a b  c ")))
+print("strkit.slug=" + strkit.slug("Hello  World  Impor"))
+print("strkit.title=" + strkit.title("hello world"))
+print("mathx.pow=" + str(mathx.pow_int(2, 10)))
+print("mathx.sqrt9=" + str(mathx.sqrt(9)))
+print("mathx.round_to=" + str(mathx.round_to(2.5678, 2)))
+print("mathx.mean=" + str(mathx.mean([1, 2, 3, 4])))
+print("mathx.median_odd=" + str(mathx.median([5, 1, 3])))
+print("mathx.median_even=" + str(mathx.median([1, 2, 3, 4])))
+print("mathx.pct=" + str(mathx.pct(1, 4)))
+var chunks = arrx.chunk([1, 2, 3, 4, 5], 2)
+print("arrx.chunk=" + str(len(chunks)) + "x" + str(len(chunks[0])) + "/" + str(len(chunks[2])))
+print("arrx.flatten=" + str(arrx.flatten([[1, 2], [3]])))
+print("arrx.unique=" + str(arrx.unique([1, 2, 1, 3, 2])))
+print("datex.leap=" + str(datex.is_leap(2024)) + str(datex.is_leap(1900)))
+print("datex.dim=" + str(datex.days_in_month(2024, 2)))
+print("datex.doy=" + str(datex.day_of_year(2026, 12, 19)))
+print("datex.between=" + str(datex.days_between(2026, 12, 19, 2026, 12, 20)))
+print("datex.iso=" + datex.iso(2026, 12, 1))

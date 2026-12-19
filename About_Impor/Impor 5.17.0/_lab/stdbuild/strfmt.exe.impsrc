@@ -1,0 +1,262 @@
+# std/strfmt —— 数值与文本格式化：定点小数、千分位、百分比、罗马数字、中文数字
+
+def repeat_c(c: str, n: int) -> str
+    var out = ""
+    var i = 0
+    while i < n
+        out = out + c
+        i += 1
+    return out
+
+def fixed(x: float, digits: int) -> str
+    if digits < 0
+        digits = 0
+    var m = 1.0
+    var i = 0
+    while i < digits
+        m = m * 10.0
+        i += 1
+    var neg = false
+    var v = x
+    if v < 0.0
+        neg = true
+        v = -v
+    var scaled = int(v * m + 0.5)
+    var ip = int(scaled / m)
+    var fp = scaled - ip * int(m)
+    var out = to_str(ip)
+    if digits > 0
+        var fs = to_str(fp)
+        while len(fs) < digits
+            fs = "0" + fs
+        out = out + "." + fs
+    if neg and (ip != 0 or fp != 0)
+        return "-" + out
+    return out
+
+def thousands(n: int) -> str
+    var neg = false
+    var v = n
+    if v < 0
+        neg = true
+        v = -v
+    var s = to_str(v)
+    var out = ""
+    var c = 0
+    var i = len(s) - 1
+    while i >= 0
+        out = s[i:i + 1] + out
+        c += 1
+        if c % 3 == 0 and i > 0
+            out = "," + out
+        i -= 1
+    if neg
+        return "-" + out
+    return out
+
+def thousands_f(x: float, digits: int) -> str
+    var s = fixed(x, digits)
+    var neg = false
+    if s[0:1] == "-"
+        neg = true
+        s = s[1:len(s)]
+    var dot = s.find(".")
+    var head = s
+    var tail = ""
+    if dot >= 0
+        head = s[0:dot]
+        tail = s[dot:len(s)]
+    var body = thousands(int(head))
+    if neg
+        return "-" + body + tail
+    return body + tail
+
+def percent(x: float, digits: int) -> str
+    return fixed(x * 100.0, digits) + "%"
+
+def money(cents: int, symbol: str) -> str
+    var neg = false
+    var v = cents
+    if v < 0
+        neg = true
+        v = -v
+    var ip = int(v / 100)
+    var fp = v - ip * 100
+    var fs = to_str(fp)
+    if len(fs) < 2
+        fs = "0" + fs
+    var body = symbol + thousands(ip) + "." + fs
+    if neg
+        return "-" + body
+    return body
+
+def ordinal(n: int) -> str
+    if n % 100 >= 11 and n % 100 <= 13
+        return to_str(n) + "th"
+    var r = n % 10
+    if r == 1
+        return to_str(n) + "st"
+    if r == 2
+        return to_str(n) + "nd"
+    if r == 3
+        return to_str(n) + "rd"
+    return to_str(n) + "th"
+
+def roman(n: int) -> str
+    if n <= 0 or n > 3999
+        return to_str(n)
+    var vals = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1]
+    var syms = ["M", "CM", "D", "CD", "C", "XC", "L", "XL", "X", "IX", "V", "IV", "I"]
+    var out = ""
+    var i = 0
+    while i < len(vals)
+        while n >= vals.get(i)
+            out = out + syms.get(i)
+            n = n - vals.get(i)
+        i += 1
+    return out
+
+def unroman(s: str) -> int
+    var total = 0
+    var prev = 0
+    var i = len(s) - 1
+    while i >= 0
+        var v = roman_value(s[i:i + 1])
+        if v < prev
+            total = total - v
+        else
+            total = total + v
+            prev = v
+        i -= 1
+    return total
+
+def roman_value(c: str) -> int
+    if c == "I"
+        return 1
+    if c == "V"
+        return 5
+    if c == "X"
+        return 10
+    if c == "L"
+        return 50
+    if c == "C"
+        return 100
+    if c == "D"
+        return 500
+    if c == "M"
+        return 1000
+    return 0
+
+def cnum(n: int) -> str
+    # 中文数字，支持到亿级，口语写法（一十一 → 十一）
+    if n == 0
+        return "零"
+    if n < 0
+        return "负" + cnum(-n)
+    var digits = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"]
+    var units = ["", "十", "百", "千"]
+    var big = ["", "万", "亿"]
+    var parts = []
+    var v = n
+    var bi = 0
+    while v > 0
+        var seg = v % 10000
+        v = int(v / 10000)
+        if seg > 0
+            var s = ""
+            var zero = false
+            var p = 0
+            while p < 4
+                var d = seg % 10
+                seg = int(seg / 10)
+                if d == 0
+                    if len(s) > 0
+                        zero = true
+                else
+                    if zero
+                        s = "零" + s
+                        zero = false
+                    s = digits.get(d) + units.get(p) + s
+                p += 1
+            parts.append(s + big.get(bi))
+        elif len(parts) > 0
+            parts.append("零")
+        bi += 1
+    var out = ""
+    var i = len(parts) - 1
+    while i >= 0
+        out = out + parts.get(i)
+        i -= 1
+    if out[0:2] == "一十"
+        out = out[1:len(out)]
+    return out
+
+def pad_zero(n: int, w: int) -> str
+    var s = to_str(n)
+    while len(s) < w
+        s = "0" + s
+    return s
+
+def bin_str(n: int, w: int) -> str
+    var out = ""
+    var v = n
+    if v < 0
+        v = v + 4294967296
+    while v > 0
+        if v % 2 == 1
+            out = "1" + out
+        else
+            out = "0" + out
+        v = int(v / 2)
+    if len(out) == 0
+        out = "0"
+    while len(out) < w
+        out = "0" + out
+    return out
+
+def hex_str(n: int, w: int) -> str
+    var d = "0123456789ABCDEF"
+    var v = n
+    if v < 0
+        v = v + 4294967296
+    var out = ""
+    while v > 0
+        out = d[v % 16:v % 16 + 1] + out
+        v = int(v / 16)
+    if len(out) == 0
+        out = "0"
+    while len(out) < w
+        out = "0" + out
+    return out
+
+def bytes_human(n: float) -> str
+    var units = ["B", "KB", "MB", "GB", "TB"]
+    var v = n
+    var i = 0
+    while v >= 1024.0 and i < len(units) - 1
+        v = v / 1024.0
+        i += 1
+    return fixed(v, 1) + " " + units.get(i)
+
+def align_left(s: str, w: int) -> str
+    return s + repeat_c(" ", w - dwidth(s))
+
+def align_right(s: str, w: int) -> str
+    return repeat_c(" ", w - dwidth(s)) + s
+
+def truncate_cn(s: str, w: int, tail: str) -> str
+    if dwidth(s) <= w
+        return s
+    var out = ""
+    var cur = 0
+    var i = 0
+    while i < len(s)
+        var ch = s[i:i + 1]
+        var cw = dwidth(ch)
+        if cur + cw + dwidth(tail) > w
+            break
+        out = out + ch
+        cur = cur + cw
+        i += 1
+    return out + tail
+@@rt:388464

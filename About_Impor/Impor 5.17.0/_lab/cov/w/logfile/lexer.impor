@@ -1,0 +1,509 @@
+# std/lexer —— 通用词法分析器 + Pratt 表达式解析器 + 求值器
+# 用途：写配置 DSL、公式引擎、迷你语言，不必自己重写分词逻辑。
+
+# 5.18.17：`", ".join(xs)` 在 Impor 里是语法错误——字面量不能直接调方法，
+# join 也不是内建。这里给模块一份私有的拼接实现。
+def _lx_join(xs: list, sep: str) -> str
+    var s = ""
+    var i = 0
+    var n = len(xs)
+    while i < n
+        if i > 0
+            s = s + sep
+        s = s + xs[i]
+        i += 1
+    return s
+
+# 5.18.17：`self.ops1.contains(ch)` —— contains 不是字符串方法，
+# 一跑到就报 E1006「字符串无此方法」。改用逐字符比较。
+def _lx_has(s: str, ch: str) -> bool
+    var i = 0
+    while i < len(s)
+        if s[i] == ch
+            return true
+        i += 1
+    return false
+
+exception LexError
+
+class Token
+    def __init__(self, kind: str, text: str, line: int, col: int)
+        self.kind = kind
+        self.text = text
+        self.line = line
+        self.col = col
+    # 5.18.17：这里原来还有第二个 `def __init__(self, kind)`，想做"只给 kind 的
+    # 简写构造"。Impor 不支持方法重载（C 后端按名字直出 m_Token___init__），
+    # 两个同名函数在 C 层就是 redefinition。而自举编译器目前也不支持默认参数，
+    # 所以不能合成一个带默认值的版本。这个类在本模块内没有实例化点，直接去掉
+    # 一参版本，保留信息完整的那一个。
+
+def is_digit(c: str) -> bool
+    if len(c) == 0
+        return false
+    return ord(c) >= 48 and ord(c) <= 57
+
+def is_alpha(c: str) -> bool
+    if len(c) == 0
+        return false
+    var o = ord(c)
+    if o >= 97 and o <= 122
+        return true
+    if o >= 65 and o <= 90
+        return true
+    if o == 95
+        return true
+    if o > 127
+        return true
+    return false
+
+def is_alnum(c: str) -> bool
+    return is_alpha(c) or is_digit(c)
+
+def is_space(c: str) -> bool
+    var o = ord(c)
+    if o == 32 or o == 9 or o == 13 or o == 10
+        return true
+    return false
+
+class Lexer
+    def __init__(self, src: str)
+        self.src = src
+        self.n = len(src)
+        self.i = 0
+        self.line = 1
+        self.col = 1
+        self.kws = {}
+        self.ops3 = ["**=", "<<=", ">>=", "..."]
+        self.ops2 = ["==", "!=", "<=", ">=", "**", "//", "&&", "||", "->", "+=", "-=", "*=", "/="]
+        self.ops1 = "+-*/%<>=()[]{},:;.!&|^~?"
+
+    def add_kw(self, w: str)
+        self.kws.set(w, 1)
+
+    def at(self, k: int) -> str
+        if k < 0 or k >= self.n
+            return ""
+        return self.src[k:k + 1]
+
+    def cur(self) -> str
+        return self.at(self.i)
+
+    def adv(self)
+        var c = self.cur()
+        self.i += 1
+        if c == "\n"
+            self.line += 1
+            self.col = 1
+        else
+            self.col += 1
+        return c
+
+    def skip_ws(self)
+        while self.i < self.n
+            var c = self.cur()
+            if is_space(c)
+                self.adv()
+            elif c == "#"
+                while self.i < self.n and not (self.cur() == "\n")
+                    self.adv()
+            elif c == "/" and self.at(self.i + 1) == "/"
+                while self.i < self.n and not (self.cur() == "\n")
+                    self.adv()
+            elif c == "/" and self.at(self.i + 1) == "*"
+                self.adv()
+                self.adv()
+                while self.i < self.n
+                    if self.cur() == "*" and self.at(self.i + 1) == "/"
+                        self.adv()
+                        self.adv()
+                        break
+                    self.adv()
+            else
+                break
+
+    def read_number(self) -> str
+        var out = ""
+        var seen_dot = false
+        while self.i < self.n
+            var c = self.cur()
+            if is_digit(c)
+                out = out + self.adv()
+            elif c == "." and not seen_dot and is_digit(self.at(self.i + 1))
+                seen_dot = true
+                out = out + self.adv()
+            elif (c == "x" or c == "X") and len(out) == 1 and out == "0"
+                out = out + self.adv()
+                while self.i < self.n and is_hex(self.cur())
+                    out = out + self.adv()
+                return out
+            elif c == "e" or c == "E"
+                out = out + self.adv()
+                if self.cur() == "-" or self.cur() == "+"
+                    out = out + self.adv()
+            else
+                break
+        return out
+
+    def read_ident(self) -> str
+        var out = ""
+        while self.i < self.n and is_alnum(self.cur())
+            out = out + self.adv()
+        return out
+
+    def read_string(self) -> str
+        var q = self.adv()
+        var out = ""
+        while self.i < self.n
+            var c = self.cur()
+            if c == "\\"
+                self.adv()
+                var e = self.adv()
+                if e == "n"
+                    out = out + "\n"
+                elif e == "t"
+                    out = out + "\t"
+                elif e == "r"
+                    out = out + "\r"
+                elif e == "0"
+                    out = out + chr(0)
+                else
+                    out = out + e
+            elif c == q
+                self.adv()
+                break
+            else
+                out = out + self.adv()
+        return out
+
+    def next(self) -> dict
+        self.skip_ws()
+        if self.i >= self.n
+            return {"kind": "eof", "text": "", "line": self.line, "col": self.col}
+        var ln = self.line
+        var cl = self.col
+        var c = self.cur()
+        if is_digit(c)
+            var s = self.read_number()
+            return {"kind": "num", "text": s, "line": ln, "col": cl}
+        if c == '"' or c == "'"
+            s = self.read_string()
+            return {"kind": "str", "text": s, "line": ln, "col": cl}
+        if is_alpha(c)
+            s = self.read_ident()
+            if self.kws.has(s)
+                return {"kind": "kw", "text": s, "line": ln, "col": cl}
+            return {"kind": "id", "text": s, "line": ln, "col": cl}
+        var o3 = self.src[self.i:self.i + 3]
+        for o in self.ops3
+            if o3 == o
+                self.adv()
+                self.adv()
+                self.adv()
+                return {"kind": "op", "text": o, "line": ln, "col": cl}
+        var o2 = self.src[self.i:self.i + 2]
+        for o in self.ops2
+            if o2 == o
+                self.adv()
+                self.adv()
+                return {"kind": "op", "text": o, "line": ln, "col": cl}
+        var ch = self.adv()
+        if _lx_has(self.ops1, ch)
+            return {"kind": "op", "text": ch, "line": ln, "col": cl}
+        return {"kind": "err", "text": ch, "line": ln, "col": cl}
+
+    def tokens(self) -> list
+        var out = []
+        while true
+            var t = self.next()
+            out.append(t)
+            if t.get("kind") == "eof"
+                break
+        return out
+
+def is_hex(c: str) -> bool
+    if len(c) == 0
+        return false
+    var o = ord(c)
+    if o >= 48 and o <= 57
+        return true
+    if o >= 97 and o <= 102
+        return true
+    if o >= 65 and o <= 70
+        return true
+    return false
+
+def tokenize(src: str) -> list
+    var lx = Lexer(src)
+    return lx.tokens()
+
+def kinds(toks: list) -> list
+    var out = []
+    for t in toks
+        out.append(t.get("kind"))
+    return out
+
+def texts(toks: list) -> list
+    var out = []
+    for t in toks
+        out.append(t.get("text"))
+    return out
+
+# ---------- Pratt 解析器 ----------
+
+def prec_of(op: str) -> int
+    if op == "||"
+        return 1
+    if op == "&&"
+        return 2
+    if op == "==" or op == "!="
+        return 3
+    if op == "<" or op == ">" or op == "<=" or op == ">="
+        return 4
+    if op == "+" or op == "-"
+        return 5
+    if op == "*" or op == "/" or op == "%" or op == "//"
+        return 6
+    if op == "**"
+        return 7
+    return 0
+
+def is_right_assoc(op: str) -> bool
+    return op == "**"
+
+class Parser
+    def __init__(self, toks: list)
+        self.t = toks
+        self.i = 0
+
+    def peek(self) -> dict
+        if self.i >= len(self.t)
+            return {"kind": "eof", "text": ""}
+        return self.t.get(self.i)
+
+    def cur_text(self) -> str
+        return self.peek().get("text")
+
+    def take(self) -> dict
+        var d = self.peek()
+        self.i += 1
+        return d
+
+    def expect(self, tx: str) -> dict
+        var d = self.take()
+        if not (d.get("text") == tx)
+            raise LexError("期望 " + tx + " 但得到 " + d["text"])
+        return d
+
+    def parse(self)
+        var node = self.expr(0)
+        return node
+
+    def expr(self, minp: int)
+        var d = self.take()
+        var k = d.get("kind")
+        var tx = d.get("text")
+        if k == "num"
+            var left = {"t": "num", "v": to_num(tx)}
+        elif k == "str"
+            left = {"t": "str", "v": tx}
+        elif k == "id"
+            if self.cur_text() == "("
+                self.take()
+                var args = []
+                if not (self.cur_text() == ")")
+                    args.append(self.expr(0))
+                    while self.cur_text() == ","
+                        self.take()
+                        args.append(self.expr(0))
+                self.expect(")")
+                left = {"t": "call", "name": tx, "args": args}
+            else
+                left = {"t": "var", "name": tx}
+        elif tx == "("
+            left = self.expr(0)
+            self.expect(")")
+        elif tx == "-"
+            left = {"t": "neg", "x": self.expr(8)}
+        elif tx == "+"
+            left = {"t": "pos", "x": self.expr(8)}
+        elif tx == "!"
+            left = {"t": "not", "x": self.expr(8)}
+        elif k == "eof"
+            return {"t": "nil"}
+        else
+            raise LexError("无法解析的记号 " + tx)
+        while true
+            var ct = self.cur_text()
+            var p = prec_of(ct)
+            if p == 0 or p <= minp
+                break
+            if not (self.peek().get("kind") == "op")
+                break
+            self.take()
+            var nxt = p
+            if not is_right_assoc(ct)
+                nxt = p
+            var right = self.expr(p)
+            left = {"t": "bin", "op": ct, "l": left, "r": right}
+        return left
+
+def to_num(s: str)
+    if len(s) > 2 and s[0:1] == "0" and (s[1:2] == "x" or s[1:2] == "X")
+        return hex_to_int(s[2:len(s)])
+    return float(s)
+
+def hex_to_int(s: str) -> int
+    var v = 0
+    var i = 0
+    while i < len(s)
+        var c = s[i:i + 1]
+        var o = ord(c)
+        var d = 0
+        if o >= 48 and o <= 57
+            d = o - 48
+        elif o >= 97 and o <= 102
+            d = o - 87
+        elif o >= 65 and o <= 70
+            d = o - 55
+        v = v * 16 + d
+        i += 1
+    return v
+
+def parse_src(src: str)
+    var lx = Lexer(src)
+    var toks = lx.tokens()
+    var ps = Parser(toks)
+    return ps.parse()
+
+# ---------- 求值 ----------
+
+def eval_node(node: dict, env: dict)
+    var t = node.get("t")
+    if t == "num" or t == "str"
+        return node.get("v")
+    if t == "nil"
+        return nil
+    if t == "var"
+        var n = node.get("name")
+        if env.has(n)
+            return env.get(n)
+        return nil
+    if t == "neg"
+        return -eval_node(node.get("x"), env)
+    if t == "pos"
+        return eval_node(node.get("x"), env)
+    if t == "not"
+        return not eval_node(node.get("x"), env)
+    if t == "bin"
+        var op = node.get("op")
+        var a = eval_node(node.get("l"), env)
+        var b = eval_node(node.get("r"), env)
+        if op == "+"
+            return a + b
+        if op == "-"
+            return a - b
+        if op == "*"
+            return a * b
+        if op == "/"
+            return a / b
+        if op == "%"
+            return a % b
+        if op == "**"
+            return pow(a, b)
+        if op == "=="
+            return a == b
+        if op == "!="
+            return not (a == b)
+        if op == "<"
+            return a < b
+        if op == ">"
+            return a > b
+        if op == "<="
+            return a <= b
+        if op == ">="
+            return a >= b
+        if op == "&&"
+            return a and b
+        if op == "||"
+            return a or b
+        return nil
+    if t == "call"
+        n = node.get("name")
+        var args = []
+        for x in node.get("args")
+            args.append(eval_node(x, env))
+        return call_fn(n, args)
+    return nil
+
+def call_fn(n: str, args: list)
+    if n == "sqrt"
+        return sqrt(args.get(0))
+    if n == "abs"
+        return abs(args.get(0))
+    if n == "floor"
+        return floor(args.get(0))
+    if n == "ceil"
+        return ceil(args.get(0))
+    if n == "round"
+        return round(args.get(0))
+    if n == "min"
+        # 5.18.17：Impor 的 min 是两参内建（rt_min2），不收列表。
+        # 原来写 min(args) 会被发成 rt_min2(args) → C 层 too few arguments。
+        var mn = args.get(0)
+        var mi = 1
+        while mi < len(args)
+            if args.get(mi) < mn
+                mn = args.get(mi)
+            mi += 1
+        return mn
+    if n == "max"
+        var mx = args.get(0)
+        var mi2 = 1
+        while mi2 < len(args)
+            if args.get(mi2) > mx
+                mx = args.get(mi2)
+            mi2 += 1
+        return mx
+    if n == "sin"
+        return sin(args.get(0))
+    if n == "cos"
+        return cos(args.get(0))
+    if n == "log"
+        return log(args.get(0))
+    if n == "pow"
+        return pow(args.get(0), args.get(1))
+    return nil
+
+def evaluate(src: str)
+    return evaluate_env(src, {})
+
+def evaluate_env(src: str, env: dict)
+    var node = parse_src(src)
+    return eval_node(node, env)
+
+def define(env: dict, name: str, val)
+    env.set(name, val)
+
+def ast_text(node: dict) -> str
+    var t = node.get("t")
+    if t == "num"
+        return to_str(node.get("v"))
+    if t == "str"
+        return '"' + node.get("v") + '"'
+    if t == "var"
+        return node.get("name")
+    if t == "neg"
+        return "-(" + ast_text(node.get("x")) + ")"
+    if t == "pos"
+        return "+(" + ast_text(node.get("x")) + ")"
+    if t == "not"
+        return "!(" + ast_text(node.get("x")) + ")"
+    if t == "bin"
+        return "(" + ast_text(node.get("l")) + " " + node.get("op") + " " + ast_text(node.get("r")) + ")"
+    if t == "call"
+        var parts = []
+        for a in node.get("args")
+            parts.append(ast_text(a))
+        return node.get("name") + "(" + _lx_join(parts, ", ") + ")"
+    return "?"

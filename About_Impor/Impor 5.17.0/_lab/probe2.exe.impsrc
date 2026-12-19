@@ -1,0 +1,9 @@
+print("rc:", system("cmd /c dir /b lib\std\algo.impor > _lab\ls.txt"))
+print("read:", read_file("_lab/ls.txt"))
+print("lines:", readlines("_lab/ls.txt"))
+print("spawn:", proc_spawn("cmd /c echo spawned"))
+writeln("_lab/w2.txt", "第一行")
+writeln("_lab/w2.txt", "第二行")
+print("w2:", read_file("_lab/w2.txt"))
+print("rm:", remove("_lab/w1.txt"), file_exists("_lab/w1.txt"))
+@@rt:408416

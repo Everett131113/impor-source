@@ -1,0 +1,35 @@
+VM 补 44 个内建：文件/字符串/数组/随机/时间五组两侧逐行一致
+
+自举侧 285 个内建名，原生 VM 主表 101 个，差集 224。抓用不到的名字补
+没有意义，先补「把一段真实业务脚本从自举搬到 VM 能不能跑」最要紧的五组:
+
+  文件 6：exedir filecat filelines filelist filemkdir filemv
+  字符串 10：strcount strend strfind strftime strjoin strlines strpad
+             strreplace strsplit strstart
+  数组 10：arrappend arrcount arrdup arrfill arrfind arrinsert arrpop
+           arrremove arrrev arrsort
+  随机 11：choice choices gauss randi randint random randrange randstr
+           sample seed shuffle
+  时间 7：clock cpu_count ctime monotonic now sleep time
+
+实现上不动主表。g_bi_names[BI_COUNT] / BI_ enum / call_builtin 的 switch
+三处一一对应，插 47 项要同时改三处还要挪 101 个下标，碰到已验收的路径就是
+自找回归。新文件 imp_bi_pack.c 用 id 偏移：函数对象 bi 存 20000+id，
+call_builtin 在 switch 前分流。回退只需删 imp_vm_init 里的两行调用。
+
+四个「照名字实现会错」的点，全部按自举派发为准实测改齐:
+  - arrsort 原地、返回 none（派发接的是 rt_arrsort_inplace，不是 rt_arrsort）
+  - shuffle 原地、返回 none（走 random 模块派发 *out = v_null()）
+  - filecat/filelines 文本模式读（CRLF 归一，否则 print 结果多一个空行）
+  - randn / rand_uniform 不收：自举侧属 std.imporai（randn(shape) 建张量），
+    同名不同义，宁缺
+
+顺带修掉自举侧真 bug（新账目 #26）：choices() 与 sample() 一调用就 abort，
+原因是 Val out = v_arr() 只造头、a == NULL，紧接 rt_arrappend 判 !a.a 直接
+abort。已补 out.a = arr_new(0)。这两个函数此前没有用例覆盖到。
+
+证据：
+  _lab\bi_pack.impor 46 行输出，两侧同批跑逐行 diff，非时钟非路径差异 0
+  （允许差异只有 exedir 的 exe 目录、ctime/now 的时刻）
+  六道闸门 6/6：conformance 74.9s / parity 12.8s / error_contract 6.0s /
+  AST 1.3s / 固定点 6.4s / 账本 1.3s

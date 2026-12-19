@@ -1,0 +1,5 @@
+def list()
+    return 1
+print(list())
+export list
+@@rt:408416

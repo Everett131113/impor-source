@@ -1,0 +1,12 @@
+class P
+    def __init__(self, x = 3, y = 4)
+        set self.x = x
+        set self.y = y
+    def scale(self, k = 10)
+        return self.x * k
+var a = P()
+print(a.x, a.y, a.scale())
+var b = P(7)
+print(b.x, b.scale(3))
+
+@@rt:421516

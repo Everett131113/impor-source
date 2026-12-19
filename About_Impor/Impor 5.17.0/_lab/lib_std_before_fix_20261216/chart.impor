@@ -1,0 +1,453 @@
+import strfmt
+
+# std/chart —— 终端图表：柱状、横条、折线、散点、饼图、热力、直方、蜡烛
+# 全部返回字符串，可直接 print。中文标签靠 dwidth/dpad 对齐。
+
+def rpt(s: str, n: int) -> str
+    if n <= 0
+        return ""
+    out = ""
+    i = 0
+    while i < n
+        out = out + s
+        i += 1
+    return out
+
+def nums_of(xs: list) -> list
+    out = []
+    for x in xs
+        out.append(x * 1.0)
+    return out
+
+def max_of(xs: list)
+    if len(xs) == 0
+        return 0
+    m = xs.get(0)
+    for x in xs
+        if x > m
+            m = x
+    return m
+
+def min_of(xs: list)
+    if len(xs) == 0
+        return 0
+    m = xs.get(0)
+    for x in xs
+        if x < m
+            m = x
+    return m
+
+def fmt_num(v) -> str
+    r = round(v)
+    if abs(v - r) < 0.0001
+        return to_str(int(r))
+    return strfmt.fixed(v, 2)
+
+def bar_chart(labels: list, values: list, width: int) -> str
+    if len(values) == 0
+        return ""
+    mx = max_of(values)
+    if mx == 0
+        mx = 1
+    out = ""
+    i = 0
+    lab_w = 0
+    for l in labels
+        w = dwidth(l)
+        if w > lab_w
+            lab_w = w
+    while i < len(values)
+        v = values.get(i)
+        n = int(round(v * width / mx))
+        if n < 1 and v > 0
+            n = 1
+        lab = ""
+        if i < len(labels)
+            lab = labels.get(i)
+        out = out + dpad(lab, lab_w) + " | " + rpt("█", n) + " " + fmt_num(v) + "\n"
+        i += 1
+    return out
+
+def hbar(labels: list, values: list) -> str
+    return bar_chart(labels, values, 40)
+
+def sparkline(values: list) -> str
+    blocks = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"]
+    if len(values) == 0
+        return ""
+    lo = min_of(values)
+    hi = max_of(values)
+    span = hi - lo
+    if span == 0
+        span = 1
+    out = ""
+    for v in values
+        k = int((v - lo) * 7 / span)
+        if k < 0
+            k = 0
+        if k > 7
+            k = 7
+        out = out + blocks.get(k)
+    return out
+
+def line_chart(values: list, height: int, width_mark: str) -> str
+    n = len(values)
+    if n == 0 or height < 2
+        return ""
+    lo = min_of(values)
+    hi = max_of(values)
+    span = hi - lo
+    if span == 0
+        span = 1
+    grid = []
+    r = 0
+    while r < height
+        row = []
+        c = 0
+        while c < n
+            row.append(" ")
+            c += 1
+        grid.append(row)
+        r += 1
+    c = 0
+    while c < n
+        v = values.get(c)
+        k = int(round((v - lo) * (height - 1) / span))
+        if k < 0
+            k = 0
+        if k > height - 1
+            k = height - 1
+        grid.get(height - 1 - k).set(c, width_mark)
+        c += 1
+    out = ""
+    r = 0
+    while r < height
+        val = hi - r * span / (height - 1)
+        out = out + pad_left(fmt_num(val), 8) + " │" + "".join(grid.get(r)) + "\n"
+        r += 1
+    out = out + "         └" + rpt("─", n) + "\n"
+    return out
+
+def area_chart(values: list, height: int) -> str
+    n = len(values)
+    if n == 0 or height < 2
+        return ""
+    lo = min_of(values)
+    hi = max_of(values)
+    span = hi - lo
+    if span == 0
+        span = 1
+    grid = []
+    r = 0
+    while r < height
+        row = []
+        c = 0
+        while c < n
+            row.append(" ")
+            c += 1
+        grid.append(row)
+        r += 1
+    c = 0
+    while c < n
+        v = values.get(c)
+        k = int(round((v - lo) * (height - 1) / span))
+        rr = 0
+        while rr <= k
+            grid.get(height - 1 - rr).set(c, "▒")
+            rr += 1
+        c += 1
+    out = ""
+    r = 0
+    while r < height
+        out = out + "".join(grid.get(r)) + "\n"
+        r += 1
+    return out
+
+def scatter(xs: list, ys: list, w: int, h: int) -> str
+    if len(xs) == 0 or w < 4 or h < 2
+        return ""
+    x0 = min_of(xs)
+    x1 = max_of(xs)
+    y0 = min_of(ys)
+    y1 = max_of(ys)
+    sx = x1 - x0
+    sy = y1 - y0
+    if sx == 0
+        sx = 1
+    if sy == 0
+        sy = 1
+    grid = []
+    r = 0
+    while r < h
+        row = []
+        c = 0
+        while c < w
+            row.append(" ")
+            c += 1
+        grid.append(row)
+        r += 1
+    i = 0
+    while i < len(xs)
+        cx = int((xs.get(i) - x0) * (w - 1) / sx)
+        cy = int((ys.get(i) - y0) * (h - 1) / sy)
+        if cx < 0
+            cx = 0
+        if cx > w - 1
+            cx = w - 1
+        if cy < 0
+            cy = 0
+        if cy > h - 1
+            cy = h - 1
+        grid.get(h - 1 - cy).set(cx, "•")
+        i += 1
+    out = ""
+    r = 0
+    while r < h
+        out = out + "".join(grid.get(r)) + "\n"
+        r += 1
+    return out
+
+def pie(labels: list, values: list, radius: int) -> str
+    total = 0.0
+    for v in values
+        total = total + v
+    if total <= 0
+        return ""
+    marks = ["░", "▒", "▓", "█", "▚", "▞", "▙", "▟"]
+    buckets = []
+    for v in values
+        buckets.append(int(v / total * 100))
+    size = radius * 2 + 1
+    out = ""
+    ry = 0
+    while ry < size
+        row = ""
+        rx = 0
+        while rx < size
+            dx = (rx - radius) * 1.0
+            dy = (ry - radius) * 2.0
+            if dx * dx + dy * dy <= radius * radius
+                ang = atan2(dy, dx)
+                if ang < 0
+                    ang = ang + 6.283185307
+                frac = ang / 6.283185307
+                acc = 0.0
+                idx = 0
+                hit = 0
+                for b in buckets
+                    acc = acc + b / 100.0
+                    if frac <= acc
+                        hit = idx
+                        break
+                    idx += 1
+                row = row + marks.get(hit % 8)
+            else
+                row = row + " "
+            rx += 1
+        out = out + row + "\n"
+        ry += 1
+    legend = ""
+    i = 0
+    while i < len(labels)
+        legend = legend + marks.get(i % 8) + " " + labels.get(i) + " " + to_str(buckets.get(i)) + "%\n"
+        i += 1
+    return out + legend
+
+def heatmap(rows: list, cols: list, matrix: list) -> str
+    shades = [" ", "░", "▒", "▓", "█"]
+    flat = []
+    for r in matrix
+        for v in r
+            flat.append(v)
+    lo = min_of(flat)
+    hi = max_of(flat)
+    span = hi - lo
+    if span == 0
+        span = 1
+    out = ""
+    i = 0
+    while i < len(matrix)
+        lab = ""
+        if i < len(rows)
+            lab = rows.get(i)
+        line = dpad(lab, 6) + " "
+        for v in matrix.get(i)
+            k = int((v - lo) * 4 / span)
+            if k < 0
+                k = 0
+            if k > 4
+                k = 4
+            line = line + shades.get(k) + shades.get(k)
+        out = out + line + "\n"
+        i += 1
+    return out
+
+def histogram(values: list, bins: int, width: int) -> str
+    if len(values) == 0 or bins < 1
+        return ""
+    lo = min_of(values)
+    hi = max_of(values)
+    if hi == lo
+        hi = lo + 1
+    counts = []
+    i = 0
+    while i < bins
+        counts.append(0)
+        i += 1
+    step = (hi - lo) / bins
+    for v in values
+        k = int((v - lo) / step)
+        if k >= bins
+            k = bins - 1
+        if k < 0
+            k = 0
+        counts.set(k, counts.get(k) + 1)
+    mx = max_of(counts)
+    out = ""
+    i = 0
+    while i < bins
+        a = lo + i * step
+        b = a + step
+        cnt = counts.get(i)
+        n = int(cnt * width / mx)
+        out = out + "[" + fmt_num(a) + "," + fmt_num(b) + ") " + rpt("█", n) + " " + to_str(cnt) + "\n"
+        i += 1
+    return out
+
+def candle(opens: list, highs: list, lows: list, closes: list, height: int) -> str
+    n = len(closes)
+    if n == 0 or height < 3
+        return ""
+    lo = min_of(lows)
+    hi = max_of(highs)
+    span = hi - lo
+    if span == 0
+        span = 1
+    grid = []
+    r = 0
+    while r < height
+        row = []
+        c = 0
+        while c < n
+            row.append(" ")
+            c += 1
+        grid.append(row)
+        r += 1
+    def to_row(v)
+        k = int(round((v - lo) * (height - 1) / span))
+        if k < 0
+            k = 0
+        if k > height - 1
+            k = height - 1
+        return height - 1 - k
+    i = 0
+    while i < n
+        o = opens.get(i)
+        c2 = closes.get(i)
+        hi2 = highs.get(i)
+        lo2 = lows.get(i)
+        ch = "│"
+        if c2 > o
+            ch = "┃"
+        elif c2 < o
+            ch = "╻"
+        r = to_row(hi2)
+        r2 = to_row(lo2)
+        grid.get(r).set(i, ch)
+        grid.get(r2).set(i, ch)
+        rr = r + 1
+        while rr < r2
+            grid.get(rr).set(i, ch)
+            rr += 1
+        i += 1
+    out = ""
+    r = 0
+    while r < height
+        out = out + "".join(grid.get(r)) + "\n"
+        r += 1
+    return out
+
+def pad_left(s: str, w: int) -> str
+    cur = dwidth(s)
+    if cur >= w
+        return s
+    return rpt(" ", w - cur) + s
+
+def gauge(label: str, value, total: int) -> str
+    if total <= 0
+        total = 1
+    pct = value / total
+    if pct > 1
+        pct = 1
+    n = int(pct * 20)
+    return dpad(label, 12) + " [" + rpt("█", n) + rpt("░", 20 - n) + "] " + to_str(int(pct * 100)) + "%"
+
+def align_series(series: list, fill)
+    n = 0
+    for s in series
+        if len(s) > n
+            n = len(s)
+    out = []
+    for s in series
+        row = []
+        i = 0
+        while i < n
+            if i < len(s)
+                row.append(s.get(i))
+            else
+                row.append(fill)
+            i += 1
+        out.append(row)
+    return out
+
+def multi_line(series: list, names: list, height: int) -> str
+    if len(series) == 0
+        return ""
+    marks = ["•", "×", "○", "□", "△"]
+    rows = align_series(series, 0)
+    flat = []
+    for r in rows
+        for v in r
+            flat.append(v)
+    lo = min_of(flat)
+    hi = max_of(flat)
+    span = hi - lo
+    if span == 0
+        span = 1
+    w = len(rows.get(0))
+    grid = []
+    r = 0
+    while r < height
+        row = []
+        c = 0
+        while c < w
+            row.append(" ")
+            c += 1
+        grid.append(row)
+        r += 1
+    si = 0
+    while si < len(rows)
+        row = rows.get(si)
+        mk = marks.get(si % 5)
+        c = 0
+        while c < w
+            v = row.get(c)
+            k = int(round((v - lo) * (height - 1) / span))
+            if k < 0
+                k = 0
+            if k > height - 1
+                k = height - 1
+            grid.get(height - 1 - k).set(c, mk)
+            c += 1
+        si += 1
+    out = ""
+    r = 0
+    while r < height
+        out = out + "".join(grid.get(r)) + "\n"
+        r += 1
+    leg = ""
+    si = 0
+    while si < len(names)
+        leg = leg + marks.get(si % 5) + " " + names.get(si) + "  "
+        si += 1
+    return out + leg + "\n"

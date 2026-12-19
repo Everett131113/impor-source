@@ -1,0 +1,12 @@
+var a = []
+a.append(1)
+a.append(2)
+print(a)
+print(len(a))
+var s = "hello"
+print(s.find("l"))
+print(s.upper())
+var d = {}
+d.set("k", 1)
+print(d.get("k"))
+@@rt:386895

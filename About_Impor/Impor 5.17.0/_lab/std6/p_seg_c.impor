@@ -1,0 +1,4 @@
+use seg_c
+var xs = [5, 3, 8, 1, 9, 2]
+var mn = SegMin(xs)
+print(mn.query(0, 4))

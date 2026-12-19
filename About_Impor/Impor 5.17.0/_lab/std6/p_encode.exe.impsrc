@@ -1,0 +1,6 @@
+use std.encode
+print(hex_encode("AB"))
+@@rt:390144
+@@dep:std.encode:8133:# lib/std/encode.impor —— 文本编码与转义
+# hex / base32:append(morse_decode("... --- ..."))
+    return r

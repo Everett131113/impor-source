@@ -1,0 +1,4 @@
+print(len(args()))
+print(args())
+
+@@rt:421516

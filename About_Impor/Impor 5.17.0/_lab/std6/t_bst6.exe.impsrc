@@ -1,0 +1,16 @@
+use bst2
+var xs = [50, 30, 70, 20, 40, 60, 80, 10, 25]
+var root = nil
+var i = 0
+while i < len(xs)
+    root = insert(root, xs[i], xs[i] * 2)
+    i += 1
+print("=== 开始 remove ===")
+var r2 = remove(root, 30)
+print("删后 " + str(keys_of(r2)))
+
+@@rt:392699
+@@dep:bst2:5776:# lib/std/bst.impor —— 二叉搜索树与 AVL 平衡树
+# 节点是字典 {k:())
+    r.append(m.between(20, 60))
+    return r

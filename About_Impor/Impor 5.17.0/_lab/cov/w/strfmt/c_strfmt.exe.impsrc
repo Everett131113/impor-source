@@ -1,0 +1,8 @@
+use strfmt
+print("LOADED")
+
+@@rt:392861
+@@dep:strfmt:5928:# std/strfmt —— 数值与文本格式化：定点小数、千分位、百分比、罗马数字、中文数字
+: = cur + cw
+        i += 1
+    return out + tail

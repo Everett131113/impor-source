@@ -1,0 +1,20 @@
+def run(label, n, mode)
+    var t0 = clock()
+    var last = t0
+    var keep = []
+    var i = 0
+    while i < n
+        var s = ""
+        if mode == 0
+            set s = "x" + to_str(i)
+        else
+            set s = "x" + to_str(i) + "y"
+        keep.append(s)
+        set i = i + 1
+        if i % 500 == 0
+            var now = clock()
+            print(label, i, "累计", now - t0, "ms  本500", now - last, "ms")
+            set last = now
+    return len(keep)
+print("A 拼接字符串 4000 个：", run("A", 4000, 0))
+@@rt:407659

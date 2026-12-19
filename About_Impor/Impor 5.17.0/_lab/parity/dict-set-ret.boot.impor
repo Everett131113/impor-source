@@ -1,0 +1,3 @@
+var d = {}
+print(d.set("k", 1))
+print(d)

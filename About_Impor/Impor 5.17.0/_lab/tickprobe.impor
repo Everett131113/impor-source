@@ -1,0 +1,4 @@
+import std.netbin as nb
+nb.startup()
+print("tick=" + to_str(nb.tick_ms()))
+print("tick2=" + to_str(nb.tick_ms()))

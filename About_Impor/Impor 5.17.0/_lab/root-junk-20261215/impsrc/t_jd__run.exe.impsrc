@@ -1,0 +1,5 @@
+import std.json
+var d = json_decode("{\"a\": 1, \"b\": \"x\"}")
+print(d["a"])
+print(d["b"])
+@@rt:383736

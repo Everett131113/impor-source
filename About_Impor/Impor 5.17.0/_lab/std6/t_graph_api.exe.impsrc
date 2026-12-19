@@ -1,0 +1,22 @@
+use graph
+var g = Graph(true)
+g.add_node("a")
+g.add_node("b")
+g.add_node("c")
+g.add_edge("a", "b", 1)
+g.add_edge("b", "c", 2)
+print(g.names)
+print(bfs(g, "a"))
+print(dfs(g, "a"))
+print(topo_sort(g))
+print(components(g))
+print(degree_map(g))
+print(max_degree(g))
+var d = dijkstra(g, "a")
+print(d)
+
+@@rt:390653
+@@dep:graph:6584:# std/graph —— 邻接表图：BFS/DFS、连通分量、最短路、拓扑排序、并查集、最小:
+        if v > m
+            m = v
+    return m

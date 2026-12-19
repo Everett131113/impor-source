@@ -1,0 +1,5 @@
+const.b.impor: 第2行: ConstError: 常量 A 不可修改 [E1009]
+  为什么： const 声明后只能读；要改值就在声明处写成 var。
+  修复： 把声明处的 const 改成 var，或删掉这行赋值。
+  文档： docs/errors.md#E1009
+const.b.impor : 第 2 行: 编译失败，不生成产物

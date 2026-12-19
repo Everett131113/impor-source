@@ -1,0 +1,9 @@
+== imporc : 156 cases ==
+== py : 156 cases ==
+  差异 22 个：003_default_param, 004_pass_copy, 005_default_param_scope, 06_bool_cmp, 100_in_operator, 101_num_domain, 103_implicit_return, 105_try_catch, 107_in_operator_deep, 108_block_brace_else, 115_type_annotations, 116_type_annotation_semantics
+
+路径   用例 通过 差异
+----   ---- ---- ----
+imporc  156  156    0
+py      156  134   22
+

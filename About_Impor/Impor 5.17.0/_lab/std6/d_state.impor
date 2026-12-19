@@ -1,0 +1,3 @@
+use state
+var r = demo()
+print(len(r))

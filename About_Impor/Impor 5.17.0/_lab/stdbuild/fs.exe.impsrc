@@ -1,0 +1,187 @@
+# std/fs —— 纯字符串路径处理：切分、拼接、规范化、后缀替换、相对判断
+# 不做系统调用（那些在 read_file / write_file / file_exists 这些内置里）。
+
+def is_sep(c: str) -> bool
+    return c == "/" or c == "\\"
+
+def normalize(p: str) -> str
+    var out = ""
+    var i = 0
+    while i < len(p)
+        var c = p[i:i + 1]
+        if is_sep(c)
+            if not (len(out) > 0 and out[len(out) - 1:len(out)] == "/")
+                out = out + "/"
+        else
+            out = out + c
+        i += 1
+    while len(out) > 1 and out[len(out) - 1:len(out)] == "/"
+        out = out[0:len(out) - 1]
+    return out
+
+def parts(p: str) -> list
+    var out = []
+    var cur = ""
+    var i = 0
+    while i < len(p)
+        var c = p[i:i + 1]
+        if is_sep(c)
+            if len(cur) > 0
+                out.append(cur)
+                cur = ""
+        else
+            cur = cur + c
+        i += 1
+    if len(cur) > 0
+        out.append(cur)
+    return out
+
+def join(a: str, b: str) -> str
+    if len(a) == 0
+        return b
+    if len(b) == 0
+        return a
+    var last = a[len(a) - 1:len(a)]
+    if is_sep(last)
+        return a + b
+    return a + "/" + b
+
+def join_many(xs: list) -> str
+    var out = ""
+    for x in xs
+        out = join(out, x)
+    return out
+
+def base(p: str) -> str
+    var ps = parts(p)
+    if len(ps) == 0
+        return ""
+    return ps.get(len(ps) - 1)
+
+def dir_of(p: str) -> str
+    var ps = parts(p)
+    if len(ps) <= 1
+        return ""
+    var out = ""
+    var i = 0
+    while i < len(ps) - 1
+        out = join(out, ps.get(i))
+        i += 1
+    return out
+
+def stem(p: str) -> str
+    var b = base(p)
+    var d = b.rfind(".")
+    if d <= 0
+        return b
+    return b[0:d]
+
+def ext(p: str) -> str
+    var b = base(p)
+    var d = b.rfind(".")
+    if d < 0
+        return ""
+    return b[d:len(b)]
+
+def drop_ext(p: str) -> str
+    var d = p.rfind(".")
+    var slash = p.rfind("/")
+    if d < 0 or d < slash
+        return p
+    return p[0:d]
+
+def with_ext(p: str, e: str) -> str
+    if len(e) > 0 and not (e[0:1] == ".")
+        e = "." + e
+    return drop_ext(p) + e
+
+def is_absolute(p: str) -> bool
+    if len(p) == 0
+        return false
+    if is_sep(p[0:1])
+        return true
+    if len(p) > 1 and p[1:2] == ":"
+        return true
+    return false
+
+def parent_chain(p: str) -> list
+    var out = []
+    var cur = normalize(p)
+    while len(cur) > 0
+        out.append(cur)
+        var nxt = dir_of(cur)
+        if nxt == cur
+            break
+        cur = nxt
+    return out
+
+def collapse(p: str) -> str
+    # 处理 . 与 ..（纯词法，不碰文件系统）
+    var ps = parts(p)
+    var out = []
+    for x in ps
+        if x == "."
+            continue
+        if x == ".."
+            if len(out) > 0 and out.get(len(out) - 1) != ".."
+                out.pop()
+            else
+                out.append(x)
+            continue
+        out.append(x)
+    var res = join_many(out)
+    if is_absolute(p)
+        return "/" + res
+    if len(res) == 0
+        return "."
+    return res
+
+def relative_to(p: str, root: str) -> str
+    var a = parts(normalize(p))
+    var b = parts(normalize(root))
+    var i = 0
+    while i < len(a) and i < len(b)
+        if a.get(i) != b.get(i)
+            break
+        i += 1
+    if i == 0
+        return p
+    var ups = len(b) - i
+    var out = []
+    var k = 0
+    while k < ups
+        out.append("..")
+        k += 1
+    var j = i
+    while j < len(a)
+        out.append(a.get(j))
+        j += 1
+    return join_many(out)
+
+def has_ext(p: str, e: str) -> bool
+    var want = e
+    if not want.startswith(".")
+        want = "." + want
+    return ext(p).lower() == want.lower()
+
+def by_ext(files: list, e: str) -> list
+    var out = []
+    for f in files
+        if has_ext(f, e)
+            out.append(f)
+    return out
+
+def sort_paths(files: list) -> list
+    var out = files.copy()
+    out.sort()
+    return out
+
+def depth(p: str) -> int
+    return len(parts(normalize(p)))
+
+def file_name_no_dots(p: str) -> str
+    var s = ""
+    for c in parts(p)
+        s = s + c + "/"
+    return s
+@@rt:388464

@@ -1,0 +1,15 @@
+# templates/cli —— 命令行工具骨架：args() 拿参数、没有参数就打印用法
+def usage()
+    print("用法：cli <名字>")
+    print("  例：cli Impor")
+
+def main()
+    var a = args()
+    if len(a) == 0
+        usage()
+        exit(1)
+    var name = a[0]
+    print("hello,", name)
+    print("参数个数 =", len(a), " 全部 =", a)
+main()
+@@rt:408416

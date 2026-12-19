@@ -1,0 +1,4 @@
+with open("a")
+    print(1)
+
+@@rt:421516

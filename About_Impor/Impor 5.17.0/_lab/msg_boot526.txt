@@ -1,0 +1,24 @@
+自举换代到第 ⑯ 代：bool 收紧 + ffi_free / ffi_reset
+
+一、c_runtime.c（为什么必须换代）
+- rt_add / rt_sub / rt_mul / rt_div / rt_mod / rt_neg 开头一律拒绝 bool 操作数，
+  报 E1002。不动 rt_isnum —— 它是字典键与排序的共同入口，动它会波及既有行为。
+- rt_cmp_i 对涉及 bool 的一律返回 -2（不可比较），于是 true < 2 报 E1099，
+  与原生 VM 同口径。
+- 新增 rt_ffi_free / rt_ffi_reset 两个内建（尾部补位 O(1) / 清空并返回块数），
+  与 VM 侧同名同义，补掉「128 格用光只能抛错」的长跑缺口。
+
+二、换代证据
+- 固定点 EF2246B54E6848732228C4BF60C8B4810D6897EE7FBC97FA2DEC4646C48B9B50
+  3,411,968 字节（⑮ 是 AFDCE0B8…C205 / 3,410,432）
+- 旧种子存 bootstrap/imporc_prev.exe；verify_bootstrap.ps1 的 expectedFixedPoint 同步
+- 一轮收敛：G0 == G1 == G2，功能验证 bootstrap-ok / 0123
+- ledger_check：账本头 == 当前种子、回滚目标 == 第 15 代、HEAD 的 6 代原样保留
+
+三、两侧逐字实测
+- true + 1 → 两侧同报 E1002；true < 2 → 两侧同报 E1099；true == 1 → 两侧 False
+- ffi_life：open/buffers 0→2→1→0/free 1 与 0/reset 1，VM 与自举 exe 输出 8 行一致
+- 六道闸门 6/6
+
+文档：release-ledger.json 追加第 16 代；自举.md 补第 ⑯ 代小节；LTS.md 表加一行；
+入口.md 的固定点哈希与代次更新为 ⑯。

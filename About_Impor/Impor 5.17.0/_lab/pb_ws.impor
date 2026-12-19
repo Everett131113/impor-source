@@ -1,0 +1,23 @@
+// 探针：ffi 能不能走 raw socket（Modbus TCP 的前提）
+const WS = "ws2_32.dll"
+
+var wsa = ffi_alloc(400)
+var rc = ffi_call(WS, "WSAStartup", [514, wsa], "int", ["int", "addr"], "stdcall")
+print("WSAStartup rc=", rc)
+if rc != 0
+    print("WSAStartup 失败")
+    exit(1)
+
+var s = ffi_call(WS, "socket", [2, 1, 6], "int", ["int", "int", "int"], "stdcall")
+print("socket=", s)
+if s < 0
+    print("socket 失败")
+    exit(2)
+
+var addr = ffi_alloc(16)
+ffi_write_i64(addr, 216460854160261376, 0)
+ffi_write_i64(addr, 0, 8)
+var cr = ffi_call(WS, "connect", [s, addr, 16], "int", ["int", "addr", "int"], "stdcall")
+print("connect(127.0.0.1:502)=", cr)
+print("done")
+exit(0)

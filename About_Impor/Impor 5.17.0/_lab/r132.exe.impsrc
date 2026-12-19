@@ -1,0 +1,18 @@
+# 三种导入写法同时出现：from ... import、包内模块、函数体内 import。
+# 来源：tests/test_v43_unify.py::test_from_package_nested
+from modx import add, base
+import pkg.util as u
+
+def calc(x)
+    import modx as m2
+    return add(x, base) + u.twice(x) + m2.base
+
+print(calc(1))
+@@rt:390144
+@@dep:pkg.util:42:export twice
+def twice(x)
+    return x * 2
+@@dep:modx:61:export add, base
+def add(a, b)
+    return a + b
+var base = 10

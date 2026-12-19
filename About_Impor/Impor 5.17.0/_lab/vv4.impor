@@ -1,0 +1,11 @@
+var a = []
+var i = 0
+while i < 25000 {
+    set a = a + [i]
+    set i = i + 1
+    if len(a) == 0 {
+        print("v4 在第", i, "次发现空")
+        set i = 25000
+    }
+}
+print("v4 结束:", type(a), len(a))

@@ -1,0 +1,10 @@
+# 标准库模块 std.collections 必须可导入。
+# 来源：tests/test_ink_regressions.py::TestPit07StdCollectionsImport
+import std.collections
+print("ok")
+
+@@rt:412727
+@@dep:std.collections:2330:// std/collections.impor — Impor (I++) 内置标准库：集合工:nd_index
+export take
+export drop
+export flatten

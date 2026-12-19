@@ -1,0 +1,15 @@
+var z = 0
+if z != 0 and 10 / z > 1
+    print("不应到这里")
+else
+    print("and 短路正常（z=0 时右侧没算）")
+var d = {"a": 1, "b": 2, "c": 3}
+d.remove("b")
+print(d)
+print(len(d))
+print(d.has("b"))
+d.set("t", 9)
+d.remove("t")
+print(d)
+
+@@rt:391858

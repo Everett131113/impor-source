@@ -1,0 +1,26 @@
+修静默算错：for k in 字典 → 键（新增 OP_ITERKEYS）
+
+问题：for v in seq 被前端降级成 "i 从 0 到 len(seq)，每次取 seq[i]"。
+对字典，seq[0] 是查整数键 0 → 查不到返回 nil：循环体拿到 nil、条数却是对的，
+输出上看不出来。这是 8/8 之后仅剩的一条在册静默算错。
+
+不动的：d[0] 查整数键 0 是合法用法，下标语义不改。
+改的：for 的"取元素源"按容器分派 —— 新指令 OP_ITERKEYS（栈顶变换、无操作数），
+在 compile_for 里紧跟"求值序列"发出；字典 → 键列表（imp_dict_iter 顺序），
+列表/字符串/集合原样。与自举侧 rt_iter_keys 完全同口径，是把 VM 对齐到
+本来就正确的那个后端，不是另立一套。
+
+改动 3 个文件：
+- imp_code.h：OP_ITERKEYS（OP_COUNT 之前）
+- imp_parse.c：compile_for 里 emit
+- imp_vm.c：computed goto 表 + switch 表 + L_ITERKEYS 标签
+
+实测：
+- 探针：for k in {"a":1,"b":2} → a b / 计数 2；[10,20] → 10 20；"中文" → 中 文
+- 两后端完全一致，parity 新增探针 forin-dict（现 25 条，在册差异仍只有 chain-method #24）
+- t07_sqlite 仍 3 2；任务计分表 8/8，DIFF 0，GAP 0
+- 六道闸门 6/6（conformance 73.9s / parity 19.4s）
+- 固定点未变（没碰 c_runtime.c）
+
+docs：semantics.md §12 改写为"已修 + 实测表"；任务计分表缺口 0 标为已完成，
+并注明集合字面量仍是账目 #23（自举侧不认），所以集合的 for-in 在自举侧构造不出来

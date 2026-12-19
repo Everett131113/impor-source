@@ -1,0 +1,2 @@
+print(getenv("TEMP"))
+@@rt:383736

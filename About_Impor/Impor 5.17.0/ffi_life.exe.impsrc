@@ -1,0 +1,13 @@
+var h = ffi_open("bindings/image/impor_bind_image.dll")
+print("open type=" + type(h) + " nil=" + to_str(h == nil))
+print("bufs0=" + to_str(ffi_buffers()))
+var a = ffi_alloc(8)
+var b = ffi_alloc(8)
+print("bufs2=" + to_str(ffi_buffers()))
+print("free=" + to_str(ffi_free(a)))
+print("free-again=" + to_str(ffi_free(a)))
+print("bufs1=" + to_str(ffi_buffers()))
+print("reset=" + to_str(ffi_reset()))
+print("bufs0b=" + to_str(ffi_buffers()))
+
+@@rt:412582

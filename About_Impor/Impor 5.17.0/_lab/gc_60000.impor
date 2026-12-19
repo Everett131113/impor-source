@@ -1,0 +1,7 @@
+var a = []
+var i = 0
+while i < 60000 {
+    set a = a + [i]
+    set i = i + 1
+}
+print("n=60000 类型:", type(a), "长度:", len(a))

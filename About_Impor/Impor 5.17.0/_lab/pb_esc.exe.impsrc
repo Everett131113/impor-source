@@ -1,0 +1,5 @@
+print("1 dq: A\"B")
+print("2 sq: A\'B")
+print("4 bs: E\\F")
+print("5 nl: G\nH")
+@@rt:386895

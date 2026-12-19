@@ -1,0 +1,18 @@
+VM 侧 args()：CLI 工具的起步条件补齐
+
+自举侧早就有 rt_args，原生 VM 没有，于是任何 CLI 工具第一行 args() 就 E1008。
+现在补上，口径与自举侧完全一致：
+
+- imp_vm_set_args(argc, argv) 由 CLI 传入「脚本之后的 argv」，imp_vm.h 导出，宿主嵌入也走它；
+- BI_ARGS 返回字符串列表，argv[0] 与预算开关都不进列表；
+- Windows 的 CRT argv 是 ANSI 代码页，进列表前做 CP_ACP→UTF-8，否则中文参数在脚本里是乱码；
+- 名表与枚举顺序对齐（第一次写反了，args 指到 strbytes 上，实测 n=0 立刻暴露）。
+
+实测（两后端一致）：
+  a.impor x y z            -> n=3 / joined=x-y-z
+  a.impor                  -> n=0 / joined=
+  a.impor 中文 参数        -> n=2 / joined=中文-参数（不乱码）
+  --max-steps N a.impor only -> n=1 / joined=only（开关不进 args）
+
+收口：parity 24 条在册差异仍 1（chain-method #24）；六道闸门 6/6（conformance 73.0 s）；
+固定点未变（只改 VM，不动 c_runtime.c）；任务计分表 6/8 -> 7/8（87.5%），只剩 FFI 一个 GAP。

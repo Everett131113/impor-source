@@ -1,0 +1,2 @@
+import std.time as m
+print("ok time")

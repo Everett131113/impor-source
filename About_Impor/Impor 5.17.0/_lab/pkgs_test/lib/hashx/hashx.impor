@@ -1,0 +1,36 @@
+# hashx 0.1.0 — 非加密哈希
+# 用途：缓存键、分片、去重。不用于签名或口令。
+# 位运算与取模都走整数，两端结果逐字相同（见 tools\pkg_parity_smoke 的断言）。
+
+def fnv1a32(s)
+    var h = 2166136261
+    var i = 0
+    while i < len(s)
+        set h = h ^ ord(s[i])
+        set h = (h * 16777619) % 4294967296
+        set i = i + 1
+    return h
+
+def djb2(s)
+    var h = 5381
+    var i = 0
+    while i < len(s)
+        set h = ((h * 33) + ord(s[i])) % 4294967296
+        set i = i + 1
+    return h
+
+def bucket(key, n)
+    expect(n >= 1, true, "bucket 的分片数必须 >= 1")
+    return fnv1a32(key) % n
+
+def hex32(v)
+    var chars = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+    var out = ""
+    var x = v
+    var i = 0
+    while i < 8
+        var d = x % 16
+        set out = chars[d] + out
+        set x = div(x, 16)
+        set i = i + 1
+    return out

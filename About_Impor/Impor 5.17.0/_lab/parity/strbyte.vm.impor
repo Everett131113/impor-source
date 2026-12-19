@@ -1,0 +1,2 @@
+print(strbyte("abc", 0))
+print(strbyte("中", 0))

@@ -1,0 +1,5 @@
+import.b.impor: 第1行: ImportError: 模块里没有 nope [E1010]
+  为什么： from 导入的名字必须在这个模块的导出名单（或顶层 def/var）里。
+  修复： 检查名字拼写，或改成该模块真正导出的名字。
+  文档： docs/errors.md#E1010
+import.b.impor : 第 1 行: 编译失败，不生成产物

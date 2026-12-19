@@ -1,0 +1,11 @@
+class A1
+    def __init__(self, s: str)
+        self.s = s
+
+class B1
+    def __init__(self, s: str)
+        self.s = s
+
+var a = A1("aa")
+var b = B1("bb")
+print("a " + a.s + " b " + b.s)

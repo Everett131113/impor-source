@@ -1,0 +1,8 @@
+[project]
+name = "demo_pkg"
+version = "0.1.0"
+description = "演示包：hello() 与 add2()，用于验证静态索引与安装链路"
+tags = ["demo", "test"]
+entry = "demo_pkg.impor"
+
+[dependencies]

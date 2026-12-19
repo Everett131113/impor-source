@@ -1,0 +1,10 @@
+import modx as m
+def apply_mod(x)
+    return x.add(1, 2) + x.base
+var mm = m
+print(apply_mod(mm))
+@@rt:407016
+@@dep:modx:61:export add, base
+def add(a, b)
+    return a + b
+var base = 10

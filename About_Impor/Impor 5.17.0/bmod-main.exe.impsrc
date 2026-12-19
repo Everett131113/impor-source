@@ -1,0 +1,8 @@
+import bmod as m
+print(m.add(1, 2))
+
+
+@@rt:417777
+@@dep:bmod:32:def add(a, b)
+    return a + b
+

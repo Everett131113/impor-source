@@ -1,0 +1,6 @@
+import std.chart as chart
+print(chart.hbar(["一月", "二月", "三月"], [12, 45, 30]))
+print("")
+print(chart.sparkline([1, 5, 3, 8, 2, 9, 4]))
+print("")
+print(chart.gauge("CPU", 72, 100))

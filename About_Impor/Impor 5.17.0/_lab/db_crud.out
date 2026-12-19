@@ -1,0 +1,9 @@
+插入 10000 行（事务内）： 514.0 ms
+读回 500 行成字典： 28.000000000000025 ms
+首行： {'id': 0, 'city': 'city0', 'amount_cents': 0}
+SQL 聚合 sum(amount_cents)： 744824250  分，用时 5.000000000000004 ms
+分页 200 行： 200 首行 {'id': 400, 'amount_cents': 60000} 用时 7.000000000000006 ms
+故意写错表名：rc = 1
+错误信息： no such table: no_such_table
+转义后取回： O'Brien
+ok

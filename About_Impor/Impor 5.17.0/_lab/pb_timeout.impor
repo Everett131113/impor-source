@@ -1,0 +1,53 @@
+# pb_timeout.impor —— 探针：setsockopt(SO_RCVTIMEO) 能不能真的把 recv 叫醒
+# 注意：Impor 脚本是平铺执行的，没有 def main() 自动调用这回事。
+const WS = "ws2_32.dll"
+const CRT = "msvcrt.dll"
+const K32 = "kernel32.dll"
+
+def mem_set8(addr, v)
+    ffi_call(CRT, "memset", [addr, v, 1], "addr", ["addr", "int", "int"], "cdecl")
+
+def tick()
+    return ffi_call(K32, "GetTickCount", [], "int", [], "stdcall")
+
+var wsa = ffi_alloc(400)
+var rc = ffi_call(WS, "WSAStartup", [514, wsa], "int", ["int", "addr"], "stdcall")
+print("WSAStartup rc=", rc)
+
+var s = ffi_call(WS, "socket", [2, 1, 6], "int", ["int", "int", "int"], "stdcall")
+print("socket=", s)
+
+var sa = ffi_alloc(16)
+mem_set8(sa + 0, 2)
+mem_set8(sa + 1, 0)
+mem_set8(sa + 2, div(15020, 256))
+mem_set8(sa + 3, 15020 - div(15020, 256) * 256)
+mem_set8(sa + 4, 127)
+mem_set8(sa + 5, 0)
+mem_set8(sa + 6, 0)
+mem_set8(sa + 7, 1)
+var cr = ffi_call(WS, "connect", [s, sa, 16], "int", ["int", "addr", "int"], "stdcall")
+print("connect=", cr)
+if cr != 0
+    print("连不上，探针结束")
+    exit(1)
+
+# 关键一步：SO_RCVTIMEO = 0x1006 = 4102，SOL_SOCKET = 0xFFFF = 65535
+# timeval 是 8 字节：tv_sec(4) + tv_usec(4)，都是 32 位 long
+var tv = ffi_alloc(8)
+var i = 0
+while i < 8
+    mem_set8(tv + i, 0)
+    set i = i + 1
+mem_set8(tv + 0, 3)
+var so = ffi_call(WS, "setsockopt", [s, 65535, 4102, tv, 8], "int", ["int", "int", "int", "addr", "int"], "stdcall")
+print("setsockopt(SO_RCVTIMEO,3s) 返回=", so)
+
+var buf = ffi_alloc(64)
+var t0 = tick()
+var k = ffi_call(WS, "recv", [s, buf, 32, 0], "int", ["int", "addr", "int", "int"], "stdcall")
+var t1 = tick()
+var err = ffi_call(WS, "WSAGetLastError", [], "int", [], "stdcall")
+print("recv=", k, " 耗时ms=", t1 - t0, " WSAErr=", err)
+
+ffi_call(WS, "closesocket", [s], "int", ["int"], "stdcall")

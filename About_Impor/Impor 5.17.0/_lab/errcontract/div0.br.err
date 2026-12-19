@@ -1,0 +1,6 @@
+运行错误: 第1行: ZeroDivisionError: division by zero [E1001]
+  为什么： 除数是 0，数学上没有定义，运行无法继续。
+  修复： 在除法前判断除数（if b != 0 { ... }），或先检查数据来源是否可能为 0。
+  文档： docs/errors.md#E1001
+调用栈（自顶向下）:
+  <main>

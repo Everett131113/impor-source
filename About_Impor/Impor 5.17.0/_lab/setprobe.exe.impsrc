@@ -1,0 +1,15 @@
+class C
+    def f(self)
+        var i = 0
+        while i < 3
+            set i = i + 1
+        return i
+    def g(self)
+        var j = 0
+        while j < 3
+            j = j + 1
+        return j
+var c = C()
+print("set 版", c.f())
+print("裸赋值版", c.g())
+@@rt:407659

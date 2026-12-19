@@ -1,0 +1,7 @@
+var a = "\{"
+print("a=" + a + " len=" + str(len(a)))
+var b = "\{\"x\": 5\}"
+print("b=" + b + " len=" + str(len(b)))
+var v = 7
+var c = "n=\{v\}"
+print("c=" + c + " len=" + str(len(c)))

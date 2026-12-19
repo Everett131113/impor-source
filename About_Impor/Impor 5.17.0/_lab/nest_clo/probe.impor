@@ -1,0 +1,48 @@
+# 三层嵌套 def 探针：闭包捕获链（不依赖 nonlocal）
+def outer(a)
+    def mid(b)
+        def inner(c)
+            return a + b + c
+        return inner
+    return mid(20)
+var f = outer(1)
+print("t1", f(2))
+
+# 跨层状态用 list 承载：引用语义，VM 与 C 后端都正确
+def counter(start)
+    var cell = [start]
+    def bump(step)
+        def twice()
+            set cell[0] = cell[0] + step
+            return cell[0]
+        return twice
+    return bump(10)
+var b = counter(0)
+print("t2", b(), b())
+
+def outer2(x)
+    def mid2(y)
+        var k = x * y
+        def inner2(z)
+            return k + z
+        return inner2
+    return mid2(3)
+print("t3", outer2(2)(4))
+
+def deep(q)
+    def l1()
+        def l2()
+            def l3()
+                return q + 1
+            return l3()
+        return l2()
+    return l1()
+print("t4", deep(41))
+
+# global：即使本层有同名局部，也强制改模块作用域
+var g = 1
+def bumpg()
+    var g = 100
+    global set g = g + 41
+    return g
+print("t5", bumpg(), g)

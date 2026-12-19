@@ -1,0 +1,10 @@
+def require_key(key) {
+    def mw(req, nxt) {
+        if !json_has(req, key) {
+            return 401
+        }
+        return nxt(req)
+    }
+    return mw
+}
+print(require_key)

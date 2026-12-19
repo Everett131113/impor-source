@@ -1,0 +1,282 @@
+# std/search —— 子串搜索算法族：朴素、KMP、Boyer-Moore-Horspool、Rabin-Karp、Z 函数
+# 还有多模式匹配（Aho-Corasick 的简化版：按首字符分桶 + 逐个 KMP）
+# 所有函数统一返回「首次出现位置」，找不到返回 -1。
+
+def naive(text: str, pat: str) -> int
+    var n = len(text)
+    var m = len(pat)
+    if m == 0
+        return 0
+    if m > n
+        return -1
+    var i = 0
+    while i <= n - m
+        var ok = true
+        var k = 0
+        while k < m
+            if not (text[i + k:i + k + 1] == pat[k:k + 1])
+                ok = false
+                break
+            k += 1
+        if ok
+            return i
+        i += 1
+    return -1
+
+def build_lps(pat: str) -> list
+    var m = len(pat)
+    var lps = []
+    var i = 0
+    while i < m
+        lps.append(0)
+        i += 1
+    var k = 0
+    i = 1
+    while i < m
+        if pat[i:i + 1] == pat[k:k + 1]
+            k += 1
+            lps.set(i, k)
+            i += 1
+        elif k > 0
+            k = lps.get(k - 1)
+        else
+            lps.set(i, 0)
+            i += 1
+    return lps
+
+def kmp(text: str, pat: str) -> int
+    var n = len(text)
+    var m = len(pat)
+    if m == 0
+        return 0
+    if m > n
+        return -1
+    var lps = build_lps(pat)
+    var i = 0
+    var j = 0
+    while i < n
+        if text[i:i + 1] == pat[j:j + 1]
+            i += 1
+            j += 1
+            if j == m
+                return i - m
+        elif j > 0
+            j = lps.get(j - 1)
+        else
+            i += 1
+    return -1
+
+def kmp_all(text: str, pat: str) -> list
+    var n = len(text)
+    var m = len(pat)
+    var out = []
+    if m == 0 or m > n
+        return out
+    var lps = build_lps(pat)
+    var i = 0
+    var j = 0
+    while i < n
+        if text[i:i + 1] == pat[j:j + 1]
+            i += 1
+            j += 1
+            if j == m
+                out.append(i - m)
+                j = lps.get(j - 1)
+        elif j > 0
+            j = lps.get(j - 1)
+        else
+            i += 1
+    return out
+
+def bmh_table(pat: str) -> dict
+    var m = len(pat)
+    var t = {}
+    var i = 0
+    while i < m - 1
+        t.set(pat[i:i + 1], m - 1 - i)
+        i += 1
+    return {"t": t, "m": m}
+
+def bmh(text: str, pat: str) -> int
+    var n = len(text)
+    var m = len(pat)
+    if m == 0
+        return 0
+    if m > n
+        return -1
+    var tb = bmh_table(pat)
+    var t = tb.get("t")
+    var i = m - 1
+    while i < n
+        var j = m - 1
+        var k = i
+        while j >= 0 and text[k:k + 1] == pat[j:j + 1]
+            j -= 1
+            k -= 1
+        if j < 0
+            return i - m + 1
+        var c = text[i:i + 1]
+        var sh = m
+        if t.has(c)
+            sh = t.get(c)
+        if sh < 1
+            sh = 1
+        i += sh
+    return -1
+
+def rabin_karp(text: str, pat: str) -> int
+    var n = len(text)
+    var m = len(pat)
+    if m == 0
+        return 0
+    if m > n
+        return -1
+    var base = 131
+    var mod = 1000000007
+    var ph = 0
+    var th = 0
+    var pw = 1
+    var k = 0
+    while k < m
+        ph = (ph * base + ord(pat[k:k + 1])) % mod
+        th = (th * base + ord(text[k:k + 1])) % mod
+        if k < m - 1
+            pw = (pw * base) % mod
+        k += 1
+    if ph == th
+        if text[0:m] == pat
+            return 0
+    var i = 1
+    while i <= n - m
+        var old = ord(text[i - 1:i])
+        var nv = ord(text[i + m - 1:i + m])
+        th = (th - old * pw) % mod
+        if th < 0
+            th += mod
+        th = (th * base + nv) % mod
+        if th == ph
+            if text[i:i + m] == pat
+                return i
+        i += 1
+    return -1
+
+def z_function(s: str) -> list
+    var n = len(s)
+    var z = []
+    var i = 0
+    while i < n
+        z.append(0)
+        i += 1
+    var l = 0
+    var r = 0
+    i = 1
+    while i < n
+        if i < r
+            var k = z.get(i - l)
+            var lim = r - i
+            if lim < k
+                k = lim
+            z.set(i, k)
+        while i + z.get(i) < n
+            var a = z.get(i)
+            if not (s[a:a + 1] == s[i + a:i + a + 1])
+                break
+            z.set(i, a + 1)
+        if i + z.get(i) > r
+            l = i
+            r = i + z.get(i)
+        i += 1
+    return z
+
+def z_search(text: str, pat: str) -> int
+    if len(pat) == 0
+        return 0
+    var combo = pat + chr(1) + text
+    var z = z_function(combo)
+    var m = len(pat)
+    var i = m + 1
+    while i < len(combo)
+        if z.get(i) == m
+            return i - m - 1
+        i += 1
+    return -1
+
+def longest_common_prefix(a: str, b: str) -> int
+    var n = len(a)
+    var m = len(b)
+    var lim = n
+    if m < lim
+        lim = m
+    var i = 0
+    while i < lim
+        if not (a[i:i + 1] == b[i:i + 1])
+            return i
+        i += 1
+    return lim
+
+def longest_repeated_substring(s: str) -> str
+    var n = len(s)
+    var best = ""
+    var i = 0
+    while i < n
+        var j = i + 1
+        while j < n
+            var l = longest_common_prefix(s[i:n], s[j:n])
+            if l > len(best)
+                best = s[i:i + l]
+            j += 1
+        i += 1
+    return best
+
+def multi_find(text: str, pats: list) -> list
+    var out = []
+    for p in pats
+        out.append([p, kmp(text, p)])
+    return out
+
+def multi_first(text: str, pats: list) -> str
+    var best = ""
+    var pos = -1
+    for p in pats
+        var at = kmp(text, p)
+        if at >= 0
+            if pos < 0 or at < pos
+                pos = at
+                best = p
+    return best
+
+def count_overlapping(text: str, pat: str) -> int
+    var c = 0
+    for p in kmp_all(text, pat)
+        c += 1
+    return c
+
+def starts_with_at(text: str, pat: str, at: int) -> bool
+    if at < 0 or at + len(pat) > len(text)
+        return false
+    return text[at:at + len(pat)] == pat
+
+def contains_any(text: str, pats: list) -> bool
+    for p in pats
+        if kmp(text, p) >= 0
+            return true
+    return false
+
+def pick_best(text: str, pats: list) -> str
+    var best = ""
+    var score = -1
+    for p in pats
+        if kmp(text, p) >= 0
+            if len(p) > score
+                score = len(p)
+                best = p
+    return best
+
+def bench_all(text: str, pat: str) -> list
+    var a = naive(text, pat)
+    var b = kmp(text, pat)
+    var c = bmh(text, pat)
+    var d = rabin_karp(text, pat)
+    var e = z_search(text, pat)
+    return {"naive": a, "kmp": b, "bmh": c, "rk": d, "z": e}
+@@rt:388464

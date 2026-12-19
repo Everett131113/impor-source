@@ -1,0 +1,9 @@
+// probe_args.impor —— 先测清现状：args / system 在 build 出来的 exe 里到底有没有
+print("--- args ---")
+var a = args()
+print(a)
+print(len(a))
+print("--- system ---")
+system("echo hello-from-system")
+print("--- 入口名 ---")
+print("done")

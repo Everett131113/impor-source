@@ -1,0 +1,2 @@
+print("args=" + str(args()))
+@@rt:383736

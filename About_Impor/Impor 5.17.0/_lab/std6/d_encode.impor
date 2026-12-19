@@ -1,0 +1,3 @@
+use encode
+var r = demo()
+print(len(r))

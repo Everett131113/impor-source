@@ -1,0 +1,6 @@
+import std.crypto as crypto
+print(crypto.sha256_hex(""))
+print(crypto.sha256_hex("abc"))
+print(crypto.sha256_hex("hello"))
+print(crypto.sha256_hex("中文"))
+print(crypto.hmac_sha256_hex("key", "The quick brown fox jumps over the lazy dog"))

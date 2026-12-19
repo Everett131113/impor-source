@@ -1,0 +1,4 @@
+def f(a: int, b: int = 7) -> int
+    return a + b
+print(f(1))
+print(f(1, 2))

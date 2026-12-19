@@ -1,0 +1,5 @@
+import std.hashx as hashx
+import std.strx as strx
+import std.json as json
+print(hashx.fnv1a_hex("hello"))
+print(strx.upper("abc"))

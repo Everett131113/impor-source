@@ -1,0 +1,9 @@
+import amod as m
+print(m.add(1, 2))
+
+
+@@rt:417777
+@@dep:amod:36:def add(a, b) {
+    return a + b
+}
+

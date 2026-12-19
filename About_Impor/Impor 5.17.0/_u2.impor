@@ -1,0 +1,3 @@
+import _u1 as u
+def quad(x)
+    return u.dbl(u.dbl(x))

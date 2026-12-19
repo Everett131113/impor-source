@@ -1,0 +1,11 @@
+def f() {
+    try {
+        var x = 1
+    } catch e {
+    }
+}
+var A = 1
+def g()
+    set A = 2
+    return A
+print("ok", g(), A)

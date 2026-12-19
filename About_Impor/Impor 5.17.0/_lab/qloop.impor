@@ -1,0 +1,40 @@
+class Q
+    def __init__(self, h)
+        self.h = h
+    def q(self, sql)
+        var g = "C:/Windows/System32/winsqlite3.dll"
+        var rows = []
+        var slot = ffi_alloc(8)
+        var rc = ffi_call(g, "sqlite3_prepare_v2", [self.h, sql, -1, slot, 0], "int", ["addr","cstr","int","addr","addr"], "cdecl")
+        print("prepare", rc)
+        var st = ffi_read_i64(slot)
+        var ncol = ffi_call(g, "sqlite3_column_count", [st], "int", ["addr"], "cdecl")
+        print("ncol", ncol)
+        var step = ffi_call(g, "sqlite3_step", [st], "int", ["addr"], "cdecl")
+        print("step0", step)
+        var guard = 0
+        while step == 100
+            set guard = guard + 1
+            if guard > 5
+                print("超过 5 轮，判定循环没前进，step=", step)
+                return rows
+            var row = {}
+            var c = 0
+            while c < ncol
+                var ty = ffi_call(g, "sqlite3_column_type", [st, c], "int", ["addr","int"], "cdecl")
+                print("  cell", c, "ty", ty)
+                row.set(to_str(c), ty)
+                set c = c + 1
+            rows.append(row)
+            set step = ffi_call(g, "sqlite3_step", [st], "int", ["addr"], "cdecl")
+            print("  next step", step)
+        ffi_call(g, "sqlite3_finalize", [st], "int", ["addr"], "cdecl")
+        return rows
+var lib = "C:/Windows/System32/winsqlite3.dll"
+var out = ffi_alloc(8)
+ffi_call(lib, "sqlite3_open", [":memory:", out], "int", ["cstr","addr"], "cdecl")
+var h = ffi_read_i64(out)
+ffi_call(lib, "sqlite3_exec",[h, "create table t(a int, b text)", 0,0,0], "int", ["addr","cstr","addr","addr","addr"], "cdecl")
+ffi_call(lib, "sqlite3_exec",[h, "insert into t values(1,'x');insert into t values(2,'y')", 0,0,0], "int", ["addr","cstr","addr","addr","addr"], "cdecl")
+var r = Q(h).q("select a,b from t")
+print("rows", len(r), r)

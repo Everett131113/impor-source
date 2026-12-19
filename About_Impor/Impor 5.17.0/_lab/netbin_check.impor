@@ -1,0 +1,37 @@
+import std.mem as mem
+import std.netbin as nb
+
+print("startup=" + to_str(nb.startup()))
+
+var fd = nb.connect(18081)
+print("fd=" + to_str(fd))
+if fd < 0
+    print("connect failed, abort")
+    exit(1)
+
+var sent = nb.send_text_fast(fd, "PING")
+print("sent=" + to_str(sent))
+
+var buf = mem.alloc(128)
+var n = nb.recv_some(fd, buf, 128)
+print("n=" + to_str(n))
+
+var i = 0
+var out = ""
+while i < n
+    var code = mem.get8(buf + i)
+    out = out + chr(code)
+    set i = i + 1
+print("recv=" + out)
+print("bytes=" + to_str(nb.sgn(mem.get8(buf + 4000))))
+
+nb.close_sock(fd)
+print("cleanup=" + to_str(nb.cleanup()))
+
+var blk = mem.alloc(32)
+mem.put8(blk, 65)
+mem.move(blk + 1, blk, 0)
+print("mem.move ok, get8=" + to_str(mem.get8(blk)))
+mem.free(blk)
+mem.free(buf)
+print("done")

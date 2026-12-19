@@ -1,0 +1,8 @@
+use heapx
+print("LOADED")
+
+@@rt:392861
+@@dep:heapx:3656:# std/heapx —— 二叉堆（最小堆/最大堆），数组存 [优先级, 值]
+
+class :       out.append(h.pop().get(1))
+    return out

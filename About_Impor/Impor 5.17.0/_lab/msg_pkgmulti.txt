@@ -1,0 +1,36 @@
+pkg: 包内多模块能用（第 ⑲ 代），否则「别人写的包」只要超过一个文件就废
+
+发现的断点：`impor pkg add multi` 装好后主脚本 `import multi` 三后端都过，但
+`multi.impor` 里再 `import multi_util` —— VM 与自举都报 E1015，只有 Python 前端过
+（因为 pkg add 把 ./lib/multi 也写进了搜索路径）。搜索根能枚举 lib/、impor_modules/、
+~/.impor/pkg/，枚举不到「这个包自己的目录」，因为包名任意、文件数任意。
+
+改法不是再加一个根，是加一层栈：模块执行期间把「当前模块所在目录」顶到 import
+搜索根最前面，执行完恢复。于是包内 import 找得到邻居，主脚本仍不能跨包取内部模块。
+
+VM（imp_vm.c）
+  - 新增 static char g_mod_dir[400]；BI_IMPORT 的 di 循环从 -2 起，-2 档就是 g_mod_dir
+  - 记录真正打开的路径 found[]，模块执行前算 dirname 存入 g_mod_dir、执行后恢复，
+    嵌套 import 靠这层保存/恢复自然成栈
+  - imp_vm_reset_globals 里清零 g_mod_dir —— 嵌入式宿主反复 run 时不会带着上一次的目录
+
+自举（bootstrap/imporc.impor）
+  - 新增全局 g_mod_path；mi_read_module 在 return 前记下命中路径
+  - from / import 两个分支：mi_bind_module_imports(body, script) 改为传模块自身路径，
+    模块体内的 import 于是先找自己的邻居
+
+固定点第 ⑲ 代
+  - 99219B6E6AC1A62B44D14D97AB6FBC693D2D6E74BE110BE4FFB2D1D6666BBC90，3,441,152 字节（+512）
+  - ⑱ 编一次即落点，G1 自编一次逐字节相同（一轮收敛）；功能验证 bootstrap-ok / 0123
+  - bootstrap/imporc_prev.exe 更新为 ⑱；verify_bootstrap.ps1 的 expectedFixedPoint 同步
+  - release-ledger.json 追加第 19 代（10 条），ledger_check 通过
+
+实测（impor_multi：pkg add 到 lib/multi/）
+  - Python 前端 / 原生 VM / 自举产物 三侧输出逐字 `[vm]`
+  - 主脚本直接 import multi_util 仍 E1015（包内部模块不外露，语义选择，记在一致表 §15）
+
+文档
+  - docs/自举.md 第 ⑲ 段（含 512 字节成本与「包只能当单文件用」的分界说明）
+  - docs/后端一致表-20261216.md §15（三后端两行对照 + 与 Python 前端差异的成因）
+
+六道闸门 6/6 全绿。

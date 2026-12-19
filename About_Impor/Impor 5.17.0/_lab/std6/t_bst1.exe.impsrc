@@ -1,0 +1,18 @@
+use bst
+var n = mk(50, 100)
+print(n)
+print(hgt(n))
+print(hgt(n.get("l")))
+print(n.get("l") == nil)
+fix(n)
+print(n)
+var r1 = insert(nil, 50, 100)
+print(r1)
+var r2 = insert(r1, 30, 60)
+print(keys_of(r2))
+
+@@rt:391858
+@@dep:bst:5616:# lib/std/bst.impor —— 二叉搜索树与 AVL 平衡树
+# 节点是字典 {k:())
+    r.append(m.between(20, 60))
+    return r

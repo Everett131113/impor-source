@@ -1,0 +1,5 @@
+import _mem_stripped as mm
+var q = mm.alloc(64)
+print("alloc ok: " + to_str(q > 0))
+mm.free(q)
+print("free ok")

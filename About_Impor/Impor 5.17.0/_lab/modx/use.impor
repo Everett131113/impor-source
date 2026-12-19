@@ -1,0 +1,3 @@
+import mylib
+var f = mylib.Foo("abcd")
+print("size " + str(f.size()))

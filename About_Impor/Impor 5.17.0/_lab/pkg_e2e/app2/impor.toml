@@ -1,0 +1,18 @@
+[project]
+name = "app2"
+version = "0.1.0"
+entry = "main.impor"
+sandbox_default = false
+
+# 模块搜索路径（相对项目根）
+[module_search_paths]
+paths = ["./lib"]
+
+# 依赖声明（impor-pkg 包管理器使用）
+[dependencies]
+
+# 私有源（可选）；令牌只从环境变量读取，不写进仓库
+# [registry]
+# url = "https://registry.example.com/impor"
+# token_env = "IMPOR_TOKEN"
+demo_pkg = ">=0.1.0"

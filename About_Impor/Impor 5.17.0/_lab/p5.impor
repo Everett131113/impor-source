@@ -1,0 +1,3 @@
+def read(a)
+    return a
+export read

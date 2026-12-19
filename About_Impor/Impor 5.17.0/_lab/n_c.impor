@@ -1,0 +1,13 @@
+var __stop = false
+def _make_worker(srv) {
+    def worker() {
+        while !__stop {
+            var c = 1
+            if c > 0 {
+                set __stop = true
+            }
+        }
+    }
+    return worker
+}
+print(_make_worker)

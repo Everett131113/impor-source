@@ -1,0 +1,4 @@
+var raw = "{\"x\": 5}"
+print("raw=" + raw + " len=" + str(len(raw)))
+var d = json_decode(raw)
+print("x=" + str(d["x"]))

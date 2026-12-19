@@ -1,0 +1,8 @@
+print(["x", 1, 2.5, nil, true])
+print({"a": "b"})
+print({"a": [1, "x"]})
+print(["it's", "a\\b", "l\nn", "t\tt"])
+print([["a"], ["b"]])
+var s = "q"
+print(s)
+print([s])

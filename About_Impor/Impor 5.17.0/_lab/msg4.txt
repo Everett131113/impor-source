@@ -1,0 +1,12 @@
+feat(cli): 新增工程工具 impor（new / run / test / pkg），imporc 只管编译
+
+分工照 cargo/rustc：imporc 是编译器，impor 是工程工具。源码 tools/impor_cli.impor，产物 impor/impor.exe。
+
+实测（同一台机器、仓库内）：
+- impor new crud _lab\demo_app    -> 写入 main.impor 673 字节，并建好 data/
+- impor run main.impor（在 app 目录里） -> 自动定位 imporc（最多向上找 3 层）、编到 _build/、运行、退出码 0
+- impor pkg _lab\demo_app\main.impor -> dist\main.exe 524288 字节
+- impor test _lab\t2 -> PASS ok / FAIL bad(rc=3) / 合计 1 通过 1 失败 / 退出码 1
+
+同时发现 fileread / filewrite / fileexists / filelist 四个内建一直都在（我上一轮找错了名字），
+所以工程工具与 fs 模块都不需要新运行时能力。

@@ -1,0 +1,2 @@
+print(len(args()))
+print(args())

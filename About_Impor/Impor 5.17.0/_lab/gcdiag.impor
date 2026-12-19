@@ -1,0 +1,10 @@
+var a = []
+var i = 0
+while i < 30000 {
+    set a = a + [i]
+    set i = i + 1
+    if i % 2000 == 0 {
+        print("第", i, "次: 类型", type(a), "长度", len(a), "值", a)
+    }
+}
+print("结束: 类型", type(a), "长度", len(a), "值", a, "i =", i)

@@ -1,0 +1,10 @@
+use bst2
+var xs = [50, 30, 70, 20, 40, 60, 80, 10, 25]
+var root = nil
+var i = 0
+while i < len(xs)
+    root = insert(root, xs[i], xs[i] * 2)
+    i += 1
+print("=== 开始 remove ===")
+var r2 = remove(root, 30)
+print("删后 " + str(keys_of(r2)))

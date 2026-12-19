@@ -1,0 +1,9 @@
+fix(std): fs / ipc / text 三个模块此前根本编不过——导出名撞上关键字
+
+根因：export 列表里出现 write / repeat 这类保留字，解析器把它们当表达式起始，
+报「期望 ( 实际 export」，用户完全看不出是自己导出的名字有问题。
+
+- impor/std/fs.impor: write -> write_text（write_json/write_line 保持不变）
+- impor/std/ipc.impor: write -> write_text
+- impor/std/text.impor: repeat -> repeat_str（内部调用同步改）
+- 验证：三个模块 imporc check + build 全过；import std.fs / std.text 实跑通（写文件、读回、列目录、repeat）。

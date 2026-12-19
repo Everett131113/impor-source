@@ -1,0 +1,5 @@
+import std.netbin as nb
+nb.startup()
+print("startup ok")
+var fd = nb.bind_nb(18205, 8)
+print("bind_nb fd=" + to_str(fd))

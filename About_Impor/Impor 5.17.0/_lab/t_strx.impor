@@ -1,0 +1,3 @@
+import std.strx as strx
+print(strx.trim("  hi  "))
+print(strx.repeat("ab", 3))

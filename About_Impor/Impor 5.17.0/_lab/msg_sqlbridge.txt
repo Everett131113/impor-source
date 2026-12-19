@@ -1,0 +1,29 @@
+原生 VM：sqlite3 专用窄桥，任务计分表 8/8
+
+不是通用 FFI，是"按函数名白名单"的一条窄缝，理由写进 docs/semantics.md §11：
+通用 FFI 等于把宿主进程整个地址空间交给一段示例脚本。
+
+三块：
+1. imporc_core/src/core/imp_sqlite_bridge.{c,h}（新）
+   - LoadLibraryA("winsqlite3.dll")，回退 "sqlite3.dll"
+   - k_allowed[] 白名单 24 个 sqlite3_*（open/exec/prepare_v2/step/column_*/finalize/…）
+   - g_slot[129]：ffi_alloc 发出的 1..128 槽，登记后不释放（与自举侧同口径）
+   - x64 单签名调用 ImpFn5 / ImpFn5d；double 返回值必须用 double 返回类型调
+2. imp_vm.c：BI_FFI_ALLOC / BI_FFI_READ_I64 / BI_FFI_CALL 三个内建
+   - 名表顺序与枚举一致（args 那次踩过：错位会静默落到别的实现上）
+   - 参数类型表只认 "cstr"/"float"，其余按整数；返回 "int"/"int64"/"cstr"/"float"
+   - 失败路径 set_rt_error(E1099) + return nil，主循环检查 g_err 直接收束
+   - 新增 vm_streq / vm_to_i64 两个工具（call_builtin 里不能用 VM_LINE、不能 goto vm_error）
+3. build.ps1：$srcCore 加入 src/core/imp_sqlite_bridge.c
+
+顺带修 std/db 的 scalar：原来是 `for k in r` 取第一个键，而 for-in 对字典
+走下标路径（seq[0] 查整数键 0）→ 静默 nil。改成显式 r.keys() 再取。
+这条语言缺口已登记在 docs/semantics.md §12，是当前唯一在册的静默算错，单独排一轮真修。
+
+实测：
+- bench/tasks/07_sqlite：原生 VM `3 2`，自举侧 `3 2`（与 ref.py 一致）
+- tools/task_score.ps1：8/8（100%），DIFF 0，GAP 0
+- tools/verify_all.ps1：六道闸门 6/6（conformance 60.6s / parity 15.2s）
+- 固定点未变（只动 VM 与新增文件，没碰 c_runtime.c），仍是第 ⑮ 代 AFDCE0B8…C205
+
+docs：任务计分表 7/8 → 8/8、缺口表加"for k in 字典"、semantics.md 新增 §11/§12

@@ -1,0 +1,14 @@
+def read(path)
+    return fileread(path)
+def write(path, text)
+    filewrite(path, text)
+    return text
+def exists(path)
+    return fileexists(path)
+def list(dir)
+    return filelist(dir)
+print(read, exists)
+export read
+export write
+export exists
+export list

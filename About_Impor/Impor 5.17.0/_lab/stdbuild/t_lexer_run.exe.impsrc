@@ -1,0 +1,11 @@
+import std.lexer as lexer
+var toks = lexer.tokenize("1 + 2 * 3")
+print(lexer.kinds(toks))
+print(lexer.evaluate("1 + 2 * 3"))
+print(lexer.evaluate("(1 + 2) * 3"))
+print(lexer.evaluate("2 * 3 + 4 * 5"))
+
+@@rt:390144
+@@dep:std.lexer:13819:# std/lexer —— 通用词法分析器 + Pratt 表达式解析器 + 求值器
+# 用途:"(" + _lx_join(parts, ", ") + ")"
+    return "?"

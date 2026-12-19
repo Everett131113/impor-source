@@ -1,0 +1,139 @@
+# std/heapx —— 二叉堆（最小堆/最大堆），数组存 [优先级, 值]
+
+class MinHeap
+    def __init__(self)
+        self.a = []
+
+    def size(self) -> int
+        return len(self.a)
+
+    def empty(self) -> bool
+        return len(self.a) == 0
+
+    def push(self, pri: float, val)
+        self.a.append([pri, val])
+        i = len(self.a) - 1
+        while i > 0
+            p = int((i - 1) / 2)
+            if self.a.get(p).get(0) <= self.a.get(i).get(0)
+                break
+            t = self.a.get(p)
+            self.a.set(p, self.a.get(i))
+            self.a.set(i, t)
+            i = p
+
+    def peek(self)
+        if len(self.a) == 0
+            return nil
+        return self.a.get(0)
+
+    def pop(self)
+        if len(self.a) == 0
+            return nil
+        top = self.a.get(0)
+        last = self.a.pop()
+        if len(self.a) == 0
+            return top
+        self.a.set(0, last)
+        n = len(self.a)
+        i = 0
+        while true
+            l = i * 2 + 1
+            r = i * 2 + 2
+            m = i
+            if l < n and self.a.get(l).get(0) < self.a.get(m).get(0)
+                m = l
+            if r < n and self.a.get(r).get(0) < self.a.get(m).get(0)
+                m = r
+            if m == i
+                break
+            t = self.a.get(i)
+            self.a.set(i, self.a.get(m))
+            self.a.set(m, t)
+            i = m
+        return top
+
+    def decrease(self, val, pri: float) -> bool
+        i = 0
+        while i < len(self.a)
+            if self.a.get(i).get(1) == val
+                self.a.get(i).set(0, pri)
+                while i > 0
+                    p = int((i - 1) / 2)
+                    if self.a.get(p).get(0) <= self.a.get(i).get(0)
+                        break
+                    t = self.a.get(p)
+                    self.a.set(p, self.a.get(i))
+                    self.a.set(i, t)
+                    i = p
+                return true
+            i += 1
+        return false
+
+class MaxHeap
+    def __init__(self)
+        self.a = []
+
+    def size(self) -> int
+        return len(self.a)
+
+    def empty(self) -> bool
+        return len(self.a) == 0
+
+    def push(self, pri: float, val)
+        self.a.append([pri, val])
+        i = len(self.a) - 1
+        while i > 0
+            p = int((i - 1) / 2)
+            if self.a.get(p).get(0) >= self.a.get(i).get(0)
+                break
+            t = self.a.get(p)
+            self.a.set(p, self.a.get(i))
+            self.a.set(i, t)
+            i = p
+
+    def pop(self)
+        if len(self.a) == 0
+            return nil
+        top = self.a.get(0)
+        last = self.a.pop()
+        if len(self.a) == 0
+            return top
+        self.a.set(0, last)
+        n = len(self.a)
+        i = 0
+        while true
+            l = i * 2 + 1
+            r = i * 2 + 2
+            m = i
+            if l < n and self.a.get(l).get(0) > self.a.get(m).get(0)
+                m = l
+            if r < n and self.a.get(r).get(0) > self.a.get(m).get(0)
+                m = r
+            if m == i
+                break
+            t = self.a.get(i)
+            self.a.set(i, self.a.get(m))
+            self.a.set(m, t)
+            i = m
+        return top
+
+def heapify(xs: list) -> list
+    h = MinHeap()
+    for x in xs
+        h.push(x, x)
+    out = []
+    while not h.empty()
+        out.append(h.pop().get(1))
+    return out
+
+def top_k(xs: list, k: int) -> list
+    h = MaxHeap()
+    for x in xs
+        h.push(-x, x)
+        if h.size() > k
+            h.pop()
+    out = []
+    while not h.empty()
+        out.append(h.pop().get(1))
+    return out

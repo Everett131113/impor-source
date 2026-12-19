@@ -1,0 +1,7 @@
+use std.graph
+var g = Graph(true)
+print(g.names)
+@@rt:390144
+@@dep:std.graph:8319:// std/graph.impor —— 图：BFS / DFS / 拓扑排序 / Dijks:rder = bfs(g, start)
+    return len(order) - 1
+}

@@ -1,0 +1,8 @@
+var ok1 = true
+try
+    var d = json_decode("nope")
+    set ok1 = false
+catch e
+    set ok1 = true
+print("bad_throws=" + str(ok1))
+print("null_is_nil=" + str(json_decode("null") == nil))

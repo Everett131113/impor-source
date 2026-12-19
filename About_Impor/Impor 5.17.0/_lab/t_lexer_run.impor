@@ -1,0 +1,6 @@
+import std.lexer as lexer
+var toks = lexer.tokenize("1 + 2 * 3")
+print(lexer.kinds(toks))
+print(lexer.evaluate("1 + 2 * 3"))
+print(lexer.evaluate("(1 + 2) * 3"))
+print(lexer.evaluate("2 * 3 + 4 * 5"))

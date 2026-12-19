@@ -1,0 +1,52 @@
+hosts: Python 宿主绑定 + 可跑 demo，把「不可信逻辑」这条线做成能验收的东西
+
+这条线要证明的是唯一那仗：迁移成本 < 自建成本。之前只有 C 头文件和一个 C demo，
+Python/Java/TS 团队想试也得先写一层 FFI，等于把成本又推回给人家。这次补齐三块。
+
+新增 imporc_core/build_embed.ps1
+  - build.ps1 只出 imp.exe / impcore.a / tests，没有共享库目标；DLL 单独一个脚本，
+    免得默认构建多一个 10 MB 副产物干扰每次闸门的产物核对。
+  - tcc 的 -shared 默认不导出符号：第一版 DLL 链出来了，10,528,256 字节，
+    但 ctypes 取 impor_inproc_new 直接 AttributeError。补 '-Wl,--export-all-symbols'
+    才通过；脚本末尾因此加了 6 个关键符号的导出自检，缺一个就 throw ——
+    「没有导出的 DLL」必须在这里失败，不能等宿主那边报错。
+  - 核心 .o 排除 cli 的 imp.o，避免 DLL 里带一个没人调的 main。
+
+新增 hosts/python/impor_embed.py（约 300 行，只用 ctypes）
+  - ImporVM / ImporError / parse_error；as_dict() 就是 jsonify 的形状。
+  - 错误解析逐层剥「运行错误: 第N行: ValueError: … [E1005]」，
+    实测第一版把阶段当成了错误类（kind=运行错误、line=0），已改为一层层剥。
+  - 回调返回 c_char_p 会触发 ctypes 的 "memory leak in callback function"，
+    改成 c_void_p + create_string_buffer，返回自己的缓冲区地址。
+  - load_file 不走 C 侧 impor_inproc_load：中文路径下窄字符 fopen 返回 IO 错，
+    改为 Python 读文件后 load_source(name=绝对路径)，报错出处仍是真路径。
+
+修两个「接口在、数字假」的缺口
+  - imp_vm.c：g_stats.instructions 从来没有 ++（只有 builtin_calls / calls /
+    max_depth），imp_vm_stats() 的指令数恒为 0。在 NEXT() 的 g_watch 分支里
+    ++g_stats.instructions，与 ++g_tick 同一支，不开预算时主循环不多一次自增。
+  - imp_embed_inproc.c：finish() 里 last_instr 一律写 0，于是
+    impor_inproc_instructions() 永远返回 0 —— 宿主拿它做计费/限流会静默失效。
+    改为差值：begin() 记 base_instr，finish() 取 stats - base，错误路径同样有值。
+
+新增 examples/embed/flask_untrusted/
+  - rule.impor：判单逻辑（不可信），含一个 while i >= 0 的死循环函数
+  - server_stdlib.py：零依赖 HTTP（本机实测用这个，没有 Flask 也能跑）
+  - app.py + templates/index.html：同一逻辑的 Flask 形态
+
+实测（Windows 11 / Ryzen 5 7520U，imp_embed.dll 10,539,008 字节）
+  | A100,2,99.5      | 200 | PASS 199.0      | 33 条指令        |
+  | A999,3,10        | 200 | BLOCK A999      | 31 条指令（走 host_call）|
+  | A100,abc,1       | 422 | ValueError/E1005/13 行 | 9 条  |
+  | A100,2           | 422 | IndexError/E1003/14 行 | 14 条 |
+  | /run/spin        | 408 | StepLimit/E1020 | 1,919,999 条，33 ms |
+  进程内直调 5000 次 judge = 117.6 ms，平均 23.5 µs/次（不含 HTTP）。
+
+文档
+  - docs/宿主嵌入.md：三种嵌入方式按隔离强度排序 + 与 Lua/QuickJS/Wasmtime 的
+    诚实差距（没做过同口径对比，不吹）+ 五条实测数字 + 「证明了什么/没证明什么」
+  - docs/入口.md：「我要把它嵌进自己的程序里」补宿主嵌入与 Python 绑定两行，
+    数字口径改成 C 直调 3.4–5.0 µs / ctypes 23.5 µs / 子进程 25–172 ms
+  - README.md：新增 Embedding 一节，含实测表、错误契约 JSON 样本与硬限制
+
+六道闸门 6/6 全绿（conformance 171/171，固定点 ⑱ 未变）。

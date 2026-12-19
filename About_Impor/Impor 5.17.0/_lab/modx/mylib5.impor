@@ -1,0 +1,20 @@
+class Token
+    def __init__(self, kind: str, text: str, line: int, col: int)
+        self.kind = kind
+        self.text = text
+
+class Lx
+    def __init__(self, src: str)
+        self.src = src
+        self.n = len(src)
+        self.i = 0
+    def cur(self) -> str
+        return self.src[self.i:self.i + 1]
+
+class P
+    def __init__(self, toks: list)
+        self.toks = toks
+
+def make(src: str)
+    var x = Lx(src)
+    return x.cur()

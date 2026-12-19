@@ -1,0 +1,203 @@
+# std/textui —— 终端排版：折行、框线、表格、进度条、树形缩进、对齐到列
+
+def repeat_c(c: str, n: int) -> str
+    var out = ""
+    var i = 0
+    while i < n
+        out = out + c
+        i += 1
+    return out
+
+def width_of(s: str) -> int
+    # 中文/emoji 占两列，直接问 C 层要显示宽度，比 len() 准
+    return dwidth(s)
+
+def pad_to(s: str, w: int) -> str
+    return dpad(s, w)
+
+def pad_left_to(s: str, w: int) -> str
+    var have = dwidth(s)
+    if have >= w
+        return s
+    return repeat_c(" ", w - have) + s
+
+def center_to(s: str, w: int) -> str
+    var have = dwidth(s)
+    if have >= w
+        return s
+    var total = w - have
+    var left = int(total / 2)
+    return repeat_c(" ", left) + s + repeat_c(" ", total - left)
+
+def wrap(text: str, width: int) -> list
+    var out = []
+    if width <= 0
+        return out
+    for para in text.split("\n")
+        var line = ""
+        for w in para.split(" ")
+            if len(line) == 0
+                line = w
+            elif len(line) + 1 + len(w) <= width
+                line = line + " " + w
+            else
+                out.append(line)
+                line = w
+        out.append(line)
+    return out
+
+def indent_block(text: str, n: int) -> str
+    var pad = repeat_c(" ", n)
+    var out = ""
+    for line in text.split("\n")
+        out = out + pad + line + "\n"
+    return out[0:len(out) - 1]
+
+def box(title: str, body: str) -> str
+    var lines = body.split("\n")
+    var w = dwidth(title)
+    for l in lines
+        if dwidth(l) > w
+            w = dwidth(l)
+    var out = "╭" + repeat_c("─", w + 2) + "╮\n"
+    out = out + "│ " + pad_to(title, w) + " │\n"
+    out = out + "├" + repeat_c("─", w + 2) + "┤\n"
+    for l in lines
+        out = out + "│ " + pad_to(l, w) + " │\n"
+    out = out + "╰" + repeat_c("─", w + 2) + "╯"
+    return out
+
+def table(head: list, rows: list) -> str
+    var cols = len(head)
+    var widths = []
+    var i = 0
+    while i < cols
+        widths.append(dwidth(to_str(head.get(i))))
+        i += 1
+    for r in rows
+        i = 0
+        while i < cols
+            var v = ""
+            if i < len(r)
+                v = to_str(r.get(i))
+            if dwidth(v) > widths.get(i)
+                widths.set(i, dwidth(v))
+            i += 1
+    var sep = "┼"
+    var out = ""
+    i = 0
+    while i < cols
+        if i > 0
+            out = out + sep
+        out = out + repeat_c("─", widths.get(i) + 2)
+        i += 1
+    var top = out
+    out = ""
+    i = 0
+    while i < cols
+        if i > 0
+            out = out + "│"
+        out = out + " " + center_to(to_str(head.get(i)), widths.get(i)) + " "
+        i += 1
+    var lines = [out]
+    for r in rows
+        out = ""
+        i = 0
+        while i < cols
+            if i > 0
+                out = out + "│"
+            v = ""
+            if i < len(r)
+                v = to_str(r.get(i))
+            out = out + " " + pad_to(v, widths.get(i)) + " "
+            i += 1
+        lines.append(out)
+    var result = top + "\n" + lines.get(0) + "\n" + top + "\n"
+    var k = 1
+    while k < len(lines)
+        result = result + lines.get(k) + "\n"
+        k += 1
+    return result[0:len(result) - 1]
+
+def progress(done: int, total: int, width: int) -> str
+    if total <= 0
+        return "[" + repeat_c(" ", width) + "] 0%"
+    var ratio = float(done) / float(total)
+    if ratio > 1.0
+        ratio = 1.0
+    var fill = int(ratio * float(width))
+    var pct = int(ratio * 100.0)
+    var bar = repeat_c("█", fill) + repeat_c("░", width - fill)
+    return "[" + bar + "] " + to_str(pct) + "%"
+
+def tree_lines(items: list, prefixes: list) -> str
+    var out = ""
+    var i = 0
+    while i < len(items)
+        out = out + prefixes.get(i) + to_str(items.get(i)) + "\n"
+        i += 1
+    return out[0:len(out) - 1]
+
+def bullet_list(items: list, mark: str) -> str
+    var out = ""
+    for x in items
+        out = out + mark + " " + to_str(x) + "\n"
+    return out[0:len(out) - 1]
+
+def numbered(items: list, start: int) -> str
+    var out = ""
+    var i = 0
+    while i < len(items)
+        out = out + to_str(start + i) + ". " + to_str(items.get(i)) + "\n"
+        i += 1
+    return out[0:len(out) - 1]
+
+def hr(width: int, c: str) -> str
+    return repeat_c(c, width)
+
+def columns(lines: list, gap: int) -> str
+    if len(lines) == 0
+        return ""
+    var w = 0
+    for l in lines
+        if dwidth(l) > w
+            w = dwidth(l)
+    var out = ""
+    for l in lines
+        out = out + pad_to(l, w + gap)
+    return out
+
+def trim_right(s: str) -> str
+    var i = len(s) - 1
+    while i >= 0
+        var c = s[i:i + 1]
+        if c != " " and c != "\t"
+            return s[0:i + 1]
+        i -= 1
+    return ""
+
+def sparkline(vals: list) -> str
+    var blocks = "▁▂▃▄▅▆▇█"
+    if len(vals) == 0
+        return ""
+    var lo = vals.get(0)
+    var hi = vals.get(0)
+    for v in vals
+        if v < lo
+            lo = v
+        if v > hi
+            hi = v
+    var out = ""
+    if hi == lo
+        for v in vals
+            out = out + blocks[0:1]
+        return out
+    for v in vals
+        # 无整除运算符：先放大再取整
+        var idx = int((v - lo) * 7.0 / (hi - lo) + 0.5)
+        if idx < 0
+            idx = 0
+        if idx > 7
+            idx = 7
+        out = out + blocks[idx:idx + 1]
+    return out

@@ -1,0 +1,52 @@
+import jsonx
+import csvx
+import ini
+import uuidx
+import hashx
+import urlx
+import logx
+import retryx
+
+def boom()
+    return 10 / 0
+
+def fine()
+    return 42
+
+print("jsonx.get=" + str(jsonx.get("\{\"a\": 1\}", "a", -1)))
+print("jsonx.get_bad=" + str(jsonx.get("not json", "a", -1)))
+print("jsonx.keys=" + str(jsonx.keys("\{\"a\": 1, \"b\": 2\}")))
+print("jsonx.has=" + str(jsonx.has("\{\"a\": 1\}", "a")) + str(jsonx.has("\{\"a\": 1\}", "z")))
+print("jsonx.is_json=" + str(jsonx.is_json("\{\"a\": 1\}")) + str(jsonx.is_json("nope")))
+var row = csvx.parse_line("a,\"b,c\",d", ",")
+print("csvx.parse=" + str(len(row)) + "/" + row[1])
+print("csvx.to_line=" + csvx.to_line(["x", "y,z"], ","))
+print("csvx.table=" + str(len(csvx.parse("a,b\nc,d", ","))))
+var cfg = ini.parse("[db]\nhost = localhost\nport = 5432\n[log]\nlevel=info")
+print("ini.host=" + cfg["db.host"])
+print("ini.get=" + ini.get(cfg, "log", "level", "?"))
+print("ini.miss=" + ini.get(cfg, "x", "y", "dflt"))
+print("ini.sections=" + str(ini.sections(cfg)))
+var id1 = uuidx.new_id()
+print("uuidx.len=" + str(len(id1)) + " dashes=" + str(strcount(id1, "-")))
+print("uuidx.short=" + str(len(uuidx.short(10))))
+print("hashx.fnv=" + str(hashx.fnv1a32("abc")))
+print("hashx.djb2=" + str(hashx.djb2("abc")))
+print("hashx.bucket=" + str(hashx.bucket("user:42", 8)))
+print("hashx.hex32=" + hashx.hex32(hashx.fnv1a32("abc")))
+var u = urlx.parse("https://impor.example.com/a/b?x=1&y=2")
+print("urlx.scheme=" + u["scheme"] + " host=" + u["host"] + " path=" + u["path"])
+print("urlx.q=" + urlx.query_get("https://h/p?x=1&y=2", "y"))
+print("urlx.join=" + urlx.join("https://h/api/", "/users"))
+var lp = "C:/Users/41482/Desktop/Impor_Master_Files/About_Impor/Impor 5.17.0/_lab/pkgs_test/a.log"
+filewrite(lp, "")
+logx.info(lp, "start")
+logx.warn(lp, "slow")
+logx.error(lp, "boom")
+print("logx.tail=" + str(logx.tail(lp, 2)))
+print("logx.line=" + logx.line("info", "hi"))
+print("retryx.try_ok=" + str(retryx.try_call(fine, -1)))
+print("retryx.try_bad=" + str(retryx.try_call(boom, -1)))
+print("retryx.attempt=" + str(retryx.attempt(boom, 3, -1)))
+print("retryx.ok=" + str(retryx.ok(boom)) + str(retryx.ok(fine)))
+print("retryx.err_nonempty=" + str(len(retryx.last_error(boom)) > 0))

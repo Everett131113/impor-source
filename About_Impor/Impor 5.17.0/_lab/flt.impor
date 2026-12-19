@@ -1,0 +1,6 @@
+print("1.5 ->", 1.5, to_str(1.5))
+print("7*1.5 ->", 7 * 1.5, to_str(7 * 1.5))
+var i = 7
+print("(i%997)*1.5 ->", (i % 997) * 1.5, to_str((i % 997) * 1.5))
+print("float(3)/2 ->", 3 / 2, to_str(3 / 2))
+print("sum test", 0.1 + 0.2)

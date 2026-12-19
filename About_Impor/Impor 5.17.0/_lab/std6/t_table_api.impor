@@ -1,0 +1,13 @@
+use table
+var t = Table(["name", "n"])
+t.add_row(["a", 1])
+t.add_row(["b", 2])
+t.add_row(["c", 3])
+print(t.size())
+print(t.cols)
+print(t.at(0, "name"), t.at(2, "n"))
+print(t.col("n"))
+print(t.total("n"))
+print(t.group_sum("name", "n"))
+print(t.to_csv())
+var f = t.filter(null)

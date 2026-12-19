@@ -1,0 +1,5 @@
+print("strip   : [" + " x ".strip() + "]")
+print("lower   : " + "AB".lower())
+print("split   : " + join(split("a,b", ","), "|"))
+print("startsw : " + str((("abc").startswith("ab"))))
+print("replace : " + "abc".replace("b", "X"))

@@ -1,0 +1,3 @@
+use bst
+var r = demo()
+print(len(r))

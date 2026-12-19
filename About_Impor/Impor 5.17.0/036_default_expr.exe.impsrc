@@ -1,0 +1,5 @@
+var x = 1
+def f(a = x):
+    return a
+
+@@rt:421516

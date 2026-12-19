@@ -1,0 +1,8 @@
+use logfile
+print("LOADED")
+
+@@rt:392861
+@@dep:logfile:2364:# std/logfile —— 文件日志：等级、时间戳、缓冲批量落盘、大小滚动
+# 时间戳用 :e) >= 0
+            out.append(l)
+    return out

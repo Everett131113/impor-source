@@ -1,0 +1,6 @@
+use graph
+var r = demo()
+var i = 0
+while i < len(r)
+    print(r[i])
+    i += 1

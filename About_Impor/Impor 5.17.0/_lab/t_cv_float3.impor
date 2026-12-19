@@ -1,0 +1,4 @@
+print(float("1.5"))
+print(to_num("2.25"))
+print(float(7))
+print(float("abc"))

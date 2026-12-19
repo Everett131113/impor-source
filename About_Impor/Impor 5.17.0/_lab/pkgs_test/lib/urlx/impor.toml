@@ -1,0 +1,8 @@
+[project]
+name = "urlx"
+version = "0.1.0"
+description = "URL 解析：scheme/host/path/query 拆解、查询参数取值、路径拼接"
+tags = ["url", "http", "parse"]
+entry = "urlx.impor"
+
+[dependencies]

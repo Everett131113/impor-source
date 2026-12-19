@@ -1,0 +1,148 @@
+# std/rand —— 确定性伪随机数（MINSTD 线性同余，乘法与模都在 47 位整数安全区内）
+# 同一个种子在任何机器上都给同一串数，关卡生成、可复现测试都靠这个保证。
+
+class Rand
+    def __init__(self, seed: int)
+        self.s = 1
+        self.set_seed(seed)
+
+    def set_seed(self, seed: int)
+        var s = seed
+        if s < 0
+            s = 0 - s
+        s = s % 2147483647
+        if s <= 0
+            s = s + 2147483646
+        self.s = s
+        var i = 0
+        while i < 8
+            self.next_int()
+            i += 1
+
+    def next_int(self) -> int
+        # s = s * 48271 mod 2^31-1；乘积上界 2.1e9 * 4.8e4 ≈ 1.01e14，不会丢精度
+        var v = (self.s * 48271) % 2147483647
+        if v <= 0
+            v = 1
+        self.s = v
+        return v
+
+    def next_float(self) -> float
+        return float(self.next_int() - 1) / 2147483646.0
+
+    def randint(self, lo: int, hi: int) -> int
+        if hi < lo
+            var t = lo
+            lo = hi
+            hi = t
+        var span = hi - lo + 1
+        if span <= 0
+            return lo
+        return lo + (self.next_int() - 1) % span
+
+    def uniform(self, lo: float, hi: float) -> float
+        return lo + (hi - lo) * self.next_float()
+
+    def chance(self, p: float) -> bool
+        return self.next_float() < p
+
+    def choice(self, xs: list)
+        var n = len(xs)
+        if n == 0
+            return nil
+        return xs.get((self.next_int() - 1) % n)
+
+    def shuffle(self, xs: list) -> list
+        var n = len(xs)
+        var i = n - 1
+        while i > 0
+            var j = (self.next_int() - 1) % (i + 1)
+            var t = xs.get(i)
+            xs.set(i, xs.get(j))
+            xs.set(j, t)
+            i -= 1
+        return xs
+
+    def sample(self, xs: list, k: int) -> list
+        var pool = xs.copy()
+        self.shuffle(pool)
+        if k > len(pool)
+            k = len(pool)
+        if k < 0
+            k = 0
+        var out = []
+        var i = 0
+        while i < k
+            out.append(pool.get(i))
+            i += 1
+        return out
+
+    def gauss(self, mu: float, sigma: float) -> float
+        # Box-Muller：两个均匀分布换一个正态分布
+        var u1 = self.next_float()
+        var u2 = self.next_float()
+        if u1 < 0.0000001
+            u1 = 0.0000001
+        var r = sqrt(-2.0 * log(u1))
+        return mu + sigma * r * cos(6.283185307179586 * u2)
+
+    def expo(self, lam: float) -> float
+        var u = self.next_float()
+        if u < 0.0000001
+            u = 0.0000001
+        return -log(u) / lam
+
+    def coin(self) -> bool
+        return self.next_int() % 2 == 0
+
+    def die(self, sides: int) -> int
+        return self.randint(1, sides)
+
+    def bytes_of(self, n: int) -> list
+        var out = []
+        var i = 0
+        while i < n
+            out.append(self.next_int() % 256)
+            i += 1
+        return out
+
+    def pick_weighted(self, xs: list, weights: list)
+        var n = len(xs)
+        if n == 0
+            return nil
+        var tot = 0.0
+        var i = 0
+        while i < n and i < len(weights)
+            tot = tot + weights.get(i)
+            i += 1
+        if tot <= 0.0
+            return xs.get(0)
+        var t = self.next_float() * tot
+        var acc = 0.0
+        i = 0
+        while i < n
+            acc = acc + weights.get(i)
+            if t <= acc
+                return xs.get(i)
+            i += 1
+        return xs.get(n - 1)
+
+    def fork(self, salt: int) -> Rand
+        return Rand((self.next_int() + salt * 7919) % 2147483647)
+
+def seed_default() -> Rand
+    return Rand(123456789)
+
+def shuffle_copy(xs: list, seed: int) -> list
+    return Rand(seed).shuffle(xs.copy())
+
+def pick_seeded(xs: list, seed: int)
+    return Rand(seed).choice(xs)
+
+def ints_between(lo: int, hi: int) -> list
+    var out = []
+    var i = lo
+    while i <= hi
+        out.append(i)
+        i += 1
+    return out

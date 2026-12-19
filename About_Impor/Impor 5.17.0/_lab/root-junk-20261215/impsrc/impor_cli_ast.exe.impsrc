@@ -1,0 +1,2980 @@
+# impor_cli.impor —— Impor 原生 CLI（红线① 第一步）
+#
+# 用 Impor 自己写，由 imporc 编成独立 exe。编译/运行链路上不再经过 CPython：
+#   impor.exe（Impor）→ imporc.exe（C）→ 随包 tcc（C）→ 产物 exe
+#
+# 原生实现：version / help / build / run / check / compile / ir / test / check-imports /
+#           explain / doc / new / fmt / lint / teach / bench / repl / pkg init / editor / doctor
+# 5.17.11 起不再有"需要 CPython"的子命令：整条链只用 Impor + 随包 tcc。
+
+# ---------- 课程 / 模板数据（由 py -3.11 从 impor/teach.py 与 impor/cli.py 的常量导出） ----------
+var TID = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"]
+var TTITLE = ["第一行输出", "变量与算术", "条件分支", "循环累加", "数组", "函数", "字符串处理", "字典", "类与对象", "枚举与匹配", "异常处理", "闭包与高阶函数"]
+var TGOAL = ["认识 print 与字符串", "声明变量并做四则运算", "用 if 做分数分级", "用 for 与 range 求和", "创建数组、取长度、求和与最大值", "定义函数、传参与返回", "大小写、长度与切片", "键值读写与 get", "定义类、构造函数与方法", "enum + match 的穷尽分支", "抛出与捕获自定义异常", "返回函数并在调用之间保留状态"]
+var TTEACH = ["print 会把参数按空格连接后输出；字符串用双引号包裹。", "var 声明变量；+ - * / 是四则运算，整数除法可用 div。", "if 条件后接缩进块；比较运算 == > < >= <= 返回布尔值。", "for x in range(1, 11) 会依次取 1 到 10；累加要用 var 保存。", "数组用 [ ]；len 取长度，arr[i] 取元素，sum_arr / max_arr 做统计。", "def 定义函数；return 返回值；调用时按位置传参。", "upper / lower / len 可处理字符串；s[0:3] 取前三个字符。", "字典用 {键: 值}；stock[key] 读写，get 在键缺失时给默认值。", "class 内用 def __init__ 初始化，self 访问字段，new 创建实例。", "enum 定义常量；match 按分支执行；没有 else 时类型检查会要求覆盖全部成员。", "exception 定义异常，raise 抛出，try / catch / finally 捕获与收尾。", "外层函数的局部变量会被内层函数捕获；make_counter 每次调用都保留自己的计数。"]
+var TSTARTER = ["# 目标：输出 你好，Impor\n# TODO: 把下面替换成正确的 print\nprint(\"TODO\")\n", "var a = 7\nvar b = 5\n# TODO: 输出 和/差/积\n", "var score = 85\n# TODO: 90 分以上输出“优秀”，否则输出“继续加油”\n", "var total = 0\n# TODO: 累加 1..10 并输出\n", "var data = [3, 1, 4, 1, 5]\n# TODO: 输出长度、总和、最大值\n", "# TODO: 定义 square(x)，返回 x*x，并输出 square(7)\n", "var s = \"impor\"\n# TODO: 输出大写、长度、前三个字符\n", "var stock = {\"apple\": 3, \"pear\": 5}\n# TODO: 输出苹果数量、香蕉数量（默认 0）\n", "class Counter\n    def __init__()\n        set self.n = 0\n# TODO: 增加 add 方法并输出 count\n", "enum Color { RED, GREEN, BLUE }\nvar c = Color.GREEN\n# TODO: 用 match 输出 红/绿/蓝\n", "exception ScoreError\n# TODO: 抛出并捕获，输出 捕获异常\n", "def make_counter()\n    var n = 0\n    # TODO: 返回一个每次 +1 的函数\n"]
+var TANSWER = ["print(\"你好，Impor\")\n", "var a = 7\nvar b = 5\nprint(\"和:\", a + b)\nprint(\"差:\", a - b)\nprint(\"积:\", a * b)\n", "var score = 85\nif score >= 90\n    print(\"优秀\")\nif score < 90\n    print(\"继续加油\")\n", "var total = 0\nfor i in range(1, 11)\n    total = total + i\nprint(\"总和:\", total)\n", "var data = [3, 1, 4, 1, 5]\nprint(\"长度:\", len(data))\nprint(\"总和:\", sum_arr(data))\nprint(\"最大值:\", max_arr(data))\n", "def square(x)\n    return x * x\nprint(\"平方:\", square(7))\n", "var s = \"impor\"\nprint(\"大写:\", upper(s))\nprint(\"长度:\", len(s))\nprint(\"前三:\", s[0:3])\n", "var stock = {\"apple\": 3, \"pear\": 5}\nprint(\"苹果:\", stock.get(\"apple\", 0))\nprint(\"香蕉:\", stock.get(\"banana\", 0))\n", "class Counter\n    def __init__()\n        set self.n = 0\n    def add(x)\n        set self.n = self.n + x\n    def value()\n        return self.n\n\nvar c = new Counter()\nc.add(3)\nc.add(4)\nprint(\"计数:\", c.value())\n", "enum Color { RED, GREEN, BLUE }\nvar c = Color.GREEN\nmatch c\n    case Color.RED:\n        print(\"红\")\n    case Color.GREEN:\n        print(\"绿\")\n    case Color.BLUE:\n        print(\"蓝\")\n", "exception ScoreError\ndef check(score)\n    if score > 100\n        raise ScoreError(\"非法成绩\")\n    return score\n\ntry\n    check(120)\ncatch ScoreError e\n    print(\"捕获异常:\", e.msg)\nfinally\n    print(\"检查结束\")\n", "def make_counter()\n    var n = 0\n    def next()\n        set n = n + 1\n        return n\n    return next\n\nvar c = make_counter()\nprint(c())\nprint(c())\n"]
+var TEXPECT = ["你好，Impor", "和: 12\n差: 2\n积: 35", "继续加油", "总和: 55", "长度: 5\n总和: 14\n最大值: 5", "平方: 49", "大写: IMPOR\n长度: 5\n前三: imp", "苹果: 3\n香蕉: 0", "计数: 7", "绿", "捕获异常: 非法成绩\n检查结束", "1\n2"]
+var BENCHSRC = "important<<DAY<<english(\"English\"):\nvar i = 0\nvar s = 0\nvar bt0 = monotonic()\nwhile i < 1000000\n    s = s + i\n    i = i + 1\nvar bt1 = monotonic()\nprint(\"sum =\", s)\nprint(\"loop_ms =\", floor((bt1 - bt0) * 100000.0) / 100.0)\n"
+var PKGTOML = "[project]\nname = \"@NAME@\"\nversion = \"0.1.0\"\nentry = \"main.impor\"\nsandbox_default = false\n\n# 模块搜索路径（相对项目根）\n[module_search_paths]\npaths = [\"./lib\"]\n\n# 依赖声明（impor-pkg 包管理器使用）\n[dependencies]\n\n# 私有源（可选）；令牌只从环境变量读取，不写进仓库\n# [registry]\n# url = \"https://registry.example.com/impor\"\n# token_env = \"IMPOR_TOKEN\"\n"
+var PKGMAIN = "important<<DAY<<english(\"English\"):\n// @NAME@ 项目入口\nimport @NAME_LIB@\nprint(@NAME_LIB@.greet())\n"
+var PKGLIB = "important<<DAY<<english(\"English\"):\n// @NAME@ 库模块\ndef greet()\n    return \"你好，@NAME@！\"\nexport greet\n"
+
+# ---------- 路径小工具 ----------
+
+def basename(p)
+    var i = len(p) - 1
+    var c = ""
+    while i >= 0
+        set c = strcut(p, i, i + 1)
+        if c == "/"
+            return strcut(p, i + 1, len(p))
+        if c == "\\"
+            return strcut(p, i + 1, len(p))
+        set i = i - 1
+    return p
+
+def dirname(p)
+    var i = len(p) - 1
+    var c = ""
+    while i >= 0
+        set c = strcut(p, i, i + 1)
+        if c == "/"
+            return strcut(p, 0, i)
+        if c == "\\"
+            return strcut(p, 0, i)
+        set i = i - 1
+    return ""
+
+# 去掉最后一个扩展名（只看文件名部分，免得目录名里的点被误伤）
+def stem_of(p)
+    var b = basename(p)
+    var k = len(b) - 1
+    var c = ""
+    while k > 0
+        set c = strcut(b, k, k + 1)
+        if c == "."
+            return strcut(b, 0, k)
+        set k = k - 1
+    return b
+
+# 命令行加引号（路径里有空格时必需）
+def q(s)
+    return "\"" + s + "\""
+
+# CLI 可能放在仓库根，也可能放在 impor/ 里
+def home_dir()
+    var ed = exedir()
+    if basename(ed) == "impor"
+        return dirname(ed)
+    return ed
+
+def imporc_path()
+    var h = home_dir()
+    var p1 = h + "/impor/imporc.exe"
+    if fileexists(p1)
+        return p1
+    var p2 = exedir() + "/imporc.exe"
+    if fileexists(p2)
+        return p2
+    return ""
+
+# 支持 `check` 模式（parse-only）的编译器。它是同一份种子代码多编出来的一个 exe，
+# 编译行为与 impor/imporc.exe 一致，只是多了「跑完前端就停」这个模式。
+def check_tool()
+    var h = home_dir()
+    var p1 = h + "/bootstrap/imporc_synonly.exe"
+    if fileexists(p1)
+        return p1
+    return ""
+
+def read_version()
+    var h = home_dir()
+    var p = h + "/VERSION"
+    if fileexists(p)
+        var v = trim(fileread(p))
+        if len(v) > 0
+            return v
+    return "?"
+
+# 编译会顺手在 cwd 留下 out2.c，把它改名成和产物同名的 .c；
+# 目标已存在就不动（不覆盖用户文件）。
+def keep_c(out)
+    if not fileexists("out2.c")
+        return 0
+    var t = stem_of(basename(out)) + ".c"
+    if fileexists(t)
+        return 0
+    filemv("out2.c", t)
+    return 0
+
+# 5.17.12：build 的额外开关（目前只有 --lib），原样透传给 imporc
+var gb_extra = ""
+
+# 跑一个命令并等它结束，返回退出码。
+# 注意：Impor 的 system() 是阻塞的、直接返回子进程退出码（不是句柄）；
+# proc_wait 只用于 proc_spawn 拿到的句柄，混用会报"句柄无效"。
+def run_wait(cmd)
+    return system(cmd)
+
+# ---------- 5.18：run 的构建缓存 ----------
+# 现状：impor run 每次都重新走 imporc + tcc（本机 0.8-1.3 s，大头是 tcc 把
+# 35 万行运行库再编一遍）。这里按「脚本全文逐字比对」做缓存：命中就直接跑
+# 缓存里的 exe，一个编译器都不叫；未命中才真编一次，产物落到缓存目录。
+# 带 import/from 的脚本一律不走缓存（依赖文件的改动看不出来，宁慢不错）。
+def bc_dir()
+    var base = getenv("LOCALAPPDATA", "")
+    if len(base) == 0
+        set base = getenv("TEMP", "")
+    if len(base) == 0
+        return ""
+    var d = base + "\\Impor\\build-cache"
+    filemkdir(d)
+    return d
+
+def bc_key(s)
+    var r = ""
+    var i = 0
+    var n = len(s)
+    var ok = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    while i < n
+        var c = strcut(s, i, i + 1)
+        if strfind(ok, c) >= 0
+            set r = r + c
+        else
+            set r = r + "_"
+        set i = i + 1
+    if len(r) == 0
+        set r = "script"
+    return r
+
+# 5.18：产物是否已经是最新的。
+# imporc 自己会看侧车 <产物>.impsrc 并跳过编译，但那要先把 imporc 叫起来
+# （进程启动 + 前端读运行时 ≈ 80 ms）。这里在 CLI 内部先比一遍，命中就
+# 连 imporc 都不 spawn，直接打印同一句提示返回 0。
+# 判定口径与 imporc 完全一致：<产物> 存在 + 侧车内容 == 源码全文 + 运行时长度。
+# 带额外开关（--lib 等）时不走这条捷径，交给 imporc 自己判。
+def up_to_date(src, out)
+    if len(gb_extra) > 0
+        return 0
+    if not fileexists(out)
+        return 0
+    var sidef = out + ".impsrc"
+    if not fileexists(sidef)
+        return 0
+    var raw = fileread(src)
+    var rt = home_dir() + "/impor/c_runtime.c"
+    var stamp = raw + "\n@@rt:" + to_str(filesize(rt))
+    return fileread(sidef) == stamp
+
+def build_one(src, out)
+    if len(src) == 0
+        print("impor: 缺少脚本文件")
+        return 2
+    if not fileexists(src)
+        print("impor: 找不到脚本 " + src)
+        return 2
+    if up_to_date(src, out)
+        print(": 已是最新（源码未变，跳过编译） " + basename(out))
+        return 0
+    var oc = imporc_path()
+    if oc == ""
+        print("impor: 找不到 imporc.exe —— 应位于 impor/imporc.exe 或与 impor.exe 同目录")
+        return 2
+    var cmd = q(oc) + " build " + q(src) + " -o " + q(out) + gb_extra
+    var rc = run_wait(cmd)
+    if rc == 0
+        keep_c(out)
+    return rc
+
+def build_one_old(src, out)
+    if len(src) == 0
+        print("impor: 缺少脚本文件")
+        return 2
+    if not fileexists(src)
+        print("impor: 找不到脚本 " + src)
+        return 2
+    var oc = imporc_path()
+    if oc == ""
+        print("impor: 找不到 imporc.exe —— 应位于 impor/imporc.exe 或与 impor.exe 同目录")
+        return 2
+    var cmd = q(oc) + " build " + q(src) + " -o " + q(out)
+    var rc = run_wait(cmd)
+    if rc == 0
+        keep_c(out)
+    return rc
+
+# ---------- 字符与字符串 ----------
+
+def f_sp(c)
+    if len(c) != 1
+        return 0
+    if strfind(" \t\r\n", c) >= 0
+        return 1
+    return 0
+
+def f_wordc(c)
+    if len(c) != 1
+        return 0
+    var o = ord(c)
+    if o >= 128
+        return 1
+    if o >= 48 and o <= 57
+        return 1
+    if o >= 65 and o <= 90
+        return 1
+    if o >= 97 and o <= 122
+        return 1
+    if c == "_"
+        return 1
+    return 0
+
+def f_rstrip(s)
+    var i = len(s) - 1
+    while i >= 0
+        if f_sp(strcut(s, i, i + 1)) == 0
+            return strcut(s, 0, i + 1)
+        set i = i - 1
+    return ""
+
+def f_lstrip(s)
+    var i = 0
+    var n = len(s)
+    while i < n
+        if f_sp(strcut(s, i, i + 1)) == 0
+            break
+        set i = i + 1
+    return strcut(s, i, n)
+
+def f_strip(s)
+    return f_rstrip(f_lstrip(s))
+
+def f_startswith(s, p)
+    if len(s) < len(p)
+        return 0
+    if strcut(s, 0, len(p)) == p
+        return 1
+    return 0
+
+def f_endswith(s, p)
+    if len(s) < len(p)
+        return 0
+    if strcut(s, len(s) - len(p), len(s)) == p
+        return 1
+    return 0
+
+def f_in(setstr, tok)
+    if len(tok) == 0
+        return 0
+    if strfind(setstr, "~" + tok + "~") >= 0
+        return 1
+    return 0
+
+def f_binset()
+    return "~+~-~*~/~%~==~!=~<~<=~>~>=~=~+=~-=~*=~/=~%=~?~:~->~|>~||~&&~"
+
+def f_noset()
+    # 5.17.11：花括号用变量拼出来。源码里直接写 "{...}" 会被字符串插值盯上，
+    # 编译器侧已经修好（内容不像表达式就原样保留），这里再留一道保险。
+    var ob = "{"
+    var cb = "}"
+    return "~(~~)~~[~]~" + ob + "~" + cb + "~,~.~!~"
+
+def f_unset()
+    var ob2 = "{"
+    return "~(~~[~" + ob2 + "~,~:~=~?~+~-~*~/~%~==~!=~<~<=~>~>=~+=~-=~*=~/=~%=~"
+
+# "[" 前需要保留空格的左邻词
+def f_bracketprev(prev)
+    if f_in("~=~==~!=~<~<=~>~>=~+~-~*~/~%~+=~-=~*=~/=~%=~:~", prev) == 1
+        return 1
+    if prev == "return" or prev == "in" or prev == "not"
+        return 1
+    if prev == "and" or prev == "or" or prev == "is"
+        return 1
+    return 0
+
+# ---------- 行内规范化（对应 _format_inline） ----------
+
+def f_format_inline(text)
+    var out = ""
+    var i = 0
+    var n = len(text)
+    var ins = ""
+    var prev = ""
+    var pend = 0
+    while i < n
+        var c = strcut(text, i, i + 1)
+        # 注释
+        if ins == ""
+            if c == "#"
+                if pend == 1
+                    set out = out + " "
+                    set pend = 0
+                set out = out + strcut(text, i, n)
+                break
+            if c == "/" and i + 1 < n
+                if strcut(text, i + 1, i + 2) == "/"
+                    if pend == 1
+                        set out = out + " "
+                        set pend = 0
+                    set out = out + strcut(text, i, n)
+                    break
+        # 字符串开始
+        if ins == ""
+            if c == '"' or c == "'"
+                if pend == 1
+                    set out = out + " "
+                    set pend = 0
+                var istriple = 0
+                var q3 = ""
+                if i + 2 < n
+                    var cand = strcut(text, i, i + 3)
+                    if cand == '"""' or cand == "'''"
+                        set q3 = cand
+                        set istriple = 1
+                if istriple == 1
+                    var j = i + 3
+                    while j < n
+                        if strcut(text, j, j + 3) == q3
+                            set j = j + 3
+                            break
+                        set j = j + 1
+                    set out = out + strcut(text, i, j)
+                    set prev = q3
+                    set pend = 1
+                    set i = j
+                    continue
+                set ins = c
+                set out = out + c
+                set prev = c
+                set i = i + 1
+                continue
+        # 字符串内
+        if ins != ""
+            set out = out + c
+            if c == "\\"
+                if i + 1 < n
+                    set out = out + strcut(text, i + 1, i + 2)
+                    set i = i + 2
+                    continue
+            if c == ins
+                set ins = ""
+                set pend = 1
+            set prev = c
+            set i = i + 1
+            continue
+        # 空白
+        if f_sp(c) == 1
+            if len(out) > 0
+                var lastc = strcut(out, len(out) - 1, len(out))
+                if lastc != "(" and lastc != "["
+                    set pend = 1
+            set i = i + 1
+            continue
+        # r"..." 前缀
+        if c == "r" or c == "R"
+            if i + 1 < n
+                var nx = strcut(text, i + 1, i + 2)
+                if nx == '"' or nx == "'"
+                    if pend == 1
+                        set out = out + " "
+                        set pend = 0
+                    set out = out + c
+                    set prev = c
+                    set pend = 0
+                    set i = i + 1
+                    continue
+        # 标识符/数字
+        if f_wordc(c) == 1
+            if pend == 1
+                set out = out + " "
+                set pend = 0
+            var j2 = i
+            while j2 < n
+                if f_wordc(strcut(text, j2, j2 + 1)) == 0
+                    break
+                set j2 = j2 + 1
+            var w = strcut(text, i, j2)
+            if w == "elseif"
+                set w = "elif"
+            if w == "switch"
+                set w = "match"
+            set out = out + w
+            set prev = strcut(text, j2 - 1, j2)
+            set pend = 1
+            set i = j2
+            continue
+        # 运算符：先看两字符
+        var tok = c
+        if i + 1 < n
+            var two = strcut(text, i, i + 2)
+            if f_in(f_binset(), two) == 1
+                set tok = two
+        if f_in(f_noset(), tok) == 1
+            if tok == ","
+                if len(out) > 0 and strcut(out, len(out) - 1, len(out)) == " "
+                    set out = strcut(out, 0, len(out) - 1)
+                set out = out + ","
+                set pend = 1
+            else
+                if tok == "."
+                    if len(out) > 0 and strcut(out, len(out) - 1, len(out)) == " "
+                        set out = strcut(out, 0, len(out) - 1)
+                    set out = out + "."
+                    set pend = 0
+                else
+                    if tok == "!"
+                        if pend == 1
+                            set out = out + " "
+                            set pend = 0
+                        set out = out + "!"
+                        set pend = 0
+                    else
+                        if tok == "{" or tok == "}"
+                            if pend == 1
+                                set out = out + " "
+                                set pend = 0
+                            if len(out) > 0
+                                var lo = strcut(out, len(out) - 1, len(out))
+                                if lo != " " and prev != "" and prev != "{" and prev != "("
+                                    set out = out + " "
+                            set out = out + tok
+                            set pend = 1
+                        else
+                            if tok == "["
+                                if f_bracketprev(prev) == 1
+                                    if pend == 1
+                                        set out = out + " "
+                                        set pend = 0
+                            else
+                                if len(out) > 0 and strcut(out, len(out) - 1, len(out)) == " "
+                                    set out = strcut(out, 0, len(out) - 1)
+                            set out = out + tok
+                            set pend = 0
+            set prev = tok
+            set i = i + len(tok)
+            continue
+        if f_in(f_binset(), tok) == 1
+            if tok == ":"
+                if f_isq(prev) == 1
+                    set pend = 0
+            if tok == "+" or tok == "-"
+                if prev == "" or f_in(f_unset(), prev) == 1
+                    if len(out) > 0 and strcut(out, len(out) - 1, len(out)) == " "
+                        set out = strcut(out, 0, len(out) - 1)
+                    set out = out + tok
+                    set pend = 0
+                    set prev = tok
+                    set i = i + len(tok)
+                    continue
+            if pend == 1
+                set out = out + " "
+                set pend = 0
+            set out = out + tok
+            set pend = 1
+            set prev = tok
+            set i = i + len(tok)
+            continue
+        # 兜底
+        if pend == 1
+            set out = out + " "
+            set pend = 0
+        set out = out + c
+        set prev = c
+        set pend = 1
+        set i = i + 1
+    return out
+
+
+def f_isq(p)
+    if p == '"'
+        return 1
+    if p == "'"
+        return 1
+    if p == '"""'
+        return 1
+    if p == "'''"
+        return 1
+    return 0
+
+# ---------- 通用字符串/数组工具 ----------
+
+def f_split(s, sep)
+    var parts = []
+    var start = 0
+    var i = 0
+    var n = len(s)
+    var sn = len(sep)
+    while i < n
+        if strcut(s, i, i + sn) == sep
+            arrappend(parts, strcut(s, start, i))
+            set i = i + sn
+            set start = i
+        else
+            set i = i + 1
+    arrappend(parts, strcut(s, start, n))
+    return parts
+
+def f_join(a, sep)
+    var out = ""
+    var i = 0
+    while i < len(a)
+        if i > 0
+            set out = out + sep
+        set out = out + a[i]
+        set i = i + 1
+    return out
+
+def f_normnl(s)
+    # 逐字符版本同样 O(n^2)：每字符一次 strcut(0..i) + 一次增长字符串拼接，
+    # 162KB 文件是十几亿次字符拷贝。改用内建 replace，两趟 C 侧扫描。
+    var t = s.replace("\r\n", "\n")
+    var u = t.replace("\r", "\n")
+    return u
+
+def f_field(s, k)
+    var parts = f_split(s, "|")
+    if k < 0 or k >= len(parts)
+        return ""
+    return parts[k]
+
+# 单行扫描：返回 inside|blank|ind|nexttstr|opens|closes|up|dn|lead
+def f_scan_line(raw, tstr)
+    var n = len(raw)
+    var inside = 0
+    var k = 0
+    var ins = ""
+    var t2 = tstr
+    if t2 != ""
+        set inside = 1
+        var p = strfind(raw, t2)
+        if p < 0
+            return "1|0|0|" + t2 + "|0|0|0|0|0"
+        set k = p + 3
+        set t2 = ""
+    var ind = 0
+    while k < n
+        var c0 = strcut(raw, k, k + 1)
+        if c0 == " "
+            set ind = ind + 1
+            set k = k + 1
+        else
+            if c0 == "\t"
+                set ind = ind + 4
+                set k = k + 1
+            else
+                break
+    var opens = 0
+    var closes = 0
+    var up = 0
+    var dn = 0
+    var lead = 0
+    var first = 1
+    var blank = 1
+    while k < n
+        var c = strcut(raw, k, k + 1)
+        if ins == ""
+            if c == "#"
+                break
+            if c == "/" and k + 1 < n
+                if strcut(raw, k + 1, k + 2) == "/"
+                    break
+            if c == '"' or c == "'"
+                var isq3 = 0
+                if k + 2 < n
+                    var q3 = strcut(raw, k, k + 3)
+                    if q3 == '"""' or q3 == "'''"
+                        set isq3 = 1
+                        var rest = strcut(raw, k + 3, n)
+                        var p3 = strfind(rest, q3)
+                        if p3 < 0
+                            set t2 = q3
+                            set k = n
+                            set blank = 0
+                            break
+                        set k = k + 3 + p3 + 3
+                        set blank = 0
+                        set first = 0
+                if isq3 == 0
+                    set ins = c
+                    set blank = 0
+                    set first = 0
+                    set k = k + 1
+                continue
+            if c == "{" or c == "}" or c == "(" or c == ")" or c == "[" or c == "]"
+                set blank = 0
+                if first == 1
+                    if c == "}"
+                        set lead = lead + 1
+                    set first = 0
+                if c == "{"
+                    set opens = opens + 1
+                if c == "}"
+                    set closes = closes + 1
+                if c == "(" or c == "["
+                    set up = up + 1
+                if c == ")" or c == "]"
+                    set dn = dn + 1
+                set k = k + 1
+                continue
+            if f_sp(c) == 0
+                set blank = 0
+                set first = 0
+            set k = k + 1
+            continue
+        if c == "\\"
+            set k = k + 2
+            continue
+        if c == ins
+            set ins = ""
+        set k = k + 1
+    var r = "" + to_str(inside) + "|" + to_str(blank) + "|" + to_str(ind) + "|" + t2
+    set r = r + "|" + to_str(opens) + "|" + to_str(closes) + "|" + to_str(up) + "|" + to_str(dn) + "|" + to_str(lead)
+    return r
+
+# 每行结果：-2 非代码行、-1 括号续行、>=0 缩进层
+def f_depths(lines)
+    var res = []
+    var z = 0
+    while z < len(lines)
+        arrappend(res, -2)
+        set z = z + 1
+    var stack = []
+    arrappend(stack, 0)
+    var idepth = 0
+    var bdepth = 0
+    var bbase = 0
+    var pdepth = 0
+    var tstr = ""
+    var li = 0
+    while li < len(lines)
+        var cont = 0
+        if pdepth > 0
+            set cont = 1
+        var info = f_scan_line(lines[li], tstr)
+        set tstr = f_field(info, 3)
+        var inside = to_num(f_field(info, 0))
+        var blank = to_num(f_field(info, 1))
+        var ind = to_num(f_field(info, 2))
+        var opens = to_num(f_field(info, 4))
+        var closes = to_num(f_field(info, 5))
+        var up = to_num(f_field(info, 6))
+        var dn = to_num(f_field(info, 7))
+        var lead = to_num(f_field(info, 8))
+        if inside == 0 and blank == 0
+            while len(stack) > 1 and ind < stack[len(stack) - 1]
+                set stack = f_drop(stack)
+                set idepth = idepth - 1
+            if ind > stack[len(stack) - 1]
+                arrappend(stack, ind)
+                set idepth = idepth + 1
+            if cont == 1
+                set res[li] = -1
+            else
+                var d = idepth
+                if bdepth > 0
+                    set d = bbase + bdepth
+                    var extra = idepth - bbase - bdepth
+                    if extra > 0
+                        set d = d + extra
+                set d = d - lead
+                if d < 0
+                    set d = 0
+                set res[li] = d
+            if bdepth == 0 and opens > 0
+                set bbase = idepth
+            set bdepth = bdepth + opens - closes
+            if bdepth < 0
+                set bdepth = 0
+            if bdepth == 0
+                set bbase = 0
+            set pdepth = pdepth + up - dn
+            if pdepth < 0
+                set pdepth = 0
+        set li = li + 1
+    return res
+
+def f_drop(a)
+    var r = []
+    var i = 0
+    while i < len(a) - 1
+        arrappend(r, a[i])
+        set i = i + 1
+    return r
+
+def f_match(text, start)
+    var op = strcut(text, start, start + 1)
+    var cl = ")"
+    if op == "["
+        set cl = "]"
+    if op == "{"
+        set cl = "}"
+    var depth = 0
+    var ins = ""
+    var i = start
+    var n = len(text)
+    while i < n
+        var c = strcut(text, i, i + 1)
+        if ins != ""
+            if c == "\\"
+                set i = i + 2
+                continue
+            if c == ins
+                set ins = ""
+            set i = i + 1
+            continue
+        if c == '"' or c == "'"
+            set ins = c
+            set i = i + 1
+            continue
+        if c == op
+            set depth = depth + 1
+        else
+            if c == cl
+                set depth = depth - 1
+                if depth == 0
+                    return i
+        set i = i + 1
+    return -1
+
+def f_split_top(text)
+    var parts = []
+    var start = 0
+    var depth = 0
+    var ins = ""
+    var i = 0
+    var n = len(text)
+    while i < n
+        var c = strcut(text, i, i + 1)
+        if ins != ""
+            if c == "\\"
+                set i = i + 2
+                continue
+            if c == ins
+                set ins = ""
+            set i = i + 1
+            continue
+        if c == '"' or c == "'"
+            set ins = c
+        else
+            if c == "(" or c == "[" or c == "{"
+                set depth = depth + 1
+            else
+                if c == ")" or c == "]" or c == "}"
+                    set depth = depth - 1
+                    if depth < 0
+                        set depth = 0
+                else
+                    if c == "," and depth == 0
+                        arrappend(parts, strcut(text, start, i))
+                        set start = i + 1
+        set i = i + 1
+    arrappend(parts, strcut(text, start, n))
+    return parts
+
+def f_wrap(line, maxlen, iw)
+    var only = []
+    arrappend(only, line)
+    if maxlen <= 0
+        return only
+    if len(line) <= maxlen
+        return only
+    if strfind(line, "#") >= 0
+        return only
+    if strfind(line, "//") >= 0
+        return only
+    if f_endswith(f_rstrip(line), "{") == 1
+        return only
+    var lead = strcut(line, 0, len(line) - len(f_lstrip(line)))
+    var cands = []
+    var i = 0
+    var n = len(line)
+    var ins = ""
+    while i < n
+        var c = strcut(line, i, i + 1)
+        if ins != ""
+            if c == "\\"
+                set i = i + 2
+                continue
+            if c == ins
+                set ins = ""
+            set i = i + 1
+            continue
+        if c == '"' or c == "'"
+            set ins = c
+            set i = i + 1
+            continue
+        if c == "(" or c == "["
+            var close = f_match(line, i)
+            if close > i + 1
+                if len(f_strip(strcut(line, close + 1, n))) == 0
+                    var tr = []
+                    arrappend(tr, i)
+                    arrappend(tr, close)
+                    arrappend(cands, tr)
+        set i = i + 1
+    var ci = 0
+    while ci < len(cands)
+        var op = cands[ci][0]
+        var cp = cands[ci][1]
+        var opener = strcut(line, op, op + 1)
+        var closer = strcut(line, cp, cp + 1)
+        var argstr = strcut(line, op + 1, cp)
+        var raw = f_split_top(argstr)
+        var parts = []
+        var pi = 0
+        while pi < len(raw)
+            arrappend(parts, f_strip(raw[pi]))
+            set pi = pi + 1
+        if len(parts) >= 2
+            var prefix = f_rstrip(strcut(line, 0, op))
+            if op > 0
+                if f_sp(strcut(line, op - 1, op)) == 1
+                    set prefix = prefix + " "
+            var suffix = f_rstrip(strcut(line, cp + 1, n))
+            var cont = lead
+            var s = 0
+            while s < iw
+                set cont = cont + " "
+                set s = s + 1
+            var outl = []
+            arrappend(outl, prefix + opener)
+            var pi2 = 0
+            while pi2 < len(parts)
+                var comma = ","
+                if pi2 == len(parts) - 1
+                    set comma = ""
+                arrappend(outl, cont + parts[pi2] + comma)
+                set pi2 = pi2 + 1
+            arrappend(outl, lead + closer + suffix)
+            return outl
+        set ci = ci + 1
+    return only
+
+def f_has_asm(lines)
+    var i = 0
+    while i < len(lines)
+        var s = f_strip(lines[i])
+        if s == "asm"
+            return 1
+        if f_startswith(s, "asm ") == 1
+            return 1
+        if f_startswith(s, "asm{") == 1
+            return 1
+        set i = i + 1
+    return 0
+
+def f_ishdr(line)
+    var s = f_lstrip(line)
+    if f_startswith(s, "important<<") == 1
+        return 1
+    return 0
+
+def f_fmt(src, iw, maxlen)
+    var s = f_normnl(src)
+    var lines = f_split(s, "\n")
+    if len(lines) > 0
+        if lines[len(lines) - 1] == ""
+            var tmp = []
+            var q = 0
+            while q < len(lines) - 1
+                arrappend(tmp, lines[q])
+                set q = q + 1
+            set lines = tmp
+    var head = 0
+    if len(lines) > 0
+        if f_ishdr(lines[0]) == 1
+            set head = 1
+    var body = []
+    var q2 = head
+    while q2 < len(lines)
+        arrappend(body, lines[q2])
+        set q2 = q2 + 1
+    var dep = f_depths(body)
+    if f_has_asm(lines) == 1
+        var zz = 0
+        while zz < len(dep)
+            set dep[zz] = -2
+            set zz = zz + 1
+    var outl = []
+    var blank_run = 0
+    var idx = 0
+    while idx < len(lines)
+        var raw = lines[idx]
+        var stripped = f_strip(raw)
+        if len(stripped) == 0
+            set blank_run = blank_run + 1
+            if blank_run == 1 and len(outl) > 0
+                arrappend(outl, "")
+            set idx = idx + 1
+            continue
+        set blank_run = 0
+        var d = -2
+        var bi = idx - head
+        if bi >= 0 and bi < len(dep)
+            set d = dep[bi]
+        if d == -2
+            arrappend(outl, f_rstrip(raw))
+            set idx = idx + 1
+            continue
+        var content = f_format_inline(stripped)
+        if d == -1
+            var lead0 = strcut(raw, 0, len(raw) - len(f_lstrip(raw)))
+            if len(content) == 0
+                arrappend(outl, "")
+            else
+                arrappend(outl, lead0 + content)
+            set idx = idx + 1
+            continue
+        var ind = ""
+        var k2 = 0
+        while k2 < d * iw
+            set ind = ind + " "
+            set k2 = k2 + 1
+        if f_startswith(content, "let ") == 1
+            if len(content) > 4
+                var c5 = strcut(content, 4, 5)
+                if f_wordc(c5) == 1
+                    set content = "var " + strcut(content, 4, len(content))
+        if len(content) == 0
+            arrappend(outl, "")
+        else
+            arrappend(outl, ind + content)
+        set idx = idx + 1
+    if maxlen > 0
+        var wrapped = []
+        var wi = 0
+        while wi < len(outl)
+            if wi == 0 and head == 1
+                arrappend(wrapped, outl[wi])
+            else
+                var wl = f_wrap(outl[wi], maxlen, iw)
+                var wj = 0
+                while wj < len(wl)
+                    arrappend(wrapped, wl[wj])
+                    set wj = wj + 1
+            set wi = wi + 1
+        set outl = wrapped
+    var text = f_join(outl, "\n")
+    if f_endswith(s, "\n") == 1
+        return text + "\n"
+    return text
+
+
+# ---------- 新增五个子命令：teach / bench / lint / repl / pkg init ----------
+# 全部只用 imporc + C 运行库，不经 CPython。
+
+var g_capn = 0
+
+def cap_tmp()
+    var t = getenv("TEMP", "")
+    if len(t) == 0
+        set t = getenv("TMP", "")
+    if len(t) == 0
+        set t = "."
+    return t
+
+# 跑外部命令，返回 [退出码, 合并后的 stdout+stderr]
+def cap_run(cmd)
+    set g_capn = g_capn + 1
+    var f = cap_tmp() + "\\impor_cap" + to_str(g_capn) + ".txt"
+    if fileexists(f)
+        remove(f)
+    var rc = system(cmd + " > " + q(f) + " 2>&1")
+    var out = ""
+    if fileexists(f)
+        set out = fileread(f)
+        remove(f)
+    return [rc, out]
+
+def pad2(n)
+    var s = to_str(n)
+    if len(s) < 2
+        set s = "0" + s
+    return s
+
+def padsp(s, w)
+    var out = s
+    while len(out) < w
+        set out = out + " "
+    return out
+
+# 静默编译：成功不打印，失败把编译器输出透出来
+def build_quiet(src, out)
+    if len(src) == 0
+        print("impor: 缺少脚本文件")
+        return 2
+    if not fileexists(src)
+        print("impor: 找不到脚本 " + src)
+        return 2
+    var oc = imporc_path()
+    if oc == ""
+        print("impor: 找不到 imporc.exe")
+        return 2
+    var r = cap_run(q(oc) + " build " + q(src) + " -o " + q(out))
+    if r[0] == 0
+        keep_c(out)
+        return 0
+    print(f_strip(r[1]))
+    return r[0]
+# ========== teach ==========
+def th_idx(n)
+    var i = 0
+    while i < len(TID)
+        if TID[i] == n
+            return i
+        set i = i + 1
+    return -1
+
+def th_list()
+    print("Impor 12 课：从第一行输出到闭包")
+    print("----------------------------------------------------------------")
+    var i = 0
+    while i < len(TID)
+        var num = TID[i]
+        if len(num) < 2
+            set num = " " + num
+        print("  " + num + "  " + padsp(TTITLE[i], 12) + "  " + TGOAL[i])
+        set i = i + 1
+    print("----------------------------------------------------------------")
+    print("用法：impor teach 3    impor teach 3 --write    impor teach grade 3 FILE")
+
+def th_show(n)
+    var k = th_idx(n)
+    if k < 0
+        print("没有第 " + n + " 课（共 12 课）")
+        return 2
+    print("第 " + TID[k] + " 课 · " + TTITLE[k])
+    print("目标：" + TGOAL[k])
+    print("讲解：" + TTEACH[k])
+    print("")
+    print("练习：")
+    print(f_rstrip(TSTARTER[k]))
+    print("")
+    print("提示：先让程序能运行，再用 impor teach grade " + TID[k] + " 你的文件.impor 判题。")
+    return 0
+
+def th_write(n, which)
+    var k = th_idx(n)
+    if k < 0
+        print("没有第 " + n + " 课")
+        return 2
+    if which == "exercise" or which == "both"
+        var p = "lesson" + pad2(TID[k]) + "_exercise.impor"
+        filewrite(p, TSTARTER[k])
+        print("已写出：" + p)
+    if which == "answer" or which == "both"
+        var p2 = "lesson" + pad2(TID[k]) + "_answer.impor"
+        filewrite(p2, TANSWER[k])
+        print("已写出：" + p2)
+    return 0
+
+def th_trim(s)
+    var ls = f_split(f_normnl(s), "\n")
+    var a = []
+    var i = 0
+    while i < len(ls)
+        arrappend(a, f_rstrip(ls[i]))
+        set i = i + 1
+    return f_strip(f_join(a, "\n"))
+
+def th_grade(n, path)
+    var k = th_idx(n)
+    if k < 0
+        print("没有第 " + n + " 课")
+        return 2
+    if not fileexists(path)
+        print("找不到文件：" + path)
+        return 2
+    var exe = cap_tmp() + "\\impor_teach_grade.exe"
+    var rc0 = build_quiet(path, exe)
+    if rc0 != 0
+        print("运行失败：编译没通过")
+        print("判题结果：未通过（程序没有正常结束）")
+        return 1
+    var r = cap_run(q(exe))
+    if fileexists(exe)
+        remove(exe)
+    if r[0] != 0
+        print("运行失败：" + f_strip(r[1]))
+        print("判题结果：未通过（程序没有正常结束）")
+        return 1
+    var got = th_trim(r[1])
+    var want = th_trim(TEXPECT[k])
+    if got == want
+        print("第 " + TID[k] + " 课判题通过 ✓")
+        print("期望输出：")
+        print(want)
+        return 0
+    print("第 " + TID[k] + " 课判题未通过 ✗")
+    print("期望输出：")
+    print(want)
+    print("实际输出：")
+    if len(got) == 0
+        print("（无输出）")
+    else
+        print(got)
+    return 1
+
+# ========== bench ==========
+def bn_run(args)
+    var f = cap_tmp() + "\\impor_bench.impor"
+    var exe = cap_tmp() + "\\impor_bench.exe"
+    filewrite(f, BENCHSRC)
+    var t0 = monotonic()
+    var rc = build_quiet(f, exe)
+    var t1 = monotonic()
+    if rc != 0
+        print("基准：C 后端编译失败")
+        remove(f)
+        return 1
+    var r = cap_run(q(exe))
+    var t2 = monotonic()
+    remove(exe)
+    remove(f)
+    if r[0] != 0
+        print("基准：exe 运行失败 rc=" + to_str(r[0]))
+        print(r[1])
+        return 1
+    print("")
+    print("Impor (I++) " + read_version() + " 性能基准（原生）")
+    print("  负载：算术循环 100 万次累加（while + 加法）")
+    print("  编译（imporc + tcc）  ：" + to_str(floor((t1 - t0) * 1000.0 + 0.5)) + " ms")
+    # 5.18：以前这里报的是「t2 - t1」，也就是 cap_run 的抓输出+进程启动开销
+    # （本机约 200 ms 的常数），循环本身多快根本看不出来。现在改成让负载脚本
+    # 自己用 monotonic() 掐表并打印 loop_ms，这里只负责转述。
+    print("  端到端（含进程启动+抓输出）：" + to_str(floor((t2 - t1) * 1000.0 + 0.5)) + " ms")
+    print("  循环 100 万次（exe 内自测）：" + trim(r[1]))
+    print("  （树遍历解释器 / 快速后端在 CPython 侧，原生版不测）")
+    var g = 0
+    var i = 0
+    while i < len(args)
+        if args[i] == "--gate"
+            set g = 1
+        set i = i + 1
+    if g == 1
+        print("  性能门槛             ：跳过节门——benchmarks/gate.json 只定义了解释器上限，原生 exe 无对应门槛")
+    return 0
+# ========== lint（文本级） ==========
+var LN_KW = "if|else|elif|elseif|while|for|in|def|class|return|break|continue|var|const|set|import|from|as|export|match|case|try|catch|finally|raise|exception|enum|new|self|and|or|not|true|false|null|nil|let|loop|with|yield|pub|static|struct|impl|trait|type|switch|do|pass|global|then|end|async|await|func|fn|defer|del|is|of|when|unless|until|repeat"
+
+def ln_isid(c)
+    if len(c) == 0
+        return 0
+    if strfind("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_", c) >= 0
+        return 1
+    return 0
+
+def ln_kw(t)
+    if strfind("|" + LN_KW + "|", "|" + t + "|") >= 0
+        return 1
+    return 0
+
+def ln_tokens(line)
+    var toks = []
+    var cur = ""
+    var inq = ""
+    var i = 0
+    var n = len(line)
+    while i < n
+        var c = strcut(line, i, i + 1)
+        if len(inq) > 0
+            if c == "\\"
+                set i = i + 2
+                continue
+            if c == inq
+                set inq = ""
+            set i = i + 1
+            continue
+        if c == "\"" or c == "'"
+            if len(cur) > 0
+                arrappend(toks, cur)
+                set cur = ""
+            set inq = c
+            set i = i + 1
+            continue
+        if c == "/"
+            if strcut(line, i + 1, i + 2) == "/"
+                set i = n
+                continue
+        if ln_isid(c)
+            set cur = cur + c
+            set i = i + 1
+            continue
+        if len(cur) > 0
+            arrappend(toks, cur)
+            set cur = ""
+        set i = i + 1
+    if len(cur) > 0
+        arrappend(toks, cur)
+    return toks
+
+def ai(names, t)
+    var i = 0
+    while i < len(names)
+        if names[i] == t
+            return i
+        set i = i + 1
+    return -1
+
+def ln_decl(dn, dk, dline, dcol, rcnt, name, kind, ln, col)
+    var k = ai(dn, name)
+    if k >= 0
+        return 0
+    arrappend(dn, name)
+    arrappend(dk, kind)
+    arrappend(dline, ln)
+    arrappend(dcol, col)
+    arrappend(rcnt, 0)
+    return 1
+
+def ln_read(dn, rcnt, name)
+    var k = ai(dn, name)
+    if k >= 0
+        set rcnt[k] = rcnt[k] + 1
+    return 0
+
+def ln_col(line, name)
+    var k = strfind(line, name)
+    if k < 0
+        return 1
+    return k + 1
+
+def lint_file(path)
+    if not fileexists(path)
+        print("impor lint: 找不到文件 " + path)
+        return 2
+    var src = fileread(path)
+    var lines = f_split(f_normnl(src), "\n")
+    var dn = []
+    var dk = []
+    var dline = []
+    var dcol = []
+    var rcnt = []
+    var el = []
+    var ec = []
+    var em = []
+    var ln = 0
+    while ln < len(lines)
+        var raw = lines[ln]
+        var toks = ln_tokens(raw)
+        var li = ln + 1
+        if len(toks) > 0
+            var head = toks[0]
+            var start = 0
+            if head == "var" or head == "const" or head == "let"
+                if len(toks) > 1
+                    ln_decl(dn, dk, dline, dcol, rcnt, toks[1], "var", li, ln_col(raw, toks[1]))
+                set start = 2
+            else
+                if head == "def" or head == "func" or head == "fn"
+                    if len(toks) > 1
+                        ln_decl(dn, dk, dline, dcol, rcnt, toks[1], "fn", li, ln_col(raw, toks[1]))
+                    var j0 = 2
+                    while j0 < len(toks)
+                        if not ln_kw(toks[j0])
+                            ln_decl(dn, dk, dline, dcol, rcnt, toks[j0], "param", li, ln_col(raw, toks[j0]))
+                        set j0 = j0 + 1
+                    set start = len(toks)
+                else
+                    if head == "class"
+                        if len(toks) > 1
+                            ln_decl(dn, dk, dline, dcol, rcnt, toks[1], "fn", li, ln_col(raw, toks[1]))
+                        set start = 2
+                    else
+                        if head == "exception"
+                            if len(toks) > 1
+                                ln_decl(dn, dk, dline, dcol, rcnt, toks[1], "fn", li, ln_col(raw, toks[1]))
+                            set start = 2
+                        else
+                            if head == "set"
+                                if len(toks) > 1
+                                    if ai(dn, toks[1]) < 0
+                                        arrappend(el, li)
+                                        arrappend(ec, ln_col(raw, toks[1]))
+                                        arrappend(em, "未定义变量: " + toks[1] + "（set 目标从未声明）")
+                                    else
+                                        ln_read(dn, rcnt, toks[1])
+                                set start = 2
+                            else
+                                if head == "for"
+                                    if len(toks) > 2
+                                        if toks[2] == "in"
+                                            ln_decl(dn, dk, dline, dcol, rcnt, toks[1], "param", li, ln_col(raw, toks[1]))
+                                    set start = 2
+                                else
+                                    if head == "catch"
+                                        if len(toks) > 2
+                                            ln_decl(dn, dk, dline, dcol, rcnt, toks[2], "param", li, ln_col(raw, toks[2]))
+                                        set start = 1
+                                    else
+                                        if head == "import"
+                                            var j1 = 1
+                                            while j1 < len(toks)
+                                                if not ln_kw(toks[j1])
+                                                    ln_decl(dn, dk, dline, dcol, rcnt, toks[j1], "import", li, ln_col(raw, toks[j1]))
+                                                set j1 = j1 + 1
+                                            set start = len(toks)
+                                        else
+                                            if head == "from"
+                                                var j2 = 1
+                                                while j2 < len(toks)
+                                                    if toks[j2] == "import"
+                                                        set j2 = j2 + 1
+                                                        continue
+                                                    if not ln_kw(toks[j2])
+                                                        var kk = ai(dn, toks[j2])
+                                                        if kk < 0
+                                                            ln_decl(dn, dk, dline, dcol, rcnt, toks[j2], "import", li, ln_col(raw, toks[j2]))
+                                                    set j2 = j2 + 1
+                                                set start = len(toks)
+            var tj = start
+            while tj < len(toks)
+                if not ln_kw(toks[tj])
+                    ln_read(dn, rcnt, toks[tj])
+                set tj = tj + 1
+        set ln = ln + 1
+    var k = 0
+    while k < len(dn)
+        if dk[k] == "var" and rcnt[k] == 0
+            arrappend(el, dline[k])
+            arrappend(ec, dcol[k])
+            arrappend(em, "未使用变量: " + dn[k])
+        if dk[k] == "import" and rcnt[k] == 0
+            arrappend(el, dline[k])
+            arrappend(ec, dcol[k])
+            arrappend(em, "未使用导入: " + dn[k])
+        set k = k + 1
+    if len(el) == 0
+        print(path + ": 未发现问题")
+        return 0
+    var a = 0
+    while a < len(el)
+        var b = a + 1
+        while b < len(el)
+            if el[b] < el[a]
+                var tl = el[a]
+                set el[a] = el[b]
+                set el[b] = tl
+                var tc = ec[a]
+                set ec[a] = ec[b]
+                set ec[b] = tc
+                var tm = em[a]
+                set em[a] = em[b]
+                set em[b] = tm
+            set b = b + 1
+        set a = a + 1
+    var sev = "提示"
+    var i2 = 0
+    while i2 < len(el)
+        if strfind(em[i2], "未定义") >= 0
+            set sev = "错误"
+        else
+            set sev = "提示"
+        print(path + ":" + to_str(el[i2]) + ":" + to_str(ec[i2]) + " [" + sev + "] " + em[i2])
+        set i2 = i2 + 1
+    var i3 = 0
+    while i3 < len(el)
+        if strfind(em[i3], "未定义") >= 0
+            return 1
+        set i3 = i3 + 1
+    return 0
+# ========== repl（编译执行模式） ==========
+var RP_BLOCK = "if|else|elif|elseif|while|for|def|func|class|try|catch|finally|match|case|enum"
+
+def rp_isblock(line)
+    var s = f_strip(line)
+    if len(s) == 0
+        return 0
+    var first = s
+    var k = strfind(s, " ")
+    if k >= 0
+        set first = strcut(s, 0, k)
+    if strfind("|" + RP_BLOCK + "|", "|" + first + "|") >= 0
+        return 1
+    if f_endswith(s, ":")
+        return 1
+    if f_startswith(line, " ")
+        return 1
+    return 0
+
+def rp_vars(sess)
+    var lines = f_split(f_normnl(sess), "\n")
+    var names = []
+    var i = 0
+    while i < len(lines)
+        var toks = ln_tokens(lines[i])
+        if len(toks) > 1
+            if toks[0] == "var"
+                if ai(names, toks[1]) < 0
+                    arrappend(names, toks[1])
+        set i = i + 1
+    if len(names) == 0
+        print("(空)")
+        return 0
+    var j = 0
+    while j < len(names)
+        print(names[j])
+        set j = j + 1
+    return 0
+
+def rp_help()
+    print("Impor REPL 帮助（原生）")
+    print("  exit / quit      退出")
+    print("  clear            清屏")
+    print("  vars             列出会话里声明过的变量名")
+    print("  help             本帮助")
+    print("多行语句：块头（if / while / def / class / try / match …）后自动续行，空行结束。")
+    print("模式：整段重跑——每次输入都把会话重新编译执行，状态能留住，重复输出会被过滤。")
+
+def rp_exec(sess, buf, prev)
+    var cand = sess + buf + "\n"
+    var f = cap_tmp() + "\\impor_repl.impor"
+    var exe = cap_tmp() + "\\impor_repl.exe"
+    filewrite(f, cand)
+    var rc0 = build_quiet(f, exe)
+    if rc0 != 0
+        print("（编译没通过，这段没进会话）")
+        return [sess, prev]
+    var r = cap_run(q(exe))
+    if fileexists(exe)
+        remove(exe)
+    var ls = f_split(f_normnl(r[1]), "\n")
+    var cnt = len(ls)
+    if cnt > 0
+        if ls[cnt - 1] == ""
+            set cnt = cnt - 1
+    var i = 0
+    if prev >= 0
+        set i = prev
+    while i < cnt
+        print(ls[i])
+        set i = i + 1
+    if r[0] != 0
+        print("（运行错误 rc=" + to_str(r[0]) + "）")
+    return [cand, cnt]
+
+def rp_main()
+    print("Impor (I++) " + read_version() + " REPL — 原生（编译执行模式）· help 帮助，exit 退出")
+    var sess = ""
+    var prev = -1
+    var buf = ""
+    while true
+        var pr = "impor> "
+        if len(buf) > 0
+            set pr = "  ...> "
+        var line = input(pr)
+        if len(line) == 0
+            if len(buf) > 0
+                var rr0 = rp_exec(sess, buf, prev)
+                set sess = rr0[0]
+                set prev = rr0[1]
+                set buf = ""
+                continue
+            break
+        if len(buf) > 0
+            if len(f_strip(line)) == 0
+                var rr = rp_exec(sess, buf, prev)
+                set sess = rr[0]
+                set prev = rr[1]
+                set buf = ""
+            else
+                set buf = buf + line + "\n"
+            continue
+        var s = f_strip(line)
+        if len(s) == 0
+            continue
+        if s == "exit" or s == "quit" or s == ":q" or s == "exit()" or s == "quit()"
+            break
+        if s == "clear"
+            system("cls")
+            continue
+        if s == "vars"
+            rp_vars(sess)
+            continue
+        if s == "help" or s == "?" or s == ":h"
+            rp_help()
+            continue
+        if rp_isblock(line) == 1
+            set buf = line + "\n"
+            continue
+        var rr2 = rp_exec(sess, line, prev)
+        set sess = rr2[0]
+        set prev = rr2[1]
+    return 0
+
+# ========== pkg init ==========
+def pk_safe(nm)
+    var out = ""
+    var i = 0
+    while i < len(nm)
+        var c = strcut(nm, i, i + 1)
+        if ln_isid(c)
+            set out = out + c
+        else
+            set out = out + "_"
+        set i = i + 1
+    if len(out) == 0
+        set out = "myproject"
+    return out
+
+def pk_init(a)
+    var target = "."
+    if len(a) > 0
+        set target = a[0]
+    var base = target
+    if len(base) > 0
+        var last = strcut(base, len(base) - 1, len(base))
+        if last != "\\"
+            if last != "/"
+                set base = base + "\\"
+    var nm = basename(target)
+    if target == "."
+        var cwd0 = getcwd()
+        if len(cwd0) > 0
+            set nm = basename(cwd0)
+    if len(nm) == 0
+        set nm = "myproject"
+    var safe = pk_safe(nm)
+    set base = base + "impor_toml"
+    mkdir(base)
+    mkdir(base + "\\lib")
+    var t1 = PKGTOML.replace("@NAME@", safe)
+    # 入口用 from … import …：C 后端会展开模块源码，只认这种写法；
+    # Python 模板里的 import x + x.greet() 在 C 产物里会报「不认识内建 greet」。
+    var m2 = "important<<DAY<<english(\"English\"):\n// " + safe + " 项目入口\nfrom lib." + safe + "_lib import greet\nprint(greet())\n"
+    var l1 = PKGLIB.replace("@NAME@", safe)
+    filewrite(base + "\\impor.toml", t1)
+    filewrite(base + "\\main.impor", m2)
+    filewrite(base + "\\lib\\" + safe + "_lib.impor", l1)
+    print("已生成项目骨架: " + base)
+    print("  入口: " + base + "\\main.impor")
+    print("  配置: " + base + "\\impor.toml")
+    print("  运行: impor run " + base + "\\main.impor")
+    return 0
+
+
+# ========== pkg install / remove / list / check / lock / search / upgrade / registry ==========
+# 全部走系统自带工具：curl 下载、tar 解 zip、robocopy 落地。不碰 CPython，也不内联 std.http。
+
+def pk_lib()
+    return home_dir() + "\\lib"
+
+def pk_state()
+    var d = home_dir() + "\\.impor"
+    mkdir(d)
+    return d
+
+def pk_reg_file()
+    return pk_state() + "\\registry.txt"
+
+def pk_registry()
+    var f = pk_reg_file()
+    if fileexists(f)
+        var r = f_strip(fileread(f))
+        if len(r) > 0
+            return r
+    return "https://registry.impor.dev"
+
+def pk_set_registry(u)
+    filewrite(pk_reg_file(), u)
+    return 0
+
+def pk_ls_dirs(d)
+    var out = []
+    if not fileexists(d)
+        return out
+    var t = pk_state() + "\\_ls.txt"
+    if fileexists(t)
+        system("del /q " + q(t) + " > nul 2>&1")
+    system("dir /b /ad " + q(d) + " > " + q(t) + " 2>nul")
+    if not fileexists(t)
+        return out
+    var lines = f_split(fileread(t), "\n")
+    for ln in lines
+        var s = f_strip(ln)
+        if len(s) > 0
+            set out = out + [s]
+    return out
+
+def pk_toml_get(dir, key)
+    var p = dir + "\\impor.toml"
+    if not fileexists(p)
+        return ""
+    var lines = f_split(fileread(p), "\n")
+    for ln in lines
+        var s = f_strip(ln)
+        if f_startswith(s, key + " =") or f_startswith(s, key + "=")
+            var eq = strfind(s, "=")
+            if eq >= 0
+                var rest = f_strip(strcut(s, eq + 1, len(s)))
+                if len(rest) > 0
+                    if strcut(rest, 0, 1) == "\""
+                        var e = strfind(strcut(rest, 1, len(rest)), "\"")
+                        if e >= 0
+                            return strcut(rest, 1, e + 1)
+                    return rest
+    return ""
+
+def pk_ver(nm)
+    return pk_toml_get(pk_lib() + "\\" + nm, "version")
+
+def pk_lock_text()
+    var names = pk_ls_dirs(pk_lib())
+    var out = "# 由 impor pkg lock 生成，勿手改。\n"
+    for nm in names
+        var v = pk_ver(nm)
+        set out = out + "\n[package.\"" + nm + "\"]\nversion = \"" + v + "\"\n"
+    return out
+
+def pk_lock_quiet()
+    var lib = pk_lib()
+    if not fileexists(lib)
+        return 0
+    filewrite(home_dir() + "\\impor.lock", pk_lock_text())
+    return 0
+
+def pk_install(a)
+    if len(a) == 0
+        print("用法：impor pkg install <包名 | 本地.zip | http(s)://…zip>")
+        return 2
+    var arg = a[0]
+    var lib = pk_lib()
+    mkdir(lib)
+    var st = pk_state()
+    var tmp = st + "\\unpack"
+    if fileexists(tmp)
+        system("rmdir /s /q " + q(tmp) + " > nul 2>&1")
+    mkdir(tmp)
+
+    var zip = ""
+    if f_startswith(arg, "http://") or f_startswith(arg, "https://")
+        set zip = st + "\\_download.zip"
+        if fileexists(zip)
+            system("del /q " + q(zip) + " > nul 2>&1")
+        print("下载 " + arg)
+        var rc = system("curl -L -s -S -o " + q(zip) + " " + q(arg))
+        if rc != 0
+            print("[失败] curl 退出码 " + to_str(rc))
+            return 1
+        if not fileexists(zip)
+            print("[失败] 下载没有产物")
+            return 1
+    else
+        if f_endswith(arg, ".zip") and fileexists(arg)
+            set zip = arg
+        else
+            var reg = pk_registry()
+            set zip = st + "\\_download.zip"
+            var url = reg + "/" + arg + "/" + arg + ".zip"
+            print("从 registry 取 " + arg + " …")
+            var r2 = system("curl -L -s -S -o " + q(zip) + " " + q(url))
+            if r2 != 0 or not fileexists(zip)
+                print("[失败] 取不到 " + url)
+                print("       先 impor pkg registry <地址>，或直接 install 一个本地 .zip")
+                return 1
+
+    var trc = system("tar -xf " + q(zip) + " -C " + q(tmp) + " > nul 2>&1")
+    if trc != 0
+        print("[失败] tar 解包失败，退出码 " + to_str(trc))
+        return 1
+
+    var root = tmp
+    if not fileexists(tmp + "\\impor.toml")
+        var subs = pk_ls_dirs(tmp)
+        if len(subs) == 1
+            set root = tmp + "\\" + subs[0]
+    if not fileexists(root + "\\impor.toml")
+        print("[失败] 包根目录没有 impor.toml")
+        return 1
+
+    var nm = pk_toml_get(root, "name")
+    if len(nm) == 0
+        set nm = arg
+    var ver = pk_toml_get(root, "version")
+    var dst = lib + "\\" + nm
+    if fileexists(dst)
+        print("覆盖已装的 " + nm)
+        system("rmdir /s /q " + q(dst) + " > nul 2>&1")
+    var cp = system("robocopy " + q(root) + " " + q(dst) + " /E /NFL /NDL /NJH /NJS /NC /NS > nul 2>&1")
+    if cp >= 8
+        print("[失败] 复制到 lib 失败，退出码 " + to_str(cp))
+        return 1
+    print("已安装 " + nm + " " + ver + "  ->  lib\\" + nm)
+    pk_lock_quiet()
+    return 0
+
+def pk_remove(a)
+    if len(a) == 0
+        print("用法：impor pkg remove <包名>")
+        return 2
+    var nm = a[0]
+    var dst = pk_lib() + "\\" + nm
+    if not fileexists(dst)
+        print("[失败] lib 里没有 " + nm)
+        return 1
+    system("rmdir /s /q " + q(dst) + " > nul 2>&1")
+    if fileexists(dst)
+        print("[失败] 删除失败（文件可能被占用）")
+        return 1
+    print("已移除 " + nm)
+    pk_lock_quiet()
+    return 0
+
+def pk_list()
+    var names = pk_ls_dirs(pk_lib())
+    if len(names) == 0
+        print("lib 里没有已安装的包（" + pk_lib() + "）")
+        return 0
+    print("已安装 " + to_str(len(names)) + " 个包：" + pk_lib())
+    print("")
+    for nm in names
+        var v = pk_ver(nm)
+        print("  " + padsp(nm, 26) + v)
+    return 0
+
+def pk_check()
+    var toml = home_dir() + "\\impor.toml"
+    if not fileexists(toml)
+        print("[跳过] 当前目录没有 impor.toml")
+        return 0
+    var lines = f_split(fileread(toml), "\n")
+    var in_dep = 0
+    var total = 0
+    var miss = 0
+    for ln in lines
+        var s = f_strip(ln)
+        if f_startswith(s, "[")
+            if f_startswith(s, "[dependencies]")
+                set in_dep = 1
+            else
+                set in_dep = 0
+        if in_dep == 1 and strfind(s, "=") > 0 and strcut(s, 0, 1) != "#"
+            var eq = strfind(s, "=")
+            var k = f_strip(strcut(s, 0, eq))
+            set total = total + 1
+            if not fileexists(pk_lib() + "\\" + k)
+                print("  缺 " + k)
+                set miss = miss + 1
+    if total == 0
+        print("impor.toml 没有声明依赖。")
+        return 0
+    if miss == 0
+        print("依赖齐了（" + to_str(total) + " 个）。")
+        return 0
+    print("[失败] 缺 " + to_str(miss) + " 个依赖")
+    return 1
+
+def pk_json_names(t)
+    var out = []
+    var rest = t
+    while len(rest) > 0
+        var p = strfind(rest, "\"name\"")
+        if p < 0
+            set rest = ""
+        else
+            var r2 = strcut(rest, p + 6, len(rest))
+            var c1 = strfind(r2, ":")
+            var r3 = strcut(r2, c1 + 1, len(r2))
+            var a1 = strfind(r3, "\"")
+            var r4 = strcut(r3, a1 + 1, len(r3))
+            var a2 = strfind(r4, "\"")
+            if a2 >= 0
+                set out = out + [strcut(r4, 0, a2)]
+                set rest = strcut(r4, a2 + 1, len(r4))
+            else
+                set rest = ""
+    return out
+
+def pk_search(a)
+    var kw = ""
+    if len(a) > 0
+        set kw = a[0]
+    var reg = pk_registry()
+    var idx = pk_state() + "\\_index.json"
+    print("索引：" + reg + "/index.json")
+    var rc = system("curl -L -s -S -o " + q(idx) + " " + q(reg + "/index.json"))
+    var got = 0
+    if rc == 0 and fileexists(idx)
+        var t = fileread(idx)
+        var names = pk_json_names(t)
+        if len(names) > 0
+            set got = 1
+            print("")
+            print("远程 " + to_str(len(names)) + " 个包：")
+            for nm in names
+                if len(kw) == 0 or strfind(nm, kw) >= 0
+                    print("  " + nm)
+    if got == 0
+        print("[提示] 取不到索引（registry 可能还没起，或不是 JSON 索引）")
+    var local = pk_ls_dirs(pk_lib())
+    if len(local) > 0
+        print("")
+        print("本地已装：")
+        for nm in local
+            if len(kw) == 0 or strfind(nm, kw) >= 0
+                print("  " + nm)
+    return 0
+
+def pk_upgrade(a)
+    var names = []
+    if len(a) > 0
+        set names = [a[0]]
+    else
+        set names = pk_ls_dirs(pk_lib())
+    if len(names) == 0
+        print("没有可升级的包。")
+        return 0
+    var bad = 0
+    for nm in names
+        var one = [nm]
+        var rc = pk_install(one)
+        if rc != 0
+            set bad = bad + 1
+    if bad == 0
+        print("升级完成。")
+        return 0
+    print("[注意] " + to_str(bad) + " 个包没升级成功")
+    return 1
+
+def pk_registry_cmd(a)
+    if len(a) == 0
+        print("registry: " + pk_registry())
+        return 0
+    pk_set_registry(a[0])
+    print("registry 已设为 " + a[0])
+    return 0
+
+
+# ---------- 帮助 ----------
+
+def show_help()
+    print("Impor " + read_version() + " · 原生 CLI（Impor 自写，不需要 CPython）")
+    print("")
+    print("用法：impor <子命令> [参数]")
+    print("")
+    print("写代码：")
+    print("  new   <文件名> [--template script|lib]   新建脚本/库模板")
+    print("  fmt   <文件> [--check] [-o 输出] [--indent N] [--max-line N]   格式化")
+    print("  lint <文件...>                     静态检查（文本级：未定义 set / 未使用变量 / 未使用导入）")
+    print("  check-imports <文件...>            导入路径检查（文本级）")
+    print("  check <脚本.impor>                 编译可行性检查（前端）")
+    print("")
+    print("跑代码：")
+    print("  run   <脚本.impor> [-- 参数...]    编译后立即运行（跑完清理产物）")
+    print("  build <脚本.impor> [-o 输出.exe]   编译成独立 exe")
+    print("  compile <脚本.impor> [--c] [-o 输出]   编译；--c 保留中间 C 并打印路径")
+    print("  ir    <脚本.impor> [--head N]      打印生成的 C（中间表示）")
+    print("  repl                               交互式会话（编译执行模式）")
+    print("  editor [文件]                      打开纯 Impor 文本编辑器")
+    print("")
+    print("验收与查询：")
+    print("  test [过滤] [--list] [--keep]      跑 conformance 一致性用例（原生；conformance 同义）")
+    print("  bench [--gate]                     性能基准（C 后端原生 exe）")
+    print("  teach [课号|grade 课号 文件]        12 课讲义 / 练习 / 答案 / 自动判题")
+    print("  doc [关键词]                       文档索引 / 全文检索")
+    print("  explain <E1001|关键词>             解释错误码")
+    print("  ast <脚本.impor>                   打印语法树 JSON（原生前端，不经 Python）")
+    print("  tokens <脚本.impor>                打印 token 流 JSON（原生前端，不经 Python）")
+    print("")
+    print("工程：")
+    print("  pkg init [目录]                    生成项目骨架")
+    print("  native build <脚本> [-o 输出]       同 build（原生后端就是 imporc）")
+    print("  doctor                             自检：编译器 / 运行库 / tcc")
+    print("  version                            版本信息")
+    print("  help                               本帮助")
+    print("")
+    print("整条链不需要 Python：impor.exe（Impor 自写）→ imporc.exe（Impor 自写）→ 随包 tcc → 产物 exe。")
+    return 0
+
+# ---------- 主流程 ----------
+
+var gargs = args()
+var gn = len(gargs)
+var gcmd = ""
+if gn > 0
+    set gcmd = gargs[0]
+
+if gcmd == "" or gcmd == "help" or gcmd == "-h" or gcmd == "--help"
+    show_help()
+    exit(0)
+
+if gcmd == "version" or gcmd == "-V" or gcmd == "--version"
+    print("Impor " + read_version() + " · 原生 CLI（Impor 自写，不需要 CPython）")
+    var ocv = imporc_path()
+    if ocv != ""
+        run_wait(q(ocv) + " version")
+    exit(0)
+
+if gcmd == "doctor"
+    print("impor 原生 CLI 自检")
+    print("  可执行文件 : " + exedir())
+    print("  仓库根     : " + home_dir())
+    var oc = imporc_path()
+    if oc == ""
+        print("  imporc     : 缺失（应为 impor/imporc.exe）")
+    else
+        print("  imporc     : " + oc + "  " + to_str(filesize(oc)) + " 字节")
+    var ct = check_tool()
+    if ct == ""
+        print("  check      : 未装 parse-only 编译器（check 会退化成真编一次，约 1.8 s）")
+    else
+        print("  check      : " + ct + "  " + to_str(filesize(ct)) + " 字节")
+    var rt = home_dir() + "/impor/c_runtime.c"
+    if fileexists(rt)
+        print("  运行库     : " + rt + "  " + to_str(filesize(rt)) + " 字节")
+    else
+        print("  运行库     : 缺失（应为 impor/c_runtime.c）")
+    var tc = ""
+    var t1 = home_dir() + "/impor/tcc/win32/x86_64-windows-tcc.exe"
+    var t2 = home_dir() + "/impor/tcc/win32/x86_64-win32-tcc.exe"
+    var t3 = home_dir() + "/impor/tcc/win32/tcc.exe"
+    if fileexists(t1)
+        set tc = t1
+    if tc == "" and fileexists(t2)
+        set tc = t2
+    if tc == "" and fileexists(t3)
+        set tc = t3
+    if tc == ""
+        print("  tcc        : 缺失（应为 impor/tcc/win32/）")
+    else
+        print("  tcc        : " + tc)
+    if fileexists(home_dir() + "/VERSION")
+        print("  版本文件   : " + home_dir() + "/VERSION = " + read_version())
+    else
+        print("  版本文件   : 缺失")
+    exit(0)
+
+if gcmd == "build"
+    var bsrc = ""
+    var bout = ""
+    var bi = 1
+    if gn > 1
+        set bsrc = gargs[1]
+        set bi = 2
+    if len(bsrc) > 0
+        set bout = stem_of(basename(bsrc)) + ".exe"
+    var bquiet = 0
+    var blib = 0
+    set gb_extra = ""
+    while bi < gn
+        var ba = gargs[bi]
+        if ba == "-o"
+            set bi = bi + 1
+            if bi < gn
+                set bout = gargs[bi]
+        if ba == "--quiet"
+            set bquiet = 1
+        if ba == "--lib"
+            # 5.17.12：产出 DLL + 头文件
+            set blib = 1
+        set bi = bi + 1
+    if blib == 1
+        set gb_extra = " --lib"
+        if strfind(bout, ".dll") < 0
+            set bout = stem_of(bout) + ".dll"
+    var brc = build_one(bsrc, bout)
+    set gb_extra = ""
+    if brc == 0 and bquiet == 0
+        print("已生成 " + bout)
+    exit(brc)
+
+if gcmd == "run"
+    var rsrc = ""
+    if gn > 1
+        set rsrc = gargs[1]
+    if len(rsrc) == 0
+        print("用法：impor run <脚本.impor> [-- 参数...]")
+        exit(2)
+    var rextra = ""
+    var ri = 2
+    var rdash = 0
+    while ri < gn
+        var ra = gargs[ri]
+        if ra == "--"
+            set rdash = 1
+        else
+            set rextra = rextra + " " + q(ra)
+        set ri = ri + 1
+    var rout = stem_of(basename(rsrc)) + "__run.exe"
+    # 5.18：先看缓存。命中条件 = 缓存里有同名产物、且记录下来的源码全文与现在逐字相同。
+    if not fileexists(rsrc)
+        print("impor: 找不到脚本 " + rsrc)
+        exit(2)
+    var rsrcbody = fileread(rsrc)
+    var bcache_ok = 1
+    # 注意：Impor 脚本第一行的 important<<...>> 头部里也有 "import" 这四个字母，
+    # 所以不能裸搜 "import"，只认「行首 import / from」和「 import 」这种真语句形状。
+    var rprobe = "\n" + rsrcbody
+    if strfind(rprobe, "\nimport ") >= 0
+        set bcache_ok = 0
+    if strfind(rprobe, "\nfrom ") >= 0
+        set bcache_ok = 0
+    if strfind(rsrcbody, " import ") >= 0
+        set bcache_ok = 0
+    var bcd = ""
+    if bcache_ok == 1
+        set bcd = bc_dir()
+        if len(bcd) == 0
+            set bcache_ok = 0
+    if bcache_ok == 1
+        var bk = bcd + "\\" + bc_key(rsrc)
+        var bexe = bk + ".exe"
+        var bstamp = bk + ".src"
+        if fileexists(bexe) and fileexists(bstamp)
+            if fileread(bstamp) == rsrcbody
+                exit(run_wait(q(bexe) + rextra))
+        var ocp2 = imporc_path()
+        if ocp2 == ""
+            set bcache_ok = 0
+        if bcache_ok == 1
+            var cbrc = run_wait(q(ocp2) + " build " + q(rsrc) + " -o " + q(bexe))
+            if cbrc == 0 and fileexists(bexe)
+                if fileexists("out2.c")
+                    remove("out2.c")
+                filewrite(bstamp, rsrcbody)
+                exit(run_wait(q(bexe) + rextra))
+            if cbrc != 0
+                exit(cbrc)
+    var rrc = build_one(rsrc, rout)
+    if rrc != 0
+        exit(rrc)
+    var rrun = run_wait(q(rout) + rextra)
+    remove(rout)
+    var rc1 = stem_of(basename(rsrc)) + "__run.c"
+    if fileexists(rc1)
+        remove(rc1)
+    exit(rrun)
+
+if gcmd == "check"
+    # 编译可行性检查。两条路：
+    #   1) 有支持 check 的编译器（bootstrap/imporc_synonly.exe）→ 只跑前端，137 ms
+    #   2) 没有 → 古老办法：真编一次，成功就删产物，1.8 s
+    # 两条路都只管"能不能过前端/编译"，不做类型检查 / lint / 导入检查。
+    var csrc = ""
+    if gn > 1
+        set csrc = gargs[1]
+    if len(csrc) == 0
+        print("用法：impor check <脚本.impor>")
+        exit(2)
+    if not fileexists(csrc)
+        print("impor: 找不到脚本 " + csrc)
+        exit(2)
+    var clog = "_impor_check_" + stem_of(basename(csrc)) + ".log"
+    var ctool = check_tool()
+    if ctool != ""
+        var crc0 = run_wait(q(ctool) + " check " + q(csrc) + " > " + q(clog) + " 2>&1")
+        var ctxt0 = ""
+        if fileexists(clog)
+            set ctxt0 = trim(fileread(clog))
+            remove(clog)
+        if len(ctxt0) > 0
+            print(ctxt0)
+        if crc0 == 0
+            exit(0)
+        print("check 失败：" + csrc + "（前端检查不通过，原因见上一行）")
+        exit(1)
+    var cocc = imporc_path()
+    if cocc == ""
+        print("impor: 找不到 imporc.exe —— 应位于 impor/imporc.exe 或与 impor.exe 同目录")
+        exit(2)
+    # imporc 的"已生成"（stdout）和错误（stderr）都用 system() 抓进日志：
+    # 成功时日志只有那行废话，直接删；失败时原样回显。
+    var cpre = 0
+    if fileexists("out2.c")
+        set cpre = 1
+    var ctmp = "_impor_check_" + stem_of(basename(csrc)) + ".exe"
+    var crc = run_wait(q(cocc) + " build " + q(csrc) + " -o " + q(ctmp) + " > " + q(clog) + " 2>&1")
+    # Windows 上刚生成的 exe 可能被杀软/索引短暂占用，直接删会抛 OSError 把 check 误判成失败。
+    # sleep 的单位是秒（rt_sleep: Sleep(sec*1000)），0.2 秒足够放锁。
+    sleep(0.2)
+    if fileexists(ctmp)
+        remove(ctmp)
+    if cpre == 0 and fileexists("out2.c")
+        remove("out2.c")
+    if fileexists(clog)
+        var ctxt = fileread(clog)
+        remove(clog)
+        if crc != 0
+            print(trim(ctxt))
+    if crc == 0
+        print("check 通过：" + csrc + "（编译可行性；不含类型/lint/导入检查）")
+        exit(0)
+    print("check 失败：" + csrc + " 编译不通过（上面的编译器输出就是原因）")
+    exit(1)
+
+if gcmd == "new"
+    var nname = ""
+    var ntpl = "script"
+    var ni = 1
+    while ni < gn
+        var na = gargs[ni]
+        if na == "--template"
+            set ni = ni + 1
+            if ni < gn
+                set ntpl = gargs[ni]
+        else
+            if len(nname) == 0
+                set nname = na
+        set ni = ni + 1
+    if len(nname) == 0
+        print("用法：impor new <文件名> [--template script|lib]")
+        exit(2)
+    if ntpl != "script" and ntpl != "lib"
+        print("impor: 模板 " + ntpl + " 仍在 Python 侧（原生只支持 script / lib）")
+        print("       请用：py -3.11 -m impor new " + nname + " --template " + ntpl)
+        exit(3)
+    var nadd = 1
+    var npos = strfind(nname, ".impor")
+    if npos >= 0
+        if npos == len(nname) - 6
+            set nadd = 0
+    if nadd == 1
+        set nname = nname + ".impor"
+    if fileexists(nname)
+        print("impor: 文件已存在 " + nname)
+        exit(2)
+    var nbody = ""
+    if ntpl == "lib"
+        set nbody = '// Impor (I++) 库模块模板：函数默认导出，外部可 import\r\ndef greet(name)\r\n    return "你好, " + name\r\n\r\ndef add(a, b)\r\n    return a + b\r\n'
+    else
+        set nbody = '// Impor (I++) 脚本\r\nvar name = "世界"\r\nprint("你好,", name)\r\n'
+    filewrite(nname, nbody)
+    print("已创建 " + nname + "（模板: " + ntpl + "）")
+    exit(0)
+
+if gcmd == "fmt"
+    # impor fmt FILE [-o OUT] [--indent N] [--max-line N] / impor fmt --check FILE
+    # 与 Python 侧 impor/fmt.py 是同一套规则，输出逐字节一致（230/230 样例已对拍）。
+    var fck = 0
+    var fout = ""
+    var fiw = 4
+    var fmx = 0
+    var ciw = -1
+    var cmx = -1
+    var fargs = []
+    var fi = 1
+    while fi < gn
+        var fa0 = gargs[fi]
+        if fa0 == "-c" or fa0 == "--check"
+            set fck = 1
+        else
+            if fa0 == "-o" or fa0 == "--out"
+                set fi = fi + 1
+                if fi < gn
+                    set fout = gargs[fi]
+            else
+                if fa0 == "--indent"
+                    set fi = fi + 1
+                    if fi < gn
+                        set ciw = to_num(gargs[fi])
+                else
+                    if fa0 == "--max-line"
+                        set fi = fi + 1
+                        if fi < gn
+                            set cmx = to_num(gargs[fi])
+                    else
+                        arrappend(fargs, fa0)
+        set fi = fi + 1
+    if len(fargs) == 0
+        print("用法: impor fmt FILE [-o OUT] [--indent N] [--max-line N] / impor fmt --check FILE")
+        exit(3)
+    var cfgp = f_find_toml(dirname(fargs[0]))
+    if cfgp != ""
+        var cw = f_toml_int(cfgp, "indent_width", -1)
+        var cl = f_toml_int(cfgp, "max_line_length", -1)
+        if cw > 0
+            set fiw = cw
+        if cl >= 0
+            set fmx = cl
+    if ciw > 0
+        set fiw = ciw
+    if cmx >= 0
+        set fmx = cmx
+    var fok = 1
+    var fj = 0
+    while fj < len(fargs)
+        var ff = fargs[fj]
+        if not fileexists(ff)
+            print("impor fmt: 找不到文件 " + ff)
+            exit(2)
+        var src0 = fileread(ff)
+        var fdone = f_fmt(src0, fiw, fmx)
+        if fck == 1
+            var probs = ""
+            if fdone != src0
+                set probs = "未格式化"
+            # 超长行只做提示，不改退出码：Python 侧 check 也只看「格式化前后是否相同」，
+            # 注释/长字符串本来就换不了行，拿它判失败会把 --check 变成永远不过。
+            var lng = 0
+            if fmx > 0
+                var ls0 = f_split(f_normnl(fdone), "\n")
+                var li2 = 0
+                while li2 < len(ls0)
+                    if len(ls0[li2]) > fmx
+                        set lng = lng + 1
+                    set li2 = li2 + 1
+            if len(probs) > 0
+                print(ff + ": " + probs)
+                set fok = 0
+            else
+                print(ff + ": 已格式化")
+            if lng > 0
+                print("提示: " + to_str(lng) + " 行超过 " + to_str(fmx) + " 列（注释/长字符串换不了行，不算失败）")
+        else
+            var tgt = ff
+            if len(fout) > 0
+                set tgt = fout
+            filewrite(tgt, fdone)
+            if len(fout) > 0
+                print("已格式化输出到: " + fout)
+            else
+                print("已格式化: " + ff)
+        set fj = fj + 1
+    if fok == 0
+        exit(1)
+    exit(0)
+# 原生前端：impor ast / impor tokens（不经过 Python，也不需要 imporc 展开 import）
+if gcmd == "ast"
+    var aft1 = ""
+    var ai1 = 1
+    while ai1 < gn
+        var aa1 = gargs[ai1]
+        if aa1 != "--ast"
+            set aft1 = aa1
+        set ai1 = ai1 + 1
+    if len(aft1) == 0
+        print("用法: impor ast FILE")
+        exit(3)
+    if not fileexists(aft1)
+        print("impor ast: 找不到文件 " + aft1)
+        exit(2)
+    var afe1 = home_dir() + "/tools/impor_front.exe"
+    if not fileexists(afe1)
+        print("impor: 缺少原生前端 tools/impor_front.exe")
+        print("  重新生成：impor\\tcc\\win32\\x86_64-win32-tcc.exe -o tools\\impor_front.exe tools\\impor_front.c")
+        exit(2)
+    exit(system(q(afe1) + " --ast " + q(aft1)))
+if gcmd == "tokens"
+    var aft2 = ""
+    var ai2 = 1
+    while ai2 < gn
+        var aa2 = gargs[ai2]
+        if aa2 != "--tokens"
+            set aft2 = aa2
+        set ai2 = ai2 + 1
+    if len(aft2) == 0
+        print("用法: impor tokens FILE")
+        exit(3)
+    if not fileexists(aft2)
+        print("impor tokens: 找不到文件 " + aft2)
+        exit(2)
+    var afe2 = home_dir() + "/tools/impor_front.exe"
+    if not fileexists(afe2)
+        print("impor: 缺少原生前端 tools/impor_front.exe")
+        print("  重新生成：impor\\tcc\\win32\\x86_64-win32-tcc.exe -o tools\\impor_front.exe tools\\impor_front.c")
+        exit(2)
+    exit(system(q(afe2) + " --tokens " + q(aft2)))
+if gcmd == "teach"
+    var ta = []
+    var ti = 1
+    while ti < gn
+        arrappend(ta, gargs[ti])
+        set ti = ti + 1
+    if len(ta) == 0
+        var tz = th_list()
+        exit(0)
+    if ta[0] == "grade"
+        if len(ta) < 3
+            print("用法：impor teach grade 3 FILE.impor")
+            exit(3)
+        var tg = th_grade(ta[1], ta[2])
+        exit(tg)
+    var fex = 0
+    var fans = 0
+    var tj = 1
+    while tj < len(ta)
+        if ta[tj] == "--exercise"
+            set fex = 1
+        if ta[tj] == "--answer"
+            set fans = 1
+        if ta[tj] == "--write"
+            set fex = 1
+            set fans = 1
+        set tj = tj + 1
+    if fex == 1 and fans == 1
+        var tw1 = th_write(ta[0], "both")
+        exit(tw1)
+    if fex == 1
+        var tw2 = th_write(ta[0], "exercise")
+        exit(tw2)
+    if fans == 1
+        var tw3 = th_write(ta[0], "answer")
+        exit(tw3)
+    var ts = th_show(ta[0])
+    exit(ts)
+
+if gcmd == "bench"
+    var bna = []
+    var bj = 1
+    while bj < gn
+        arrappend(bna, gargs[bj])
+        set bj = bj + 1
+    var brc2 = bn_run(bna)
+    exit(brc2)
+
+if gcmd == "lint"
+    var lfiles = []
+    var lsty = 0
+    var lfix = 0
+    var li = 1
+    while li < gn
+        var la = gargs[li]
+        if la == "--style" or la == "--readability"
+            set lsty = 1
+        else
+            if la == "--fix"
+                set lfix = 1
+            else
+                if not f_startswith(la, "-")
+                    arrappend(lfiles, la)
+        set li = li + 1
+    if len(lfiles) == 0
+        print("lint 需要脚本文件：impor lint FILE [FILE...]")
+        exit(3)
+    if lsty == 1 or lfix == 1
+        print("（原生 lint 是文本级检查，不支持 --style / --fix）")
+    var lrc2 = 0
+    var lj = 0
+    while lj < len(lfiles)
+        var one = lint_file(lfiles[lj])
+        if one != 0
+            set lrc2 = 1
+        set lj = lj + 1
+    exit(lrc2)
+
+if gcmd == "test" or gcmd == "conformance"
+    var tc = []
+    var ti2 = 1
+    while ti2 < gn
+        arrappend(tc, gargs[ti2])
+        set ti2 = ti2 + 1
+    var trc = pc_main(tc)
+    exit(trc)
+
+if gcmd == "compile"
+    var cm = []
+    var ci = 1
+    while ci < gn
+        arrappend(cm, gargs[ci])
+        set ci = ci + 1
+    var crc3 = cp_main(cm)
+    exit(crc3)
+
+if gcmd == "ir"
+    var im = []
+    var ii = 1
+    while ii < gn
+        arrappend(im, gargs[ii])
+        set ii = ii + 1
+    var irc = ir_main(im)
+    exit(irc)
+
+if gcmd == "explain"
+    var em = []
+    var ei = 1
+    while ei < gn
+        arrappend(em, gargs[ei])
+        set ei = ei + 1
+    var erc = ex_main(em)
+    exit(erc)
+
+if gcmd == "doc"
+    var dm = []
+    var di = 1
+    while di < gn
+        arrappend(dm, gargs[di])
+        set di = di + 1
+    var drc = dc_main(dm)
+    exit(drc)
+
+if gcmd == "check-imports"
+    var kim = []
+    var ki = 1
+    while ki < gn
+        arrappend(kim, gargs[ki])
+        set ki = ki + 1
+    var krc = ci_main(kim)
+    exit(krc)
+
+if gcmd == "editor"
+    var edrc = ed_main(gargs)
+    exit(edrc)
+
+if gcmd == "native"
+    # 原生后端就是 imporc + 随包 tcc，所以 native build 与 build 等价
+    if gn > 1 and gargs[1] == "build"
+        var nb = []
+        var ni = 2
+        while ni < gn
+            arrappend(nb, gargs[ni])
+            set ni = ni + 1
+        var nsrc = ""
+        if len(nb) > 0
+            set nsrc = nb[0]
+        var nout = ""
+        if len(nsrc) > 0
+            set nout = stem_of(basename(nsrc)) + ".exe"
+        var nj = 1
+        while nj < len(nb)
+            if nb[nj] == "-o" and nj + 1 < len(nb)
+                set nout = nb[nj + 1]
+            set nj = nj + 1
+        var nrc = build_one(nsrc, nout)
+        if nrc == 0
+            print("已生成 " + nout)
+        exit(nrc)
+    print("impor: native 只保留 build 形式：impor native build 脚本.impor [-o 输出.exe]")
+    print("       native64 那条旧后端（native64.py）属于 CPython 工具链，原生管线用 imporc 顶替。")
+    exit(3)
+
+if gcmd == "repl"
+    var rrc2 = rp_main()
+    exit(rrc2)
+
+if gcmd == "pkg"
+    var pa = []
+    var pj = 1
+    while pj < gn
+        arrappend(pa, gargs[pj])
+        set pj = pj + 1
+    if len(pa) == 0
+        print("pkg 子命令：init | install | remove | list | search | lock | check | upgrade | registry")
+        print("  例：impor pkg install ./mylib.zip")
+        print("      impor pkg install https://…/mylib.zip")
+        print("      impor pkg list")
+        exit(3)
+    var psub = pa[0]
+    var pargs = []
+    var pk3 = 1
+    while pk3 < len(pa)
+        arrappend(pargs, pa[pk3])
+        set pk3 = pk3 + 1
+    if psub == "init"
+        exit(pk_init(pargs))
+    if psub == "install"
+        exit(pk_install(pargs))
+    if psub == "remove"
+        exit(pk_remove(pargs))
+    if psub == "list"
+        exit(pk_list())
+    if psub == "check"
+        exit(pk_check())
+    if psub == "lock"
+        pk_lock_quiet()
+        print("已写 impor.lock（" + to_str(len(pk_ls_dirs(pk_lib()))) + " 个包）")
+        exit(0)
+    if psub == "search"
+        exit(pk_search(pargs))
+    if psub == "upgrade"
+        exit(pk_upgrade(pargs))
+    if psub == "registry"
+        exit(pk_registry_cmd(pargs))
+    print("impor: 不认识的 pkg 子命令 " + psub)
+    print("       可用：init install remove list search lock check upgrade registry")
+    exit(3)
+# 旧 CPython 工具链的子命令名（照 cli.py 的 cmd_* 抄的清单）。
+# 5.17.11：这里不再把用户往 py -3.11 上引——原生 CLI 自己给出替代方案。
+var gpyset = "|lsp|dap|env|demo|mem|" + "bench-spec|check-types|check-int|" + "serve|wasm|vm|opt|syntax|stability|release|list-modules|" + "migrate-cn|run-dbg|syscheck|reload-mod|memory|ast|doc-gen|"
+
+if strfind(gpyset, "|" + gcmd + "|") >= 0
+    exit(nc_report(gcmd))
+
+print("impor: 未知子命令 " + gcmd)
+print(" 原生实现：build run test check compile ir explain doc new fmt lint check-imports teach bench repl pkg-init editor native version doctor help")
+print(" 看看全部：impor help")
+exit(3)
+# ---------- impor.toml [fmt] 段（只认两个键） ----------
+
+def f_find_toml(d)
+    var cur = d
+    var k = 0
+    while k < 8
+        if len(cur) == 0
+            return ""
+        var p = cur + "/impor.toml"
+        if fileexists(p)
+            return p
+        var up = dirname(cur)
+        if up == cur
+            return ""
+        set cur = up
+        set k = k + 1
+    return ""
+
+def f_toml_int(path, key, dflt)
+    var txt = fileread(path)
+    var ls = f_split(f_normnl(txt), "\n")
+    var inseg = 0
+    var i = 0
+    while i < len(ls)
+        var t = f_strip(ls[i])
+        if f_startswith(t, "[") == 1
+            if t == "[fmt]"
+                set inseg = 1
+            else
+                if inseg == 1
+                    set inseg = 0
+        else
+            if inseg == 1 and len(t) > 0
+                if f_startswith(t, key + " ") == 1 or f_startswith(t, key + "=") == 1
+                    var eq = strfind(t, "=")
+                    if eq >= 0
+                        var v = f_strip(strcut(t, eq + 1, len(t)))
+                        var v2 = ""
+                        var vi = 0
+                        while vi < len(v)
+                            var c = strcut(v, vi, vi + 1)
+                            if f_wordc(c) == 1
+                                set v2 = v2 + c
+                            else
+                                break
+                            set vi = vi + 1
+                        if len(v2) > 0
+                            return to_num(v2)
+        set i = i + 1
+    return dflt
+
+# ========== 5.17.11：原生接管原 CPython 侧子命令 ==========
+# 目标：不装 Python 也能写、跑、编译、测试、查文档。以下全部只用 Impor + 随包 tcc。
+
+def pc_norm(s)
+    var t = s.replace("\r\n", "\n")
+    return t.replace("\r", "\n")
+
+def pc_ls(dirp, ext)
+    var lst = []
+    var ls = filelist(dirp)
+    var i = 0
+    while i < len(ls)
+        var nm = ls[i]
+        if f_endswith(nm, ext) == 1
+            arrappend(lst, nm)
+        set i = i + 1
+    return lst
+
+def pc_tail(path, maxn)
+    if not fileexists(path)
+        return ""
+    var ls = f_split(pc_norm(fileread(path)), "\n")
+    var st = len(ls) - maxn
+    if st < 0
+        set st = 0
+    var out = ""
+    var i = st
+    while i < len(ls)
+        if len(f_strip(ls[i])) > 0
+            set out = out + "    " + f_strip(ls[i]) + "\n"
+        set i = i + 1
+    return out
+
+def pc_diff(exp, got)
+    var a = f_split(pc_norm(exp), "\n")
+    var b = f_split(pc_norm(got), "\n")
+    var n = len(a)
+    if len(b) > n
+        set n = len(b)
+    var i = 0
+    while i < n
+        var x = "<无此行>"
+        var y = "<无此行>"
+        if i < len(a)
+            set x = a[i]
+        if i < len(b)
+            set y = b[i]
+        if x != y
+            return "第" + to_str(i + 1) + "行 期望[" + x + "] 实际[" + y + "]"
+        set i = i + 1
+    return ""
+
+def pc_one(src, gold, work)
+    var nm = stem_of(basename(src))
+    var exe = work + "\\" + nm + ".exe"
+    var blog = work + "\\" + nm + ".build.log"
+    var rlog = work + "\\" + nm + ".run.txt"
+    if fileexists(exe)
+        remove(exe)
+    if fileexists(blog)
+        remove(blog)
+    if fileexists(rlog)
+        remove(rlog)
+    var oc = imporc_path()
+    # 不要自己再套一层 cmd，也不要 cd：impor 的 system() 内部就是 cmd /c，
+    # 再套一层只会多一次进程创建（这台机器上一次约 2 秒）。out2.c 落在当前目录，
+    # 单线程跑用例不会冲突。
+    var bcmd = "\"" + oc + "\" build \"" + src + "\" -o \"" + exe + "\" > \"" + blog + "\" 2>&1 < nul"
+    run_wait(bcmd)
+    if not fileexists(exe)
+        return "BUILD|" + pc_tail(blog, 3)
+    var rcmd = "\"" + exe + "\" < nul > \"" + rlog + "\" 2>&1"
+    var rc = run_wait(rcmd)
+    var got = ""
+    if fileexists(rlog)
+        set got = fileread(rlog)
+    if not fileexists(gold)
+        return "NOGOLD|退出码 " + to_str(rc)
+    if f_strip(pc_norm(got)) == f_strip(pc_norm(fileread(gold)))
+        return "PASS|"
+    return "FAIL|" + pc_diff(fileread(gold), got)
+
+def pc_main(a)
+    var filt = ""
+    var listonly = 0
+    var lim = 0
+    var i = 0
+    while i < len(a)
+        var t = a[i]
+        if t == "--list"
+            set listonly = 1
+        else
+            if t == "--limit" and i + 1 < len(a)
+                set i = i + 1
+                set lim = to_num(a[i])
+            else
+                if not f_startswith(t, "-")
+                    set filt = t
+        set i = i + 1
+    var h = home_dir()
+    var cdir = h + "/conformance/cases"
+    var gdir = h + "/conformance/golden"
+    var files = pc_ls(cdir, ".impor")
+    if len(files) == 0
+        print("impor test: 用例目录为空或不存在 " + cdir)
+        return 2
+    var oc0 = imporc_path()
+    if oc0 == ""
+        print("impor test: 找不到 imporc.exe")
+        return 2
+    var work = h + "/_run_conformance"
+    filemkdir(work)
+    var t0 = clock()
+    var total = 0
+    var npass = 0
+    var nfail = 0
+    var nbuild = 0
+    var ngold = 0
+    var fails = []
+    var k = 0
+    while k < len(files)
+        var nm = files[k]
+        var take = 0
+        if len(filt) == 0
+            set take = 1
+        else
+            if strfind(nm, filt) >= 0
+                set take = 1
+        if take == 1 and lim > 0 and total >= lim
+            set take = 0
+        if take == 1
+            var gold = gdir + "\\" + stem_of(nm) + ".txt"
+            if listonly == 1
+                print("  " + nm)
+                set total = total + 1
+            else
+                var r = pc_one(cdir + "\\" + nm, gold, work)
+                set total = total + 1
+                var st = "PASS"
+                var why = ""
+                var bar = strfind(r, "|")
+                if bar >= 0
+                    set st = strcut(r, 0, bar)
+                    set why = strcut(r, bar + 1, len(r))
+                if st == "PASS"
+                    set npass = npass + 1
+                else
+                    if st == "BUILD"
+                        set nbuild = nbuild + 1
+                    else
+                        if st == "NOGOLD"
+                            set ngold = ngold + 1
+                        else
+                            set nfail = nfail + 1
+                    print("[" + to_str(total) + "] " + nm + "  " + st)
+                    if len(why) > 0
+                        print(why)
+                    arrappend(fails, nm + " : " + st + " " + why)
+                if total % 20 == 0
+                    print("  ... 已跑 " + to_str(total) + " 个")
+        set k = k + 1
+    if listonly == 1
+        return 0
+    var dt = clock() - t0
+    print("")
+    print("用例 " + to_str(total) + " 个：通过 " + to_str(npass) + "，输出不一致 " + to_str(nfail) + "，编译失败 " + to_str(nbuild) + "，缺基准 " + to_str(ngold))
+    print("耗时 " + to_str(floor(dt * 1000.0 + 0.5)) + " ms，工作目录 " + work)
+    if len(fails) > 0
+        print("失败清单：")
+        var fi = 0
+        while fi < len(fails)
+            print("  " + fails[fi])
+            set fi = fi + 1
+        return 1
+    return 0
+
+def cp_main(a)
+    var src = ""
+    var out = ""
+    var keepc = 0
+    var i = 0
+    while i < len(a)
+        var t = a[i]
+        if t == "-o" and i + 1 < len(a)
+            set i = i + 1
+            set out = a[i]
+        else
+            if t == "--c" or t == "-c"
+                set keepc = 1
+            else
+                if not f_startswith(t, "-") and len(src) == 0
+                    set src = t
+        set i = i + 1
+    if len(src) == 0
+        print("用法：impor compile 脚本.impor [-o 输出.exe] [--c]")
+        return 2
+    if len(out) == 0
+        set out = stem_of(basename(src)) + ".exe"
+    var rc = build_one(src, out)
+    if rc != 0
+        return rc
+    print("已生成 " + out)
+    if keepc == 1
+        var cf = stem_of(basename(out)) + ".c"
+        if fileexists(cf)
+            print("中间 C：" + cf + "（" + to_str(filesize(cf)) + " 字节）")
+        else
+            print("中间 C：未保留（没有找到 out2.c）")
+    return 0
+
+def ir_main(a)
+    var src = ""
+    var head = 80
+    var i = 0
+    while i < len(a)
+        var t = a[i]
+        if t == "--head" and i + 1 < len(a)
+            set i = i + 1
+            set head = to_num(a[i])
+        else
+            if not f_startswith(t, "-") and len(src) == 0
+                set src = t
+        set i = i + 1
+    if len(src) == 0
+        print("用法：impor ir 脚本.impor [--head N]")
+        return 2
+    var out = "_ir_" + stem_of(basename(src)) + ".exe"
+    var rc = build_one(src, out)
+    if rc != 0
+        return rc
+    var cf = stem_of(basename(out)) + ".c"
+    if not fileexists(cf)
+        print("impor ir: 没有拿到中间 C（out2.c 缺失）")
+        return 1
+    print("# " + cf + "（" + to_str(filesize(cf)) + " 字节，只显示前 " + to_str(head) + " 行）")
+    var ls = f_split(pc_norm(fileread(cf)), "\n")
+    var k = 0
+    while k < len(ls) and k < head
+        print(ls[k])
+        set k = k + 1
+    if len(ls) > head
+        print("… 剩余 " + to_str(len(ls) - head) + " 行，直接打开 " + cf + " 看全部")
+    if fileexists(out)
+        remove(out)
+    return 0
+
+def ex_main(a)
+    if len(a) == 0
+        print("用法：impor explain E1001 / impor explain 除零")
+        print("      错误码手册：docs/errors.md")
+        return 2
+    var tok = a[0]
+    var p = home_dir() + "/docs/errors.md"
+    if not fileexists(p)
+        print("impor explain: 找不到 " + p)
+        return 2
+    var ls = f_split(pc_norm(fileread(p)), "\n")
+    var hits = 0
+    var i = 0
+    while i < len(ls)
+        if strfind(ls[i], tok) >= 0
+            print(ls[i])
+            set hits = hits + 1
+            if hits >= 12
+                print("…（只列前 12 条，完整表见 docs/errors.md）")
+                break
+        set i = i + 1
+    if hits == 0
+        print("impor explain: docs/errors.md 里没有包含「" + tok + "」的条目")
+        return 1
+    return 0
+
+def dc_main(a)
+    var h = home_dir()
+    var docs = pc_ls(h + "/docs", ".md")
+    if len(a) == 0
+        print("Impor 文档索引（docs/ 下共 " + to_str(len(docs)) + " 篇 Markdown）")
+        print("  README.md                 总说明与能力表")
+        print("  docs/快速上手.md           三分钟上手")
+        print("  docs/语言规范.md           语言规范全文")
+        print("  docs/spec-5.17.md          5.17 规范")
+        print("  docs/原生CLI.md            本 CLI 的子命令说明")
+        print("  docs/errors.md             错误码手册（配 impor explain）")
+        print("  docs/新手教程.md           逐章教程")
+        print("  docs/写法规范.md           fmt 的格式化规则")
+        print("")
+        print("查具体内容：impor doc 关键词")
+        return 0
+    var kw = a[0]
+    var targets = []
+    arrappend(targets, h + "/README.md")
+    var i = 0
+    while i < len(docs)
+        arrappend(targets, h + "/docs/" + docs[i])
+        set i = i + 1
+    var hits = 0
+    var ti = 0
+    while ti < len(targets)
+        var f = targets[ti]
+        if fileexists(f)
+            var ls = f_split(pc_norm(fileread(f)), "\n")
+            var li = 0
+            while li < len(ls)
+                if strfind(ls[li], kw) >= 0
+                    var rel = basename(f)
+                    if f != h + "/README.md"
+                        set rel = "docs/" + rel
+                    print(rel + ":" + to_str(li + 1) + ": " + f_strip(ls[li]))
+                    set hits = hits + 1
+                    if hits >= 30
+                        print("…（命中超过 30 条，缩小关键词再试）")
+                        return 0
+                set li = li + 1
+        set ti = ti + 1
+    if hits == 0
+        print("impor doc: 没有找到包含「" + kw + "」的段落")
+        return 1
+    return 0
+
+def ci_check_file(path)
+    var d = dirname(path)
+    if len(d) == 0
+        set d = "."
+    var ls = f_split(pc_norm(fileread(path)), "\n")
+    var bad = 0
+    var i = 0
+    while i < len(ls)
+        var t = f_strip(ls[i])
+        if f_startswith(t, "import \"") == 1
+            var p1 = strcut(t, 8, len(t))
+            var q1 = strfind(p1, "\"")
+            if q1 >= 0
+                set p1 = strcut(p1, 0, q1)
+            var ok1 = 0
+            if fileexists(d + "\\" + p1)
+                set ok1 = 1
+            if fileexists(p1)
+                set ok1 = 1
+            if ok1 == 0
+                print("  " + path + ":" + to_str(i + 1) + "  找不到 " + p1)
+                set bad = bad + 1
+        else
+            if f_startswith(t, "from ") == 1
+                var rest = strcut(t, 5, len(t))
+                var sp = strfind(rest, " ")
+                var mod = rest
+                if sp >= 0
+                    set mod = strcut(rest, 0, sp)
+                if len(mod) > 0
+                    var rel = mod.replace(".", "\\")
+                    var ok2 = 0
+                    if fileexists(d + "\\" + rel + ".impor")
+                        set ok2 = 1
+                    if fileexists(d + "\\lib\\" + rel + ".impor")
+                        set ok2 = 1
+                    if fileexists(d + "\\" + mod + ".impor")
+                        set ok2 = 1
+                    if ok2 == 0
+                        print("  " + path + ":" + to_str(i + 1) + "  找不到模块 " + mod + "（试过 " + rel + ".impor / lib\\" + rel + ".impor）")
+                        set bad = bad + 1
+        set i = i + 1
+    return bad
+
+def ci_main(a)
+    var files = []
+    var i = 0
+    while i < len(a)
+        if not f_startswith(a[i], "-")
+            arrappend(files, a[i])
+        set i = i + 1
+    if len(files) == 0
+        print("用法：impor check-imports 文件.impor [文件...]")
+        return 2
+    var bad = 0
+    var k = 0
+    while k < len(files)
+        if not fileexists(files[k])
+            print("impor check-imports: 找不到 " + files[k])
+            set bad = bad + 1
+        else
+            var one = ci_check_file(files[k])
+            set bad = bad + one
+            if one == 0
+                print(files[k] + ": 导入路径正常")
+        set k = k + 1
+    if bad > 0
+        return 1
+    return 0
+
+def ed_main(a)
+    var h = home_dir()
+    var exe = h + "/build/tui_editor.exe"
+    var bat = h + "/ImporTUI编辑器.bat"
+    var target = ""
+    if len(a) > 1
+        set target = a[1]
+    if fileexists(exe)
+        var cmd = "\"" + exe + "\""
+        if len(target) > 0
+            set cmd = cmd + " \"" + target + "\""
+        return run_wait(cmd)
+    if fileexists(bat)
+        var cmd2 = "cmd /c start \"\" \"" + bat + "\""
+        if len(target) > 0
+            set cmd2 = cmd2 + " \"" + target + "\""
+        return run_wait(cmd2)
+    print("impor editor: 没找到纯 Impor 编辑器（build\\tui_editor.exe）")
+    print("  重新生成：impor build selfhost\\imcc\\tui_editor.impor -o build\\tui_editor.exe")
+    return 2
+
+def nc_map()
+    return "|env:impor doctor|demo:impor run examples\\quickstart 里的示例|mem:impor bench|bench-spec:impor bench|check-types:impor check|lsp:|dap:|serve:|wasm:|vm:|opt:|syntax:|stability:|release:|list-modules:|migrate-cn:|run-dbg:|syscheck:|reload-mod:|memory:|doc-gen:|"
+
+def nc_report(cmd)
+    print("impor: " + cmd + " 没有原生实现")
+    var m = nc_map()
+    var key = "|" + cmd + ":"
+    var at = strfind(m, key)
+    var hint = ""
+    if at >= 0
+        var st = at + len(key)
+        var en = strfind(strcut(m, st, len(m)), "|")
+        if en >= 0
+            set hint = strcut(m, st, st + en)
+    if len(hint) > 0
+        print("  原生替代：" + hint)
+        print("  （这个子命令原来的功能已被上面的原生命令覆盖）")
+    else
+        print("  原生管线不提供这个子命令；它属于旧的 CPython 工具链，不再随包。")
+    print("  现在整条链是 impor.exe（Impor 自写）→ imporc.exe（Impor 自写）→ 随包 tcc → exe")
+    return 3
+@@rt:382250

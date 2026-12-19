@@ -1,0 +1,8 @@
+[project]
+name = "ini"
+version = "0.1.0"
+description = "INI 配置解析：段/键、注释、默认值取值、段列表"
+tags = ["ini", "config", "parse"]
+entry = "ini.impor"
+
+[dependencies]

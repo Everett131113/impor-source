@@ -1,0 +1,2 @@
+import std.nosuch as x
+print(x.hello())

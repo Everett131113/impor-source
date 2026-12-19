@@ -1,0 +1,7 @@
+def read(path)
+    return fileread(path)
+def exists(path)
+    return fileexists(path)
+print(read, exists)
+export read
+export exists

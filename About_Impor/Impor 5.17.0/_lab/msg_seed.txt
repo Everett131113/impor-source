@@ -1,0 +1,41 @@
+种子扶正到当前源码：固定点 D89C2659… → D309EF12…（⑭ 代）
+
+背景
+  上一轮 verify_bootstrap.ps1 已经显示：自举收敛成立（G1 == G2），但 G0 != G1
+  —— impor\imporc.exe 还是 ⑬ 代的 D89C2659…，当前源码的真固定点是 D309EF12…。
+  也就是说独立包里那颗编译器比仓库源码旧一版。本轮把它扶正。
+
+过程（每一步都有哈希）
+  1. 旧种子编 bootstrap\imporc.impor → _lab\G1.exe
+     3,409,408 B  D309EF127F950C3D03D766BDCEA984FD2C0A9FE22F18F09C7A7D7F138B8152FF
+     PE machine 0x8664
+  2. 用 G1 再编同一份源码 → 与 G1 逐字节相同（自身固定点，一轮收敛）
+  3. 替换两个入口，留一个回滚点：
+       impor\imporc.exe            ← G1（D309EF12…）
+       仓库根 imporc.exe           ← G1
+       bootstrap\imporc_prev.exe   ← 旧种子（D89C2659…，3,407,872 B）
+  4. tools\verify_bootstrap.ps1 的 expectedFixedPoint 改成 D309EF12…
+
+扶正后复验（verify_bootstrap.ps1，6.3 s，exit 0）
+  G0 == G1 == G2 == D309EF127F95…，脚本记录的已知固定点一致，功能验证通过。
+
+换种子后的全量回归（这才是"扶正有没有把东西弄坏"的答案）
+  conformance\run_native.ps1        171 / 171   （76.2 s）
+  tools\parity_probe.ps1            通过，在册差异仍只有 chain-method #24
+                                    parity64.csv SHA-256 = 0E2328E5…62BA7
+                                    （与换种子前完全相同）
+  tools\error_contract.ps1          自举 11/11、原生 11/11、两侧一致 11/11
+  密封包 规则引擎-1.2.1             包内 exe 419,840 B、哈希 492f223b…98f、0x8664
+                                    —— 与换种子前逐字节相同
+  独立包 5.17.4-x64-r2              1,580,418 B
+                                    包哈希 56cd6961bf7e2cc29e45696b3ce7b30f2db122015a47a361bdd041e2593ce062
+                                    包内 imporc.exe 3,409,408 B（D309EF12…、0x8664）
+
+最值得记的一条
+  编译器二进制大了 1,536 字节、哈希整个换了，但它编出来的用户程序一个字节没变
+  （密封包 exe 哈希仍是 492f223b…）。换的只是编译器自己的构建产物，不是它生成的代码
+  —— 这是"固定点变化"里最安全的一种。
+
+文档
+  docs/自举.md 加 ⑭ 代；docs/后端一致表-20261216.md 加 12.6；
+  docs/64位工具链-20261218.md 的固定点一节改写成扶正后的状态与新包哈希。

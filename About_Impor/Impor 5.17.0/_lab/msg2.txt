@@ -1,0 +1,6 @@
+feat(生态): templates 三套骨架 + 食谱索引 + 两张缺陷/事后分析文档
+
+- templates/{crud,worker,cli}: 三套都能 imporc build 通过（实测 3/3），crud 用 std.db+std.decimal，cli 跑出 hello, Impor。
+- docs/食谱.md: 按任务组织的入口表，区分「能跑 / 半成品 / 缺口」，附六条实测坑。
+- docs/已知缺陷-嵌套赋值-20261217.md: 10 行最小复现 + 生成 C 的命名对照 + 绕法 + 根治方向。
+- docs/入口.md: 补「业务语言这条路」索引。

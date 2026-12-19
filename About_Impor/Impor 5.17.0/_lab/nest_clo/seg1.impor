@@ -1,0 +1,27 @@
+// std/netbin.impor — 真·二进制 TCP（纯 .impor + ffi，v5.12.0）
+//
+// 它绕开了 std/socket 的文本限制：
+//   std/socket 的 send 走 cstr，任意二进制会在第一个 NUL 处被截断；
+//   这里直接用 winsock 的 send(fd, 地址, 长度, 0)，地址来自 std.mem，字节由 memset 逐字节写入，
+//   所以 0x00 / 0xFF 这类字节都能原样发出去（见 apps/impor_binhttp 的验收）。
+//
+// 能做的：监听 / 接受 / 发任意字节 / 发文件 / 收请求
+// 不能做的：读内存里的内容（ffi 只能把值写进内存，没有「把内存读成整数」的导出函数；
+//           需要看请求内容时，本模块把收到的字节 WriteFile 落盘，再用 fileread 当文本读 —— 请求头是 UTF-8，够用）
+//
+// 内存约定：每个助手内部 mem.alloc 出来的临时页，在 FFI 调用结束后立即 mem.free 释放；
+//           只有跨调用复用的持久槽位（imx_std_netbin___wsa、imx_std_netbin___nd_buf、事件句柄）保留。
+
+
+var imx_std_netbin_WS = "C:/Windows/System32/ws2_32.dll"
+var imx_std_netbin_K32 = "C:/Windows/System32/kernel32.dll"
+var imx_std_netbin___wsa =- 1
+var imx_std_netbin___dbg = false
+
+// 打开 imx_std_netbin_send_all 的失败诊断（只影响日志，不影响行为）
+def imx_std_netbin_debug(on) {
+    set imx_std_netbin___dbg = on
+    return imx_std_netbin___dbg
+}
+
+print(imx_std_netbin_debug(true))

@@ -1,0 +1,11 @@
+var d = {"a": 1, "b": 2}
+print("a" in d)
+print("z" in d)
+print(d["a"])
+var ok = false
+try {
+    var v = d["z"]
+    print("缺键返回 " + to_str(v))
+} catch e {
+    print("缺键抛 " + to_str(e.msg))
+}

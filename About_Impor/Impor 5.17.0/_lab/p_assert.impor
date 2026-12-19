@@ -1,0 +1,6 @@
+assert 1 == 1
+print("assert ok")
+try
+    assert 1 == 2
+catch e
+    print("assert caught: " + str(e))

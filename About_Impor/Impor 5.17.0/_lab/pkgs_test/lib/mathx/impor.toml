@@ -1,0 +1,8 @@
+[project]
+name = "mathx"
+version = "0.1.0"
+description = "数值工具：整数幂、开方、均值/中位数/标准差、按位四舍五入、百分比"
+tags = ["math", "stats", "number"]
+entry = "mathx.impor"
+
+[dependencies]

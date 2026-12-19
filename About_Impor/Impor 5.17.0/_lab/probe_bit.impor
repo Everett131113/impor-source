@@ -1,0 +1,8 @@
+print("bit", 5 & 3, 5 | 2, 5 ^ 1, 1 << 4, 256 >> 4)
+print("mask", (4294967295 + 1) & 4294967295)
+print("byte", strbyte("A", 0), strbyte("中", 0))
+import std.encode as encode
+print("hex", encode.hex_encode("hi"))
+import std.hashx as hashx
+var bs = hashx.bytes_of("hi")
+print("bytes", len(bs), bs[0], bs[1])

@@ -1,0 +1,8 @@
+import lexer2
+var toks = lexer2.tokenize("1 + 2")
+print(lexer2.kinds(toks))
+
+@@rt:390144
+@@dep:lexer2:14058:# std/lexer —— 通用词法分析器 + Pratt 表达式解析器 + 求值器
+# 用途:"(" + _lx_join(parts, ", ") + ")"
+    return "?"

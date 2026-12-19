@@ -1,0 +1,12 @@
+use game
+var r = demo()
+var i = 0
+while i < len(r)
+    print(r[i])
+    i += 1
+
+@@rt:390144
+@@dep:game:12054:# std/game —— 网格地图、寻路、碰撞、回合调度、生命游戏
+# 只依赖标准容器，不依赖:            i += 1
+        r += 1
+    return out

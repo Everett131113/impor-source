@@ -1,0 +1,206 @@
+# std/vec —— 向量与基础线性代数运算（三维为主，二维跟着用同一套命名）
+
+def v2(x: float, y: float) -> list
+    return [x, y]
+
+def v3(x: float, y: float, z: float) -> list
+    return [x, y, z]
+
+def zero2() -> list
+    return [0.0, 0.0]
+
+def zero3() -> list
+    return [0.0, 0.0, 0.0]
+
+def add(a: list, b: list) -> list
+    var out = []
+    var i = 0
+    while i < len(a)
+        out.append(a.get(i) + b.get(i))
+        i += 1
+    return out
+
+def sub(a: list, b: list) -> list
+    var out = []
+    var i = 0
+    while i < len(a)
+        out.append(a.get(i) - b.get(i))
+        i += 1
+    return out
+
+def scale(a: list, k: float) -> list
+    var out = []
+    for x in a
+        out.append(x * k)
+    return out
+
+def neg(a: list) -> list
+    return scale(a, -1.0)
+
+def dot(a: list, b: list) -> float
+    var s = 0.0
+    var i = 0
+    while i < len(a)
+        s = s + a.get(i) * b.get(i)
+        i += 1
+    return s
+
+def cross(a: list, b: list) -> list
+    return [a.get(1) * b.get(2) - a.get(2) * b.get(1),
+            a.get(2) * b.get(0) - a.get(0) * b.get(2),
+            a.get(0) * b.get(1) - a.get(1) * b.get(0)]
+
+def norm_sq(a: list) -> float
+    return dot(a, a)
+
+def norm(a: list) -> float
+    return sqrt(norm_sq(a))
+
+def normalize(a: list) -> list
+    var n = norm(a)
+    if n == 0.0
+        return a.copy()
+    return scale(a, 1.0 / n)
+
+def dist(a: list, b: list) -> float
+    return norm(sub(a, b))
+
+def dist_sq(a: list, b: list) -> float
+    return norm_sq(sub(a, b))
+
+def lerp(a: list, b: list, t: float) -> list
+    return add(a, scale(sub(b, a), t))
+
+def angle(a: list, b: list) -> float
+    var na = norm(a)
+    var nb = norm(b)
+    if na == 0.0 or nb == 0.0
+        return 0.0
+    var c = dot(a, b) / (na * nb)
+    if c > 1.0
+        c = 1.0
+    if c < -1.0
+        c = -1.0
+    return acos(c)
+
+def project(a: list, onto: list) -> list
+    var d = dot(onto, onto)
+    if d == 0.0
+        return zero3()
+    return scale(onto, dot(a, onto) / d)
+
+def reflect(a: list, n: list) -> list
+    return sub(a, scale(n, 2.0 * dot(a, n)))
+
+def is_perpendicular(a: list, b: list, eps: float) -> bool
+    if eps <= 0.0
+        eps = 0.000001
+    var v = dot(a, b)
+    if v < 0.0
+        v = -v
+    return v < eps
+
+def is_parallel(a: list, b: list, eps: float) -> bool
+    if eps <= 0.0
+        eps = 0.000001
+    var c = cross(a, b)
+    return norm(c) < eps
+
+def triple_product(a: list, b: list, c: list) -> float
+    return dot(cross(a, b), c)
+
+def rotate2(v: list, rad: float) -> list
+    var c = cos(rad)
+    var s = sin(rad)
+    return [v.get(0) * c - v.get(1) * s, v.get(0) * s + v.get(1) * c]
+
+def rotate_z(v: list, rad: float) -> list
+    var c = cos(rad)
+    var s = sin(rad)
+    return [v.get(0) * c - v.get(1) * s, v.get(0) * s + v.get(1) * c, v.get(2)]
+
+def rotate_x(v: list, rad: float) -> list
+    var c = cos(rad)
+    var s = sin(rad)
+    return [v.get(0), v.get(1) * c - v.get(2) * s, v.get(1) * s + v.get(2) * c]
+
+def rotate_y(v: list, rad: float) -> list
+    var c = cos(rad)
+    var s = sin(rad)
+    return [v.get(0) * c + v.get(2) * s, v.get(1), -v.get(0) * s + v.get(2) * c]
+
+def to_str_v(a: list) -> str
+    var out = "("
+    var i = 0
+    while i < len(a)
+        if i > 0
+            out = out + ", "
+        out = out + to_str(a.get(i))
+        i += 1
+    return out + ")"
+
+def sum_all(xs: list) -> float
+    var s = 0.0
+    for x in xs
+        s = s + x
+    return s
+
+def mean_all(xs: list) -> float
+    if len(xs) == 0
+        return 0.0
+    return sum_all(xs) / float(len(xs))
+
+def max_abs(xs: list) -> float
+    var m = 0.0
+    for x in xs
+        var v = x
+        if v < 0.0
+            v = -v
+        if v > m
+            m = v
+    return m
+
+def clamp_all(xs: list, lo: float, hi: float) -> list
+    var out = []
+    for x in xs
+        var v = x
+        if v < lo
+            v = lo
+        if v > hi
+            v = hi
+        out.append(v)
+    return out
+
+def basis_x() -> list
+    return [1.0, 0.0, 0.0]
+
+def basis_y() -> list
+    return [0.0, 1.0, 0.0]
+
+def basis_z() -> list
+    return [0.0, 0.0, 1.0]
+
+def face_normal(p0: list, p1: list, p2: list) -> list
+    return normalize(cross(sub(p1, p0), sub(p2, p0)))
+
+def point_plane_dist(p: list, co: list, n: list) -> float
+    var v = dot(sub(p, co), n)
+    if v < 0.0
+        return -v
+    return v
+
+def ray_sphere_hit(origin: list, dirv: list, center: list, radius: float) -> float
+    var oc = sub(origin, center)
+    var b = dot(oc, dirv)
+    var c = dot(oc, oc) - radius * radius
+    var disc = b * b - c
+    if disc < 0.0
+        return -1.0
+    var s = sqrt(disc)
+    var t1 = -b - s
+    if t1 >= 0.0
+        return t1
+    var t2 = -b + s
+    if t2 >= 0.0
+        return t2
+    return -1.0

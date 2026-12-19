@@ -1,0 +1,6 @@
+import std.image as image
+
+print("auto=" + to_str(image.load("impor/assets/impor_icon.png")))
+print("ready=" + to_str(image.ready()))
+print("shim=" + to_str(image.shim_path()))
+print("err=" + to_str(image.error()))

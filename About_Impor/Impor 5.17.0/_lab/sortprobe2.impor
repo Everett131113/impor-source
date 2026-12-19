@@ -1,0 +1,4 @@
+var a = [3, 1, 2]
+var b = arrsort(a)
+print("a[0]=" + str(a[0]) + " a[1]=" + str(a[1]))
+print("b[0]=" + str(b[0]) + " b[1]=" + str(b[1]))

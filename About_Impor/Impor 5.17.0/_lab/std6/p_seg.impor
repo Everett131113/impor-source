@@ -1,0 +1,3 @@
+use std.seg
+var s = SegSum([1, 2, 3])
+print(s.sum_range(0, 2))

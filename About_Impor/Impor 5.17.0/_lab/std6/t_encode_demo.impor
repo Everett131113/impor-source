@@ -1,0 +1,8 @@
+use std.encode
+var r = demo()
+var i = 0
+while i < len(r)
+    print(r[i])
+    i += 1
+print(morse_encode("sos"))
+print(morse_decode("... --- ..."))

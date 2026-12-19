@@ -1,0 +1,15 @@
+use bst
+var xs = [50, 30, 70, 20, 40, 60, 80, 10, 25]
+var root = nil
+var i = 0
+while i < len(xs)
+    root = insert(root, xs[i], xs[i] * 2)
+    i += 1
+print("keys_of  " + str(keys_of(root)))
+print("find     " + str(find(root, 40)))
+print("depth_of " + str(depth_of(root)))
+print("size_of  " + str(size_of(root)))
+print("kth      " + str(kth(root, 3)))
+print("--- is_bst ---")
+var ok = is_bst(root, nil, nil)
+print("is_bst   " + str(ok))

@@ -1,0 +1,8 @@
+use tree
+print("LOADED")
+
+@@rt:392861
+@@dep:tree:5045:# std/tree —— 二叉搜索树：插入/查找/删除/三种遍历/高度/平衡检测/区间查询
+#: for x in xs
+        t.insert(x, x)
+    return t

@@ -1,0 +1,19 @@
+import std.db as db
+var d = db.Db("_lab/stage.db")
+d.exec("drop table if exists t")
+d.exec("create table t(a int, b text, c float)")
+def fill(n)
+    d.begin()
+    var i = 0
+    while i < n
+        d.exec("insert into t values(" + to_str(i) + ",'x" + to_str(i) + "'," + to_str(i * 1.5) + ")")
+        i += 1
+    d.commit()
+def q(n)
+    var t0 = clock()
+    var rows = d.query("select a,b,c from t limit " + to_str(n))
+    print("  查", n, "行用时", clock() - t0, "ms，拿到", len(rows))
+print("填 200"); fill(200); q(200)
+print("填 2000"); fill(1800); q(2000)
+print("填 10000"); fill(8000); q(10000)
+print("done")

@@ -1,0 +1,5 @@
+use search
+print("LOADED")
+
+@@rt:392861
+@@dep:search:6275:# std/search —— 子串搜索算法族：朴素、KMP、Boyer-Moore-Horsp:"naive": a, "kmp": b, "bmh": c, "rk": d, "z": e}

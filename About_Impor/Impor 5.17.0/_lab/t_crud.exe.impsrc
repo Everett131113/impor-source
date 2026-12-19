@@ -1,0 +1,33 @@
+# templates/crud —— 最小 CRUD 后台骨架（SQLite，单 exe 部署）
+# 复制这一份就能开工：改表名、改字段、把 main 换成你的业务。
+import std.db as db
+import std.decimal as dec
+
+def main()
+    var d = db.Db("data/app.db")
+    if not d.ok()
+        print("打不开库：", d.err, "（目录不存在就先建 data/）")
+        exit(1)
+    d.exec("create table if not exists items(id int, name text, price_cents int)")
+    d.exec("insert into items values(1," + db.lit("示例商品") + ",1990)")
+    var rows = d.query("select id, name, price_cents from items order by id")
+    var i = 0
+    while i < len(rows)
+        var r = rows[i]
+        print(r["id"], r["name"], dec.fmt(r["price_cents"]))
+        set i = i + 1
+    print("rows =", len(rows))
+main()
+@@rt:408416
+@@dep:std.db:5799:# std/db —— SQLite 访问层（用系统自带的库，不需要下载任何东西）
+#
+# 为什:l")
+            set self.h = 0
+        return 0
+
+@@dep:std.decimal:6637:// std/decimal.impor —— 定点金额 / 精确十进制（Impor 0.1）
+:items[i]
+        i += 1
+    }
+    return total
+}

@@ -1,0 +1,2 @@
+connect= 0
+setsockopt= -99  (mode= none )

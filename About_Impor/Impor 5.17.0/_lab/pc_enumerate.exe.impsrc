@@ -1,0 +1,2 @@
+print(enumerate(["a","b"]))
+@@rt:383736

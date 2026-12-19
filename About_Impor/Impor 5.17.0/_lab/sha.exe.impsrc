@@ -1,0 +1,11 @@
+import std.crypto as crypto
+print(crypto.sha256_hex(""))
+print(crypto.sha256_hex("abc"))
+print(crypto.sha256_hex("hello"))
+print(crypto.sha256_hex("中文"))
+print(crypto.hmac_sha256_hex("key", "The quick brown fox jumps over the lazy dog"))
+
+@@rt:410094
+@@dep:std.crypto:5926:# std/crypto —— SHA-256 / HMAC-SHA256（FIPS 180-4:byte(b, i))
+        i += 1
+    return diff == 0

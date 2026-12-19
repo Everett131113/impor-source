@@ -1,0 +1,16 @@
+E1001   div0      boot=E1001    [对]  vm=E1001    [对]
+E1002   typeerr   boot=E1002    [对]  vm=E1002    [对]
+E1003   index     boot=E1003    [对]  vm=E1003    [对]
+E1004   key       boot=E1004    [对]  vm=E1004    [对]
+E1006   attr      boot=E1006    [对]  vm=E1006    [对]
+E1007   assert    boot=E1007    [对]  vm=E1007    [对]
+E1008   name      boot=E1008    [对]  vm=E1008    [对]
+E1009   const     boot=E1009    [对]  vm=E1009    [对]
+E1010   import    boot=E1010    [对]  vm=E1010    [对]
+E1011   recur     boot=E1011    [对]  vm=E1011    [对]
+E1012   overflow  boot=E1012    [对]  vm=E1012    [对]
+
+自举符合 11/11   原生符合 11/11   两侧一致 11/11
+CSV: C:\Users\41482\Desktop\Impor_Master_Files\About_Impor\Impor 5.17.0\_lab\errcontract\error_contract.csv
+（E1099 是宿主急停码，只有嵌入宿主能触发：imp_vm_request_break → RuntimeError [E1099]。
+  命令行没有「外部叫停」的入口，硬凑一个 print(1) 只是在测『没有错误』，所以不计入本表。）

@@ -1,0 +1,7 @@
+var d = {}
+d["k"] = 5
+print("getk " + str(d.get("k")))
+print("fb " + str(d.get("zz", 99)))
+print("has " + str(d.has("k")))
+
+@@rt:388464

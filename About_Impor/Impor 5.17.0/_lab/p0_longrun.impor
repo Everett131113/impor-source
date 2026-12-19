@@ -1,0 +1,10 @@
+var big = range(100000)
+var keep = ["甲", "乙", "丙"]
+var i = 0
+var junk = []
+while i < 200000
+  set junk = [i, i + 1, i + 2]
+  set i = i + 1
+print("大列表还在: ", type(big), len(big), " 首尾:", big[0], big[99999])
+print("keep: ", keep)
+print("junk: ", junk)

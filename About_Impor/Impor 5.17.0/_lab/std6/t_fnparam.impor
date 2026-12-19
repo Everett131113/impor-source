@@ -1,0 +1,11 @@
+def dbl(x)
+    return x * 2
+
+class G
+    def __init__(self, v)
+        self.v = v
+    def show(self, f)
+        return f(self.v)
+
+var g = G(3)
+print(g.show(dbl))

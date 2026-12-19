@@ -1,0 +1,3 @@
+var s = fileread("impor/c_runtime.c")
+print("len", len(s), "bytes", strbyte(s, 0), strbyte(s, 1), strbyte(s, 2))
+print("prefix", strcut(s, 0, 1))

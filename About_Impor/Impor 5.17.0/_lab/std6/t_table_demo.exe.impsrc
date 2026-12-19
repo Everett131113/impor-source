@@ -1,0 +1,12 @@
+use table
+var r = demo()
+var i = 0
+while i < len(r)
+    print(r[i])
+    i += 1
+
+@@rt:390144
+@@dep:table:5603:# std/table —— 内存表格：按列名取列、筛选、排序、分组聚合、左右联表、转 CSV
+:   j += 1
+        t.add_row(merged)
+    return t

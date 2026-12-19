@@ -1,0 +1,2 @@
+print(len(filelist(".")))
+@@rt:383736

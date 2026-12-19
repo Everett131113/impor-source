@@ -1,0 +1,8 @@
+filemkdir("_lab/reg_t")
+filewrite("_lab/reg_t/a.txt", "hello registry")
+print(fileexists("_lab/reg_t/a.txt"))
+print(filesize("_lab/reg_t/a.txt"))
+filemv("_lab/reg_t/a.txt", "_lab/reg_t/b.txt")
+print(fileexists("_lab/reg_t/b.txt"))
+print(fileread("_lab/reg_t/b.txt"))
+print(listdir("_lab/reg_t"))

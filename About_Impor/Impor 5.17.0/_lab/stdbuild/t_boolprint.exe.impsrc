@@ -1,0 +1,6 @@
+print(true)
+print(false)
+print(1 == 1)
+print("x" in "xy")
+
+@@rt:387401

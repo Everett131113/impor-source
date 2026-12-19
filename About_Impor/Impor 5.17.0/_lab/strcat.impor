@@ -1,0 +1,15 @@
+var a = "x"
+print("1 直接相加:", "a" + "b")
+set a = a + a
+print("2 一次翻倍:", a, len(a))
+var b = "x"
+var i = 0
+while i < 3 {
+    set b = b + b
+    set i = i + 1
+}
+print("3 循环三次:", b, len(b), "字节", 0)
+var n = 1 + 2
+print("4 整数:", n)
+var c = "ab"
+print("5 变量相加:", c + c, len(c + c))

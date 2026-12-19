@@ -1,0 +1,13 @@
+pkg: 包索引三条路线 + 一键实测脚本
+
+- apps/impor_registry/：Impor 自写包源服务端（约 300 行，源码完整）
+  + config.json + README（写清三条路线与当前编译器 OOM 卡点）
+- tools/registry_server.py：标准库 HTTP 包源，本机实测可跑（GET/PUT/healthz/HTML 首页/token/日志）
+- tools/registry_smoke.ps1：目录源 + HTTP 源两条链路一键复跑，12 项断言
+- docs/包索引.md：协议、托管路线、实测数字、5 条已知限制、与 PyPI 的距离
+- imp_vm.c：内建别名补 remove -> remove_file（自举 h_os_remove 口径）
+
+实测（pwsh -NoProfile -File tools\registry_smoke.ps1）：
+目录源 publish 归档 1166B / sha256 947b66a3…，install 后 python -m impor 与 imp.exe
+两后端均输出「你好，目录源 / 5」；HTTP 源 /healthz、PUT 归档+index、GET index+zip
+全部 200，装完能跑。

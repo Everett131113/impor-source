@@ -1,0 +1,27 @@
+var lib = nil
+var ready = false
+
+def maybe(path) {
+    if ready {
+        return true
+    }
+    if len(path) == 0 {
+        return false
+    }
+    print("exists=" + to_str(fileexists(path)))
+    if !fileexists(path) {
+        return false
+    }
+    set lib = ffi_open(path)
+    print("lib=" + to_str(lib))
+    if lib == nil {
+        return false
+    }
+    var rc = ffi_call(lib, "impor_image_init", [], "int", [])
+    print("rc=" + to_str(rc) + " t=" + type(rc))
+    set ready = rc == 1
+    return ready
+}
+
+print("res=" + to_str(maybe("bindings/image/impor_bind_image.dll")))
+print("ready=" + to_str(ready))

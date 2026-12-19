@@ -1,0 +1,8 @@
+{
+  "port": 18101,
+  "conns": 8,
+  "seconds": 30,
+  "think_ms": 0,
+  "target": "/healthz",
+  "out_dir": "apps/impor_bench/_bench"
+}

@@ -1,0 +1,2 @@
+print(getenv("USERPROFILE"))
+print(getenv("HOME"))

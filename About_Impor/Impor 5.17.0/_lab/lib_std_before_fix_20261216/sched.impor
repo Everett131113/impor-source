@@ -1,0 +1,228 @@
+# lib/std/sched.impor —— 任务调度
+# 依赖图（DAG）上的拓扑排序、优先级派发、最早开始时间、关键路径、
+# 以及一个按时间片轮转的简单调度模拟。
+
+class Job
+    def __init__(self, name: str, dur: int, prio: int)
+        self.name = name
+        self.dur = dur
+        self.prio = prio
+        self.deps = []
+        self.done = false
+
+class Plan
+    def __init__(self)
+        self.jobs = {}
+        self.seq = []
+
+    def add(self, name: str, dur: int, prio: int)
+        j = Job(name, dur, prio)
+        self.jobs.set(name, j)
+        self.seq.append(name)
+        return j
+
+    def dep(self, after: str, before: str)
+        j = self.jobs.get(before)
+        if j == nil
+            return false
+        j.deps.append(after)
+        return true
+
+    def names(self) -> list
+        return self.seq.copy()
+
+    def size(self) -> int
+        return len(self.seq)
+
+    def topo(self) -> list
+        indeg = {}
+        i = 0
+        while i < len(self.seq)
+            indeg.set(self.seq[i], 0)
+            i += 1
+        i = 0
+        while i < len(self.seq)
+            ds = self.jobs.get(self.seq[i]).deps
+            k = 0
+            while k < len(ds)
+                indeg.set(self.seq[i], indeg.get(self.seq[i]) + 1)
+                k += 1
+            i += 1
+        ready = []
+        i = 0
+        while i < len(self.seq)
+            if indeg.get(self.seq[i]) == 0
+                ready.append(self.seq[i])
+            i += 1
+        out = []
+        while len(ready) > 0
+            ready = sort_ready(ready, self.jobs)
+            cur = ready.pop(0)
+            out.append(cur)
+            i = 0
+            while i < len(self.seq)
+                ds = self.jobs.get(self.seq[i]).deps
+                k = 0
+                hit = false
+                while k < len(ds)
+                    if ds.get(k) == cur
+                        hit = true
+                    k += 1
+                if hit
+                    indeg.set(self.seq[i], indeg.get(self.seq[i]) - 1)
+                    if indeg.get(self.seq[i]) == 0
+                        ready.append(self.seq[i])
+                i += 1
+        return out
+
+    def has_cycle(self) -> bool
+        return len(self.topo()) < len(self.seq)
+
+    def earliest(self) -> dict
+        order = self.topo()
+        start = {}
+        i = 0
+        while i < len(order)
+            name = order[i]
+            j = self.jobs.get(name)
+            t = 0
+            k = 0
+            while k < len(j.deps)
+                d = j.deps.get(k)
+                st = start.get(d)
+                if st != nil
+                    e = st + self.jobs.get(d).dur
+                    if e > t
+                        t = e
+                k += 1
+            start.set(name, t)
+            i += 1
+        return start
+
+    def makespan(self) -> int
+        order = self.topo()
+        st = self.earliest()
+        best = 0
+        i = 0
+        while i < len(order)
+            e = st.get(order[i]) + self.jobs.get(order[i]).dur
+            if e > best
+                best = e
+            i += 1
+        return best
+
+    def critical_path(self) -> list
+        st = self.earliest()
+        end = self.makespan()
+        cur = nil
+        i = 0
+        while i < len(self.seq)
+            n = self.seq[i]
+            if st.get(n) + self.jobs.get(n).dur == end
+                cur = n
+            i += 1
+        path = []
+        while cur != nil
+            path.append(cur)
+            j = self.jobs.get(cur)
+            base = st.get(cur)
+            prev = nil
+            k = 0
+            while k < len(j.deps)
+                d = j.deps.get(k)
+                if st.get(d) + self.jobs.get(d).dur == base
+                    prev = d
+                k += 1
+            cur = prev
+        rev = []
+        i = len(path) - 1
+        while i >= 0
+            rev.append(path.get(i))
+            i -= 1
+        return rev
+
+def sort_ready(names: list, jobs: dict) -> list
+    out = names.copy()
+    i = 1
+    while i < len(out)
+        j = i
+        while j > 0
+            a = jobs.get(out.get(j))
+            b = jobs.get(out.get(j - 1))
+            if a.prio > b.prio
+                tmp = out.get(j)
+                out.set(j, out.get(j - 1))
+                out.set(j - 1, tmp)
+                j -= 1
+            else
+                break
+        i += 1
+    return out
+
+def round_robin(durs: list, quantum: int) -> list
+    left = durs.copy()
+    out = []
+    n = len(left)
+    tick = 0
+    while true
+        alive = 0
+        i = 0
+        while i < n
+            if left.get(i) > 0
+                alive += 1
+                take = quantum
+                if left.get(i) < take
+                    take = left.get(i)
+                left.set(i, left.get(i) - take)
+                tick += take
+                out.append([i, tick, left.get(i)])
+            i += 1
+        if alive == 0
+            break
+    return out
+
+def weighted_dispatch(tasks: list) -> list
+    total = 0
+    i = 0
+    while i < len(tasks)
+        total += tasks.get(i).get(1)
+        i += 1
+    out = []
+    i = 0
+    while i < total
+        k = 0
+        while k < len(tasks)
+            j = 0
+            while j < tasks.get(k).get(1)
+                out.append(tasks.get(k).get(0))
+                j += 1
+            k += 1
+        i += total
+    return out
+
+def demo() -> list
+    p = Plan()
+    p.add("design", 3, 5)
+    p.add("code", 8, 4)
+    p.add("test", 4, 3)
+    p.add("docs", 2, 2)
+    p.add("ship", 1, 1)
+    p.dep("design", "code")
+    p.dep("code", "test")
+    p.dep("code", "docs")
+    p.dep("test", "ship")
+    p.dep("docs", "ship")
+    r = []
+    r.append(p.topo())
+    r.append(p.has_cycle())
+    r.append(p.makespan())
+    r.append(p.critical_path())
+    q = Plan()
+    q.add("a", 1, 1)
+    q.add("b", 1, 1)
+    q.dep("b", "a")
+    q.dep("a", "b")
+    r.append(q.has_cycle())
+    r.append(round_robin([3, 2], 2))
+    r.append(weighted_dispatch([["x", 1], ["y", 2]]))
+    return r

@@ -1,0 +1,10 @@
+import mylib
+var f = mylib.Foo("abcd")
+print("size " + str(f.size()))
+
+@@rt:390144
+@@dep:mylib:125:class Foo
+    def __init__(self, s: str)
+       :len(s)
+    def size(self)
+        return self.n

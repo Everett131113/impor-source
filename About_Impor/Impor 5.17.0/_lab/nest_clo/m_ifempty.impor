@@ -1,0 +1,9 @@
+def f() {
+    if 1 == 1 {
+    }
+}
+var A = 1
+def g()
+    set A = 2
+    return A
+print("ok", g(), A)

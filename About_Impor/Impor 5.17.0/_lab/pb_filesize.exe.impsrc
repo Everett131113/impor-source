@@ -1,0 +1,2 @@
+print(filesize("probe_args.exe"))
+@@rt:383736

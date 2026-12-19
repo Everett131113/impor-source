@@ -1,0 +1,9 @@
+import mylib2
+print("cur [" + mylib2.make("ab") + "]")
+
+@@rt:390144
+@@dep:mylib2:497:class Lx
+    def __init__(self, src: str)
+      :rc: str)
+    var x = Lx(src)
+    return x.cur()

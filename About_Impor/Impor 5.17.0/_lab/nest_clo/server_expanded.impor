@@ -1,0 +1,4093 @@
+# std/socket.impor — TCP 服务端 / 客户端（v5.10.0）
+#
+# 这一层只做「把绑定 DLL 的函数包成 Impor 函数」，不做任何协议。
+# HTTP 在 std/httpd.impor 里，纯 Impor 实现。
+#
+# 用法：
+#   import std.socket as sock
+#   var srv = sock.listen("127.0.0.1", 8080)
+#   var c = sock.accept(srv, 1000)          # 1000ms 超时，0 = 没人来
+#   var line = sock.recv(c, 4096)           # 一次读最多 4096 字节
+#   sock.send(c, "pong")
+#   sock.close(c)
+#   sock.close_server(srv)
+#
+# 边界（和绑定层一致，别指望这一层兜住）：
+# - 传输按 UTF-8 文本处理。Impor 字符串装不下 NUL，所以二进制内容发不出去。
+# - 单进程最多 8 个监听、64 条连接。
+# - accept / wait 的 timeout_ms 是毫秒；accept 返回 0 表示「这段时间内没人连」，不是错误。
+
+var imx_std_socket___lib = nil
+var imx_std_socket___ready = false
+var imx_std_socket___shim = ""
+var imx_std_socket___why = ""
+
+def imx_std_socket__try(path) {
+    var lib = nil
+    try {
+        set lib = ffi_open(path)
+    } catch e {
+        set imx_std_socket___why = to_str(e.msg)
+        return false
+    }
+    if lib == nil {
+        return false
+    }
+    set imx_std_socket___lib = lib
+    set imx_std_socket___ready = true
+    set imx_std_socket___shim = path
+    set imx_std_socket___why = ""
+    return true
+}
+
+# 按顺序试几个常见位置。这里不做 fileexists 预检：
+# fileexists 按进程 cwd 解析，ffi_open 按脚本目录解析，两者不一致时
+# 会出现「存在检查过了、加载却报找不到」。直接试加载，失败就换下一个。
+def imx_std_socket__ensure() {
+    if imx_std_socket___ready {
+        return true
+    }
+    if len(imx_std_socket___shim) > 0 and imx_std_socket__try(imx_std_socket___shim) {
+        return true
+    }
+    var cands = [
+        "bindings/socket/impor_bind_socket.dll",
+        "impor/bindings/socket/impor_bind_socket.dll",
+        "../bindings/socket/impor_bind_socket.dll",
+        "../../bindings/socket/impor_bind_socket.dll"
+    ]
+    for p in cands {
+        if imx_std_socket__try(p) {
+            return true
+        }
+    }
+    if imx_std_socket__try(exedir() + "/bindings/socket/impor_bind_socket.dll") {
+        return true
+    }
+    if imx_std_socket__try(exedir() + "/../bindings/socket/impor_bind_socket.dll") {
+        return true
+    }
+    if imx_std_socket___why == "" {
+        set imx_std_socket___why = "没找到 impor_bind_socket.dll；用 sock.configure(路径) 显式指定"
+    }
+    return false
+}
+
+def imx_std_socket_configure(path) {
+    set imx_std_socket___shim = to_str(path)
+    set imx_std_socket___ready = false
+    return imx_std_socket__try(imx_std_socket___shim)
+}
+
+def imx_std_socket_ready() {
+    return imx_std_socket__ensure()
+}
+
+def imx_std_socket_why() {
+    return imx_std_socket___why
+}
+
+def imx_std_socket_last_error() {
+    if !imx_std_socket__ensure() {
+        return imx_std_socket___why
+    }
+    return ffi_call(imx_std_socket___lib, "impor_socket_last_error",[], "cstr",[])
+}
+
+def imx_std_socket_listen(host, imx_std_socket_port) {
+    if !imx_std_socket__ensure() {
+        return 0
+    }
+    return ffi_call(imx_std_socket___lib, "impor_socket_listen",[to_str(host), int(imx_std_socket_port)], "int",["cstr", "int"])
+}
+
+def imx_std_socket_port(srv) {
+    if !imx_std_socket__ensure() {
+        return 0
+    }
+    return ffi_call(imx_std_socket___lib, "impor_socket_port",[srv], "int",["int"])
+}
+
+def imx_std_socket_accept(srv, timeout_ms) {
+    if !imx_std_socket__ensure() {
+        return - 1
+    }
+    return ffi_call(imx_std_socket___lib, "impor_socket_accept",[srv, timeout_ms], "int",["int", "int"])
+}
+
+def imx_std_socket_wait(conn, timeout_ms) {
+    if !imx_std_socket__ensure() {
+        return - 1
+    }
+    return ffi_call(imx_std_socket___lib, "impor_socket_wait",[conn, timeout_ms], "int",["int", "int"])
+}
+
+def imx_std_socket_recv(conn, max_bytes) {
+    if !imx_std_socket__ensure() {
+        return ""
+    }
+    return ffi_call(imx_std_socket___lib, "impor_socket_recv",[conn, max_bytes], "cstr",["int", "int"])
+}
+
+def imx_std_socket_last_len(conn) {
+    if !imx_std_socket__ensure() {
+        return 0
+    }
+    return ffi_call(imx_std_socket___lib, "impor_socket_last_len",[conn], "int",["int"])
+}
+
+def imx_std_socket_closed(conn) {
+    if !imx_std_socket__ensure() {
+        return true
+    }
+    return ffi_call(imx_std_socket___lib, "impor_socket_closed",[conn], "int",["int"]) == 1
+}
+
+def imx_std_socket_send(conn, data) {
+    if !imx_std_socket__ensure() {
+        return - 1
+    }
+    return ffi_call(imx_std_socket___lib, "impor_socket_send",[conn, to_str(data)], "int",["int", "cstr"])
+}
+
+def imx_std_socket_close(conn) {
+    if !imx_std_socket__ensure() {
+        return 0
+    }
+    return ffi_call(imx_std_socket___lib, "impor_socket_close",[conn], "int",["int"])
+}
+
+def imx_std_socket_close_server(srv) {
+    if !imx_std_socket__ensure() {
+        return 0
+    }
+    return ffi_call(imx_std_socket___lib, "impor_socket_close_server",[srv], "int",["int"])
+}
+
+def imx_std_socket_nodelay(conn) {
+    if !imx_std_socket__ensure() {
+        return 0
+    }
+    return ffi_call(imx_std_socket___lib, "impor_socket_nodelay",[conn], "int",["int"])
+}
+
+def imx_std_socket_peer(conn) {
+    if !imx_std_socket__ensure() {
+        return ""
+    }
+    return ffi_call(imx_std_socket___lib, "impor_socket_peer",[conn], "cstr",["int"])
+}
+
+def imx_std_socket_count() {
+    if !imx_std_socket__ensure() {
+        return 0
+    }
+    return ffi_call(imx_std_socket___lib, "impor_socket_count",[], "int",[])
+}
+
+# UTF-8 字节长度（在 C 侧数，O(n) 但不经过语言层逐字符调用）
+def imx_std_socket_bytelen(s) {
+    if !imx_std_socket__ensure() {
+        return len(to_str(s))
+    }
+    return ffi_call(imx_std_socket___lib, "impor_socket_bytelen",[to_str(s)], "int",["cstr"])
+}
+
+
+var sock = imporc_module("std.socket", {"configure": imx_std_socket_configure, "ready": imx_std_socket_ready, "why": imx_std_socket_why, "last_error": imx_std_socket_last_error, "listen": imx_std_socket_listen, "port": imx_std_socket_port, "accept": imx_std_socket_accept, "wait": imx_std_socket_wait, "recv": imx_std_socket_recv, "last_len": imx_std_socket_last_len, "closed": imx_std_socket_closed, "send": imx_std_socket_send, "close": imx_std_socket_close, "close_server": imx_std_socket_close_server, "nodelay": imx_std_socket_nodelay, "peer": imx_std_socket_peer, "count": imx_std_socket_count, "bytelen": imx_std_socket_bytelen, "__lib": imx_std_socket___lib, "__ready": imx_std_socket___ready, "__shim": imx_std_socket___shim, "__why": imx_std_socket___why, "_try": imx_std_socket__try, "_ensure": imx_std_socket__ensure})
+// std/json.impor — JSON 解析与序列化（运行时内建 json_encode/json_decode 的封装）
+// 4.5：补齐字典/数组取值、键列表、校验，避免调用方各自判空。
+
+def imx_std_json_has_key(d, k) {
+    for x in d {
+        if x == k {
+            return true
+        }
+    }
+    return false
+}
+
+def imx_std_json_parse(text) {
+    return json_decode(text)
+}
+
+def imx_std_json_stringify(value) {
+    return json_encode(value)
+}
+
+def imx_std_json_try_parse(text) {
+    // 解析失败返回 null，不抛异常；调用方必须显式判空。
+    try {
+        return json_decode(text)
+    } catch e {
+        return null
+    }
+}
+
+def imx_std_json_is_valid(text) {
+    var v = imx_std_json_try_parse(text)
+    return v != null
+}
+
+def imx_std_json_get(obj, key, fallback) {
+    if type_of(obj) == "dict" {
+        if imx_std_json_has_key(obj, key) {
+            return obj[key]
+        }
+    }
+    return fallback
+}
+
+def imx_std_json_keys_of(obj) {
+    var out = []
+    if type_of(obj) != "dict" {
+        return out
+    }
+    for k in obj {
+        arrappend(out, k)
+    }
+    return out
+}
+
+def imx_std_json_has(obj, key) {
+    if type_of(obj) != "dict" {
+        return false
+    }
+    return imx_std_json_has_key(obj, key)
+}
+
+def imx_std_json_array_len(obj) {
+    if type_of(obj) == "list" {
+        return len(obj)
+    }
+    return 0
+}
+
+def imx_std_json_merge(a, b) {
+    var out = { }
+    for k in a {
+        out[k] = a[k]
+    }
+    for k in b {
+        out[k] = b[k]
+    }
+    return out
+}
+
+
+var json = imporc_module("std.json", {"parse": imx_std_json_parse, "stringify": imx_std_json_stringify, "try_parse": imx_std_json_try_parse, "is_valid": imx_std_json_is_valid, "get": imx_std_json_get, "keys_of": imx_std_json_keys_of, "has": imx_std_json_has, "array_len": imx_std_json_array_len, "merge": imx_std_json_merge, "has_key": imx_std_json_has_key})
+// std/thread.impor — 线程工具：起线程、等结果、并行 map（纯 Impor + 内建）
+// 使用：use std.thread  或  import std.thread → std.thread.imx_std_thread_map_parallel(...)
+//
+// 语义边界（与 C 后端一致，别指望语言层兜住）：
+// - imx_std_thread_spawn 的 fn 必须无参；imx_std_thread_join 返回 fn() 的结果，重复 imx_std_thread_join 拿同一份。
+// - 线程之间共享全局变量 / 列表时必须自己用 std.atomic 或 mutex 保护，
+//   Impor 不做引用计数，裸并发改同一个容器属于未定义行为。
+
+def imx_std_thread_spawn(fn) {
+    return thread_spawn(fn)
+}
+
+def imx_std_thread_join(handle) {
+    return thread_join(handle)
+}
+
+def imx_std_thread_alive(handle) {
+    return thread_alive(handle)
+}
+
+def imx_std_thread_current() {
+    return thread_id()
+}
+
+def imx_std_thread_cpus() {
+    return cpu_count()
+}
+
+// 把 lst 的每个元素交给 fn，全部并行跑完再按原顺序返回结果数组。
+// 注意：fn(item) 通过闭包捕获，写共享状态仍需 mutex / atomic。
+def imx_std_thread_map_parallel(lst, fn) {
+    var handles = []
+    for item in lst {
+        arrappend(handles, thread_spawn(imx_std_thread_make_item_job(fn, item)))
+    }
+    var out = []
+    for h in handles {
+        arrappend(out, thread_join(h))
+    }
+    return out
+}
+
+def imx_std_thread_make_item_job(fn, item) {
+    def job() {
+        return fn(item)
+    }
+    return job
+}
+
+// 用 n 个线程把 [0, total) 切成 n 段，每段交给 fn(start, end)。
+// 适合「按区间累加」这类不需要每个元素一个线程的场景。
+def imx_std_thread_range_parallel(total, n, fn) {
+    if n <= 0 {
+        n = 1
+    }
+    var handles = []
+    var chunk = div(total, n)
+    if chunk < 1 {
+        chunk = 1
+    }
+    var i = 0
+    while i < total {
+        var start = i
+        var end = i + chunk
+        if end > total {
+            end = total
+        }
+        arrappend(handles, thread_spawn(imx_std_thread_make_range_job(fn, start, end)))
+        i += chunk
+    }
+    for h in handles {
+        thread_join(h)
+    }
+    return len(handles)
+}
+
+def imx_std_thread_make_range_job(fn, start, end) {
+    def job() {
+        fn(start, end)
+        return 0
+    }
+    return job
+}
+
+
+var thr = imporc_module("std.thread", {"spawn": imx_std_thread_spawn, "join": imx_std_thread_join, "alive": imx_std_thread_alive, "current": imx_std_thread_current, "cpus": imx_std_thread_cpus, "map_parallel": imx_std_thread_map_parallel, "range_parallel": imx_std_thread_range_parallel, "make_item_job": imx_std_thread_make_item_job, "make_range_job": imx_std_thread_make_range_job})
+// std/random.impor — 随机数工具（复用内置 randi / randstr / seed）
+// 使用：use std.random  或  import std.random
+//
+// 说明：randi(a, b) 是闭区间 [a, b]。需要可复现序列就先用 seed(n) 固定种子。
+
+def imx_std_random_between(lo, hi) {
+    return randi(lo, hi)
+}
+
+def imx_std_random_choice(lst) {
+    if len(lst) == 0 {
+        return 0
+    }
+    return lst[randi(0, len(lst) - 1)]
+}
+
+// 打乱后返回新列表（不修改入参）
+def imx_std_random_shuffled(lst) {
+    return shuffle(arrdup(lst))
+}
+
+def imx_std_random_pick(lst, n) {
+    var pool = shuffle(arrdup(lst))
+    var out = []
+    var i = 0
+    while i < n and i < len(pool) {
+        arrappend(out, pool[i])
+        i += 1
+    }
+    return out
+}
+
+def imx_std_random_token(n) {
+    return randstr(n)
+}
+
+
+var rnd = imporc_module("std.random", {"between": imx_std_random_between, "choice": imx_std_random_choice, "shuffled": imx_std_random_shuffled, "pick": imx_std_random_pick, "token": imx_std_random_token})
+// std/fs.impor — 文件读写与目录操作
+// 使用：import std.fs  →  std.fs.imx_std_fs_read("a.txt")
+
+def imx_std_fs_read(path) {
+    return fileread(path)
+}
+
+def imx_std_fs_write_text(path, text) {
+    filewrite(path, text)
+    return text
+}
+
+def imx_std_fs_exists(path) {
+    return fileexists(path)
+}
+
+def imx_std_fs_list(dir) {
+    return filelist(dir)
+}
+
+def imx_std_fs_mkdir(dir) {
+    filemkdir(dir)
+}
+
+def imx_std_fs_move(old_path, new_path) {
+    filemv(old_path, new_path)
+}
+
+def imx_std_fs_size(path) {
+    return filesize(path)
+}
+
+def imx_std_fs_read_json(path) {
+    return json_decode(fileread(path))
+}
+
+def imx_std_fs_write_json(path, value) {
+    var text = json_encode(value)
+    filewrite(path, text)
+    return text
+}
+
+
+var fs = imporc_module("std.fs", {"read": imx_std_fs_read, "write_text": imx_std_fs_write_text, "exists": imx_std_fs_exists, "list": imx_std_fs_list, "mkdir": imx_std_fs_mkdir, "move": imx_std_fs_move, "size": imx_std_fs_size, "read_json": imx_std_fs_read_json, "write_json": imx_std_fs_write_json})
+# std/httpd.impor — 纯 Impor 的 HTTP/1.1 服务端（v5.10.0）
+#
+# 分层：
+#   bindings/socket/impor_bind_socket.c  只做 listen/accept/recv/send（C，Winsock）
+#   impor/std/socket.impor               把绑定包成 Impor 函数
+#   impor/std/httpd.impor（本文件）      纯 Impor：请求解析、路由、响应、静态文件
+#
+# 为什么协议层写在 Impor 里：socket 绑定只负责字节搬运，HTTP 的语义
+# （方法、头、Content-Length、keep-alive、路由）是语言层的活，改协议不用重编 DLL。
+#
+# 用法：
+#   import std.httpd as web
+#   var r = web.router()
+#   web.route(r, "GET", "/hello", hello)
+#   web.serve("127.0.0.1", 8080, 4, r)
+#
+#   def hello(req) { return web.html(200, "<h1>你好</h1>") }
+#
+# 处理器签名：def handler(req) → 返回 web.text/html/json_resp/redirect 的字典。
+# req = {"method","path","raw_path","query","raw_query","headers","body","form",
+#        "version","peer","params","pipelined","reject"}
+#
+# 边界（写清楚）：
+# - 只支持 HTTP/1.0、HTTP/1.1 明文请求；没有 TLS（要 https 就在前面放 nginx 反代）。
+# - 支持 keep-alive；不支持 HTTP 管道化（同一连接预塞多个请求）——遇到时按一个请求处理后关闭。
+# - 请求/响应都按 UTF-8 文本处理，二进制响应（图片/压缩包）发不出去（Impor 字符串装不下 NUL）。
+# - chunked 请求体不支持，明确返回 411，不猜。
+# - 单进程最多 8 个监听、64 条并发连接（绑定层上限）；并发靠 thread_spawn 的工作线程池。
+
+
+var imx_std_httpd_VERSION = "5.10.0"
+var imx_std_httpd___stop = false
+var imx_std_httpd___verbose = false
+var imx_std_httpd___served = 0
+
+# 服务端内存会话：sid -> 数据字典。单进程内存态，进程重启即失效。
+var imx_std_httpd___sessions = { }
+var imx_std_httpd___sid_cookie = "IMPOR_SID"
+
+var imx_std_httpd_STATUS_TEXT = {
+    "200": "OK", "201": "Created", "202": "Accepted", "204": "No Content",
+    "206": "Partial Content", "301": "Moved Permanently", "302": "Found",
+    "304": "Not Modified", "307": "Temporary Redirect", "308": "Permanent Redirect",
+    "400": "Bad Request", "401": "Unauthorized", "403": "Forbidden",
+    "404": "Not Found", "405": "Method Not Allowed", "408": "Request Timeout",
+    "411": "Length Required", "413": "Payload Too Large", "415": "Unsupported Media Type",
+    "429": "Too Many Requests", "500": "Internal Server Error",
+    "501": "Not Implemented", "503": "Service Unavailable"
+}
+
+var imx_std_httpd_MIME = {
+    "html": "text/html; charset=utf-8", "htm": "text/html; charset=utf-8",
+    "css": "text/css; charset=utf-8", "js": "application/javascript; charset=utf-8",
+    "json": "application/json; charset=utf-8", "txt": "text/plain; charset=utf-8",
+    "md": "text/markdown; charset=utf-8", "csv": "text/csv; charset=utf-8",
+    "svg": "image/svg+xml", "xml": "application/xml; charset=utf-8",
+    "ico": "image/x-icon", "png": "image/png", "jpg": "image/jpeg",
+    "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp",
+    "woff2": "font/woff2", "pdf": "application/pdf", "zip": "application/zip"
+}
+
+# ---------- 小工具（全部纯内建实现，不调宿主字符串方法，保证 C 后端逐字节一致） ----------
+
+def imx_std_httpd__split(s, sep) {
+    var out = []
+    var m = len(sep)
+    if m == 0 {
+        return out
+    }
+    var start = 0
+    var i = 0
+    while i <= len(s) - m {
+        if strcut(s, i, i + m) == sep {
+            arrappend(out, strcut(s, start, i))
+            set start = i + m
+            set i = start
+        } else {
+            set i = i + 1
+        }
+    }
+    arrappend(out, strcut(s, start, len(s)))
+    return out
+}
+
+def imx_std_httpd__hexval(ch) {
+    var c = ord(ch)
+    if c >= 48 and c <= 57 {
+        return c - 48
+    }
+    if c >= 97 and c <= 102 {
+        return c - 87
+    }
+    if c >= 65 and c <= 70 {
+        return c - 55
+    }
+    return - 1
+}
+
+# 取 "%XX" 位置上的字节值；不是合法 %XX 返回 -1
+def imx_std_httpd__pct_byte(s, i) {
+    if i + 2 >= len(s) {
+        return - 1
+    }
+    if strcut(s, i, i + 1) != "%" {
+        return - 1
+    }
+    var h = imx_std_httpd__hexval(strcut(s, i + 1, i + 2))
+    var l = imx_std_httpd__hexval(strcut(s, i + 2, i + 3))
+    if h < 0 or l < 0 {
+        return - 1
+    }
+    return h * 16 + l
+}
+
+# percent-decode。UTF-8 的多字节序列要按字节拼回码点再 chr()：
+# 直接把 %E4 当成码点 0xE4 会得到 "ä" 而不是 "中"，这是最容易写错的地方。
+# plus=true 时把 '+' 也当空格（query / form 里是这样）。
+def imx_std_httpd__decode(s, plus) {
+    var out = ""
+    var i = 0
+    while i < len(s) {
+        var ch = strcut(s, i, i + 1)
+        if ch == "%" {
+            var b0 = imx_std_httpd__pct_byte(s, i)
+            if b0 < 0 {
+                out += ch
+                set i = i + 1
+            } else {
+                if b0 >= 240 {
+                    # 4 字节
+                    var b1 = imx_std_httpd__pct_byte(s, i + 3)
+                    var b2 = imx_std_httpd__pct_byte(s, i + 6)
+                    var b3 = imx_std_httpd__pct_byte(s, i + 9)
+                    if b1 >= 128 and b1 < 192 and b2 >= 128 and b2 < 192 and b3 >= 128 and b3 < 192 {
+                        out += chr((b0 - 240) * 262144 +(b1 - 128) * 4096 +(b2 - 128) * 64 +(b3 - 128))
+                        set i = i + 12
+                    } else {
+                        out += ch
+                        set i = i + 1
+                    }
+                } else {
+                    if b0 >= 224 {
+                        var c1 = imx_std_httpd__pct_byte(s, i + 3)
+                        var c2 = imx_std_httpd__pct_byte(s, i + 6)
+                        if c1 >= 128 and c1 < 192 and c2 >= 128 and c2 < 192 {
+                            out += chr((b0 - 224) * 4096 +(c1 - 128) * 64 +(c2 - 128))
+                            set i = i + 9
+                        } else {
+                            out += ch
+                            set i = i + 1
+                        }
+                    } else {
+                        if b0 >= 192 {
+                            var d1 = imx_std_httpd__pct_byte(s, i + 3)
+                            if d1 >= 128 and d1 < 192 {
+                                out += chr((b0 - 192) * 64 +(d1 - 128))
+                                set i = i + 6
+                            } else {
+                                out += ch
+                                set i = i + 1
+                            }
+                        } else {
+                            out += chr(b0)
+                            set i = i + 3
+                        }
+                    }
+                }
+            }
+        } else {
+            if plus and ch == "+" {
+                out += " "
+            } else {
+                out += ch
+            }
+            set i = i + 1
+        }
+    }
+    return out
+}
+
+# 按「字节」截断 UTF-8 串：只在客户端管道化时用来把请求体切干净
+def imx_std_httpd__char_width(c) {
+    if c >= 65536 {
+        return 4
+    }
+    if c >= 2048 {
+        return 3
+    }
+    if c >= 128 {
+        return 2
+    }
+    return 1
+}
+
+def imx_std_httpd__cut_bytes(s, nbytes) {
+    var i = 0
+    var acc = 0
+    while i < len(s) {
+        var c = ord(strcut(s, i, i + 1))
+        var w = imx_std_httpd__char_width(c)
+        if acc + w > nbytes {
+            return strcut(s, 0, i)
+        }
+        set acc = acc + w
+        set i = i + 1
+    }
+    return s
+}
+
+# 丢掉前 nbytes 个 UTF-8 字节，返回剩余字符串
+def imx_std_httpd__drop_bytes(s, nbytes) {
+    var i = 0
+    var acc = 0
+    var L = len(s)
+    while i < L {
+        var c = ord(strcut(s, i, i + 1))
+        var w = imx_std_httpd__char_width(c)
+        if acc + w > nbytes {
+            break
+        }
+        set acc = acc + w
+        set i = i + 1
+    }
+    return strcut(s, i, L)
+}
+
+def imx_std_httpd_escape(s) {
+    var t = strreplace(to_str(s), "&", "&amp;")
+    set t = strreplace(t, "<", "&lt;")
+    set t = strreplace(t, ">", "&gt;")
+    set t = strreplace(t, "\"", "&quot;")
+    return t
+}
+
+def imx_std_httpd__status_text(code) {
+    return to_str(json.get(imx_std_httpd_STATUS_TEXT, to_str(code), "Status"))
+}
+
+def imx_std_httpd__ext_of(path) {
+    var i = len(path) - 1
+    while i >= 0 {
+        var ch = strcut(path, i, i + 1)
+        if ch == "." {
+            return lower(strcut(path, i + 1, len(path)))
+        }
+        if ch == "/" or ch == "\\" {
+            return ""
+        }
+        set i = i - 1
+    }
+    return ""
+}
+
+def imx_std_httpd__mime_of(path) {
+    return to_str(json.get(imx_std_httpd_MIME, imx_std_httpd__ext_of(path), "application/octet-stream"))
+}
+
+# ---------- 响应构造 ----------
+
+def imx_std_httpd_response(status, ctype, body) {
+    return { "status": status, "headers": { "Content-Type": ctype }, "body": body }
+}
+
+def imx_std_httpd_text(status, body) {
+    return imx_std_httpd_response(status, "text/plain; charset=utf-8", body)
+}
+
+def imx_std_httpd_html(status, body) {
+    return imx_std_httpd_response(status, "text/html; charset=utf-8", body)
+}
+
+def imx_std_httpd_json_resp(status, value) {
+    return imx_std_httpd_response(status, "application/json; charset=utf-8", json.stringify(value))
+}
+
+def imx_std_httpd_redirect(status, location) {
+    return { "status": status, "headers": { "Location": location }, "body": "" }
+}
+
+def imx_std_httpd_notfound() {
+    return imx_std_httpd_text(404, "404 Not Found")
+}
+
+def imx_std_httpd_bad_request(why) {
+    return imx_std_httpd_text(400, "400 Bad Request：" + to_str(why))
+}
+
+# 处理器里改响应头：web.header(resp, "X-Trace", "abc")
+def imx_std_httpd_header(resp, name, value) {
+    var h = json.get(resp, "headers", nil)
+    if h == nil {
+        set h = { }
+    }
+    h[name] = value
+    resp["headers"] = h
+    return resp
+}
+
+# ---------- Cookie ----------
+
+def imx_std_httpd__parse_cookies(raw) {
+    var out = { }
+    if len(to_str(raw)) == 0 {
+        return out
+    }
+    for pair in imx_std_httpd__split(to_str(raw), ";") {
+        var p = trim(pair)
+        if len(p) > 0 {
+            var eq = strfind(p, "=")
+            if eq < 0 {
+                out[imx_std_httpd__decode(trim(p), true)] = ""
+            } else {
+                out[imx_std_httpd__decode(trim(strcut(p, 0, eq)), true)] = imx_std_httpd__decode(trim(strcut(p, eq + 1, len(p))), true)
+            }
+        }
+    }
+    return out
+}
+
+# 读请求里的全部 Cookie（字典）
+def imx_std_httpd_cookies(req) {
+    return json.get(req, "cookies", { })
+}
+
+# 取单个 Cookie，缺省返回 dflt
+def imx_std_httpd_cookie_get(req, name, dflt) {
+    var ck = imx_std_httpd_cookies(req)
+    if json.has(ck, name) {
+        return ck[name]
+    }
+    return dflt
+}
+
+# 写 Set-Cookie。opts 可含 path / max_age / http_only / same_site / secure；
+# 多条 Set-Cookie 各自成行，不靠响应头字典去重。
+def imx_std_httpd_set_cookie(resp, name, value, opts) {
+    var jar = json.get(resp, "set_cookies", nil)
+    if jar == nil {
+        set jar = []
+    }
+    var line = to_str(name) + "=" + to_str(value)
+    var path = "/"
+    if opts != nil {
+        path = to_str(json.get(opts, "path", "/"))
+        var age = json.get(opts, "max_age",-1)
+        if age !=-1 {
+            line += "; Max-Age=" + to_str(age)
+        }
+        if json.get(opts, "http_only", false) {
+            line += "; HttpOnly"
+        }
+        var ss = json.get(opts, "same_site", "")
+        if len(to_str(ss)) > 0 {
+            line += "; SameSite=" + to_str(ss)
+        }
+        if json.get(opts, "secure", false) {
+            line += "; Secure"
+        }
+    }
+    line += "; Path=" + path
+    arrappend(jar, line)
+    resp["set_cookies"] = jar
+    return resp
+}
+
+# ---------- 表单 / query 取值 ----------
+
+# 先 form，再 query，都没有返回 def
+def imx_std_httpd_form_get(req, name, dflt) {
+    var form = json.get(req, "form", { })
+    if json.has(form, name) {
+        return form[name]
+    }
+    var qry = json.get(req, "query", { })
+    if json.has(qry, name) {
+        return qry[name]
+    }
+    return dflt
+}
+
+# 批量取一组字段：web.values(req, ["name", "age"]) → {"name":.., "age":..}
+def imx_std_httpd_values(req, names) {
+    var out = { }
+    for nm in names {
+        out[nm] = imx_std_httpd_form_get(req, nm, "")
+    }
+    return out
+}
+
+# ---------- 内存会话（带 TTL 过期） ----------
+
+var imx_std_httpd___session_ttl = 3600
+var imx_std_httpd___session_file = ""
+
+def imx_std_httpd__now() {
+    return floor(clock())
+}
+
+def imx_std_httpd__sid_of(req) {
+    var stash = to_str(json.get(req, "_sid", ""))
+    if len(stash) > 0 {
+        return stash
+    }
+    return to_str(imx_std_httpd_cookie_get(req, imx_std_httpd___sid_cookie, ""))
+}
+
+def imx_std_httpd__load_sessions() {
+    if len(imx_std_httpd___session_file) == 0 {
+        return
+    }
+    if !fs.exists(imx_std_httpd___session_file) {
+        return
+    }
+    try {
+        var loaded = fs.read_json(imx_std_httpd___session_file)
+        if loaded != nil {
+            set imx_std_httpd___sessions = loaded
+        }
+    } catch e {
+        // 会话文件损坏就从空会话起，不把进程带走
+    }
+}
+
+def imx_std_httpd__persist() {
+    if len(imx_std_httpd___session_file) == 0 {
+        return
+    }
+    try {
+        fs.write_json(imx_std_httpd___session_file, imx_std_httpd___sessions)
+    } catch e {
+        // 落盘失败不影响内存态；玩具级存储不强行报错
+    }
+}
+
+# 取会话条目；过期即摘除并返回 nil
+def imx_std_httpd__entry(sid) {
+    if len(sid) == 0 {
+        return nil
+    }
+    var e = json.get(imx_std_httpd___sessions, sid, nil)
+    if e == nil {
+        return nil
+    }
+    var exp = int(json.get(e, "exp", 0))
+    if exp > 0 and imx_std_httpd__now() > exp {
+        imx_std_httpd___sessions[sid] = nil
+        imx_std_httpd__persist()
+        return nil
+    }
+    return e
+}
+
+# 设置会话存活秒数（默认 3600）
+def imx_std_httpd_session_ttl(sec) {
+    set imx_std_httpd___session_ttl = int(sec)
+    return imx_std_httpd___session_ttl
+}
+
+# 开启会话落盘：把 sid→条目写到 JSON 文件；启动时先读回。不传路径即纯内存态。
+def imx_std_httpd_session_store(path) {
+    set imx_std_httpd___session_file = to_str(path)
+    imx_std_httpd__load_sessions()
+    return imx_std_httpd___session_file
+}
+
+# 取当前会话数据；没有 / 已过期返回空字典（不自动发 Cookie）。
+def imx_std_httpd_session(req) {
+    var sid = imx_std_httpd__sid_of(req)
+    var e = imx_std_httpd__entry(sid)
+    if e == nil {
+        return { }
+    }
+    return e["data"]
+}
+
+# 开始一个会话：没有 sid 就新建，把 Set-Cookie 写到 resp 上，返回 sid。
+def imx_std_httpd_begin_session(req, resp) {
+    var sid = imx_std_httpd__sid_of(req)
+    if len(sid) == 0 {
+        set sid = rnd.token(24)
+        imx_std_httpd___sessions[sid] = { "exp": imx_std_httpd__now() + imx_std_httpd___session_ttl, "data": { } }
+        imx_std_httpd_set_cookie(resp, imx_std_httpd___sid_cookie, sid, { "path": "/", "http_only": true, "same_site": "Lax", "max_age": imx_std_httpd___session_ttl })
+    } else {
+        var e = imx_std_httpd__entry(sid)
+        if e == nil {
+            imx_std_httpd___sessions[sid] = { "exp": imx_std_httpd__now() + imx_std_httpd___session_ttl, "data": { } }
+        } else {
+            e["exp"] = imx_std_httpd__now() + imx_std_httpd___session_ttl
+        }
+    }
+    imx_std_httpd__persist()
+    req["_sid"] = sid
+    return sid
+}
+
+# 写会话字段；会话不存在先隐式建一条（响应上的 Cookie 由 begin_session 负责）。
+def imx_std_httpd_session_set(req, key, val) {
+    var sid = imx_std_httpd__sid_of(req)
+    if len(sid) == 0 {
+        set sid = rnd.token(24)
+        req["_sid"] = sid
+    }
+    var e = json.get(imx_std_httpd___sessions, sid, nil)
+    if e == nil {
+        set e = { "exp": imx_std_httpd__now() + imx_std_httpd___session_ttl, "data": { } }
+        imx_std_httpd___sessions[sid] = e
+    }
+    e["data"][key] = val
+    imx_std_httpd__persist()
+    return e["data"]
+}
+
+# 销毁当前会话
+def imx_std_httpd_session_drop(req) {
+    var sid = imx_std_httpd__sid_of(req)
+    if len(sid) > 0 {
+        if json.get(imx_std_httpd___sessions, sid, nil) != nil {
+            imx_std_httpd___sessions[sid] = nil
+            imx_std_httpd__persist()
+        }
+    }
+    return true
+}
+
+# ---------- 中间件链 ----------
+
+def imx_std_httpd__chain(handler, mws, idx) {
+    if idx >= len(mws) {
+        return handler
+    }
+    var outer = mws[idx]
+    var inner = imx_std_httpd__chain(handler, mws, idx + 1)
+    def wrapped(req) {
+        return outer(req, inner)
+    }
+    return wrapped
+}
+
+# 注册中间件：def mw(req, next) { ...; return next(req) }
+def imx_std_httpd_add_middleware(r, mw) {
+    var list = r["middlewares"]
+    arrappend(list, mw)
+    set r["middlewares"] = list
+    return r
+}
+
+# 鉴权中间件工厂：会话里没有 key 字段就回 401，否则放行。
+# 用法：web.add_middleware(r, web.require_key("user"))
+def imx_std_httpd_require_key(key) {
+    def mw(req, nxt) {
+        var s = imx_std_httpd_session(req)
+        if !json.has(s, key) {
+            return imx_std_httpd_json_resp(401, { "error": "unauthorized", "need": key })
+        }
+        return nxt(req)
+    }
+    return mw
+}
+
+# 访问日志中间件：走完下一跳后打印 方法 / 路径 / 状态码。
+def imx_std_httpd_logger() {
+    def mw(req, nxt) {
+        var resp = nxt(req)
+        var code = int(json.get(resp, "status", 0))
+        print(to_str(req["method"]) + " " + to_str(req["path"]) + " → " + to_str(code))
+        return resp
+    }
+    return mw
+}
+
+# ---------- chunked 响应 ----------
+
+def imx_std_httpd__hexenc(n) {
+    var digits = "0123456789abcdef"
+    if n == 0 {
+        return "0"
+    }
+    var out = ""
+    var v = n
+    while v > 0 {
+        out = strcut(digits, v % 16, v % 16 + 1) + out
+        set v = floor(v / 16)
+    }
+    return out
+}
+
+# 分块传输响应：不知道/不写 Content-Length 时用；body 仍在处理器内一次备好。
+def imx_std_httpd_chunked(status, ctype, body) {
+    var resp = imx_std_httpd_response(status, ctype, body)
+    resp["chunked"] = true
+    return resp
+}
+
+# ---------- 路由 ----------
+
+def imx_std_httpd_router() {
+    return { "routes": [], "mounts": [], "middlewares": [] }
+}
+
+def imx_std_httpd_route(r, method, pattern, handler) {
+    var list = r["routes"]
+    arrappend(list, { "method": upper(method), "pattern": pattern, "handler": handler })
+    set r["routes"] = list
+    return r
+}
+
+def imx_std_httpd_mount(r, prefix, rootdir) {
+    var list = r["mounts"]
+    arrappend(list, { "prefix": prefix, "root": rootdir })
+    set r["mounts"] = list
+    return r
+}
+
+# 匹配 /users/:id 这种模式；命中返回参数字典，不命中返回 nil
+def imx_std_httpd__match(pattern, path) {
+    var ps = imx_std_httpd__split(pattern, "/")
+    var xs = imx_std_httpd__split(path, "/")
+    if len(ps) != len(xs) {
+        return nil
+    }
+    var out = { }
+    var i = 0
+    while i < len(ps) {
+        var seg = ps[i]
+        if strstart(seg, ":") {
+            out[strcut(seg, 1, len(seg))] = xs[i]
+        } else {
+            if seg != xs[i] {
+                return nil
+            }
+        }
+        set i = i + 1
+    }
+    return out
+}
+
+def imx_std_httpd__try_static(r, path) {
+    for m in r["mounts"] {
+        var prefix = to_str(m["prefix"])
+        if strstart(path, prefix) {
+            var rel = strcut(path, len(prefix), len(path))
+            if strfind(rel, "..") >= 0 {
+                return imx_std_httpd_text(403, "403 Forbidden：路径里不允许 ..")
+            }
+            var full = to_str(m["root"]) + "/" + rel
+            if !fileexists(full) {
+                return imx_std_httpd_notfound()
+            }
+            return imx_std_httpd_response(200, imx_std_httpd__mime_of(full), fileread(full))
+        }
+    }
+    return nil
+}
+
+def imx_std_httpd__dispatch(r, req) {
+    var path = to_str(req["path"])
+    var want = to_str(req["method"])
+    if want == "HEAD" {
+        set want = "GET"
+    }
+    var allowed = []
+    for rt in r["routes"] {
+        var pattern = to_str(rt["pattern"])
+        var params = imx_std_httpd__match(pattern, path)
+        if params != nil {
+            var m = to_str(rt["method"])
+            if m != want and m != "*" {
+                arrappend(allowed, m)
+            } else {
+                req["params"] = params
+                var h = imx_std_httpd__chain(rt["handler"], r["middlewares"], 0)
+                try {
+                    var resp = h(req)
+                    if resp == nil {
+                        return imx_std_httpd_text(500, "处理器返回了 nil")
+                    }
+                    return resp
+                } catch e {
+                    return imx_std_httpd_text(500, "处理器抛出异常：" + to_str(e.msg))
+                }
+            }
+        }
+    }
+    var st = imx_std_httpd__try_static(r, path)
+    if st != nil {
+        return st
+    }
+    if len(allowed) > 0 {
+        var resp405 = imx_std_httpd_text(405, "405 Method Not Allowed")
+        imx_std_httpd_header(resp405, "Allow", strjoin(allowed, ", "))
+        return resp405
+    }
+    return imx_std_httpd_notfound()
+}
+
+# ---------- 请求解析 ----------
+
+def imx_std_httpd__parse_query(qs) {
+    var out = { }
+    if len(qs) == 0 {
+        return out
+    }
+    for pair in imx_std_httpd__split(qs, "&") {
+        if len(pair) > 0 {
+            var eq = strfind(pair, "=")
+            if eq < 0 {
+                out[imx_std_httpd__decode(pair, true)] = ""
+            } else {
+                out[imx_std_httpd__decode(strcut(pair, 0, eq), true)] = imx_std_httpd__decode(strcut(pair, eq + 1, len(pair)), true)
+            }
+        }
+    }
+    return out
+}
+
+# ---------- multipart/form-data ----------
+#
+# 取舍写在前面：这一层只做「文本安全」的 multipart。
+# - 文本字段（name= 无 filename=）和文本文件部件（CSV/JSON/txt 这类）直接解出来；
+# - 真二进制部件（PNG/ZIP 含 NUL）交给 httpdbin 的 body_file 通道按原始字节落盘，
+#   不走这里的字符串往返 —— fileread 遇 NUL 会截断，这是运行时事实。
+# 边界串按 RFC 7578 取：--boundary 分隔、--boundary-- 结尾、部件头与正文之间空一行。
+
+# 取 s 的 [i, i+n) 一段；越界自动夹紧，返回 ""。strcut 越界会报错，所以统一走这里。
+def imx_std_httpd__mp_at(s, i, n) {
+    if i < 0 or i >= len(s) {
+        return ""
+    }
+    var e = i + n
+    if e > len(s) {
+        set e = len(s)
+    }
+    return strcut(s, i, e)
+}
+
+# 从 Content-Type 里抠 boundary。注意 boundary 大小写敏感，必须用原始头值，
+# 不能用小写后的那份去做比较。
+def imx_std_httpd__mp_boundary(ctype) {
+    var at = strfind(ctype, "boundary=")
+    if at < 0 {
+        return ""
+    }
+    var v = trim(strcut(ctype, at + 9, len(ctype)))
+    if len(v) > 1 and strcut(v, 0, 1) == "\"" {
+        set v = strcut(v, 1, len(v))
+        var q = strfind(v, "\"")
+        if q >= 0 {
+            set v = strcut(v, 0, q)
+        }
+        return trim(v)
+    }
+    var semi = strfind(v, ";")
+    if semi >= 0 {
+        set v = strcut(v, 0, semi)
+    }
+    return trim(v)
+}
+
+# 取部件头里的 name="xxx" / filename="xxx"；没有返回 ""
+def imx_std_httpd__mp_attr(head, key) {
+    var k = key + "=\""
+    var at = strfind(head, k)
+    if at < 0 {
+        return ""
+    }
+    var start = at + len(k)
+    var end = strfind(head, "\"", start)
+    if end < 0 {
+        return strcut(head, start, len(head))
+    }
+    return strcut(head, start, end)
+}
+
+# 取部件头里某一行的值（行名小写比较）。Content-Type 这种没有引号的字段走这里。
+def imx_std_httpd__mp_header(head, name) {
+    for line in strlines(head) {
+        var at = strfind(line, ":")
+        if at > 0 {
+            if lower(trim(strcut(line, 0, at))) == name {
+                return trim(strcut(line, at + 1, len(line)))
+            }
+        }
+    }
+    return ""
+}
+
+# 解析 multipart/form-data 正文，返回 {"fields": {...}, "files": [...]}。
+# files 每项：{"name","filename","ctype","data"}，data 是文本（文本安全的情形）。
+def imx_std_httpd_multipart_parse(body, ctype) {
+    var fields = { }
+    var files = []
+    var boundary = imx_std_httpd__mp_boundary(ctype)
+    if len(boundary) == 0 or len(body) == 0 {
+        return { "fields": fields, "files": files }
+    }
+    var delim = "--" + boundary
+    var pos = strfind(body, delim, 0)
+    while pos >= 0 {
+        var p = pos + len(delim)
+        if imx_std_httpd__mp_at(body, p, 2) == "--" {
+            break
+        }
+        if imx_std_httpd__mp_at(body, p, 2) == "\r\n" {
+            set p = p + 2
+        }
+        var nxt = strfind(body, delim, p)
+        if nxt < 0 {
+            break
+        }
+        var raw = strcut(body, p, nxt)
+        var rlen = len(raw)
+        if rlen >= 2 and strcut(raw, rlen - 2, rlen) == "\r\n" {
+            set raw = strcut(raw, 0, rlen - 2)
+        }
+        var sep = strfind(raw, "\r\n\r\n")
+        var head = raw
+        var data = ""
+        if sep >= 0 {
+            set head = strcut(raw, 0, sep)
+            set data = strcut(raw, sep + 4, len(raw))
+        }
+        var name = imx_std_httpd__mp_attr(head, "name")
+        if len(name) > 0 {
+            var filename = imx_std_httpd__mp_attr(head, "filename")
+            if len(filename) > 0 {
+                files = arrappend(files, {
+                    "name": name, "filename": filename,
+                    "ctype": imx_std_httpd__mp_header(head, "content-type"), "data": data
+                })
+            } else {
+                fields[name] = data
+            }
+        }
+        set pos = nxt
+    }
+    return { "fields": fields, "files": files }
+}
+
+# 读一个完整请求；nil 表示连接该关了（对端关了 / 超时 / 报文不合法）
+def imx_std_httpd__read_line(c, rest) {
+    while strfind(rest, "\r\n") < 0 {
+        if sock.wait(c, 5000) != 1 {
+            return nil
+        }
+        var ch = sock.recv(c, 2048)
+        var n = sock.last_len(c)
+        if n > 0 {
+            set rest = rest + ch
+        }
+        if sock.closed(c) {
+            return nil
+        }
+    }
+    var at = strfind(rest, "\r\n")
+    return { "line": strcut(rest, 0, at), "rest": strcut(rest, at + 2, len(rest)) }
+}
+
+def imx_std_httpd__read_n(c, rest, n) {
+    while sock.bytelen(rest) < n {
+        if sock.wait(c, 5000) != 1 {
+            return nil
+        }
+        var ch = sock.recv(c, 262144)
+        var k = sock.last_len(c)
+        if k > 0 {
+            set rest = rest + ch
+        }
+        if sock.closed(c) {
+            return nil
+        }
+    }
+    return { "data": imx_std_httpd__cut_bytes(rest, n), "rest": imx_std_httpd__drop_bytes(rest, n) }
+}
+
+def imx_std_httpd__hex_int(s) {
+    var v = 0
+    var i = 0
+    while i < len(s) {
+        var d = imx_std_httpd__hexval(strcut(s, i, i + 1))
+        if d < 0 {
+            return - 1
+        }
+        set v = v * 16 + d
+        set i = i + 1
+    }
+    return v
+}
+
+# 解码 chunked 请求体；返回聚合后的 body，协议不合法返回 nil
+def imx_std_httpd__read_chunked(c, rest) {
+    var body = ""
+    while true {
+        var lr = imx_std_httpd__read_line(c, rest)
+        if lr == nil {
+            return nil
+        }
+        var size_line = trim(lr["line"])
+        set rest = lr["rest"]
+        var semi = strfind(size_line, ";")
+        if semi >= 0 {
+            set size_line = trim(strcut(size_line, 0, semi))
+        }
+        var size = imx_std_httpd__hex_int(size_line)
+        if size < 0 {
+            return nil
+        }
+        if size == 0 {
+            var tr = imx_std_httpd__read_line(c, rest)
+            while tr != nil and len(trim(tr["line"])) > 0 {
+                set rest = tr["rest"]
+                set tr = imx_std_httpd__read_line(c, rest)
+            }
+            if tr == nil {
+                return nil
+            }
+            return body
+        }
+        var nr = imx_std_httpd__read_n(c, rest, size)
+        if nr == nil {
+            return nil
+        }
+        set body = body + nr["data"]
+        set rest = nr["rest"]
+        var cr = imx_std_httpd__read_line(c, rest)
+        if cr == nil {
+            return nil
+        }
+        set rest = cr["rest"]
+    }
+}
+
+# 读一个完整请求；nil 表示连接该关了（对端关了 / 超时 / 报文不合法）
+def imx_std_httpd__read_request(c) {
+    var buf = ""
+    var nbytes = 0
+    var head_at =-1
+    while head_at < 0 {
+        if sock.wait(c, 5000) != 1 {
+            return nil
+        }
+        var chunk = sock.recv(c, 2048)
+        var n = sock.last_len(c)
+        if n > 0 {
+            set buf = buf + chunk
+            set nbytes = nbytes + n
+        }
+        if sock.closed(c) {
+            return nil
+        }
+        set head_at = strfind(buf, "\r\n\r\n")
+        if head_at < 0 and nbytes > 16384 {
+            return nil
+        }
+    }
+
+    var header_text = strcut(buf, 0, head_at)
+    var rest = strcut(buf, head_at + 4, len(buf))
+    var lines = imx_std_httpd__split(header_text, "\r\n")
+    if len(lines) < 1 {
+        return nil
+    }
+
+    var parts = imx_std_httpd__split(lines[0], " ")
+    if len(parts) < 3 {
+        return nil
+    }
+    var method = upper(parts[0])
+    var target = parts[1]
+    var version = parts[2]
+    if version != "HTTP/1.1" and version != "HTTP/1.0" {
+        return nil
+    }
+
+    var headers = { }
+    var i = 1
+    while i < len(lines) {
+        var line = lines[i]
+        if len(line) > 0 {
+            var colon = strfind(line, ":")
+            if colon > 0 {
+                headers[lower(trim(strcut(line, 0, colon)))] = trim(strcut(line, colon + 1, len(line)))
+            }
+        }
+        set i = i + 1
+    }
+
+    # 先把「明确不支持」的两类挡掉，不猜语义
+    var imx_std_httpd_cookies = imx_std_httpd__parse_cookies(json.get(headers, "cookie", ""))
+    var te = lower(to_str(json.get(headers, "transfer-encoding", "")))
+    var chunked_req = strfind(te, "chunked") >= 0
+    var body = ""
+    var pipelined = false
+    var body_bytes = 0
+    if chunked_req {
+        var cb = imx_std_httpd__read_chunked(c, rest)
+        if cb == nil {
+            return nil
+        }
+        set body = cb
+        set body_bytes = sock.bytelen(body)
+    } else {
+        if len(te) > 0 {
+            return { "method": method, "version": version, "target": target, "reject": 411 }
+        }
+        var cl = 0
+        var cl_raw = trim(to_str(json.get(headers, "content-length", "")))
+        if len(cl_raw) > 0 {
+            try {
+                set cl = int(cl_raw)
+            } catch e {
+                return nil
+            }
+            if cl < 0 {
+                return nil
+            }
+        }
+        if cl > 8388608 {
+            return { "method": method, "version": version, "target": target, "reject": 413 }
+        }
+
+        set body_bytes = sock.bytelen(rest)
+        while body_bytes < cl {
+            if sock.wait(c, 5000) != 1 {
+                return nil
+            }
+            var want = cl - body_bytes
+            if want > 262144 {
+                set want = 262144
+            }
+            var chunk = sock.recv(c, want)
+            var n = sock.last_len(c)
+            if n > 0 {
+                set rest = rest + chunk
+                set body_bytes = body_bytes + n
+            }
+            if sock.closed(c) {
+                return nil
+            }
+        }
+        set body = rest
+        if body_bytes > cl {
+            set body = imx_std_httpd__cut_bytes(rest, cl)
+            set pipelined = true
+        }
+    }
+
+    var raw_path = target
+    var query = ""
+    var qm = strfind(target, "?")
+    if qm >= 0 {
+        set raw_path = strcut(target, 0, qm)
+        set query = strcut(target, qm + 1, len(target))
+    }
+    var path = imx_std_httpd__decode(raw_path, false)
+    if len(path) == 0 {
+        set path = "/"
+    }
+
+    var form = { }
+    var files = []
+    var raw_ctype = to_str(json.get(headers, "content-type", ""))
+    var ctype = lower(raw_ctype)
+    if strfind(ctype, "application/x-www-form-urlencoded") >= 0 and len(body) > 0 {
+        set form = imx_std_httpd__parse_query(body)
+    } else if strfind(ctype, "multipart/form-data") >= 0 and len(body) > 0 {
+        var mp = imx_std_httpd_multipart_parse(body, raw_ctype)
+        set form = mp["fields"]
+        set files = mp["files"]
+    }
+
+    return {
+        "method": method,
+        "path": path,
+        "raw_path": raw_path,
+        "query": imx_std_httpd__parse_query(query),
+        "raw_query": query,
+        "headers": headers,
+        "cookies": imx_std_httpd_cookies,
+        "body": body,
+        "form": form,
+        "files": files,
+        "version": version,
+        "peer": sock.peer(c),
+        "params": { },
+        "pipelined": pipelined,
+        "reject": 0
+    }
+}
+
+# ---------- 响应写出 ----------
+
+def imx_std_httpd__keep_alive(req) {
+    if req["reject"] != 0 {
+        return false
+    }
+    if req["pipelined"] {
+        return false
+    }
+    if to_str(req["method"]) == "HEAD" {
+        return false
+    }
+    var version = to_str(req["version"])
+    var conn = lower(to_str(json.get(req["headers"], "connection", "")))
+    if conn == "close" {
+        return false
+    }
+    if version == "HTTP/1.0" {
+        return conn == "keep-alive"
+    }
+    return true
+}
+
+def imx_std_httpd__write_response(c, req, resp) {
+    var body = to_str(json.get(resp, "body", ""))
+    var code = int(json.get(resp, "status", 200))
+    var extra = json.get(resp, "headers", nil)
+    var ctype = "text/plain; charset=utf-8"
+    if extra != nil {
+        set ctype = to_str(json.get(extra, "Content-Type", ctype))
+    }
+    var imx_std_httpd_chunked = json.get(resp, "chunked", false)
+    var head = "HTTP/1.1 " + to_str(code) + " " + imx_std_httpd__status_text(code) + "\r\n"
+    head += "Server: Impor-httpd/" + imx_std_httpd_VERSION + "\r\n"
+    head += "Content-Type: " + ctype + "\r\n"
+    if imx_std_httpd_chunked {
+        head += "Transfer-Encoding: chunked\r\n"
+    } else {
+        head += "Content-Length: " + to_str(sock.bytelen(body)) + "\r\n"
+    }
+    var jar = json.get(resp, "set_cookies", nil)
+    if jar != nil {
+        for line in jar {
+            head += "Set-Cookie: " + to_str(line) + "\r\n"
+        }
+    }
+    if extra != nil {
+        for k in extra {
+            if to_str(k) != "Content-Type" and to_str(k) != "Content-Length" {
+                head += to_str(k) + ": " + to_str(extra[k]) + "\r\n"
+            }
+        }
+    }
+    var keep = imx_std_httpd__keep_alive(req)
+    if keep {
+        head += "Connection: keep-alive\r\n"
+    } else {
+        head += "Connection: close\r\n"
+    }
+    head += "\r\n"
+
+    sock.send(c, head)
+    var is_head = to_str(req["method"]) == "HEAD"
+    if len(body) > 0 and !is_head {
+        if imx_std_httpd_chunked {
+            var frame = imx_std_httpd__hexenc(sock.bytelen(body)) + "\r\n" + body + "\r\n"
+            sock.send(c, frame)
+            sock.send(c, "0\r\n\r\n")
+        } else {
+            sock.send(c, body)
+        }
+    } else if imx_std_httpd_chunked and !is_head {
+        sock.send(c, "0\r\n\r\n")
+    }
+    return keep
+}
+
+def imx_std_httpd__handle_conn(c, r) {
+    # 注意：循环变量不能叫 round / text / header 等内建名，否则会把内建遮住
+    var turns = 0
+    var open = true
+    while open and turns < 200 {
+        var req = imx_std_httpd__read_request(c)
+        if req == nil {
+            set open = false
+        } else {
+            if req["reject"] != 0 {
+                var code = int(req["reject"])
+                imx_std_httpd__write_response(c, req, imx_std_httpd_text(code, to_str(code) + " " + imx_std_httpd__status_text(code)))
+                set open = false
+            } else {
+                var t0 = 0
+                if imx_std_httpd___verbose {
+                    set t0 = clock()
+                }
+                var resp = imx_std_httpd__dispatch(r, req)
+                var keep = imx_std_httpd__write_response(c, req, resp)
+                set imx_std_httpd___served = imx_std_httpd___served + 1
+                if imx_std_httpd___verbose {
+                    var ms = round((clock() - t0) * 1000)
+                    print(to_str(req["method"]) + " " + to_str(req["path"]) + " → "
+                          + to_str(json.get(resp, "status", 0)) + "  " + to_str(ms) + "ms  "
+                          + to_str(req["peer"]))
+                }
+                if !keep {
+                    set open = false
+                }
+            }
+        }
+        set turns = turns + 1
+    }
+    sock.close(c)
+}
+
+# ---------- 启动 ----------
+
+def imx_std_httpd__make_worker(srv, r) {
+    def worker() {
+        while !imx_std_httpd___stop {
+            var c = sock.accept(srv, 1000)
+            if c > 0 {
+                imx_std_httpd__handle_conn(c, r)
+            } else {
+                if c < 0 {
+                    # 监听套接字被关闭 / 硬错误：所有工作线程一起收手
+                    set imx_std_httpd___stop = true
+                }
+            }
+        }
+    }
+    return worker
+}
+
+def imx_std_httpd_set_verbose(on) {
+    set imx_std_httpd___verbose = on
+    return imx_std_httpd___verbose
+}
+
+def imx_std_httpd_served() {
+    return imx_std_httpd___served
+}
+
+def imx_std_httpd_stop() {
+    set imx_std_httpd___stop = true
+    return true
+}
+
+# 阻塞式启动：host / port / workers / router。返回实际端口（0 = 失败）
+def imx_std_httpd_serve(host, port, workers, r) {
+    if !sock.ready() {
+        print("socket 绑定不可用：" + sock.why())
+        return 0
+    }
+    var srv = sock.listen(host, port)
+    if srv <= 0 {
+        print("监听失败：" + sock.last_error())
+        return 0
+    }
+    var real = sock.port(srv)
+    var n = workers
+    if n < 1 {
+        set n = 1
+    }
+    if n > 8 {
+        set n = 8
+    }
+    print("Impor-httpd " + imx_std_httpd_VERSION + " 已启动：http://" + to_str(host) + ":" + to_str(real)
+          + "/（" + to_str(n) + " 个工作线程，Ctrl+C 结束）")
+    set imx_std_httpd___stop = false
+    var i = 1
+    while i < n {
+        thr.spawn(imx_std_httpd__make_worker(srv, r))
+        set i = i + 1
+    }
+    var main_worker = imx_std_httpd__make_worker(srv, r)
+    main_worker()
+    sock.close_server(srv)
+    print("已处理 " + to_str(imx_std_httpd___served) + " 个请求，退出")
+    return real
+}
+
+var hd = imporc_module("std.httpd", {"VERSION": imx_std_httpd_VERSION, "__stop": imx_std_httpd___stop, "__verbose": imx_std_httpd___verbose, "__served": imx_std_httpd___served, "__sessions": imx_std_httpd___sessions, "__sid_cookie": imx_std_httpd___sid_cookie, "STATUS_TEXT": imx_std_httpd_STATUS_TEXT, "MIME": imx_std_httpd_MIME, "_split": imx_std_httpd__split, "_hexval": imx_std_httpd__hexval, "_pct_byte": imx_std_httpd__pct_byte, "_decode": imx_std_httpd__decode, "_char_width": imx_std_httpd__char_width, "_cut_bytes": imx_std_httpd__cut_bytes, "_drop_bytes": imx_std_httpd__drop_bytes, "escape": imx_std_httpd_escape, "_status_text": imx_std_httpd__status_text, "_ext_of": imx_std_httpd__ext_of, "_mime_of": imx_std_httpd__mime_of, "response": imx_std_httpd_response, "text": imx_std_httpd_text, "html": imx_std_httpd_html, "json_resp": imx_std_httpd_json_resp, "redirect": imx_std_httpd_redirect, "notfound": imx_std_httpd_notfound, "bad_request": imx_std_httpd_bad_request, "header": imx_std_httpd_header, "_parse_cookies": imx_std_httpd__parse_cookies, "cookies": imx_std_httpd_cookies, "cookie_get": imx_std_httpd_cookie_get, "set_cookie": imx_std_httpd_set_cookie, "form_get": imx_std_httpd_form_get, "values": imx_std_httpd_values, "__session_ttl": imx_std_httpd___session_ttl, "__session_file": imx_std_httpd___session_file, "_now": imx_std_httpd__now, "_sid_of": imx_std_httpd__sid_of, "_load_sessions": imx_std_httpd__load_sessions, "_persist": imx_std_httpd__persist, "_entry": imx_std_httpd__entry, "session_ttl": imx_std_httpd_session_ttl, "session_store": imx_std_httpd_session_store, "session": imx_std_httpd_session, "begin_session": imx_std_httpd_begin_session, "session_set": imx_std_httpd_session_set, "session_drop": imx_std_httpd_session_drop, "_chain": imx_std_httpd__chain, "add_middleware": imx_std_httpd_add_middleware, "require_key": imx_std_httpd_require_key, "logger": imx_std_httpd_logger, "_hexenc": imx_std_httpd__hexenc, "chunked": imx_std_httpd_chunked, "router": imx_std_httpd_router, "route": imx_std_httpd_route, "mount": imx_std_httpd_mount, "_match": imx_std_httpd__match, "_try_static": imx_std_httpd__try_static, "_dispatch": imx_std_httpd__dispatch, "_parse_query": imx_std_httpd__parse_query, "_mp_at": imx_std_httpd__mp_at, "_mp_boundary": imx_std_httpd__mp_boundary, "_mp_attr": imx_std_httpd__mp_attr, "_mp_header": imx_std_httpd__mp_header, "multipart_parse": imx_std_httpd_multipart_parse, "_read_line": imx_std_httpd__read_line, "_read_n": imx_std_httpd__read_n, "_hex_int": imx_std_httpd__hex_int, "_read_chunked": imx_std_httpd__read_chunked, "_read_request": imx_std_httpd__read_request, "_keep_alive": imx_std_httpd__keep_alive, "_write_response": imx_std_httpd__write_response, "_handle_conn": imx_std_httpd__handle_conn, "_make_worker": imx_std_httpd__make_worker, "set_verbose": imx_std_httpd_set_verbose, "served": imx_std_httpd_served, "stop": imx_std_httpd_stop, "serve": imx_std_httpd_serve})
+var hd = imporc_module("std.httpd", {"VERSION": imx_std_httpd_VERSION, "__stop": imx_std_httpd___stop, "__verbose": imx_std_httpd___verbose, "__served": imx_std_httpd___served, "__sessions": imx_std_httpd___sessions, "__sid_cookie": imx_std_httpd___sid_cookie, "STATUS_TEXT": imx_std_httpd_STATUS_TEXT, "MIME": imx_std_httpd_MIME, "_split": imx_std_httpd__split, "_hexval": imx_std_httpd__hexval, "_pct_byte": imx_std_httpd__pct_byte, "_decode": imx_std_httpd__decode, "_char_width": imx_std_httpd__char_width, "_cut_bytes": imx_std_httpd__cut_bytes, "_drop_bytes": imx_std_httpd__drop_bytes, "escape": imx_std_httpd_escape, "_status_text": imx_std_httpd__status_text, "_ext_of": imx_std_httpd__ext_of, "_mime_of": imx_std_httpd__mime_of, "response": imx_std_httpd_response, "text": imx_std_httpd_text, "html": imx_std_httpd_html, "json_resp": imx_std_httpd_json_resp, "redirect": imx_std_httpd_redirect, "notfound": imx_std_httpd_notfound, "bad_request": imx_std_httpd_bad_request, "header": imx_std_httpd_header, "_parse_cookies": imx_std_httpd__parse_cookies, "cookies": imx_std_httpd_cookies, "cookie_get": imx_std_httpd_cookie_get, "set_cookie": imx_std_httpd_set_cookie, "form_get": imx_std_httpd_form_get, "values": imx_std_httpd_values, "__session_ttl": imx_std_httpd___session_ttl, "__session_file": imx_std_httpd___session_file, "_now": imx_std_httpd__now, "_sid_of": imx_std_httpd__sid_of, "_load_sessions": imx_std_httpd__load_sessions, "_persist": imx_std_httpd__persist, "_entry": imx_std_httpd__entry, "session_ttl": imx_std_httpd_session_ttl, "session_store": imx_std_httpd_session_store, "session": imx_std_httpd_session, "begin_session": imx_std_httpd_begin_session, "session_set": imx_std_httpd_session_set, "session_drop": imx_std_httpd_session_drop, "_chain": imx_std_httpd__chain, "add_middleware": imx_std_httpd_add_middleware, "require_key": imx_std_httpd_require_key, "logger": imx_std_httpd_logger, "_hexenc": imx_std_httpd__hexenc, "chunked": imx_std_httpd_chunked, "router": imx_std_httpd_router, "route": imx_std_httpd_route, "mount": imx_std_httpd_mount, "_match": imx_std_httpd__match, "_try_static": imx_std_httpd__try_static, "_dispatch": imx_std_httpd__dispatch, "_parse_query": imx_std_httpd__parse_query, "_mp_at": imx_std_httpd__mp_at, "_mp_boundary": imx_std_httpd__mp_boundary, "_mp_attr": imx_std_httpd__mp_attr, "_mp_header": imx_std_httpd__mp_header, "multipart_parse": imx_std_httpd_multipart_parse, "_read_line": imx_std_httpd__read_line, "_read_n": imx_std_httpd__read_n, "_hex_int": imx_std_httpd__hex_int, "_read_chunked": imx_std_httpd__read_chunked, "_read_request": imx_std_httpd__read_request, "_keep_alive": imx_std_httpd__keep_alive, "_write_response": imx_std_httpd__write_response, "_handle_conn": imx_std_httpd__handle_conn, "_make_worker": imx_std_httpd__make_worker, "set_verbose": imx_std_httpd_set_verbose, "served": imx_std_httpd_served, "stop": imx_std_httpd_stop, "serve": imx_std_httpd_serve})
+// std/mem.impor — 原始内存（纯 .impor + ffi，v5.12.0）
+//
+// 为什么需要它：
+//   要发真二进制，就必须能在内存里拼出任意字节，再把「内存地址 + 长度」交给 send/WriteFile。
+//   Impor 没有指针类型，但 ffi 的参数是整数，VirtualAlloc 返回的地址就是个小整数（实测 < 8MB），
+//   所以「地址」可以当普通整数一路传下去。
+//
+// 写字节的办法：
+//   InterlockedExchange 这台机器没导出，所以用 memset(addr, byte, 1) 一次写一个字节。
+//   任意值 0..255 都是整数参数，不会被 UTF-8 重编码 —— 这正是它比 cstr 强的地方。
+
+var imx_std_mem_K32 = "C:/Windows/System32/kernel32.dll"
+var imx_std_mem_MSV = "C:/Windows/System32/msvcrt.dll"
+
+// 申请内存：MEM_COMMIT|MEM_RESERVE = 0x3000，PAGE_READWRITE = 4
+// 返回类型必须是 "ptr" 不是 "int"：VirtualAlloc 回的是 64 位地址，
+// 写成 "int" 时 ffi 只取返回值低 32 位（64 位构建下实测 421396480 = 0x191F0000），
+// 之后 memset/memmove 拿这个截断地址写内存就是访问冲突 0xC0000005，
+// 进程直接段错误、连一行输出都留不下。参数传地址同理一律写 "ptr"。
+def imx_std_mem_alloc(n) {
+    var size = int(n)
+    if size < 4096 {
+        set size = 4096
+    }
+    return ffi_call(imx_std_mem_K32, "VirtualAlloc",[0, size, 12288, 4], "ptr",["ptr", "int", "int", "int"])
+}
+
+// 释放 imx_std_mem_alloc 申请的页：VirtualFree + MEM_RELEASE(0x8000)，dwSize 必须为 0。addr=0 直接返回。
+def imx_std_mem_free(addr) {
+    var a = int(addr)
+    if a == 0 {
+        return - 1
+    }
+    return ffi_call(imx_std_mem_K32, "VirtualFree",[a, 0, 32768], "bool",["ptr", "ptr", "int"])
+}
+
+// 读页内某地址的原始字节（0..255）；配合 imx_std_mem_get8 可按字节扫描接收缓冲（二进制分帧用）
+def imx_std_mem_get8(addr) {
+    return mem_get8(addr)
+}
+
+// 把 src 起 n 字节搬到 dst（重叠也安全）；返回 dst，供链式。槽位保留剩余报文时用
+def imx_std_mem_move(dst, src, n) {
+    ffi_call(imx_std_mem_MSV, "memmove",[int(dst), int(src), int(n)], "ptr",["ptr", "ptr", "int"])
+    return int(dst)
+}
+
+// 写一个字节（0..255），返回地址本身，便于链式
+def imx_std_mem_put8(addr, b) {
+    ffi_call(imx_std_mem_MSV, "memset",[int(addr), int(b) % 256, 1], "ptr",["ptr", "int", "ptr"])
+    return int(addr)
+}
+
+// 写一串字节：nums 是 0..255 的整数数组
+def imx_std_mem_put_bytes(addr, nums) {
+    var a = int(addr)
+    var i = 0
+    while i < len(nums) {
+        ffi_call(imx_std_mem_MSV, "memset",[a + i, int(nums[i]) % 256, 1], "ptr",["ptr", "int", "ptr"])
+        set i = i + 1
+    }
+    return a
+}
+
+// 把一块内存清零（memset 一次搞定，不必逐字节）
+def imx_std_mem_zero(addr, n) {
+    ffi_call(imx_std_mem_MSV, "memset",[int(addr), 0, int(n)], "ptr",["ptr", "int", "ptr"])
+    return int(addr)
+}
+
+// 把整数数组按小端写成 4 字节一组（写结构体字段用）
+def imx_std_mem_put32(addr, v) {
+    var x = int(v)
+    if x < 0 {
+        set x = x + 4294967296
+    }
+    var a = int(addr)
+    set a = imx_std_mem_put8(a, x % 256)
+    set a = imx_std_mem_put8(a, int(x / 256) % 256)
+    set a = imx_std_mem_put8(a, int(x / 65536) % 256)
+    set a = imx_std_mem_put8(a, int(x / 16777216) % 256)
+    return int(addr) + 4
+}
+
+// 把文本按 UTF-8 写进内存（复用 std.bytes 的编码），返回结束地址（不含）
+def imx_std_mem_put_text(addr, s) {
+    var b = imx_std_mem_by_to_ints(s)
+    return imx_std_mem_put_bytes(addr, b) + len(b)
+}
+
+// 内部：避免在 std 包里互相 import 造成循环，这里只做一次最小实现
+def imx_std_mem_by_to_ints(s) {
+    var out = []
+    var i = 0
+    while i < len(s) {
+        var cp = ord(s[i])
+        if cp < 128 {
+            arrappend(out, cp)
+        } elif cp < 2048 {
+            arrappend(out, 192 + int(cp / 64))
+            arrappend(out, 128 + cp % 64)
+        } elif cp < 65536 {
+            arrappend(out, 224 + int(cp / 4096))
+            arrappend(out, 128 + int(cp / 64) % 64)
+            arrappend(out, 128 + cp % 64)
+        } else {
+            arrappend(out, 240 + int(cp / 262144))
+            arrappend(out, 128 + int(cp / 4096) % 64)
+            arrappend(out, 128 + int(cp / 64) % 64)
+            arrappend(out, 128 + cp % 64)
+        }
+        set i = i + 1
+    }
+    return out
+}
+
+// UTF-8 路径 -> UTF-16（CreateFileW 只收宽字符）
+def imx_std_mem__wpath(wbuf, path) {
+    return ffi_call(imx_std_mem_K32, "MultiByteToWideChar",[65001, 0, to_str(path),- 1, int(wbuf), 1024], "int",["int", "ptr", "cstr", "int", "ptr", "int"])
+}
+
+// 把内存里的原始字节写成文件（GENERIC_WRITE + CREATE_ALWAYS + FILE_ATTRIBUTE_NORMAL）
+def imx_std_mem_save_buf(path, addr, n) {
+    var wb = imx_std_mem_alloc(2048)
+    imx_std_mem__wpath(wb, path)
+    var h = ffi_call(imx_std_mem_K32, "CreateFileW",[wb, 1073741824, 0, 0, 2, 128, 0], "ptr",["ptr", "int", "ptr", "ptr", "int", "int", "ptr"])
+    if h < 0 {
+        imx_std_mem_free(wb)
+        return - 1
+    }
+    var got = imx_std_mem_alloc(8)
+    ffi_call(imx_std_mem_K32, "WriteFile",[h, int(addr), int(n), got, 0], "bool",["ptr", "ptr", "int", "ptr", "ptr"])
+    ffi_call(imx_std_mem_K32, "CloseHandle",[h], "bool",["ptr"])
+    imx_std_mem_free(got)
+    imx_std_mem_free(wb)
+    return int(n)
+}
+
+// 把一串 0..255 的整数直接落盘成二进制文件（生成 .wasm 这类产物用）
+def imx_std_mem_save_ints(path, nums) {
+    var a = imx_std_mem_alloc(len(nums) + 16)
+    imx_std_mem_put_bytes(a, nums)
+    var r = imx_std_mem_save_buf(path, a, len(nums))
+    imx_std_mem_free(a)
+    return r
+}
+
+
+var mem = imporc_module("std.mem", {"save_buf": imx_std_mem_save_buf, "save_ints": imx_std_mem_save_ints, "alloc": imx_std_mem_alloc, "free": imx_std_mem_free, "get8": imx_std_mem_get8, "move": imx_std_mem_move, "put8": imx_std_mem_put8, "put_bytes": imx_std_mem_put_bytes, "put32": imx_std_mem_put32, "put_text": imx_std_mem_put_text, "zero": imx_std_mem_zero, "K32": imx_std_mem_K32, "MSV": imx_std_mem_MSV, "by_to_ints": imx_std_mem_by_to_ints, "_wpath": imx_std_mem__wpath})
+// std/netbin.impor — 真·二进制 TCP（纯 .impor + ffi，v5.12.0）
+//
+// 它绕开了 std/socket 的文本限制：
+//   std/socket 的 send 走 cstr，任意二进制会在第一个 NUL 处被截断；
+//   这里直接用 winsock 的 send(fd, 地址, 长度, 0)，地址来自 std.mem，字节由 memset 逐字节写入，
+//   所以 0x00 / 0xFF 这类字节都能原样发出去（见 apps/impor_binhttp 的验收）。
+//
+// 能做的：监听 / 接受 / 发任意字节 / 发文件 / 收请求
+// 不能做的：读内存里的内容（ffi 只能把值写进内存，没有「把内存读成整数」的导出函数；
+//           需要看请求内容时，本模块把收到的字节 WriteFile 落盘，再用 fileread 当文本读 —— 请求头是 UTF-8，够用）
+//
+// 内存约定：每个助手内部 mem.alloc 出来的临时页，在 FFI 调用结束后立即 mem.free 释放；
+//           只有跨调用复用的持久槽位（imx_std_netbin___wsa、imx_std_netbin___nd_buf、事件句柄）保留。
+
+
+var imx_std_netbin_WS = "C:/Windows/System32/ws2_32.dll"
+var imx_std_netbin_K32 = "C:/Windows/System32/kernel32.dll"
+var imx_std_netbin___wsa =- 1
+var imx_std_netbin___dbg = false
+
+// 打开 imx_std_netbin_send_all 的失败诊断（只影响日志，不影响行为）
+def imx_std_netbin_debug(on) {
+    set imx_std_netbin___dbg = on
+    return imx_std_netbin___dbg
+}
+
+// ffi 的 int 返回值是无符号的：-1 会变成 4294967295，直接比大小会全判错。
+// 所有「可能失败」的调用都先过 imx_std_netbin_sgn 再判断。
+def imx_std_netbin_sgn(n) {
+    var v = int(n)
+    if v > 2147483647 {
+        return v - 4294967296
+    }
+    return v
+}
+
+def imx_std_netbin_startup() {
+    if imx_std_netbin___wsa < 0 {
+        set imx_std_netbin___wsa = mem.alloc(1024)
+    }
+    return ffi_call(imx_std_netbin_WS, "WSAStartup",[514, imx_std_netbin___wsa], "int",["int", "int"])
+}
+
+def imx_std_netbin_cleanup() {
+    return ffi_call(imx_std_netbin_WS, "WSACleanup",[], "int",[])
+}
+
+// 只在 127.0.0.1 上监听；port 建议 < 32768（sockaddr 字段用单字节写，高位字节保持小值更稳）
+def imx_std_netbin_listen(port, backlog) {
+    var sa = mem.alloc(64)
+    mem.zero(sa, 16)
+    mem.put8(sa, 2)
+    mem.put8(sa + 2, int(int(port) / 256) % 256)
+    mem.put8(sa + 3, int(port) % 256)
+    mem.put8(sa + 4, 127)
+    mem.put8(sa + 7, 1)
+    var fd = ffi_call(imx_std_netbin_WS, "socket",[2, 1, 0], "int",["int", "int", "int"])
+    if fd < 0 {
+        mem.free(sa)
+        return - 1
+    }
+    var rc = ffi_call(imx_std_netbin_WS, "bind",[fd, sa, 16], "int",["int", "int", "int"])
+    if rc != 0 {
+        ffi_call(imx_std_netbin_WS, "closesocket",[fd], "int",["int"])
+        mem.free(sa)
+        return - 2
+    }
+    rc = ffi_call(imx_std_netbin_WS, "listen",[fd, int(backlog)], "int",["int", "int"])
+    if rc != 0 {
+        ffi_call(imx_std_netbin_WS, "closesocket",[fd], "int",["int"])
+        mem.free(sa)
+        return - 3
+    }
+    mem.free(sa)
+    return fd
+}
+
+// 阻塞接受一个连接
+def imx_std_netbin_accept(lfd) {
+    return ffi_call(imx_std_netbin_WS, "accept",[int(lfd), 0, 0], "int",["int", "int", "int"])
+}
+
+// 主动连 127.0.0.1:port（自测客户端、健康检查探针用）
+def imx_std_netbin_connect(port) {
+    var sa = mem.alloc(32)
+    mem.zero(sa, 32)
+    mem.put8(sa, 2)
+    mem.put8(sa + 1, 0)
+    mem.put8(sa + 2, int(int(port) / 256) % 256)
+    mem.put8(sa + 3, int(port) % 256)
+    mem.put8(sa + 4, 127)
+    mem.put8(sa + 7, 1)
+    var fd = ffi_call(imx_std_netbin_WS, "socket",[2, 1, 0], "int",["int", "int", "int"])
+    if imx_std_netbin_sgn(fd) < 0 {
+        mem.free(sa)
+        return - 1
+    }
+    var rc = imx_std_netbin_sgn(ffi_call(imx_std_netbin_WS, "connect",[int(fd), int(sa), 16], "int",["int", "int", "int"]))
+    if rc != 0 {
+        ffi_call(imx_std_netbin_WS, "closesocket",[int(fd)], "int",["int"])
+        mem.free(sa)
+        return - 2
+    }
+    mem.free(sa)
+    return fd
+}
+
+// 追加一行文本（访问日志 / 守护日志）：OPEN_ALWAYS + FILE_APPEND_DATA
+def imx_std_netbin_append_text(path, s) {
+    var wb = mem.alloc(2048)
+    imx_std_netbin__wpath(wb, to_str(path))
+    // GENERIC_APPEND(0x40000000=1073741824) | OPEN_ALWAYS(4) | FILE_ATTRIBUTE_NORMAL(128)
+    var h = ffi_call(imx_std_netbin_K32, "CreateFileW",[wb, 1073741824, 1, 0, 4, 128, 0], "int",["int", "int", "int", "int", "int", "int", "int"])
+    if imx_std_netbin_sgn(h) < 0 {
+        mem.free(wb)
+        return - 1
+    }
+    var a = mem.alloc(len(s) * 4 + 64)
+    var end = mem.put_text(a, to_str(s))
+    var n = end - a
+    var got = mem.alloc(8)
+    ffi_call(imx_std_netbin_K32, "WriteFile",[int(h), a, n, got, 0], "int",["int", "int", "int", "int", "int"])
+    ffi_call(imx_std_netbin_K32, "CloseHandle",[int(h)], "int",["int"])
+    mem.free(a)
+    mem.free(got)
+    mem.free(wb)
+    return n
+}
+
+def imx_std_netbin_send_buf(fd, addr, n) {
+    return ffi_call(imx_std_netbin_WS, "send",[int(fd), int(addr), int(n), 0], "int",["int", "int", "int", "int"])
+}
+
+// 发一段文本（UTF-8；HTTP 头这种 ASCII 内容用它）
+def imx_std_netbin_send_text(fd, s) {
+    var a = mem.alloc(len(s) * 4 + 64)
+    var end = mem.put_text(a, s)
+    var n = end - a
+    var rc = imx_std_netbin_send_buf(fd, a, n)
+    mem.free(a)
+    return rc
+}
+
+// 文本直发：把 Impor 字符串当 cstr 交给 ffi，运行时在 C 侧一次性转成 UTF-8，
+// 然后再调 send。这条路径不用 mem.put_text（那个是逐字节 memset，一句 150 字的响应要约 140ms），
+// 实测把「一句响应」从 ~330ms 压到 ~1ms 级。字节内容与 imx_std_netbin_send_text 完全一致。
+def imx_std_netbin_send_text_fast(fd, s) {
+    var bytes = imx_std_netbin_u8len(s)
+    var rc = imx_std_netbin_sgn(ffi_call(imx_std_netbin_WS, "send",[int(fd), s, bytes, 0], "int",["int", "cstr", "int", "int"]))
+    return rc
+}
+
+// UTF-8 字节数（按码点算，不算内容的字节，只是要告诉 send 发多少）
+def imx_std_netbin_u8len(s) {
+    var t = to_str(s)
+    var n = len(t)
+    var total = 0
+    var i = 0
+    while i < n {
+        var cp = ord(t[i])
+        if cp < 128 {
+            set total = total + 1
+        } elif cp < 2048 {
+            set total = total + 2
+        } elif cp < 65536 {
+            set total = total + 3
+        } else {
+            set total = total + 4
+        }
+        set i = i + 1
+    }
+    return total
+}
+
+// UTF-8 路径 -> UTF-16 宽字符（CreateFileW 要宽的）
+def imx_std_netbin__wpath(wbuf, path) {
+    return ffi_call(imx_std_netbin_K32, "MultiByteToWideChar",[65001, 0, path,- 1, int(wbuf), 1024], "int",["int", "int", "cstr", "int", "int", "int"])
+}
+
+def imx_std_netbin_file_size(path) {
+    var wb = mem.alloc(2048)
+    imx_std_netbin__wpath(wb, to_str(path))
+    var h = ffi_call(imx_std_netbin_K32, "CreateFileW",[wb, 2147483648, 1, 0, 3, 128, 0], "int",["int", "int", "int", "int", "int", "int", "int"])
+    if h < 0 {
+        mem.free(wb)
+        return - 1
+    }
+    var n = ffi_call(imx_std_netbin_K32, "GetFileSize",[h, 0], "int",["int", "int"])
+    ffi_call(imx_std_netbin_K32, "CloseHandle",[h], "int",["int"])
+    mem.free(wb)
+    return n
+}
+
+// 把一个文件的原始字节读进内存，再原样发给连接；返回发出的字节数
+def imx_std_netbin_send_file(fd, path) {
+    var wb = mem.alloc(2048)
+    imx_std_netbin__wpath(wb, to_str(path))
+    var h = ffi_call(imx_std_netbin_K32, "CreateFileW",[wb, 2147483648, 1, 0, 3, 128, 0], "int",["int", "int", "int", "int", "int", "int", "int"])
+    if h < 0 {
+        mem.free(wb)
+        return - 1
+    }
+    var n = ffi_call(imx_std_netbin_K32, "GetFileSize",[h, 0], "int",["int", "int"])
+    var buf = mem.alloc(n + 1)
+    var got = mem.alloc(8)
+    ffi_call(imx_std_netbin_K32, "ReadFile",[h, buf, n, got, 0], "int",["int", "int", "int", "int", "int"])
+    ffi_call(imx_std_netbin_K32, "CloseHandle",[h], "int",["int"])
+    var rc = imx_std_netbin_send_buf(fd, buf, n)
+    mem.free(buf)
+    mem.free(got)
+    mem.free(wb)
+    return rc
+}
+
+// 把收到的字节落盘（请求头是 UTF-8 文本，之后用 fileread 读出来解析）；返回收到的字节数
+def imx_std_netbin_recv_to_file(fd, path, max_bytes) {
+    var cap = int(max_bytes)
+    if cap < 1024 {
+        set cap = 1024
+    }
+    var buf = mem.alloc(cap)
+    var n = ffi_call(imx_std_netbin_WS, "recv",[int(fd), buf, cap, 0], "int",["int", "int", "int", "int"])
+    if n <= 0 {
+        mem.free(buf)
+        return 0
+    }
+    var wb = mem.alloc(2048)
+    imx_std_netbin__wpath(wb, to_str(path))
+    var h = ffi_call(imx_std_netbin_K32, "CreateFileW",[wb, 1073741824, 0, 0, 2, 128, 0], "int",["int", "int", "int", "int", "int", "int", "int"])
+    if h < 0 {
+        mem.free(buf)
+        mem.free(wb)
+        return - 1
+    }
+    var got = mem.alloc(8)
+    ffi_call(imx_std_netbin_K32, "WriteFile",[h, buf, n, got, 0], "int",["int", "int", "int", "int", "int"])
+    ffi_call(imx_std_netbin_K32, "CloseHandle",[h], "int",["int"])
+    mem.free(buf)
+    mem.free(got)
+    mem.free(wb)
+    return n
+}
+
+def imx_std_netbin_close_sock(fd) {
+    return ffi_call(imx_std_netbin_WS, "closesocket",[int(fd)], "int",["int"])
+}
+
+// ---------- 非阻塞与并发支持（v5.13.0） ----------
+// FIONBIO = 0x8004667E，但 c_int 是 32 位有符号，只能传负数：2147775231 - 2^32 = -2147192065
+var imx_std_netbin___FIONBIO =- 2147192065
+
+// 允许端口立刻复用（重启时不必等 TIME_WAIT）
+def imx_std_netbin_reuseaddr(fd) {
+    var a = mem.alloc(16)
+    mem.put32(a, 1)
+    var rc = ffi_call(imx_std_netbin_WS, "setsockopt",[int(fd), 65535, 4, int(a), 4], "int",["int", "int", "int", "int", "int"])
+    mem.free(a)
+    return rc
+}
+
+// 切成非阻塞：recv/imx_std_netbin_accept 没数据时立刻返回 -1 而不是卡住
+def imx_std_netbin_nonblock(fd) {
+    var a = mem.alloc(16)
+    mem.put32(a, 1)
+    var rc = ffi_call(imx_std_netbin_WS, "ioctlsocket",[int(fd), int(a), imx_std_netbin___FIONBIO, int(a)], "int",["int", "int", "int", "int"])
+    mem.free(a)
+    return rc
+}
+
+// 非阻塞监听：bind + imx_std_netbin_listen + 非阻塞，失败返回 -1/-2/-3
+def imx_std_netbin_bind_nb(port, backlog) {
+    var sa = mem.alloc(64)
+    mem.zero(sa, 16)
+    mem.put8(sa, 2)
+    mem.put8(sa + 2, int(int(port) / 256) % 256)
+    mem.put8(sa + 3, int(port) % 256)
+    mem.put8(sa + 4, 127)
+    mem.put8(sa + 7, 1)
+    var fd = ffi_call(imx_std_netbin_WS, "socket",[2, 1, 0], "int",["int", "int", "int"])
+    if fd < 0 {
+        mem.free(sa)
+        return - 1
+    }
+    imx_std_netbin_reuseaddr(fd)
+    var rc = ffi_call(imx_std_netbin_WS, "bind",[fd, sa, 16], "int",["int", "int", "int"])
+    if rc != 0 {
+        ffi_call(imx_std_netbin_WS, "closesocket",[fd], "int",["int"])
+        mem.free(sa)
+        return - 2
+    }
+    rc = ffi_call(imx_std_netbin_WS, "listen",[fd, int(backlog)], "int",["int", "int"])
+    if rc != 0 {
+        ffi_call(imx_std_netbin_WS, "closesocket",[fd], "int",["int"])
+        mem.free(sa)
+        return - 3
+    }
+    mem.free(sa)
+    imx_std_netbin_arm(fd, 8)
+    return fd
+}
+
+// ---------- 非阻塞：走 WSAEventSelect（本机唯一可靠的一条路） --------------
+//
+// 本机实测：ioctlsocket(FIONBIO) 恒返回 -1；select 拼 fd_set 恒报就绪；WSAPoll 恒返回 -1。
+// 但 WSAEventSelect 是好的：
+//   它顺手把 socket 切成非阻塞（这是 winsock 的既定行为），于是 imx_std_netbin_accept/recv 没数据时
+//   立刻返回 WSAEWOULDBLOCK（-1），我们只要把 -1 当「暂时没有」就行，不会再卡死。
+// 事件句柄本身也能用 WaitForSingleObject(h, 0) 做就绪探测（0=就绪，258=超时）。
+// mask：FD_READ=1 / FD_ACCEPT=8 / FD_CLOSE=32
+
+var imx_std_netbin___efd = []
+var imx_std_netbin___eev = []
+var imx_std_netbin___nd =- 1
+
+def imx_std_netbin__ev_new() {
+    return ffi_call(imx_std_netbin_K32, "CreateEventW",[0, 0, 0, 0], "int",["int", "int", "int", "int"])
+}
+
+def imx_std_netbin_arm(fd, mask) {
+    imx_std_netbin_disarm(fd)
+    var h = imx_std_netbin__ev_new()
+    var rc = ffi_call(imx_std_netbin_WS, "WSAEventSelect",[int(fd), int(h), int(mask)], "int",["int", "int", "int"])
+    // TCP_NODELAY：不关掉 Nagle，keep-alive 上「先发头、再发体」会被延迟 ACK 拖到 300ms+（实测）
+    ffi_call(imx_std_netbin_WS, "setsockopt",[int(fd), 6, 1, int(imx_std_netbin___nd_buf()), 4], "int",["int", "int", "int", "int", "int"])
+    arrappend(imx_std_netbin___efd, int(fd))
+    arrappend(imx_std_netbin___eev, int(h))
+    return rc
+}
+
+def imx_std_netbin___nd_buf() {
+    if imx_std_netbin___nd < 0 {
+        set imx_std_netbin___nd = mem.alloc(8)
+        mem.put32(imx_std_netbin___nd, 1)
+    }
+    return imx_std_netbin___nd
+}
+
+def imx_std_netbin_disarm(fd) {
+    var i = 0
+    while i < len(imx_std_netbin___efd) {
+        if imx_std_netbin___efd[i] == int(fd) {
+            ffi_call(imx_std_netbin_WS, "WSAEventSelect",[int(fd), 0, 0], "int",["int", "int", "int"])
+            ffi_call(imx_std_netbin_K32, "CloseHandle",[imx_std_netbin___eev[i]], "int",["int"])
+            imx_std_netbin___eev[i] =- 1
+            return 0
+        }
+        set i = i + 1
+    }
+    return - 1
+}
+
+// 该 socket 现在有没有东西可读（0ms 等待事件）
+def imx_std_netbin_can_read(fd) {
+    var i = 0
+    while i < len(imx_std_netbin___efd) {
+        if imx_std_netbin___efd[i] == int(fd) {
+            var w = ffi_call(imx_std_netbin_K32, "WaitForSingleObject",[imx_std_netbin___eev[i], 0], "int",["int", "int"])
+            return int(w) == 0
+        }
+        set i = i + 1
+    }
+    return false
+}
+
+// 非阻塞 imx_std_netbin_accept：没新连接返回 0
+def imx_std_netbin_accept_nb(lfd) {
+    var fd = imx_std_netbin_sgn(ffi_call(imx_std_netbin_WS, "accept",[int(lfd), 0, 0], "int",["int", "int", "int"]))
+    if fd < 0 {
+        return 0
+    }
+    imx_std_netbin_arm(fd, 33)
+    return fd
+}
+
+// 非阻塞收：>0 收到字节数，0 对端已关，-1 暂时没数据
+def imx_std_netbin_recv_some(fd, addr, max) {
+    var n = imx_std_netbin_sgn(ffi_call(imx_std_netbin_WS, "recv",[int(fd), int(addr), int(max), 0], "int",["int", "int", "int", "int"]))
+    if n < 0 {
+        return - 1
+    }
+    return n
+}
+
+// 发满 n 字节：send 可能只发一部分，这里循环补完；返回实际发出的字节数
+def imx_std_netbin_send_all(fd, addr, n) {
+    var sent = 0
+    var total = int(n)
+    while sent < total {
+        var rc = imx_std_netbin_sgn(imx_std_netbin_send_buf(fd, int(addr) + sent, total - sent))
+        if rc <= 0 {
+            if imx_std_netbin___dbg {
+                print("[nb] send rc=" + to_str(rc) + " err=" + to_str(imx_std_netbin_sgn(ffi_call(imx_std_netbin_WS, "WSAGetLastError",[], "int",[]))) + " 已发=" + to_str(sent) + "/" + to_str(total))
+            }
+            return sent
+        }
+        set sent = sent + rc
+    }
+    return sent
+}
+
+// 发文件（走 imx_std_netbin_send_all，大图也不会半截）
+def imx_std_netbin_send_file_all(fd, path) {
+    var wb = mem.alloc(2048)
+    imx_std_netbin__wpath(wb, to_str(path))
+    var h = ffi_call(imx_std_netbin_K32, "CreateFileW",[wb, 2147483648, 1, 0, 3, 128, 0], "int",["int", "int", "int", "int", "int", "int", "int"])
+    if h < 0 {
+        mem.free(wb)
+        return - 1
+    }
+    var n = ffi_call(imx_std_netbin_K32, "GetFileSize",[h, 0], "int",["int", "int"])
+    var buf = mem.alloc(n + 1)
+    var got = mem.alloc(8)
+    ffi_call(imx_std_netbin_K32, "ReadFile",[h, buf, n, got, 0], "int",["int", "int", "int", "int", "int"])
+    ffi_call(imx_std_netbin_K32, "CloseHandle",[h], "int",["int"])
+    var rc = imx_std_netbin_send_all(fd, buf, n)
+    mem.free(buf)
+    mem.free(got)
+    mem.free(wb)
+    return rc
+}
+
+// 毫秒级睡眠：事件循环空转时让出 CPU（Sleep(0) 表示只让出时间片）
+def imx_std_netbin_sleep_ms(ms) {
+    ffi_call(imx_std_netbin_K32, "Sleep",[int(ms)], "int",["int"])
+    return 0
+}
+
+// 把系统定时器精度抬到 1ms（Windows 默认 Sleep(1) 实际睡 15.6ms）
+// 服务端在 serve 开头 on=true，停机收尾时 on=false 归还
+def imx_std_netbin_hi_res(on) {
+    var d = "C:/Windows/System32/winmm.dll"
+    if int(on) != 0 {
+        ffi_call(d, "timeBeginPeriod",[1], "int",["int"])
+    } else {
+        ffi_call(d, "timeEndPeriod",[1], "int",["int"])
+    }
+    return 0
+}
+
+// 单调毫秒（GetTickCount，开机以来；49.7 天回绕一次，用作间隔/限流足够）
+def imx_std_netbin_tick_ms() {
+    return int(ffi_call(imx_std_netbin_K32, "GetTickCount",[], "int",[]))
+}
+
+
+
+var nb = imporc_module("std.netbin", {"arm": imx_std_netbin_arm, "disarm": imx_std_netbin_disarm, "debug": imx_std_netbin_debug, "hi_res": imx_std_netbin_hi_res, "can_read": imx_std_netbin_can_read, "reuseaddr": imx_std_netbin_reuseaddr, "nonblock": imx_std_netbin_nonblock, "bind_nb": imx_std_netbin_bind_nb, "accept_nb": imx_std_netbin_accept_nb, "recv_some": imx_std_netbin_recv_some, "send_all": imx_std_netbin_send_all, "send_file_all": imx_std_netbin_send_file_all, "sleep_ms": imx_std_netbin_sleep_ms, "tick_ms": imx_std_netbin_tick_ms, "connect": imx_std_netbin_connect, "append_text": imx_std_netbin_append_text, "startup": imx_std_netbin_startup, "cleanup": imx_std_netbin_cleanup, "listen": imx_std_netbin_listen, "accept": imx_std_netbin_accept, "send_buf": imx_std_netbin_send_buf, "send_text": imx_std_netbin_send_text, "send_text_fast": imx_std_netbin_send_text_fast, "u8len": imx_std_netbin_u8len, "file_size": imx_std_netbin_file_size, "send_file": imx_std_netbin_send_file, "recv_to_file": imx_std_netbin_recv_to_file, "close_sock": imx_std_netbin_close_sock, "WS": imx_std_netbin_WS, "K32": imx_std_netbin_K32, "__wsa": imx_std_netbin___wsa, "__dbg": imx_std_netbin___dbg, "sgn": imx_std_netbin_sgn, "_wpath": imx_std_netbin__wpath, "__FIONBIO": imx_std_netbin___FIONBIO, "__efd": imx_std_netbin___efd, "__eev": imx_std_netbin___eev, "__nd": imx_std_netbin___nd, "_ev_new": imx_std_netbin__ev_new, "__nd_buf": imx_std_netbin___nd_buf})
+// std/encoding.impor — base64 / hex / URL 编码（纯 Impor，不用位运算以外的特性）
+// 注意：Impor 没有 `<<`/`>>` 运算符，这里用乘除 2 的幂等价实现。
+
+var imx_std_encoding_B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+def imx_std_encoding_base64_encode(s) {
+    var out = ""
+    var n = len(s)
+    var i = 0
+    while i + 2 < n {
+        var b0 = ord(s[i])
+        var b1 = ord(s[i + 1])
+        var b2 = ord(s[i + 2])
+        var v = b0 * 65536 + b1 * 256 + b2
+        out += imx_std_encoding_B64[(int(v / 262144)) % 64]
+        out += imx_std_encoding_B64[(int(v / 4096)) % 64]
+        out += imx_std_encoding_B64[(int(v / 64)) % 64]
+        out += imx_std_encoding_B64[v % 64]
+        set i = i + 3
+    }
+    var rest = n - i
+    if rest == 1 {
+        var v1 = ord(s[i]) * 65536
+        out += imx_std_encoding_B64[(int(v1 / 262144)) % 64]
+        out += imx_std_encoding_B64[(int(v1 / 4096)) % 64]
+        out += "=="
+    }
+    if rest == 2 {
+        var v2 = ord(s[i]) * 65536 + ord(s[i + 1]) * 256
+        out += imx_std_encoding_B64[(int(v2 / 262144)) % 64]
+        out += imx_std_encoding_B64[(int(v2 / 4096)) % 64]
+        out += imx_std_encoding_B64[(int(v2 / 64)) % 64]
+        out += "="
+    }
+    return out
+}
+
+def imx_std_encoding__b64_index(ch) {
+    var i = 0
+    while i < 64 {
+        if imx_std_encoding_B64[i] == ch {
+            return i
+        }
+        set i = i + 1
+    }
+    return - 1
+}
+
+def imx_std_encoding_base64_decode(s) {
+    var clean = ""
+    var i = 0
+    while i < len(s) {
+        var ch = s[i]
+        if ch != "=" and ch != "\n" and ch != "\r" {
+            if imx_std_encoding__b64_index(ch) >= 0 {
+                clean += ch
+            }
+        }
+        set i = i + 1
+    }
+    var out = ""
+    var j = 0
+    while j + 3 < len(clean) {
+        var v = imx_std_encoding__b64_index(clean[j]) * 262144
+        set v = v + imx_std_encoding__b64_index(clean[j + 1]) * 4096
+        set v = v + imx_std_encoding__b64_index(clean[j + 2]) * 64
+        set v = v + imx_std_encoding__b64_index(clean[j + 3])
+        out += chr((int(v / 65536)) % 256)
+        out += chr((int(v / 256)) % 256)
+        out += chr(v % 256)
+        set j = j + 4
+    }
+    // 尾部 2~3 个字符（原串末尾带 = 补位）：补齐 0 再解出一个或两个字节
+    var rem = len(clean) - j
+    if rem >= 3 {
+        var w = imx_std_encoding__b64_index(clean[j]) * 262144 + imx_std_encoding__b64_index(clean[j + 1]) * 4096 + imx_std_encoding__b64_index(clean[j + 2]) * 64
+        out += chr(int(w / 65536) % 256)
+        out += chr(int(w / 256) % 256)
+    }
+    if rem == 2 {
+        var x = imx_std_encoding__b64_index(clean[j]) * 262144 + imx_std_encoding__b64_index(clean[j + 1]) * 4096
+        out += chr(int(x / 65536) % 256)
+    }
+    return out
+}
+
+def imx_std_encoding_to_hex(s) {
+    var out = ""
+    var i = 0
+    while i < len(s) {
+        var b = ord(s[i])
+        out += imx_std_encoding__hex2(b)
+        set i = i + 1
+    }
+    return out
+}
+
+def imx_std_encoding__hex2(b) {
+    var d = "0123456789abcdef"
+    return d[(int(b / 16)) % 16] + d[b % 16]
+}
+
+def imx_std_encoding_from_hex(h) {
+    var out = ""
+    var i = 0
+    while i + 1 < len(h) {
+        var hi = imx_std_encoding__hexval(h[i])
+        var lo = imx_std_encoding__hexval(h[i + 1])
+        if hi < 0 {
+            return ""
+        }
+        if lo < 0 {
+            return ""
+        }
+        out += chr(hi * 16 + lo)
+        set i = i + 2
+    }
+    return out
+}
+
+def imx_std_encoding__hexval(ch) {
+    var d = "0123456789abcdef"
+    var u = "0123456789ABCDEF"
+    var i = 0
+    while i < 16 {
+        if d[i] == ch {
+            return i
+        }
+        if u[i] == ch {
+            return i
+        }
+        set i = i + 1
+    }
+    return - 1
+}
+
+def imx_std_encoding_url_encode(s) {
+    var out = ""
+    var i = 0
+    while i < len(s) {
+        var ch = s[i]
+        var b = ord(ch)
+        var safe = false
+        if b >= 48 and b <= 57 {
+            set safe = true
+        }
+        if b >= 65 and b <= 90 {
+            set safe = true
+        }
+        if b >= 97 and b <= 122 {
+            set safe = true
+        }
+        if ch == "-" or ch == "_" or ch == "." or ch == "~" {
+            set safe = true
+        }
+        if safe {
+            out += ch
+        } else {
+            out += "%" + imx_std_encoding__hex2(b)
+        }
+        set i = i + 1
+    }
+    return out
+}
+
+
+var enc = imporc_module("std.encoding", {"base64_encode": imx_std_encoding_base64_encode, "base64_decode": imx_std_encoding_base64_decode, "to_hex": imx_std_encoding_to_hex, "from_hex": imx_std_encoding_from_hex, "url_encode": imx_std_encoding_url_encode, "B64": imx_std_encoding_B64, "_b64_index": imx_std_encoding__b64_index, "_hex2": imx_std_encoding__hex2, "_hexval": imx_std_encoding__hexval})
+// std/bytes.impor — 字节缓冲（纯 Impor，v5.11.0）
+//
+// 为什么这么设计：
+//   Impor 的字符串装不下 NUL，也不能直接表示任意二进制。但「0..255 的字符组成的字符串」
+//   本身就是一个天然的字节缓冲 —— 每个字符就是一个字节，len() 就是字节数，
+//   切片/拼接直接复用字符串能力，不需要任何运行时改动、不需要任何 C 绑定。
+//   于是：bytes 在本模块里 = 字节串（每个字符码点 0..255）。
+//
+// 能做什么：
+//   ✔ 正确地把中文/Emoji 编成 UTF-8 字节（不是把码点直接截断成 8 位）
+//   ✔ UTF-8 解码回文本（非法序列替换成 U+FFFD，不抛异常）
+//   ✔ hex / base64 / data URI 互转（图片可以直接内联进 HTML 显示）
+//   ✔ 字节级 len / imx_std_bytes_get / imx_std_bytes_slice / imx_std_bytes_concat / 反转
+//   ✔ 文本安全检查（有没有 NUL、是不是合法 UTF-8）
+//
+// 不能做什么（照实写）：
+//   ✘ 不能把这些字节直接丢给 std/socket 的 send —— 绑定层是 cstr（strlen 截断、UTF-8 重编码），
+//     任意二进制会在第一个 NUL 处被切断。真正的二进制上线要等绑定层扩成 bytes 类型。
+//   ✘ 不能 fileread 一个 PNG 再当字节用 —— fileread 走文本路径，NUL 之后的内容会丢。
+//
+// 所以本模块的正确定位是：**编码层**。要发二进制，现在只有一条稳的路：
+//   小文件内联（data URI / hex 放 JSON 里交给前端自己还原），大文件交给 nginx 的静态目录。
+
+
+// ---------- 构造与基本操作 ----------
+
+// 整数数组 -> 字节串（每个元素取低 8 位）
+def imx_std_bytes_from_ints(nums) {
+    var out = ""
+    var i = 0
+    while i < len(nums) {
+        out += chr(int(nums[i]) % 256)
+        set i = i + 1
+    }
+    return out
+}
+
+// 字节串 -> 整数数组
+def imx_std_bytes_to_ints(b) {
+    var out = []
+    var i = 0
+    while i < len(b) {
+        out += [ord(b[i])]
+        set i = i + 1
+    }
+    return out
+}
+
+// 字节数（不是字符数：字节串里一个字符就是一个字节）
+def imx_std_bytes_len_of(b) {
+    return len(b)
+}
+
+// 第 i 个字节（越界返回 -1，不抛异常，方便写扫描循环）
+def imx_std_bytes_get(b, i) {
+    if i < 0 {
+        return - 1
+    }
+    if i >= len(b) {
+        return - 1
+    }
+    return ord(b[i])
+}
+
+// 切片：start 含、end 不含；自动夹到合法区间
+def imx_std_bytes_slice(b, start, end) {
+    var s = int(start)
+    var e = int(end)
+    if s < 0 {
+        set s = 0
+    }
+    if e > len(b) {
+        set e = len(b)
+    }
+    if e <= s {
+        return ""
+    }
+    return strcut(b, s, e)
+}
+
+def imx_std_bytes_concat(a, b) {
+    return a + b
+}
+
+// 反转字节序（小端/大端互转那种场景用）
+def imx_std_bytes_reverse(b) {
+    var out = ""
+    var i = len(b) - 1
+    while i >= 0 {
+        out += b[i]
+        set i = i - 1
+    }
+    return out
+}
+
+// ---------- UTF-8 ----------
+
+// 文本 -> UTF-8 字节串（cp 按标准 1/2/3/4 字节规则编码）
+def imx_std_bytes_utf8_encode(s) {
+    var out = ""
+    var i = 0
+    while i < len(s) {
+        var cp = ord(s[i])
+        if cp < 128 {
+            out += chr(cp)
+        } elif cp < 2048 {
+            out += chr(192 + int(cp / 64))
+            out += chr(128 + cp % 64)
+        } elif cp < 65536 {
+            out += chr(224 + int(cp / 4096))
+            out += chr(128 + int(cp / 64) % 64)
+            out += chr(128 + cp % 64)
+        } else {
+            out += chr(240 + int(cp / 262144))
+            out += chr(128 + int(cp / 4096) % 64)
+            out += chr(128 + int(cp / 64) % 64)
+            out += chr(128 + cp % 64)
+        }
+        set i = i + 1
+    }
+    return out
+}
+
+// UTF-8 字节串 -> 文本；非法序列替换成 U+FFFD，绝不抛异常（网络数据必须容错）
+def imx_std_bytes_utf8_decode(b) {
+    var out = ""
+    var i = 0
+    var n = len(b)
+    while i < n {
+        var b0 = ord(b[i])
+        if b0 < 128 {
+            out += chr(b0)
+            set i = i + 1
+        } elif b0 >= 192 and b0 < 224 {
+            if i + 1 < n and ord(b[i + 1]) >= 128 and ord(b[i + 1]) < 192 {
+                var c2 =(b0 - 192) * 64 +(ord(b[i + 1]) - 128)
+                out += chr(c2)
+                set i = i + 2
+            } else {
+                out += chr(65533)
+                set i = i + 1
+            }
+        } elif b0 >= 224 and b0 < 240 {
+            if i + 2 < n and ord(b[i + 1]) >= 128 and ord(b[i + 1]) < 192 and ord(b[i + 2]) >= 128 and ord(b[i + 2]) < 192 {
+                var c3 =(b0 - 224) * 4096 +(ord(b[i + 1]) - 128) * 64 +(ord(b[i + 2]) - 128)
+                out += chr(c3)
+                set i = i + 3
+            } else {
+                out += chr(65533)
+                set i = i + 1
+            }
+        } elif b0 >= 240 and b0 < 248 {
+            if i + 3 < n and ord(b[i + 1]) >= 128 and ord(b[i + 1]) < 192 and ord(b[i + 2]) >= 128 and ord(b[i + 2]) < 192 and ord(b[i + 3]) >= 128 and ord(b[i + 3]) < 192 {
+                var c4 =(b0 - 240) * 262144 +(ord(b[i + 1]) - 128) * 4096 +(ord(b[i + 2]) - 128) * 64 +(ord(b[i + 3]) - 128)
+                out += chr(c4)
+                set i = i + 4
+            } else {
+                out += chr(65533)
+                set i = i + 1
+            }
+        } else {
+            out += chr(65533)
+            set i = i + 1
+        }
+    }
+    return out
+}
+
+def imx_std_bytes_from_text(s) {
+    return imx_std_bytes_utf8_encode(s)
+}
+
+def imx_std_bytes_to_text(b) {
+    return imx_std_bytes_utf8_decode(b)
+}
+
+// ---------- 检查 ----------
+
+// 是否含 NUL（含 NUL 就不能走 cstr 通道、也不能进 XML/JSON 的裸字符串）
+def imx_std_bytes_has_nul(b) {
+    var i = 0
+    while i < len(b) {
+        if ord(b[i]) == 0 {
+            return true
+        }
+        set i = i + 1
+    }
+    return false
+}
+
+// 能不能安全当文本用：无 NUL + UTF-8 合法（解码后重新编码要逐字节一致）
+def imx_std_bytes_is_text_safe(b) {
+    if imx_std_bytes_has_nul(b) {
+        return false
+    }
+    return imx_std_bytes_utf8_encode(imx_std_bytes_utf8_decode(b)) == b
+}
+
+// ---------- hex / base64 / data URI ----------
+
+def imx_std_bytes_to_hex(b) {
+    return enc.imx_std_bytes_to_hex(b)
+}
+
+def imx_std_bytes_from_hex(h) {
+    return enc.imx_std_bytes_from_hex(h)
+}
+
+def imx_std_bytes_to_base64(b) {
+    return enc.base64_encode(b)
+}
+
+def imx_std_bytes_from_base64(s) {
+    return enc.base64_decode(s)
+}
+
+// 直接把字节内联成 data URI：小图片/图标可以塞进 HTML，不需要任何二进制传输通道
+//   html：<img src='" + data_uri("image/png", png_bytes) + "'>
+def imx_std_bytes_data_uri(ctype, b) {
+    return "data:" + to_str(ctype) + ";base64," + imx_std_bytes_to_base64(b)
+}
+
+// 字节的十六进制摘要（日志/调试用，不是哈希）
+def imx_std_bytes_head_hex(b, max_bytes) {
+    var k = int(max_bytes)
+    if k > len(b) {
+        set k = len(b)
+    }
+    return imx_std_bytes_to_hex(strcut(b, 0, k))
+}
+
+// ---------- 导出表 ----------
+
+var by = imporc_module("std.bytes", {"from_ints": imx_std_bytes_from_ints, "to_ints": imx_std_bytes_to_ints, "len_of": imx_std_bytes_len_of, "get": imx_std_bytes_get, "slice": imx_std_bytes_slice, "concat": imx_std_bytes_concat, "reverse": imx_std_bytes_reverse, "utf8_encode": imx_std_bytes_utf8_encode, "utf8_decode": imx_std_bytes_utf8_decode, "from_text": imx_std_bytes_from_text, "to_text": imx_std_bytes_to_text, "has_nul": imx_std_bytes_has_nul, "is_text_safe": imx_std_bytes_is_text_safe, "to_hex": imx_std_bytes_to_hex, "from_hex": imx_std_bytes_from_hex, "to_base64": imx_std_bytes_to_base64, "from_base64": imx_std_bytes_from_base64, "data_uri": imx_std_bytes_data_uri, "head_hex": imx_std_bytes_head_hex})
+var json = imporc_module("std.json", {"parse": imx_std_json_parse, "stringify": imx_std_json_stringify, "try_parse": imx_std_json_try_parse, "is_valid": imx_std_json_is_valid, "get": imx_std_json_get, "keys_of": imx_std_json_keys_of, "has": imx_std_json_has, "array_len": imx_std_json_array_len, "merge": imx_std_json_merge, "has_key": imx_std_json_has_key})
+var mem = imporc_module("std.mem", {"save_buf": imx_std_mem_save_buf, "save_ints": imx_std_mem_save_ints, "alloc": imx_std_mem_alloc, "free": imx_std_mem_free, "get8": imx_std_mem_get8, "move": imx_std_mem_move, "put8": imx_std_mem_put8, "put_bytes": imx_std_mem_put_bytes, "put32": imx_std_mem_put32, "put_text": imx_std_mem_put_text, "zero": imx_std_mem_zero, "K32": imx_std_mem_K32, "MSV": imx_std_mem_MSV, "by_to_ints": imx_std_mem_by_to_ints, "_wpath": imx_std_mem__wpath})
+// std/httpdbin.impor — 纯 .impor 的 HTTP/1.1 服务：二进制 + keep-alive + 并发（v5.14.0）
+//
+// 为什么单独开一个而不改 std/httpd：
+//   std/httpd 走 bindings/socket，send 是 cstr —— 发不了图片；accept 是阻塞 + 每连接一个线程。
+//   这个版本把传输层换成 std/netbin（send(fd, addr, len)），于是：
+//     ① 二进制：静态资源直接 send_file_all，Content-Length 用真实字节数
+//     ② keep-alive：一条连接上连续处理多个请求，不再每请求重连
+//     ③ 并发：非阻塞 accept + 非阻塞 recv 的轮询事件循环，一条线程管 N 条连接，谁慢都拖不住别人
+//
+// 能力与限制（诚实写在这里）：
+//   - 头部仍落盘再 fileread 解析（FFI 取字段图省事）；但头部边界用原始字节扫描，不再依赖文本偏移
+//   - 管道化：keep-alive 上当前请求消费完，剩余报文搬回缓冲开头，下一轮接着解析（不再丢弃）
+//   - 二进制上传：非文本 Content-Type 的正文按原始字节直接落盘到 req["body_file"]，不过字符串往返
+//   - 限制：二进制正文只给到临时文件路径，运行时还不能把任意字节读成 Impor 数值数组
+
+
+var imx_std_httpdbin___fds = []
+var imx_std_httpdbin___tot = []
+var imx_std_httpdbin___buf = []
+var imx_std_httpdbin___file = []
+var imx_std_httpdbin___idle = []
+var imx_std_httpdbin___slots = 0
+var imx_std_httpdbin___listen_fd = 0
+var imx_std_httpdbin___served = 0
+var imx_std_httpdbin___errors = 0
+var imx_std_httpdbin___active = 0
+var imx_std_httpdbin___closing = false
+var imx_std_httpdbin___verbose = true
+var imx_std_httpdbin___drop = 0
+var imx_std_httpdbin___VER = "5.14.0"
+var imx_std_httpdbin___cfg = { "max_conns": 12, "cap": 16384, "dumpdir": "apps/impor_httpbin/_live", "idle_ms": 8000, "sleep_ms": 1 }
+var imx_std_httpdbin___mw = { "cors": false, "origin": "*", "limit_rps": 0, "logfile": "", "stopfile": "", "server": "Impor-httpdbin" }
+var imx_std_httpdbin___rejected = 0
+var imx_std_httpdbin___rps_sec = 0
+var imx_std_httpdbin___rps_cnt = 0
+var imx_std_httpdbin___t0 = 0
+var imx_std_httpdbin___req_no = 0
+var imx_std_httpdbin___last_stop_check = 0
+var imx_std_httpdbin___router = nil
+var imx_std_httpdbin___gc_last = 0
+
+var imx_std_httpdbin___CODE_TEXT = { "200": "OK", "201": "Created", "204": "No Content", "301": "Moved Permanently",
+    "302": "Found", "304": "Not Modified", "400": "Bad Request", "401": "Unauthorized",
+    "403": "Forbidden", "404": "Not Found", "405": "Method Not Allowed", "408": "Request Timeout",
+    "413": "Payload Too Large", "415": "Unsupported Media Type", "429": "Too Many Requests",
+    "500": "Internal Server Error", "502": "Bad Gateway", "503": "Service Unavailable" }
+
+var imx_std_httpdbin___MIME = { "html": "text/html; charset=utf-8", "htm": "text/html; charset=utf-8",
+    "css": "text/css; charset=utf-8", "js": "application/javascript; charset=utf-8",
+    "json": "application/json; charset=utf-8", "txt": "text/plain; charset=utf-8",
+    "svg": "image/svg+xml", "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg",
+    "gif": "image/gif", "webp": "image/webp", "ico": "image/x-icon", "wasm": "application/wasm",
+    "pdf": "application/pdf", "woff2": "font/woff2" }
+
+// ---------- 配置与统计 ----------
+
+def imx_std_httpdbin_configure(d) {
+    for k in d {
+        imx_std_httpdbin___cfg[to_str(k)] = d[k]
+    }
+    return imx_std_httpdbin___cfg
+}
+
+// 薄中间件：一次声明，之后每个请求都过这四件事
+//   cors       : 允许跨域（预检 OPTIONS 直接 204，所有响应补 Access-Control-*）
+//   limit_rps  : 每秒请求上限（0 = 不限），超了回 429 + Retry-After
+//   logfile    : 访问日志落盘（"-" 或空 = 只打屏）
+//   stopfile   : 出现这个文件就优雅停机（等当前响应写完再退）
+//   server     : Server 响应头的名字
+def imx_std_httpdbin_middleware(d) {
+    for k in d {
+        imx_std_httpdbin___mw[to_str(k)] = d[k]
+    }
+    return imx_std_httpdbin___mw
+}
+
+def imx_std_httpdbin_set_verbose(on) {
+    set imx_std_httpdbin___verbose = on
+    return imx_std_httpdbin___verbose
+}
+
+def imx_std_httpdbin_stats() {
+    return { "served": imx_std_httpdbin___served, "errors": imx_std_httpdbin___errors, "active": imx_std_httpdbin___active, "slots": imx_std_httpdbin___slots,
+        "closed": imx_std_httpdbin___closing, "rejected": imx_std_httpdbin___rejected, "uptime_ms": imx_std_httpdbin__ms() - imx_std_httpdbin___t0, "rps": imx_std_httpdbin___rps_cnt }
+}
+
+def imx_std_httpdbin_served() {
+    return imx_std_httpdbin___served
+}
+
+def imx_std_httpdbin_errors() {
+    return imx_std_httpdbin___errors
+}
+
+def imx_std_httpdbin_active() {
+    return imx_std_httpdbin___active
+}
+
+def imx_std_httpdbin_stop() {
+    set imx_std_httpdbin___closing = true
+    return 0
+}
+
+// ---------- 小工具 ----------
+
+def imx_std_httpdbin__ms() {
+    return nb.tick_ms()
+}
+
+// ---------- 中间件本体 ----------
+
+// 一行日志：打屏 + 可选落盘。单行格式固定，方便 awk/grep
+def imx_std_httpdbin_note(s) {
+    var line = to_str(now()) + " " + to_str(s)
+    if imx_std_httpdbin___verbose {
+        print(line)
+    }
+    var lf = to_str(imx_std_httpdbin___mw["logfile"])
+    if len(lf) > 0 {
+        nb.append_text(lf, line + "\n")
+    }
+    return 0
+}
+
+// 每秒窗口限流：同一次开始里的第 N 个请求，超过 limit_rps 就 429
+def imx_std_httpdbin__rate_ok() {
+    var lim = int(imx_std_httpdbin___mw["limit_rps"])
+    if lim <= 0 {
+        return true
+    }
+    var sec = int(imx_std_httpdbin__ms() / 1000)
+    if sec != imx_std_httpdbin___rps_sec {
+        set imx_std_httpdbin___rps_sec = sec
+        set imx_std_httpdbin___rps_cnt = 0
+    }
+    set imx_std_httpdbin___rps_cnt = imx_std_httpdbin___rps_cnt + 1
+    return imx_std_httpdbin___rps_cnt <= lim
+}
+
+// 给所有响应补 CORS 头（预检也走这里）
+def imx_std_httpdbin__cors(resp, req) {
+    if !imx_std_httpdbin___mw["cors"] {
+        return resp
+    }
+    var origin = to_str(imx_std_httpdbin___mw["origin"])
+    if len(origin) == 0 {
+        set origin = "*"
+    }
+    var out = hd.header(resp, "Access-Control-Allow-Origin", origin)
+    set out = hd.header(out, "Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+    var reqh = trim(to_str(json.get(req["headers"], "access-control-request-headers", "")))
+    if len(reqh) == 0 {
+        set reqh = "Content-Type, Authorization"
+    }
+    set out = hd.header(out, "Access-Control-Allow-Headers", reqh)
+    set out = hd.header(out, "Access-Control-Max-Age", "600")
+    set out = hd.header(out, "Vary", "Origin")
+    return out
+}
+
+// 预检请求不进路由，直接 204
+def imx_std_httpdbin__preflight(req) {
+    if !imx_std_httpdbin___mw["cors"] {
+        return nil
+    }
+    if to_str(req["method"]) != "OPTIONS" {
+        return nil
+    }
+    var resp = hd.text(204, "")
+    return imx_std_httpdbin__cors(resp, req)
+}
+
+def imx_std_httpdbin__split(s, sep) {
+    var out = []
+    var m = len(sep)
+    if m == 0 {
+        return out
+    }
+    var start = 0
+    var i = 0
+    while i <= len(s) - m {
+        if strcut(s, i, i + m) == sep {
+            arrappend(out, strcut(s, start, i))
+            set start = i + m
+            set i = start
+        } else {
+            set i = i + 1
+        }
+    }
+    arrappend(out, strcut(s, start, len(s)))
+    return out
+}
+
+def imx_std_httpdbin__hexval(ch) {
+    var c = ord(ch)
+    if c >= 48 and c <= 57 {
+        return c - 48
+    }
+    if c >= 97 and c <= 102 {
+        return c - 87
+    }
+    if c >= 65 and c <= 70 {
+        return c - 55
+    }
+    return - 1
+}
+
+def imx_std_httpdbin__pct_byte(s, i) {
+    if i + 2 >= len(s) {
+        return - 1
+    }
+    if strcut(s, i, i + 1) != "%" {
+        return - 1
+    }
+    var h = imx_std_httpdbin__hexval(strcut(s, i + 1, i + 2))
+    var l = imx_std_httpdbin__hexval(strcut(s, i + 2, i + 3))
+    if h < 0 or l < 0 {
+        return - 1
+    }
+    return h * 16 + l
+}
+
+def imx_std_httpdbin__decode(s, plus) {
+    var out = ""
+    var i = 0
+    while i < len(s) {
+        var ch = strcut(s, i, i + 1)
+        if ch == "%" {
+            var b0 = imx_std_httpdbin__pct_byte(s, i)
+            if b0 < 0 {
+                set out = out + ch
+                set i = i + 1
+            } else {
+                if b0 >= 128 {
+                    var b1 = imx_std_httpdbin__pct_byte(s, i + 3)
+                    if b0 >= 240 and b1 >= 128 {
+                        var b2 = imx_std_httpdbin__pct_byte(s, i + 6)
+                        var b3 = imx_std_httpdbin__pct_byte(s, i + 9)
+                        set out = out + chr((b0 - 240) * 262144 +(b1 - 128) * 4096 +(b2 - 128) * 64 +(b3 - 128))
+                        set i = i + 12
+                    } elif b0 >= 224 and b1 >= 128 {
+                        var c2 = imx_std_httpdbin__pct_byte(s, i + 6)
+                        set out = out + chr((b0 - 224) * 4096 +(b1 - 128) * 64 +(c2 - 128))
+                        set i = i + 9
+                    } elif b0 >= 192 and b1 >= 128 {
+                        set out = out + chr((b0 - 192) * 64 +(b1 - 128))
+                        set i = i + 6
+                    } else {
+                        set out = out + ch
+                        set i = i + 1
+                    }
+                } else {
+                    set out = out + chr(b0)
+                    set i = i + 3
+                }
+            }
+        } else {
+            if plus and ch == "+" {
+                set out = out + " "
+            } else {
+                set out = out + ch
+            }
+            set i = i + 1
+        }
+    }
+    return out
+}
+
+def imx_std_httpdbin__parse_qs(qs) {
+    var out = { }
+    if len(qs) == 0 {
+        return out
+    }
+    for pair in imx_std_httpdbin__split(qs, "&") {
+        if len(pair) > 0 {
+            var eq = strfind(pair, "=")
+            if eq < 0 {
+                out[imx_std_httpdbin__decode(pair, true)] = ""
+            } else {
+                out[imx_std_httpdbin__decode(strcut(pair, 0, eq), true)] = imx_std_httpdbin__decode(strcut(pair, eq + 1, len(pair)), true)
+            }
+        }
+    }
+    return out
+}
+
+# multipart 的字节路径：正文已经按原始字节落在 body_file 上。
+# 文本安全（无 NUL）就直接文本解析，文件部件再落到 dumpdir 下的独立文件；
+# 含 NUL 的真二进制部件这一版还不解，req["multipart_ok"] 会是 false，
+# 处理器可以退回用 body_file 自己按偏移处理 —— 比悄悄截断要好。
+def imx_std_httpdbin__mp_from_file(path, ctype, tag) {
+    var out = { "fields": { }, "files": [], "ok": false }
+    if len(path) == 0 {
+        return out
+    }
+    var txt = ""
+    try {
+        set txt = fileread(path)
+    } catch e {
+        return out
+    }
+    if by.has_nul(txt) {
+        return out
+    }
+    var r = hd.multipart_parse(txt, ctype)
+    var files = []
+    var i = 0
+    for f in r["files"] {
+        var p = to_str(imx_std_httpdbin___cfg["dumpdir"]) + "/u" + tag + "_" + to_str(i) + ".part"
+        filewrite(p, f["data"])
+        files = arrappend(files, {
+            "name": f["name"], "filename": f["filename"], "ctype": f["ctype"],
+            "path": p, "size": len(f["data"])
+        })
+        set i = i + 1
+    }
+    return { "fields": r["fields"], "files": files, "ok": true }
+}
+
+def imx_std_httpdbin__ext_of(path) {
+    var i = len(path) - 1
+    while i >= 0 {
+        var ch = strcut(path, i, i + 1)
+        if ch == "." {
+            return lower(strcut(path, i + 1, len(path)))
+        }
+        if ch == "/" or ch == "\\" {
+            return ""
+        }
+        set i = i - 1
+    }
+    return ""
+}
+
+def imx_std_httpdbin__mime_of(path) {
+    return to_str(json.get(imx_std_httpdbin___MIME, imx_std_httpdbin__ext_of(path), "application/octet-stream"))
+}
+
+def imx_std_httpdbin__code_text(code) {
+    return to_str(json.get(imx_std_httpdbin___CODE_TEXT, to_str(code), "Status"))
+}
+
+// 发一段文本（走 send_all，长头部也不会半截）
+def imx_std_httpdbin__send_text_all(fd, s) {
+    // 直发（cstr 一次性编码）：别用 mem.put_text，逐字节 memset 在解释器下是 1ms/字节。
+    // send 可能只收一部分（缓冲满），这里按 UTF-8 字节偏移切出剩余再发。
+    var total = nb.u8len(s)
+    if total == 0 {
+        return 0
+    }
+    var sent = 0
+    var tries = 0
+    while sent < total and tries < 200 {
+        var rest = s
+        if sent > 0 {
+            set rest = imx_std_httpdbin__u8_from(s, sent)
+        }
+        var rc = nb.send_text_fast(fd, rest)
+        if rc <= 0 {
+            nb.sleep_ms(1)
+            set tries = tries + 1
+        } else {
+            set sent = sent + rc
+            set tries = 0
+        }
+    }
+    return sent
+}
+
+// 从 UTF-8 字节偏移 byte_off 处切出后缀（按码点累加，不依赖逐字节写内存）
+def imx_std_httpdbin__u8_from(s, byte_off) {
+    if int(byte_off) <= 0 {
+        return s
+    }
+    var n = len(s)
+    var acc = 0
+    var i = 0
+    while i < n {
+        if acc >= int(byte_off) {
+            return strcut(s, i, n)
+        }
+        var cp = ord(s[i])
+        if cp < 128 {
+            set acc = acc + 1
+        } else {
+            if cp < 2048 {
+                set acc = acc + 2
+            } else {
+                if cp < 65536 {
+                    set acc = acc + 3
+                } else {
+                    set acc = acc + 4
+                }
+            }
+        }
+        set i = i + 1
+    }
+    return ""
+}
+
+// ---------- 请求解析 ----------
+
+// 落盘后再读回来的文本会被 Python 的文本模式消掉 \r（universal newline），
+// 所以入口先统一成纯 \n，后面一律按 \n 解析。真正发出去的响应仍然用 \r\n。
+def imx_std_httpdbin__tonl(s) {
+    var n = len(s)
+    var out = ""
+    var i = 0
+    while i < n {
+        var ch = strcut(s, i, i + 1)
+        if ch != "\r" {
+            set out = out + ch
+        }
+        set i = i + 1
+    }
+    return out
+}
+
+// 在原始接收缓冲里定位头部结束边界：返回「头部之后第一个字节」的偏移；-1 表示头部还没到齐。
+// 同时兼容 CRLF（\r\n\r\n）与 LF（\n\n）。请求行与头部是 ASCII，按字节扫即可，不必走文本往返。
+def imx_std_httpdbin__raw_head_off(buf, tot) {
+    var b = int(buf)
+    var n = int(tot)
+    var i = 0
+    while i + 3 < n {
+        var c0 = mem.get8(b + i)
+        var c1 = mem.get8(b + i + 1)
+        if c0 == 13 and c1 == 10 and mem.get8(b + i + 2) == 13 and mem.get8(b + i + 3) == 10 {
+            return i + 4
+        }
+        if c0 == 10 and c1 == 10 {
+            return i + 2
+        }
+        set i = i + 1
+    }
+    return - 1
+}
+
+// 从原始接收缓冲的头部区间拼出 ASCII 文本：逐字节 get8 + chr，跳过 \r；
+// 头部是 ASCII，这样头部不再经过 fileread 文本往返（避免 \r 归一 / NUL 截断影响解析）。
+def imx_std_httpdbin__head_str(buf, n) {
+    var b = int(buf)
+    var out = ""
+    var i = 0
+    while i < n {
+        var c = mem.get8(b + i)
+        if c != 13 {
+            set out = out + chr(c)
+        }
+        set i = i + 1
+    }
+    return out
+}
+
+// 只解析请求头（ASCII 文本）；正文是否到齐由调用方按字节数判断，这里不读正文、不做文本往返。
+// 返回 nil 表示报文不合法；reject 非 0 表示需要直接拒绝。
+def imx_std_httpdbin__parse(head) {
+    var at = strfind(head, "\n\n")
+    if at < 0 {
+        return nil
+    }
+    var lines = imx_std_httpdbin__split(strcut(head, 0, at), "\n")
+    if len(lines) < 1 {
+        return nil
+    }
+    var parts = imx_std_httpdbin__split(lines[0], " ")
+    if len(parts) < 3 {
+        return nil
+    }
+    var method = upper(parts[0])
+    var target = parts[1]
+    var version = parts[2]
+    if version != "HTTP/1.1" and version != "HTTP/1.0" {
+        return nil
+    }
+    var headers = { }
+    var i = 1
+    while i < len(lines) {
+        var line = lines[i]
+        if len(line) > 0 {
+            var colon = strfind(line, ":")
+            if colon > 0 {
+                headers[lower(trim(strcut(line, 0, colon)))] = trim(strcut(line, colon + 1, len(line)))
+            }
+        }
+        set i = i + 1
+    }
+
+    var cl = 0
+    var cl_raw = trim(to_str(json.get(headers, "content-length", "")))
+    if len(cl_raw) > 0 {
+        try {
+            set cl = int(cl_raw)
+        } catch e {
+            return nil
+        }
+        if cl < 0 or cl > 1048576 {
+            return { "method": method, "version": version, "target": target, "headers": headers, "cl": cl, "reject": 413 }
+        }
+    }
+    if len(to_str(json.get(headers, "transfer-encoding", ""))) > 0 {
+        return { "method": method, "version": version, "target": target, "headers": headers, "cl": cl, "reject": 411 }
+    }
+
+    var raw_path = target
+    var query = ""
+    var qm = strfind(target, "?")
+    if qm >= 0 {
+        set raw_path = strcut(target, 0, qm)
+        set query = strcut(target, qm + 1, len(target))
+    }
+    var path = imx_std_httpdbin__decode(raw_path, false)
+    if len(path) == 0 {
+        set path = "/"
+    }
+    return { "method": method, "path": path, "raw_path": raw_path, "query": imx_std_httpdbin__parse_qs(query),
+        "raw_query": query, "headers": headers, "body": "", "form": { }, "body_file": "",
+        "version": version, "peer": "127.0.0.1", "params": { }, "pipelined": false,
+        "reject": 0, "partial": false, "cl": cl }
+}
+
+// ---------- 路由与派发 ----------
+
+def imx_std_httpdbin__match(pattern, path) {
+    var ps = imx_std_httpdbin__split(pattern, "/")
+    var xs = imx_std_httpdbin__split(path, "/")
+    if len(ps) != len(xs) {
+        return nil
+    }
+    var out = { }
+    var i = 0
+    while i < len(ps) {
+        var seg = ps[i]
+        if strstart(seg, ":") {
+            out[strcut(seg, 1, len(seg))] = xs[i]
+        } else {
+            if seg != xs[i] {
+                return nil
+            }
+        }
+        set i = i + 1
+    }
+    return out
+}
+
+// 静态挂载：命中就返回「带 file 字段」的响应，由写出层用 send_file_all 发原始字节
+def imx_std_httpdbin__static(r, path) {
+    for m in r["mounts"] {
+        var prefix = to_str(m["prefix"])
+        if strstart(path, prefix) {
+            var rel = strcut(path, len(prefix), len(path))
+            if strfind(rel, "..") >= 0 {
+                return hd.text(403, "403 Forbidden：路径里不允许 ..")
+            }
+            var full = to_str(m["root"]) + "/" + rel
+            if !fileexists(full) {
+                return nil
+            }
+            return { "status": 200, "headers": { "Content-Type": imx_std_httpdbin__mime_of(full) }, "body": "", "file": full }
+        }
+    }
+    return nil
+}
+
+def imx_std_httpdbin_file_resp(status, path, ctype) {
+    return { "status": status, "headers": { "Content-Type": ctype }, "body": "", "file": path }
+}
+
+// 从内存缓冲直接发原始字节：图片、PDF、动态生成的 zip 都走这里。
+// 为什么必须单独开一个出口：body 走字符串、send 走 cstr，遇第一个 NUL 就断，
+// 二进制必然被截。原语是 mem.alloc + mem.put_bytes 准备内存，nb.send_buf 按长度发。
+// addr 用字符串传，避免 64 位地址在 JSON 数字（double）里丢精度。
+def imx_std_httpdbin_buf_resp(status, addr, n, ctype) {
+    return { "status": status, "headers": { "Content-Type": ctype }, "body": "",
+        "buf": { "addr": to_str(addr), "len": n } }
+}
+
+def imx_std_httpdbin__dispatch(r, req) {
+    var path = to_str(req["path"])
+    var want = to_str(req["method"])
+    if want == "HEAD" {
+        set want = "GET"
+    }
+    var allowed = []
+    for rt in r["routes"] {
+        var params = imx_std_httpdbin__match(to_str(rt["pattern"]), path)
+        if params != nil {
+            var m = to_str(rt["method"])
+            if m != want and m != "*" {
+                arrappend(allowed, m)
+            } else {
+                req["params"] = params
+                var h = rt["handler"]
+                try {
+                    var resp = h(req)
+                    if resp == nil {
+                        return hd.text(500, "处理器返回了 nil")
+                    }
+                    return resp
+                } catch e {
+                    set imx_std_httpdbin___errors = imx_std_httpdbin___errors + 1
+                    return hd.text(500, "处理器抛出异常：" + to_str(e.msg))
+                }
+            }
+        }
+    }
+    var st = imx_std_httpdbin__static(r, path)
+    if st != nil {
+        return st
+    }
+    if len(allowed) > 0 {
+        var resp405 = hd.header(hd.text(405, "405 Method Not Allowed"), "Allow", strjoin(allowed, ", "))
+        return resp405
+    }
+    return hd.notfound()
+}
+
+// ---------- 响应写出 ----------
+
+def imx_std_httpdbin__keep_alive(req) {
+    if req["reject"] != 0 {
+        return false
+    }
+    var version = to_str(req["version"])
+    var conn = lower(to_str(json.get(req["headers"], "connection", "")))
+    if conn == "close" {
+        return false
+    }
+    if version == "HTTP/1.0" {
+        return conn == "keep-alive"
+    }
+    return true
+}
+
+def imx_std_httpdbin__write(fd, req, resp) {
+    var code = int(json.get(resp, "status", 200))
+    var extra = json.get(resp, "headers", nil)
+    var ctype = "text/plain; charset=utf-8"
+    if extra != nil {
+        set ctype = to_str(json.get(extra, "Content-Type", ctype))
+    }
+    var body = to_str(json.get(resp, "body", ""))
+    var body_len = by.len_of(by.from_text(body))
+    var fpath = to_str(json.get(resp, "file", ""))
+    var baddr = 0
+    var blen = 0
+    var blobv = json.get(resp, "buf", nil)
+    if blobv != nil {
+        set baddr = int(to_str(json.get(blobv, "addr", "0")))
+        set blen = int(json.get(blobv, "len", 0))
+        if baddr > 0 and blen > 0 {
+            set fpath = ""
+            set body = ""
+            set body_len = blen
+        } else {
+            set baddr = 0
+        }
+    }
+    if len(fpath) > 0 {
+        var fs = nb.file_size(fpath)
+        if fs >= 0 {
+            set body_len = fs
+        }
+    }
+    var keep = imx_std_httpdbin__keep_alive(req)
+    var head = "HTTP/1.1 " + to_str(code) + " " + imx_std_httpdbin__code_text(code) + "\r\n"
+    set head = head + "Server: Impor-httpdbin/" + imx_std_httpdbin___VER + "\r\n"
+    set head = head + "Content-Type: " + ctype + "\r\n"
+    set head = head + "Content-Length: " + to_str(body_len) + "\r\n"
+    if keep {
+        set head = head + "Connection: keep-alive\r\n"
+    } else {
+        set head = head + "Connection: close\r\n"
+    }
+    if extra != nil {
+        for k in extra {
+            var kk = to_str(k)
+            if kk != "Content-Type" and kk != "Content-Length" {
+                set head = head + kk + ": " + to_str(extra[k]) + "\r\n"
+            }
+        }
+    }
+    set head = head + "\r\n"
+
+    if len(fpath) == 0 and to_str(req["method"]) != "HEAD" and body_len > 0 and body_len <= 8192 {
+        // 头和体合成一次 send：小响应少一次写入
+        imx_std_httpdbin__send_text_all(fd, head + body)
+        set body = ""
+    } else {
+        imx_std_httpdbin__send_text_all(fd, head)
+    }
+    if to_str(req["method"]) != "HEAD" {
+        if len(fpath) > 0 {
+            nb.send_file_all(fd, fpath)
+        } else {
+            if baddr > 0 and blen > 0 {
+                nb.send_buf(fd, baddr, blen)
+            } else {
+                if len(body) > 0 {
+                    imx_std_httpdbin__send_text_all(fd, body)
+                }
+            }
+        }
+    }
+    return keep
+}
+
+// ---------- 连接槽 ----------
+
+def imx_std_httpdbin__open_slot(i, fd) {
+    imx_std_httpdbin___fds[i] = fd
+    imx_std_httpdbin___tot[i] = 0
+    imx_std_httpdbin___idle[i] = imx_std_httpdbin__ms()
+}
+
+def imx_std_httpdbin__close_slot(i) {
+    var fd = int(imx_std_httpdbin___fds[i])
+    if fd > 0 {
+        nb.disarm(fd)
+        nb.close_sock(fd)
+    }
+    imx_std_httpdbin___fds[i] = 0
+    imx_std_httpdbin___tot[i] = 0
+}
+
+def imx_std_httpdbin__reset_slot(i) {
+    imx_std_httpdbin___tot[i] = 0
+    imx_std_httpdbin___idle[i] = imx_std_httpdbin__ms()
+}
+
+// 管道化：一条 keep-alive 连接上，当前请求已消费 consumed 字节，把剩余字节搬回缓冲开头，
+// 下一轮直接接着解析；没有剩余就清空。不再丢弃同一连接上后续请求的报文。
+def imx_std_httpdbin__retain_slot(i, consumed) {
+    var tot = int(imx_std_httpdbin___tot[i])
+    var left = tot - int(consumed)
+    if left < 0 {
+        set left = 0
+    }
+    if left > 0 {
+        mem.move(int(imx_std_httpdbin___buf[i]), int(imx_std_httpdbin___buf[i]) + int(consumed), left)
+    }
+    set imx_std_httpdbin___tot[i] = left
+    imx_std_httpdbin___idle[i] = imx_std_httpdbin__ms()
+}
+
+// 一条连接上的一次读取尝试：返回 1=有进展，0=没数据，-1=连接已关
+// 内部按请求循环：缓冲里已经凑齐的下一段报文，本轮直接接着解析（HTTP 管道化），不等内核新数据。
+def imx_std_httpdbin__pump_slot(i, r) {
+    var fd = int(imx_std_httpdbin___fds[i])
+    var cap = int(imx_std_httpdbin___cfg["cap"])
+    var dispatched = 0
+    var guard = 0
+    while guard < 8 {
+        set guard = guard + 1
+        var tot = int(imx_std_httpdbin___tot[i])
+        if tot >= cap {
+            imx_std_httpdbin__write(fd, { "method": "GET", "version": "HTTP/1.1", "headers": { }, "reject": 413 }, hd.text(413, "413 Payload Too Large"))
+            set imx_std_httpdbin___errors = imx_std_httpdbin___errors + 1
+            imx_std_httpdbin__close_slot(i)
+            return - 1
+        }
+
+        // 先在已有缓冲上按原始字节定位头部边界；定位不到说明头部还没到齐，去收新数据
+        var raw_off = imx_std_httpdbin__raw_head_off(imx_std_httpdbin___buf[i], tot)
+        var need_recv = false
+        var req = nil
+        var cl = 0
+        if raw_off < 0 {
+            set need_recv = true
+        } else {
+            var head = imx_std_httpdbin__head_str(imx_std_httpdbin___buf[i], raw_off)
+            req = imx_std_httpdbin__parse(head)
+            if req == nil {
+                imx_std_httpdbin__write(fd, { "method": "GET", "version": "HTTP/1.1", "headers": { }, "reject": 400 }, hd.text(400, "400 报文不合法"))
+                set imx_std_httpdbin___errors = imx_std_httpdbin___errors + 1
+                imx_std_httpdbin__close_slot(i)
+                return - 1
+            }
+            if int(req["reject"]) != 0 {
+                var code = int(req["reject"])
+                imx_std_httpdbin__write(fd, req, hd.text(code, to_str(code) + " " + imx_std_httpdbin__code_text(code)))
+                set imx_std_httpdbin___errors = imx_std_httpdbin___errors + 1
+                imx_std_httpdbin__close_slot(i)
+                return - 1
+            }
+            set cl = int(req["cl"])
+            if tot - raw_off < cl {
+                // 头部完整但正文还没到齐：去收新数据，下一轮再判
+                set need_recv = true
+            }
+        }
+
+        if need_recv {
+            var n = nb.recv_some(fd, int(imx_std_httpdbin___buf[i]) + tot, cap - tot)
+            if n == 0 {
+                imx_std_httpdbin__close_slot(i)
+                return - 1
+            }
+            if n < 0 {
+                var idle = imx_std_httpdbin__ms() - int(imx_std_httpdbin___idle[i])
+                if idle > int(imx_std_httpdbin___cfg["idle_ms"]) {
+                    imx_std_httpdbin__close_slot(i)
+                    return - 1
+                }
+                if dispatched > 0 {
+                    return 1
+                }
+                return 0
+            }
+            set tot = tot + n
+            imx_std_httpdbin___tot[i] = tot
+            continue
+        }
+
+        // 二进制上传：非文本 Content-Type 且带正文时，把原始字节直接落盘，正文不经过字符串往返；
+        // 处理器从 req["body_file"] 读这个临时文件，避免 NUL / 0xFF 字节被文本模式破坏。
+        var ctype = lower(to_str(json.get(req["headers"], "content-type", "")))
+        var textish = strfind(ctype, "text/") >= 0 or strfind(ctype, "x-www-form-urlencoded") >= 0 or strfind(ctype, "json") >= 0 or len(ctype) == 0
+        if !textish and cl > 0 {
+            var upath = to_str(imx_std_httpdbin___cfg["dumpdir"]) + "/u" + to_str(i) + ".bin"
+            mem.save_buf(upath, int(imx_std_httpdbin___buf[i]) + raw_off, cl)
+            req["body_file"] = upath
+            req["body"] = ""
+        } else if cl > 0 {
+            // 文本类正文（表单/JSON/纯文本）：临时落盘再以文本读回；这类正文不含 NUL，文本往返安全。
+            mem.save_buf(imx_std_httpdbin___file[i], int(imx_std_httpdbin___buf[i]) + raw_off, cl)
+            var bd = ""
+            try {
+                set bd = imx_std_httpdbin__tonl(fileread(imx_std_httpdbin___file[i]))
+            } catch e {
+                set bd = ""
+            }
+            req["body"] = bd
+            if strfind(ctype, "x-www-form-urlencoded") >= 0 {
+                req["form"] = imx_std_httpdbin__parse_qs(bd)
+            }
+        }
+        req["head_off"] = raw_off
+        req["cl"] = cl
+
+        # multipart/form-data：字段与文本文件部件在这里解出来，
+        # 文件部件落成独立临时文件，处理器拿 path 直接用。
+        if cl > 0 and strfind(ctype, "multipart/form-data") >= 0 {
+            var mpf = imx_std_httpdbin__mp_from_file(to_str(json.get(req, "body_file", "")),
+                to_str(json.get(req["headers"], "content-type", "")), to_str(i))
+            req["form"] = mpf["fields"]
+            req["files"] = mpf["files"]
+            req["multipart_ok"] = mpf["ok"]
+        }
+
+        set imx_std_httpdbin___req_no = imx_std_httpdbin___req_no + 1
+
+        // 限流：超了就 429，带 Retry-After，并且不浪费一个槽位继续陪它
+        if !imx_std_httpdbin__rate_ok() {
+            set imx_std_httpdbin___rejected = imx_std_httpdbin___rejected + 1
+            set imx_std_httpdbin___errors = imx_std_httpdbin___errors + 1
+            var r429 = hd.header(hd.text(429, "429 Too Many Requests"), "Retry-After", "1")
+            set r429 = imx_std_httpdbin__cors(r429, req)
+            imx_std_httpdbin__write(fd, req, r429)
+            imx_std_httpdbin_note("限流 429 " + to_str(req["method"]) + " " + to_str(req["path"]))
+            imx_std_httpdbin__close_slot(i)
+            return - 1
+        }
+
+        // 预检直接回，不进路由
+        var pre = imx_std_httpdbin__preflight(req)
+        if pre != nil {
+            var kept = imx_std_httpdbin__write(fd, req, pre)
+            imx_std_httpdbin_note("OPTIONS " + to_str(req["path"]) + " → 204（预检）")
+            if kept {
+                imx_std_httpdbin__retain_slot(i, raw_off + cl)
+                return 1
+            }
+            imx_std_httpdbin__close_slot(i)
+            return - 1
+        }
+
+        var t0 = imx_std_httpdbin__ms()
+        var resp = nil
+        try {
+            set resp = imx_std_httpdbin__dispatch(r, req)
+        } catch e {
+            // 兜底：任何没被处理器自己接住的异常都变成 500，进程不倒
+            set imx_std_httpdbin___errors = imx_std_httpdbin___errors + 1
+            set resp = hd.json_resp(500, { "ok": false, "error": to_str(e.msg), "path": to_str(req["path"]) })
+            imx_std_httpdbin_note("未捕获异常 " + to_str(req["path"]) + "：" + to_str(e.msg))
+        }
+        if resp == nil {
+            set imx_std_httpdbin___errors = imx_std_httpdbin___errors + 1
+            set resp = hd.json_resp(500, { "ok": false, "error": "处理器没有返回响应" })
+        }
+        set resp = imx_std_httpdbin__cors(resp, req)
+        if to_str(json.get(resp, "status", 200)) != "204" {
+            set resp = hd.header(resp, "X-Request-No", to_str(imx_std_httpdbin___req_no))
+        }
+        var keep = imx_std_httpdbin__write(fd, req, resp)
+        set imx_std_httpdbin___served = imx_std_httpdbin___served + 1
+        set dispatched = dispatched + 1
+        imx_std_httpdbin_note(to_str(req["method"]) + " " + to_str(req["path"]) + " → "
+             + to_str(json.get(resp, "status", 0)) + " " + to_str(imx_std_httpdbin__ms() - t0) + "ms")
+        if !keep {
+            imx_std_httpdbin__close_slot(i)
+            return - 1
+        }
+        // 管道化：保留同一连接上还没消费的下一段报文；缓冲空了就结束本轮，还有就继续循环解析
+        imx_std_httpdbin__retain_slot(i, raw_off + cl)
+        if int(imx_std_httpdbin___tot[i]) == 0 {
+            return 1
+        }
+    }
+    return 1
+}
+
+// ---------- 主循环 ----------
+
+def imx_std_httpdbin__accept_some() {
+    var got = 0
+    while got < 64 {
+        var i = 0
+        var free =- 1
+        while i < imx_std_httpdbin___slots {
+            if int(imx_std_httpdbin___fds[i]) == 0 {
+                set free = i
+                set i = imx_std_httpdbin___slots
+            } else {
+                set i = i + 1
+            }
+        }
+        if free < 0 {
+            return got
+        }
+        var fd = nb.accept_nb(imx_std_httpdbin___listen_fd)
+        if fd == 0 {
+            return got
+        }
+        imx_std_httpdbin__open_slot(free, fd)
+        set got = got + 1
+    }
+    return got
+}
+
+def imx_std_httpdbin_serve(port, r) {
+    set imx_std_httpdbin___router = r
+    set imx_std_httpdbin___closing = false
+    set imx_std_httpdbin___served = 0
+    set imx_std_httpdbin___errors = 0
+    set imx_std_httpdbin___active = 0
+    set imx_std_httpdbin___t0 = imx_std_httpdbin__ms()
+    set imx_std_httpdbin___req_no = 0
+    set imx_std_httpdbin___rejected = 0
+    set imx_std_httpdbin___rps_sec = 0
+    set imx_std_httpdbin___rps_cnt = 0
+    var rc = nb.startup()
+    if rc != 0 {
+        print("WSAStartup 失败 rc=" + to_str(rc))
+        return - 1
+    }
+    var dir = to_str(imx_std_httpdbin___cfg["dumpdir"])
+    filemkdir(dir)
+    set imx_std_httpdbin___slots = int(imx_std_httpdbin___cfg["max_conns"])
+    if imx_std_httpdbin___slots < 1 {
+        set imx_std_httpdbin___slots = 1
+    }
+    set imx_std_httpdbin___fds = []
+    set imx_std_httpdbin___tot = []
+    set imx_std_httpdbin___buf = []
+    set imx_std_httpdbin___file = []
+    set imx_std_httpdbin___idle = []
+    var i = 0
+    while i < imx_std_httpdbin___slots {
+        arrappend(imx_std_httpdbin___fds, 0)
+        arrappend(imx_std_httpdbin___tot, 0)
+        arrappend(imx_std_httpdbin___buf, mem.alloc(int(imx_std_httpdbin___cfg["cap"]) + 16))
+        arrappend(imx_std_httpdbin___file, dir + "/c" + to_str(i) + ".req")
+        arrappend(imx_std_httpdbin___idle, 0)
+        set i = i + 1
+    }
+
+    nb.hi_res(true)
+    set imx_std_httpdbin___listen_fd = nb.bind_nb(port, 64)
+    if imx_std_httpdbin___listen_fd < 0 {
+        print("bind 失败：" + to_str(imx_std_httpdbin___listen_fd))
+        return - 2
+    }
+    if imx_std_httpdbin___verbose {
+        print("httpdbin 监听 http://127.0.0.1:" + to_str(port) + "/（槽位 " + to_str(imx_std_httpdbin___slots) + "）")
+    }
+
+    while !imx_std_httpdbin___closing {
+        var got = imx_std_httpdbin__accept_some()
+        var acts = 0
+        var i = 0
+        while i < imx_std_httpdbin___slots {
+            if int(imx_std_httpdbin___fds[i]) > 0 {
+                var rr = 0
+                try {
+                    set rr = imx_std_httpdbin__pump_slot(i, r)
+                } catch e {
+                    // 兜底二号：连「槽位内部」出的事也不能带走整个进程
+                    set imx_std_httpdbin___errors = imx_std_httpdbin___errors + 1
+                    imx_std_httpdbin_note("槽位异常 slot=" + to_str(i) + "：" + to_str(e.msg))
+                    imx_std_httpdbin__close_slot(i)
+                    set rr =- 1
+                }
+                if rr != 0 {
+                    set acts = acts + 1
+                }
+            }
+            set i = i + 1
+        }
+        var act = 0
+        var j = 0
+        while j < imx_std_httpdbin___slots {
+            if int(imx_std_httpdbin___fds[j]) > 0 {
+                set act = act + 1
+            }
+            set j = j + 1
+        }
+        set imx_std_httpdbin___active = act
+
+        // 安全点回收：本轮所有槽位处理器已返回，栈上无存活局部；每 250ms 跑一次标记-清扫
+        var gc_now = imx_std_httpdbin__ms()
+        if gc_now - int(imx_std_httpdbin___gc_last) > 250 {
+            set imx_std_httpdbin___gc_last = gc_now
+            gc()
+        }
+
+        // 优雅停机：每 200ms 看一眼 stopfile，有就开始收尾（当前响应已经写完才会走到这里）
+        var sf = to_str(imx_std_httpdbin___mw["stopfile"])
+        if len(sf) > 0 {
+            var nowms = imx_std_httpdbin__ms()
+            if nowms - int(imx_std_httpdbin___last_stop_check) > 200 {
+                set imx_std_httpdbin___last_stop_check = nowms
+                if fileexists(sf) {
+                    imx_std_httpdbin_note("检测到 stopfile，开始优雅停机")
+                    set imx_std_httpdbin___closing = true
+                }
+            }
+        }
+        if acts == 0 {
+            nb.sleep_ms(int(imx_std_httpdbin___cfg["sleep_ms"]))
+        }
+    }
+
+    var k = 0
+    while k < imx_std_httpdbin___slots {
+        imx_std_httpdbin__close_slot(k)
+        set k = k + 1
+    }
+    nb.close_sock(imx_std_httpdbin___listen_fd)
+    set imx_std_httpdbin___listen_fd = 0
+    nb.cleanup()
+    nb.hi_res(false)
+    if imx_std_httpdbin___verbose {
+        print("httpdbin 已停机：共处理 " + to_str(imx_std_httpdbin___served) + " 个请求，错误 " + to_str(imx_std_httpdbin___errors) + " 次")
+    }
+    return imx_std_httpdbin___served
+}
+
+var hb = imporc_module("std.httpdbin", {"__fds": imx_std_httpdbin___fds, "__tot": imx_std_httpdbin___tot, "__buf": imx_std_httpdbin___buf, "__file": imx_std_httpdbin___file, "__idle": imx_std_httpdbin___idle, "__slots": imx_std_httpdbin___slots, "__listen_fd": imx_std_httpdbin___listen_fd, "__served": imx_std_httpdbin___served, "__errors": imx_std_httpdbin___errors, "__active": imx_std_httpdbin___active, "__closing": imx_std_httpdbin___closing, "__verbose": imx_std_httpdbin___verbose, "__drop": imx_std_httpdbin___drop, "__VER": imx_std_httpdbin___VER, "__cfg": imx_std_httpdbin___cfg, "__mw": imx_std_httpdbin___mw, "__rejected": imx_std_httpdbin___rejected, "__rps_sec": imx_std_httpdbin___rps_sec, "__rps_cnt": imx_std_httpdbin___rps_cnt, "__t0": imx_std_httpdbin___t0, "__req_no": imx_std_httpdbin___req_no, "__last_stop_check": imx_std_httpdbin___last_stop_check, "__router": imx_std_httpdbin___router, "__gc_last": imx_std_httpdbin___gc_last, "__CODE_TEXT": imx_std_httpdbin___CODE_TEXT, "__MIME": imx_std_httpdbin___MIME, "configure": imx_std_httpdbin_configure, "middleware": imx_std_httpdbin_middleware, "set_verbose": imx_std_httpdbin_set_verbose, "stats": imx_std_httpdbin_stats, "served": imx_std_httpdbin_served, "errors": imx_std_httpdbin_errors, "active": imx_std_httpdbin_active, "stop": imx_std_httpdbin_stop, "_ms": imx_std_httpdbin__ms, "note": imx_std_httpdbin_note, "_rate_ok": imx_std_httpdbin__rate_ok, "_cors": imx_std_httpdbin__cors, "_preflight": imx_std_httpdbin__preflight, "_split": imx_std_httpdbin__split, "_hexval": imx_std_httpdbin__hexval, "_pct_byte": imx_std_httpdbin__pct_byte, "_decode": imx_std_httpdbin__decode, "_parse_qs": imx_std_httpdbin__parse_qs, "_mp_from_file": imx_std_httpdbin__mp_from_file, "_ext_of": imx_std_httpdbin__ext_of, "_mime_of": imx_std_httpdbin__mime_of, "_code_text": imx_std_httpdbin__code_text, "_send_text_all": imx_std_httpdbin__send_text_all, "_u8_from": imx_std_httpdbin__u8_from, "_tonl": imx_std_httpdbin__tonl, "_raw_head_off": imx_std_httpdbin__raw_head_off, "_head_str": imx_std_httpdbin__head_str, "_parse": imx_std_httpdbin__parse, "_match": imx_std_httpdbin__match, "_static": imx_std_httpdbin__static, "file_resp": imx_std_httpdbin_file_resp, "buf_resp": imx_std_httpdbin_buf_resp, "_dispatch": imx_std_httpdbin__dispatch, "_keep_alive": imx_std_httpdbin__keep_alive, "_write": imx_std_httpdbin__write, "_open_slot": imx_std_httpdbin__open_slot, "_close_slot": imx_std_httpdbin__close_slot, "_reset_slot": imx_std_httpdbin__reset_slot, "_retain_slot": imx_std_httpdbin__retain_slot, "_pump_slot": imx_std_httpdbin__pump_slot, "_accept_some": imx_std_httpdbin__accept_some, "serve": imx_std_httpdbin_serve})
+// std/json.impor — JSON 解析与序列化（运行时内建 json_encode/json_decode 的封装）
+// 4.5：补齐字典/数组取值、键列表、校验，避免调用方各自判空。
+
+
+
+
+
+
+
+
+
+
+
+
+var json = imporc_module("std.json", {"parse": imx_std_json_parse, "stringify": imx_std_json_stringify, "try_parse": imx_std_json_try_parse, "is_valid": imx_std_json_is_valid, "get": imx_std_json_get, "keys_of": imx_std_json_keys_of, "has": imx_std_json_has, "array_len": imx_std_json_array_len, "merge": imx_std_json_merge, "has_key": imx_std_json_has_key})
+// apps/impor_registry/server.impor — Impor 包源服务端（纯 .impor，v1）
+//
+// 为什么需要它：pkg 客户端（impor pkg publish / install）认的协议只有两条 ——
+//   GET <base>/index.json       读全部包版本（{"packages": {name: {ver: {url, sha256}}}}）
+//   PUT <base>/<file>           写包归档与 index.json
+// 所以一个包源只需要「能 GET 静态文件 + 能 PUT 落盘」。sha256 由客户端算好写进索引，
+// 服务端不碰摘要 —— 少一处可能算错的地方。
+//
+// 能力：
+//   GET  /                搜索页（从 index.json 渲染，纯内联样式，无外部资源）
+//   GET  /index.json      索引
+//   GET  /healthz         探活
+//   GET  /<file>          .zip / .json 静态下载（二进制走 send_file_all，不经 base64）
+//   PUT  /<file>          落盘（二进制正文用 body_file 移动，文本正文直接写）
+//   POST /admin/stop      优雅停机
+//
+// 安全边界（写清楚在这里）：
+//   - 文件名只允许 [A-Za-z0-9._-] 且不含 ..，路径穿越直接 400
+//   - 只接受 .zip / .json 两种扩展名
+//   - 配了 token 就要求 Authorization: Bearer <token>，没配则开放（本地开发用）
+//
+// 部署：本目录整个拷到任意机器 `impor run` 即可；也可以只把 _store 的内容推到
+//       GitHub Pages，就是「公共静态源」，客户端换 URL 不用改代码。
+
+
+var CFG_FILE = "apps/impor_registry/config.json"
+var DEFAULTS = {
+    "port": 18200,
+    "root": "apps/impor_registry/_store",
+    "token": "",
+    "max_conns": 8,
+    "cap": 65536,
+    "idle_ms": 5000,
+    "sleep_ms": 1,
+    "cors": true,
+    "logfile": "apps/impor_registry/_live/access.log",
+    "stopfile": "apps/impor_registry/_live/stop.flag"
+}
+var CFG = DEFAULTS
+var ROOT = "apps/impor_registry/_store"
+var TOKEN = ""
+
+def load_cfg() {
+    try {
+        var d = json.try_parse(fileread(CFG_FILE))
+        if d != nil {
+            return json.merge(DEFAULTS, d)
+        }
+    } catch e {
+        print("没读到 " + CFG_FILE + "，用内置默认值（" + to_str(e.msg) + "）")
+    }
+    return DEFAULTS
+}
+
+// 文件名白名单：挡住 ../、绝对路径、冒号（盘符）、引号
+def safe_name(s) {
+    if len(s) == 0 {
+        return ""
+    }
+    if index_of(s, "..") >= 0 {
+        return ""
+    }
+    var i = 0
+    while i < len(s) {
+        var c = strcut(s, i, i + 1)
+        var ok = false
+        if c == "." or c == "-" or c == "_" {
+            set ok = true
+        }
+        if c >= "a" and c <= "z" {
+            set ok = true
+        }
+        if c >= "A" and c <= "Z" {
+            set ok = true
+        }
+        if c >= "0" and c <= "9" {
+            set ok = true
+        }
+        if not ok {
+            return ""
+        }
+        set i = i + 1
+    }
+    if not (strend(s, ".zip") or strend(s, ".json")) {
+        return ""
+    }
+    return s
+}
+
+def auth_ok(req) {
+    if len(TOKEN) == 0 {
+        return true
+    }
+    var hs = req["headers"]
+    var got = ""
+    for k in hs {
+        if lower(to_str(k)) == "authorization" {
+            set got = to_str(hs[k])
+        }
+    }
+    return got == ("Bearer " + TOKEN)
+}
+
+def ensure_store() {
+    filemkdir(ROOT)
+}
+
+// ---------- 页面 ----------
+
+def esc(s) {
+    var out = ""
+    var i = 0
+    while i < len(s) {
+        var c = strcut(s, i, i + 1)
+        if c == "&" {
+            set out = out + "&amp;"
+        } else {
+            if c == "<" {
+                set out = out + "&lt;"
+            } else {
+                if c == ">" {
+                    set out = out + "&gt;"
+                } else {
+                    if c == "\"" {
+                        set out = out + "&quot;"
+                    } else {
+                        set out = out + c
+                    }
+                }
+            }
+        }
+        set i = i + 1
+    }
+    return out
+}
+
+def version_list(entry) {
+    // entry 是 {ver: {url, sha256}} 或 [{version, url, sha256}]，两种都认
+    var out = []
+    if type_of(entry) == "dict" {
+        for v in entry {
+            arrappend(out, to_str(v))
+        }
+    } else {
+        if type_of(entry) == "list" {
+            for it in entry {
+                arrappend(out, to_str(json.get(it, "version", "?")))
+            }
+        }
+    }
+    return sorted_desc(out)
+}
+
+def zip_url_of(entry, ver) {
+    if type_of(entry) == "dict" {
+        var info = entry[ver]
+        return to_str(json.get(info, "url", ver + ".zip"))
+    }
+    for it in entry {
+        if to_str(json.get(it, "version", "")) == ver {
+            return to_str(json.get(it, "url", ver + ".zip"))
+        }
+    }
+    return ver + ".zip"
+}
+
+def page_index(req) {
+    var rows = ""
+    var total = 0
+    if fileexists(ROOT + "/index.json") {
+        var d = json.try_parse(fileread(ROOT + "/index.json"))
+        if d != nil {
+            var pk = json.get(d, "packages", {})
+            if type_of(pk) == "dict" {
+                for name in sorted(pk) {
+                    var entry = pk[name]
+                    var vs = version_list(entry)
+                    if len(vs) > 0 {
+                        set total = total + len(vs)
+                        var latest = vs[0]
+                        var url = zip_url_of(entry, latest)
+                        set rows = rows + "<tr><td><b>" + esc(to_str(name)) + "</b></td><td>"
+                            + esc(latest) + "</td><td>" + to_str(len(vs)) + "</td><td>"
+                            + "<a href=\"/" + esc(url) + "\">下载</a></td></tr>"
+                    }
+                }
+            }
+        }
+    }
+    if len(rows) == 0 {
+        set rows = "<tr><td colspan=\"4\" class=\"dim\">源里还没有包。用 impor pkg publish 推一个上来。</td></tr>"
+    }
+    var html = "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+        + "<title>Impor 包源</title><style>"
+        + "body{margin:0;background:#0b1020;color:#e6edf7;font-family:'Segoe UI',system-ui,sans-serif;padding:40px}"
+        + "h1{font-size:24px;margin:0 0 6px}p.dim,td.dim{color:#8194b3;font-size:13px}"
+        + "table{border-collapse:collapse;margin-top:20px;min-width:620px}"
+        + "th,td{text-align:left;padding:10px 14px;border-bottom:1px solid #1e2a44;font-size:14px}"
+        + "th{color:#9fb2d4;font-weight:600;font-size:12px;letter-spacing:.04em;text-transform:uppercase}"
+        + "a{color:#7dd3fc;text-decoration:none}a:hover{text-decoration:underline}"
+        + "code{background:#131c31;padding:2px 6px;border-radius:4px;font-size:12px}"
+        + "</style></head><body>"
+        + "<h1>Impor 包源</h1>"
+        + "<p class=\"dim\">" + to_str(total) + " 个版本，静态协议：<code>GET /index.json</code> + <code>PUT /&lt;file&gt;</code>。"
+        + "这个目录整体推到 GitHub Pages 就是公共源。</p>"
+        + "<table><thead><tr><th>包</th><th>最新版本</th><th>版本数</th><th>归档</th></tr></thead><tbody>"
+        + rows + "</tbody></table></body></html>"
+    return hd.html(200, html)
+}
+
+// ---------- 接口 ----------
+
+def healthz(req) {
+    return hd.json_resp(200, { "ok": true, "served": hb.served(), "errors": hb.errors(), "active": hb.active() })
+}
+
+def get_index(req) {
+    var p = ROOT + "/index.json"
+    if not fileexists(p) {
+        return hd.json_resp(404, { "error": "空源：还没有 index.json", "fix": "先 impor pkg publish 一次" })
+    }
+    return hb.file_resp(200, p, "application/json; charset=utf-8")
+}
+
+def put_file(req) {
+    if not auth_ok(req) {
+        return hd.header(hd.text(401, "需要令牌：Authorization: Bearer <token>"), "WWW-Authenticate", "Bearer")
+    }
+    // PUT /index.json 走的是精确路由（没有 :file 参数），所以这里不能对 params["file"]
+    // 用 [] 硬取 —— 那会 KeyError。缺省就当 index.json 本身。
+    var raw = to_str(json.get(req["params"], "file", ""))
+    if len(raw) == 0 {
+        raw = "index.json"
+    }
+    var name = safe_name(raw)
+    if len(name) == 0 {
+        return hd.text(400, "文件名不合法：只收 [A-Za-z0-9._-] 且必须是 .zip 或 .json")
+    }
+    ensure_store()
+    var dst = ROOT + "/" + name
+    if fileexists(dst) {
+        remove(dst)
+    }
+    var bf = to_str(json.get(req, "body_file", ""))
+    if len(bf) > 0 {
+        // 二进制正文：httpdbin 已经把原始字节落到临时文件，直接搬，不过字符串
+        filemv(bf, dst)
+    } else {
+        filewrite(dst, to_str(json.get(req, "body", "")))
+    }
+    var size = filesize(dst)
+    hb.note("PUT " + name + " " + to_str(size) + " 字节")
+    return hd.json_resp(200, { "ok": true, "file": name, "size": size })
+}
+
+def get_file(req) {
+    var name = safe_name(to_str(req["params"]["file"]))
+    if len(name) == 0 {
+        return hd.text(400, "文件名不合法")
+    }
+    var p = ROOT + "/" + name
+    if not fileexists(p) {
+        return hd.text(404, "没有这个文件：" + name)
+    }
+    if strend(name, ".json") {
+        return hb.file_resp(200, p, "application/json; charset=utf-8")
+    }
+    return hb.file_resp(200, p, "application/zip")
+}
+
+def admin_stop(req) {
+    hb.stop()
+    return hd.json_resp(200, { "ok": true, "stopping": true })
+}
+
+def main() {
+    set CFG = load_cfg()
+    set ROOT = to_str(CFG["root"])
+    set TOKEN = to_str(CFG["token"])
+    ensure_store()
+    if len(TOKEN) == 0 {
+        print("注意：没配 token，任何能连上这个端口的人都能 PUT。局域网/公网请配 config.json 的 token。")
+    }
+    var r = hd.router()
+    hd.route(r, "GET", "/", page_index)
+    hd.route(r, "GET", "/healthz", healthz)
+    hd.route(r, "GET", "/index.json", get_index)
+    hd.route(r, "PUT", "/index.json", put_file)
+    hd.route(r, "PUT", "/:file", put_file)
+    hd.route(r, "GET", "/:file", get_file)
+    hd.route(r, "POST", "/admin/stop", admin_stop)
+    hb.configure({ "max_conns": CFG["max_conns"], "cap": CFG["cap"], "dumpdir": "apps/impor_registry/_live",
+        "idle_ms": CFG["idle_ms"], "sleep_ms": CFG["sleep_ms"] })
+    hb.middleware({ "cors": CFG["cors"], "origin": "*", "limit_rps": 600,
+        "logfile": CFG["logfile"], "stopfile": CFG["stopfile"] })
+    print("Impor 包源起来了：http://127.0.0.1:" + to_str(CFG["port"]) + "/  根目录 " + ROOT)
+    hb.serve(CFG["port"], r)
+    print("已停机。累计 " + to_str(hb.served()) + " 个请求，错误 " + to_str(hb.errors()) + " 个。")
+}
+
+main()

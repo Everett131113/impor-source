@@ -1,0 +1,14 @@
+class P {
+    var v = 0
+    def __init__(n) {
+        set self.v = n
+    }
+    def scale(k) {
+        return self.v * k
+    }
+}
+print(P(7).scale(3))
+var b = P(7)
+print(b.scale(3))
+print(true + 1)
+print(true < 2)

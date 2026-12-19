@@ -1,0 +1,6 @@
+var h = ffi_open("bindings/image/impor_bind_image.dll")
+print("h=" + to_str(h))
+print("htype=" + type(h))
+var rc = ffi_call(h, "impor_image_init", [], "int", [])
+print("init=" + to_str(rc))
+print("rctype=" + type(rc))

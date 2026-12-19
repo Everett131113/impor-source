@@ -1,0 +1,2 @@
+print(json_encode({"a": 1}))
+@@rt:383736

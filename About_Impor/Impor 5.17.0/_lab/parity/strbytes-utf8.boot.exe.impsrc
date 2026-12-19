@@ -1,0 +1,4 @@
+print(strbytes("中文"))
+print(len(strbytes("中文")))
+
+@@rt:421516

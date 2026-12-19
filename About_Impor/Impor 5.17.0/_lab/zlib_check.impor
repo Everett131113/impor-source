@@ -1,0 +1,8 @@
+import "bindings/zlib/zlib_bind.impor" as z
+
+print("load=" + to_str(z.load("bindings/zlib/impor_bind_zlib.dll", "")))
+print("ver=" + to_str(z.version()))
+print("crc=" + to_str(z.crc32("hello")))
+var packed = z.compress("hello hello hello hello")
+print("packed=" + to_str(packed) + " len=" + to_str(len(packed)))
+print("back=" + to_str(z.uncompress(packed)))

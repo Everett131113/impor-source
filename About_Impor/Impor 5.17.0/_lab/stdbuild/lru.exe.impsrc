@@ -1,0 +1,233 @@
+# lib/std/lru.impor —— 缓存淘汰策略
+# LRU（最近最少使用）、LFU（最不经常使用）、FIFO、TTL 过期缓存。
+# 都用字典存值 + 列表维护次序，容量小的时候比双链表好调试。
+
+class LRU
+    def __init__(self, cap: int)
+        self.cap = cap
+        self.map = {}
+        self.order = []
+        self.hits = 0
+        self.misses = 0
+
+    def size(self) -> int
+        return len(self.order)
+
+    def _touch(self, k)
+        self.order.remove(k)
+        self.order.append(k)
+
+    def get(self, k)
+        if self.map.has(k)
+            self.hits += 1
+            self._touch(k)
+            return self.map.get(k)
+        self.misses += 1
+        return nil
+
+    def put(self, k, v)
+        if self.map.has(k)
+            self.map.set(k, v)
+            self._touch(k)
+            return true
+        if self.cap <= 0
+            return false
+        while len(self.order) >= self.cap
+            var old = self.order.pop(0)
+            self.map.remove(old)
+        self.map.set(k, v)
+        self.order.append(k)
+        return true
+
+    def peek(self, k)
+        return self.map.get(k)
+
+    def has(self, k) -> bool
+        return self.map.has(k)
+
+    def keys(self) -> list
+        return self.order.copy()
+
+    def stats(self) -> dict
+        var total = self.hits + self.misses
+        var rate = 0.0
+        if total > 0
+            rate = self.hits / total
+        return {"size": len(self.order), "hits": self.hits, "misses": self.misses, "rate": rate}
+
+class LFU
+    def __init__(self, cap: int)
+        self.cap = cap
+        self.map = {}
+        self.freq = {}
+        self.order = []
+
+    def size(self) -> int
+        return len(self.order)
+
+    def get(self, k)
+        if not (self.map.has(k))
+            return nil
+        self.freq.set(k, self.freq.get(k) + 1)
+        return self.map.get(k)
+
+    def put(self, k, v)
+        if self.map.has(k)
+            self.map.set(k, v)
+            self.freq.set(k, self.freq.get(k) + 1)
+            return true
+        if self.cap <= 0
+            return false
+        while len(self.order) >= self.cap
+            var victim = 0
+            var i = 1
+            while i < len(self.order)
+                if self.freq.get(self.order[i]) < self.freq.get(self.order[victim])
+                    victim = i
+                i += 1
+            var old = self.order.pop(victim)
+            self.map.remove(old)
+            self.freq.remove(old)
+        self.map.set(k, v)
+        self.freq.set(k, 1)
+        self.order.append(k)
+        return true
+
+    def has(self, k) -> bool
+        return self.map.has(k)
+
+    def keys(self) -> list
+        return self.order.copy()
+
+    def freq_of(self, k) -> int
+        var f = self.freq.get(k)
+        if f == nil
+            return 0
+        return f
+
+class FIFO
+    def __init__(self, cap: int)
+        self.cap = cap
+        self.map = {}
+        self.order = []
+
+    def get(self, k)
+        return self.map.get(k)
+
+    def put(self, k, v)
+        if self.map.has(k)
+            self.map.set(k, v)
+            return true
+        if self.cap <= 0
+            return false
+        while len(self.order) >= self.cap
+            var old = self.order.pop(0)
+            self.map.remove(old)
+        self.map.set(k, v)
+        self.order.append(k)
+        return true
+
+    def keys(self) -> list
+        return self.order.copy()
+
+class TTLCache
+    def __init__(self, cap: int, ttl: int)
+        self.cap = cap
+        self.ttl = ttl
+        self.map = {}
+        self.order = []
+        self.stamp = {}
+        self.now = 0
+
+    def tick(self, n: int)
+        self.now += n
+
+    def _expire(self)
+        while len(self.order) > 0
+            var k = self.order[0]
+            if self.now - self.stamp.get(k) < self.ttl
+                return
+            self.order.pop(0)
+            self.map.remove(k)
+            self.stamp.remove(k)
+        return
+
+    def get(self, k)
+        self._expire()
+        if not (self.map.has(k))
+            return nil
+        if self.now - self.stamp.get(k) >= self.ttl
+            self.map.remove(k)
+            self.stamp.remove(k)
+            self.order.remove(k)
+            return nil
+        return self.map.get(k)
+
+    def put(self, k, v)
+        self._expire()
+        if self.map.has(k)
+            self.map.set(k, v)
+            self.stamp.set(k, self.now)
+            self.order.remove(k)
+            self.order.append(k)
+            return true
+        if self.cap <= 0
+            return false
+        while len(self.order) >= self.cap
+            var old = self.order.pop(0)
+            self.map.remove(old)
+            self.stamp.remove(old)
+        self.map.set(k, v)
+        self.stamp.set(k, self.now)
+        self.order.append(k)
+        return true
+
+    def size(self) -> int
+        self._expire()
+        return len(self.order)
+
+def lru_sim(keys: list, cap: int) -> list
+    var c = LRU(cap)
+    var out = []
+    var i = 0
+    while i < len(keys)
+        var v = c.get(keys[i])
+        if v == nil
+            out.append("miss")
+            c.put(keys[i], i)
+        else
+            out.append("hit")
+        i += 1
+    return out
+
+def demo() -> list
+    var c = LRU(2)
+    c.put("a", 1)
+    c.put("b", 2)
+    var h1 = c.get("a")
+    c.put("c", 3)
+    var r = []
+    r.append(h1)
+    r.append(c.has("b"))
+    r.append(c.keys())
+    var f = LFU(2)
+    f.put("x", 1)
+    f.put("y", 2)
+    f.get("x")
+    f.get("x")
+    f.put("z", 3)
+    r.append(f.size())
+    r.append(f.has("y"))
+    var ff = FIFO(2)
+    ff.put(1, "a")
+    ff.put(2, "b")
+    ff.get(1)
+    ff.put(3, "c")
+    r.append(ff.keys())
+    var tc = TTLCache(2, 5)
+    tc.put("k", 9)
+    tc.tick(6)
+    r.append(tc.get("k"))
+    r.append(lru_sim(["a", "b", "a", "c", "a"], 2))
+    return r
+@@rt:388464

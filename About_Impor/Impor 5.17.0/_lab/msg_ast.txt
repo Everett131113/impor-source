@@ -1,0 +1,30 @@
+受约束执行入口：模型给 JSON 节点树，Impor 直接编字节码跑（不经过源码文本）
+
+为什么这件事必须做：让模型"写 Impor 源码"永远输给让它"写 JS/Python"，因为
+训练数据不在我们这边。绕开这个劣势的唯一办法是换入口——宿主向模型要的
+不是文本，是一座受约束的节点树，Impor 只负责校验、编译、执行、报错。
+
+新增：
+- imporc_core/src/core/imp_jsonast.{h,c}：JSON AST → 字节码。封闭节点集合
+  （12 条语句 / 20 个表达式）、封闭字段集合、深度 ≤ 64、节点数 ≤ 100000。
+  非法结构一律六段式报错：E2201 根结构 / E2202 未知节点 / E2203 字段 /
+  E2204 名字 / E2205 保留 / E2206 超限 / E2207 JSON / E2208 未知字段。
+  E2208 是重点：拼错字段不会被忽略，否则就是静默算错。
+- imp --ast <ast.json>：命令行入口，与源码路径共用同一 VM 与同一套预算开关
+  （--max-steps / --max-ms / --max-mem / --max-out / --max-alloc 照常生效）。
+- tests/ast/：三对用例（.impor + .json 同一逻辑），tools/ast_parity.ps1 以源码
+  输出为预言机逐字节比对。实测 3/3 一致（rules / loop_accum / dict_member）。
+- ai/impor-ast.schema.json（JSON Schema）+ ai/impor-ast.tool.json（function
+  calling 工具定义）：后者由 tools/gen_ast_tool.ps1 从 schema 生成，单真源，
+  不手写、不漂移。
+- gates.yml 增加一条闸门：AST 与源码输出不一致即红。
+
+顺手修掉的：
+- docs/入口.md 里自举固定点写着 G0==G1==G2 == 8CF863F5…DB3D，那是旧代；
+  改为第 ⑭ 代 D309EF12…52FF，与 tools/verify_bootstrap.ps1 一致。
+
+证据（全量跑过）：
+- 构建 + 单测全绿（x64，fib(25) 52.1 ms / 100 万循环 75.4 ms）
+- conformance 171/171
+- ast_parity 3/3 逐字节一致
+- 预算闸门对 AST 生效：while true 在 --max-steps 50000 下报 E1020，exit 1

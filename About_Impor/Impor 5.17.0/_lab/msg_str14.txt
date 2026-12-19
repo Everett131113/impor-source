@@ -1,0 +1,15 @@
+VM 再补 14 个字符串/序列内建，容器 repr 与自举统一
+
+- g_pk_names 44→100 之前先到 86，本次到 100：lower upper trim pad_left
+  pad_right split split_lines count_sub list_has any all enumerate take drop
+- 语义逐条照自举对齐：list_has 返回 int 不是 bool；count_sub 非重叠、空串为 0；
+  split_lines 去行尾 \r 且 "" → []；take/drop 返回新数组不动入参
+- 修容器 repr：print(["a"]) 原来 VM 出 [a]、自举出 ['a']。新增 to_repr，
+  字符串加单引号并按 rt_repr 转义 \\ \' \n \r \t，list 元素与 dict 值改用它；
+  裸值 print("q") 仍为 q
+- tests/builtin_math 加 strseq（31 行），run.ps1 用例数改动态；四用例 109 行
+  VM/自举/互等三项全 OK
+- 文档 §17：补了哪 14 个、repr 差异根因、差集实测 201 vs 285 → 缺 124 的分类
+
+闸门：conformance 171、两后端一致性、错误码契约、JSON AST 通过；
+固定点与账本仍红，回退实验已证与本次改动无关（工作区另有未提交线）。

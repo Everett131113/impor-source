@@ -1,0 +1,363 @@
+# std/regex —— 回溯式正则：字面量、. * + ? [] [^] | () ^ $ \d \w \s \b
+# 匹配结果只报区间（起点/终点），分组用于控制优先级，不做子匹配提取。
+# 语法树用 dict 表示，解析一遍后可以反复复用。
+
+class Regex
+    def __init__(self, pattern: str)
+        self.pat = pattern
+        self.src = pattern
+        self.i = 0
+        self.ast = self.parse_all()
+
+    def at_end(self) -> bool
+        return self.i >= len(self.src)
+
+    def peek(self) -> str
+        if self.at_end()
+            return ""
+        return self.src.slice(self.i, self.i + 1)
+
+    def parse_all(self)
+        self.i = 0
+        node = self.parse_alt()
+        return node
+
+    def parse_alt(self)
+        left = self.parse_seq()
+        nodes = [left]
+        while self.peek() == "|"
+            self.i += 1
+            nodes.append(self.parse_seq())
+        if len(nodes) == 1
+            return left
+        return {"t": "alt", "xs": nodes}
+
+    def parse_seq(self)
+        items = []
+        while not self.at_end()
+            c = self.peek()
+            if c == "|" or c == ")"
+                break
+            items.append(self.parse_repeat())
+        if len(items) == 1
+            return items.get(0)
+        return {"t": "seq", "xs": items}
+
+    def parse_repeat(self)
+        atom = self.parse_atom()
+        while not self.at_end()
+            c = self.peek()
+            if c == "*"
+                self.i += 1
+                atom = {"t": "star", "x": atom, "min": 0}
+            elif c == "+"
+                self.i += 1
+                atom = {"t": "star", "x": atom, "min": 1}
+            elif c == "?"
+                self.i += 1
+                atom = {"t": "opt", "x": atom}
+            else
+                break
+        return atom
+
+    def parse_atom(self)
+        c = self.peek()
+        if c == "("
+            self.i += 1
+            node = self.parse_alt()
+            if self.peek() == ")"
+                self.i += 1
+            return node
+        if c == "["
+            self.i += 1
+            return self.parse_class()
+        if c == "."
+            self.i += 1
+            return {"t": "any"}
+        if c == "^"
+            self.i += 1
+            return {"t": "bol"}
+        if c == "$"
+            self.i += 1
+            return {"t": "eol"}
+        if c == "\\"
+            self.i += 1
+            e = self.peek()
+            self.i += 1
+            if e == "d"
+                return {"t": "class", "ranges": [[48, 57]], "neg": false}
+            if e == "D"
+                return {"t": "class", "ranges": [[48, 57]], "neg": true}
+            if e == "w"
+                return {"t": "class", "ranges": [[48, 57], [65, 90], [97, 122], [95, 95]], "neg": false}
+            if e == "W"
+                return {"t": "class", "ranges": [[48, 57], [65, 90], [97, 122], [95, 95]], "neg": true}
+            if e == "s"
+                return {"t": "class", "ranges": [[9, 13], [32, 32]], "neg": false}
+            if e == "S"
+                return {"t": "class", "ranges": [[9, 13], [32, 32]], "neg": true}
+            if e == "n"
+                return {"t": "char", "c": 10}
+            if e == "t"
+                return {"t": "char", "c": 9}
+            return {"t": "char", "c": ord(e)}
+        self.i += 1
+        return {"t": "char", "c": ord(c)}
+
+    def parse_class(self)
+        neg = false
+        if self.peek() == "^"
+            neg = true
+            self.i += 1
+        ranges = []
+        first = true
+        while not self.at_end()
+            c = self.peek()
+            if c == "]" and not first
+                self.i += 1
+                break
+            first = false
+            if c == "\\"
+                self.i += 1
+                e = self.peek()
+                self.i += 1
+                if e == "d"
+                    ranges.append([48, 57])
+                elif e == "w"
+                    ranges.append([48, 57])
+                    ranges.append([65, 90])
+                    ranges.append([97, 122])
+                elif e == "s"
+                    ranges.append([9, 13])
+                    ranges.append([32, 32])
+                elif e == "n"
+                    ranges.append([10, 10])
+                elif e == "t"
+                    ranges.append([9, 9])
+                else
+                    ranges.append([ord(e), ord(e)])
+                continue
+            lo = ord(c)
+            self.i += 1
+            if self.peek() == "-" and self.i + 1 < len(self.src)
+                self.i += 1
+                hi = ord(self.peek())
+                self.i += 1
+                ranges.append([lo, hi])
+            else
+                ranges.append([lo, lo])
+        return {"t": "class", "ranges": ranges, "neg": neg}
+
+def in_ranges(ranges: list, ch: int) -> bool
+    for r in ranges
+        if ch >= r.get(0) and ch <= r.get(1)
+            return true
+    return false
+
+def step(node: dict, s: str, pos: int) -> list
+    t = node.get("t")
+    n = len(s)
+    if t == "char"
+        if pos < n and ord(s.slice(pos, pos + 1)) == node.get("c")
+            return [pos + 1]
+        return []
+    if t == "any"
+        if pos < n
+            c = s.slice(pos, pos + 1)
+            if c != "\n"
+                return [pos + 1]
+        return []
+    if t == "class"
+        if pos >= n
+            return []
+        ch = ord(s.slice(pos, pos + 1))
+        hit = in_ranges(node.get("ranges"), ch)
+        if node.get("neg")
+            hit = not hit
+        if hit
+            return [pos + 1]
+        return []
+    if t == "bol"
+        if pos == 0
+            return [pos]
+        return []
+    if t == "eol"
+        if pos == n
+            return [pos]
+        return []
+    if t == "seq"
+        states = [pos]
+        for x in node.get("xs")
+            nxt = []
+            for st in states
+                for r in step(x, s, st)
+                    nxt.append(r)
+            states = dedup(nxt)
+            if len(states) == 0
+                return []
+        return states
+    if t == "alt"
+        out = []
+        for x in node.get("xs")
+            for r in step(x, s, pos)
+                out.append(r)
+        return dedup(out)
+    if t == "opt"
+        out = [pos]
+        for r in step(node.get("x"), s, pos)
+            out.append(r)
+        return dedup(out)
+    if t == "star"
+        seen = {}
+        out = []
+        if node.get("min") == 0
+            out.append(pos)
+        frontier = [pos]
+        while len(frontier) > 0
+            nxt = []
+            for st in frontier
+                if seen.has(to_str(st))
+                    continue
+                seen.set(to_str(st), 1)
+                for r in step(node.get("x"), s, st)
+                    if not seen.has(to_str(r))
+                        nxt.append(r)
+                        if node.get("min") == 0
+                            out.append(r)
+            frontier = nxt
+        if node.get("min") == 1
+            out = []
+            for st in seen.keys()
+                out.append(int(st))
+            # 至少要前进一次：去掉起点
+            keep = []
+            for st in out
+                if st != pos
+                    keep.append(st)
+            return dedup(keep)
+        return dedup(out)
+    return []
+
+def dedup(xs: list) -> list
+    seen = {}
+    out = []
+    for x in xs
+        k = to_str(x)
+        if not seen.has(k)
+            seen.set(k, 1)
+            out.append(x)
+    return out
+
+def match_at(ast: dict, s: str, start: int) -> int
+    ends = step(ast, s, start)
+    if len(ends) == 0
+        return -1
+    best = -1
+    for e in ends
+        if e > best
+            best = e
+    return best
+
+def find(pat: str, s: str) -> list
+    if str_is_ascii(pat) and str_is_ascii(s)
+        sp = regex_spans(pat, s, 1)
+        if len(sp) > 0
+            return sp.get(0)
+        return []
+    r = Regex(pat)
+    i = 0
+    n = len(s)
+    while i <= n
+        e = match_at(r.ast, s, i)
+        if e >= 0
+            return [i, e]
+        i += 1
+    return []
+
+def find_all(pat: str, s: str) -> list
+    if str_is_ascii(pat) and str_is_ascii(s)
+        return regex_spans(pat, s)
+    r = Regex(pat)
+    out = []
+    i = 0
+    n = len(s)
+    while i <= n
+        e = match_at(r.ast, s, i)
+        if e >= 0
+            out.append([i, e])
+            if e == i
+                i += 1
+            else
+                i = e
+        else
+            i += 1
+    return out
+
+def matches(pat: str, s: str) -> bool
+    if str_is_ascii(pat) and str_is_ascii(s)
+        return regex_find(pat, s) >= 0
+    return len(find(pat, s)) > 0
+
+def full_match(pat: str, s: str) -> bool
+    if str_is_ascii(pat) and str_is_ascii(s)
+        sp = regex_spans(pat, s, 1)
+        if len(sp) == 0
+            return false
+        return sp.get(0).get(1) == len(s)
+    r = Regex(pat)
+    e = match_at(r.ast, s, 0)
+    return e == len(s)
+
+def replace(pat: str, s: str, rep: str) -> str
+    if str_is_ascii(pat) and str_is_ascii(s) and str_is_ascii(rep)
+        return regex_replace(pat, s, rep)
+    r = Regex(pat)
+    out = ""
+    i = 0
+    n = len(s)
+    while i <= n
+        e = match_at(r.ast, s, i)
+        if e >= 0 and e > i
+            out = out + rep
+            i = e
+        elif i < n
+            out = out + s.slice(i, i + 1)
+            i += 1
+        else
+            break
+    return out
+
+def replace_first(pat: str, s: str, rep: str) -> str
+    if str_is_ascii(pat) and str_is_ascii(s) and str_is_ascii(rep)
+        return regex_replace(pat, s, rep, 1)
+    seg = find(pat, s)
+    if len(seg) == 0
+        return s
+    return s.slice(0, seg.get(0)) + rep + s.slice(seg.get(1), len(s))
+
+def split(pat: str, s: str) -> list
+    if str_is_ascii(pat) and str_is_ascii(s)
+        return regex_split(pat, s)
+    r = Regex(pat)
+    out = []
+    cur = ""
+    i = 0
+    n = len(s)
+    while i <= n
+        e = match_at(r.ast, s, i)
+        if e >= 0 and e > i
+            out.append(cur)
+            cur = ""
+            i = e
+        elif i < n
+            cur = cur + s.slice(i, i + 1)
+            i += 1
+        else
+            break
+    out.append(cur)
+    return out
+
+def count_matches(pat: str, s: str) -> int
+    if str_is_ascii(pat) and str_is_ascii(s)
+        return len(regex_spans(pat, s))
+    return len(find_all(pat, s))

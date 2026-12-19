@@ -1,0 +1,5 @@
+import std.netbin as nb
+def spin()
+    gc()
+    return nb.tick_ms()
+print("g2=", spin() > 0)

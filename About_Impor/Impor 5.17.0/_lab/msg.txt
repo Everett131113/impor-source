@@ -1,0 +1,7 @@
+fix(ffi): 浮点返回值按 double 原型调用（此前恒 0.0）；修 std.decimal.split 的 codegen 阻塞
+
+- rt_ffi_call: 整数参数 + float/double 返回时按 double 原型调用取 XMM0。
+  修前 sqlite3_column_double 一律 0.0，修后 10.5 / 3.0 / 2.25 全部正确。
+- std.decimal.split: 把 part 的 var 提到 while 外，绕开「块内 var + 更深块 set」会生成
+  l_part 与 _f_part 两种名字的编译期缺陷（10 行最小复现已入 docs/已知缺陷-嵌套赋值-20261217.md）。
+- 新增 examples/recipes/money.impor: 全整数分的发票样板，含 split / split_weight 闭合校验。

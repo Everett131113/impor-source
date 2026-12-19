@@ -1,0 +1,41 @@
+64 位原生 VM：build64.ps1 + 一致性证据 + 顺手抓到的两个真 bug
+
+为什么：imporc_core/build/imp.exe 是 32 位（PE 0x014C），一个进程顶到 2 GB
+地址空间就报 E1013，长循环累积大列表会先死在墙前而不是死在算法上。
+impor/imporc.exe 与 bootstrap/imporc_prev.exe 本来就是 64 位，天花板只压
+在 VM CLI 上。
+
+怎么做：新增 imporc_core/build64.ps1，产物固定落 build64/，与 32 位 build/
+隔离，链接后读 PE 头断言 0x8664，不是就 throw。
+  -Compiler tcc  默认，用仓库自带的 impor/tcc/win32/x86_64-win32-tcc.exe
+                 （155 KB，tcc 0.9.27 x86_64，一直都在，只是没人用过）
+  -Compiler zig  zig cc -target x86_64-windows-gnu，
+                 -Zig <path> 不给就在 PATH 与 D:\tools\zig* 下自找
+  -NoTest        只编不跑单测
+
+顺手抓到的两个真 bug（tcc 放过了，clang/zig 当场报）：
+  1. imp_cjson.c:419  return dump_str(...) ? 1 : 0;  —— dump_str 返回 void，
+     tcc 当 0 处理，于是序列化任何字符串都被判成失败。改成先 dump 再看
+     b->p 是否非空。
+  2. test_indent.c 缺 #include "imp_set.h"，隐式声明 imp_set_init。
+
+实测（本机 Ryzen 5 7520U / 15.2 GB / Windows 11，重复三次取最好）：
+  构建+单测   tcc 36.7 s / zig 33.7 s，全绿
+  产物        tcc 10,339,840 B / zig 10,348,032 B，PE machine 均 0x8664
+  2.4 GB 用例 32 位第 4 块 E1013 exit 1 / 64 位 5 块全成 exit 0，3.30 s
+  test_set 20 万 has  32 位 35.5 ms / 64 位 19.3 ms
+  10 万元素线性查 1 万次  4128 ms / 462 ms
+  一致性      tools/parity_probe.ps1 新增 -ImpExe，32/64 两份 CSV
+              SHA-256 完全相同（0E2328E5…62BA7），差异仍只有在册的
+              chain-method #24
+
+parity_probe.ps1 的坑记一下：参数不能叫 -Imp/-imp，PowerShell 变量名
+不分大小写，会和脚本里 VM 可执行文件路径那个 $imp 撞在一起，导致两份
+CSV 都写成 parity64.csv。
+
+还没做（没验证的不写成已验证）：
+  - 默认发行物仍是 32 位：build.ps1 默认还出 build/imp.exe，dist/、密封包、
+    gates.yml 的数探针主路径都没切。
+  - bootstrap/cc64.bat / IMPOR_CC64_GCC 这条自举入口没动，固定点
+    D89C2659… 未在本轮复验。
+  - tcc 分支没加 -O1，速度与 32 位相当。

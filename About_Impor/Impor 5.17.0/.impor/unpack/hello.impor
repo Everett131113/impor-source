@@ -1,0 +1,3 @@
+def greet()
+    return "来自 mypkg 的问候"
+export greet

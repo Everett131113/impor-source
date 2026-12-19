@@ -1,0 +1,5 @@
+try
+    var x = 1 / 0
+    print("no")
+catch e
+    print("caught")

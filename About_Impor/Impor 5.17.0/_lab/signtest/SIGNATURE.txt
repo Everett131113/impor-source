@@ -1,0 +1,33 @@
+产物      : mp.exe
+大小      : 603568 字节
+SHA-256   : A5C02CA8951570DDDCF83D6AC7A33A4448C51E14F2415F109DE0E417495911DF
+签名方式  : 自签名代码签名证书（Authenticode / SHA-256）
+证书主题  : CN=Impor Lang, O=Everett131113, C=CN
+证书指纹  : F0C11C588C61CFECC24B788A4C401C9E13D2D8E2
+证书到期  : 2029-12-16
+时间戳    : 无（证书到期后签名即失效）
+生成时间  : 2026-12-16 18:30:19
+备注      : 回归测试用副本
+
+校验方法
+--------
+1) 哈希（不依赖任何证书，最可靠）：
+     powershell -c "(Get-FileHash 'mp.exe' -Algorithm SHA256).Hash"
+   应与上面的 SHA-256 完全一致。
+
+2) 签名状态：
+     powershell -c "Get-AuthenticodeSignature 'mp.exe' | Format-List Status,SignerCertificate"
+   Status 很可能不是 Valid，而是 UnknownError，提示"证书链在不受信任的根证书终止"。
+   这是**预期的**：证书是我们自己签的，没花钱买商业证书。
+   请改看 SignerCertificate.Thumbprint 是否等于上面的证书指纹。
+
+3) 本仓库的完整验收脚本：
+     pwsh -File tools\verify_artifact.ps1 -Artifact 'mp.exe' -ExpectedThumbprint F0C11C588C61CFECC24B788A4C401C9E13D2D8E2
+
+会看到什么
+----------
+双击这个 exe，Windows 可能仍然弹"未知发布者"或"Windows 已保护你的电脑"。
+自签名证书消不掉这一屏，只有购买商业代码签名证书（OV/EV）才行。
+签名在这里的作用是：证明这个文件从签出到现在没有被改过，并且签名者是
+上面那个证书指纹对应的私钥持有者。请以 SHA-256 和证书指纹核对来源，
+不要以"有没有蓝色警告框"判断文件是否可信。

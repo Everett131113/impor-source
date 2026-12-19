@@ -1,0 +1,23 @@
+import std.db as db
+def main()
+    var d = db.Db("_lab/p3.db")
+    var r = d.query("select 10.5 as lit, 3.0 as lit2, id, typeof(amount) as ty, amount from o limit 1")
+    print("r0", r[0])
+    var r2 = d.query("select 10.5 as a")
+    print("只取字面量浮点", r2[0])
+    var g = "C:/Windows/System32/winsqlite3.dll"
+    var h = d.h
+    var slot = ffi_alloc(8)
+    ffi_call(g, "sqlite3_prepare_v2", [h, "select 10.5, 'x'", -1, slot, 0], "int", ["addr","cstr","int","addr","addr"], "cdecl")
+    var st = ffi_read_i64(slot)
+    print("step", ffi_call(g, "sqlite3_step", [st], "int", ["addr"], "cdecl"))
+    print("coltype0", ffi_call(g, "sqlite3_column_type", [st, 0], "int", ["addr","int"], "cdecl"))
+    print("coldouble0", ffi_call(g, "sqlite3_column_double", [st, 0], "float", ["addr","int"], "cdecl"))
+    print("coltext0", ffi_call(g, "sqlite3_column_text", [st, 0], "cstr", ["addr","int"], "cdecl"))
+main()
+@@rt:408057
+@@dep:std.db:5580:# std/db —— SQLite 访问层（用系统自带的库，不需要下载任何东西）
+#
+# 为什:l")
+            set self.h = 0
+        return 0

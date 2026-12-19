@@ -1,0 +1,2 @@
+var s = "a\"b"
+print("len=" + str(len(s)) + " s=" + s)

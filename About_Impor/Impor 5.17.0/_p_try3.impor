@@ -1,0 +1,14 @@
+var __why = ""
+def _try(path) {
+    var lib = nil
+    try
+        set lib = ffi_open(path)
+    catch e
+        set __why = to_str(e.msg)
+        return false
+    if lib == nil {
+        return false
+    }
+    return true
+}
+print("try ok = " + to_str(_try("nope.dll")))

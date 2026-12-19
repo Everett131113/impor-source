@@ -1,0 +1,153 @@
+# lib/std/state.impor —— 有限状态机与事件总线
+# 状态机用「源状态|事件 → 目标状态」扁平表，跳转只看一次字典查询；
+# 事件总线支持普通回调与一次性回调（once）。
+
+class FSM
+    def __init__(self, start: str)
+        self.start = start
+        self.state = start
+        self.trans = {}
+        self.log = []
+        self.hits = 0
+        self.rejects = 0
+
+    def add(self, src: str, ev: str, dst: str)
+        self.trans.set(src + "|" + ev, dst)
+        return self
+
+    def can(self, ev: str) -> bool
+        return self.trans.has(self.state + "|" + ev)
+
+    def fire(self, ev: str) -> str
+        old = self.state
+        dst = self.trans.get(old + "|" + ev)
+        if dst == nil
+            self.rejects += 1
+            return old
+        self.hits += 1
+        self.state = dst
+        self.log.append([old, ev, dst])
+        return dst
+
+    def reset(self)
+        self.state = self.start
+        self.log = []
+        self.hits = 0
+        self.rejects = 0
+
+    def path(self) -> list
+        out = [self.start]
+        i = 0
+        while i < len(self.log)
+            out.append(self.log.get(i).get(2))
+            i += 1
+        return out
+
+    def stats(self) -> dict
+        return {"state": self.state, "hits": self.hits, "rejects": self.rejects}
+
+class Bus
+    def __init__(self)
+        self.subs = {}
+        self.once = {}
+        self.emitted = 0
+
+    def on(self, ev: str, fn)
+        xs = self.subs.get(ev)
+        if xs == nil
+            xs = []
+            self.subs.set(ev, xs)
+        xs.append(fn)
+        return len(xs)
+
+    def once(self, ev: str, fn)
+        xs = self.once.get(ev)
+        if xs == nil
+            xs = []
+            self.once.set(ev, xs)
+        xs.append(fn)
+        return len(xs)
+
+    def off(self, ev: str)
+        if self.subs.has(ev)
+            self.subs.remove(ev)
+            return true
+        return false
+
+    def count(self, ev: str) -> int
+        n = 0
+        xs = self.subs.get(ev)
+        if xs != nil
+            n += len(xs)
+        ys = self.once.get(ev)
+        if ys != nil
+            n += len(ys)
+        return n
+
+    def emit(self, ev: str, data) -> int
+        self.emitted += 1
+        n = 0
+        xs = self.subs.get(ev)
+        if xs != nil
+            i = 0
+            while i < len(xs)
+                f = xs.get(i)
+                f(data)
+                n += 1
+                i += 1
+        ys = self.once.get(ev)
+        if ys != nil
+            i = 0
+            while i < len(ys)
+                f = ys.get(i)
+                f(data)
+                n += 1
+                i += 1
+            self.once.remove(ev)
+        return n
+
+    def events(self) -> list
+        return self.subs.keys()
+
+def traffic_light() -> FSM
+    f = FSM("red")
+    f.add("red", "go", "green")
+    f.add("green", "warn", "yellow")
+    f.add("yellow", "stop", "red")
+    f.add("red", "skip", "red")
+    return f
+
+def order_flow() -> FSM
+    f = FSM("new")
+    f.add("new", "pay", "paid")
+    f.add("paid", "ship", "shipped")
+    f.add("shipped", "receive", "done")
+    f.add("paid", "refund", "refunded")
+    f.add("new", "cancel", "cancelled")
+    return f
+
+def demo() -> list
+    r = []
+    f = traffic_light()
+    r.append(f.fire("go"))
+    r.append(f.fire("go"))
+    r.append(f.fire("warn"))
+    r.append(f.state)
+    r.append(f.path())
+    r.append(f.stats())
+    o = order_flow()
+    o.fire("pay")
+    o.fire("ship")
+    r.append(o.state)
+    r.append(o.can("receive"))
+    r.append(o.can("refund"))
+    b = Bus()
+    total = [0]
+    b.on("tick", lambda v: total.set(0, total.get(0) + v))
+    b.once("tick", lambda v: total.set(0, total.get(0) + 100))
+    r.append(b.emit("tick", 5))
+    r.append(total.get(0))
+    r.append(b.emit("tick", 5))
+    r.append(total.get(0))
+    r.append(b.count("tick"))
+    return r

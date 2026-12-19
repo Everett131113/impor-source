@@ -1,0 +1,393 @@
+# std/stats —— 描述统计与相关性（全部按单趟或两趟线性扫描实现）
+
+def total(xs: list) -> float
+    var s = 0.0
+    for x in xs
+        s = s + x
+    return s
+
+def mean(xs: list) -> float
+    var n = len(xs)
+    if n == 0
+        return 0.0
+    return total(xs) / float(n)
+
+def sorted_copy(xs: list) -> list
+    var out = xs.copy()
+    out.sort()
+    return out
+
+def median(xs: list) -> float
+    var n = len(xs)
+    if n == 0
+        return 0.0
+    var s = sorted_copy(xs)
+    if n % 2 == 1
+        return s.get(int(n / 2))
+    return (s.get(int(n / 2) - 1) + s.get(int(n / 2))) / 2.0
+
+def mode(xs: list)
+    var n = len(xs)
+    if n == 0
+        return nil
+    var s = sorted_copy(xs)
+    var best = s.get(0)
+    var bestn = 0
+    var i = 0
+    while i < n
+        var j = i
+        while j < n and s.get(j) == s.get(i)
+            j += 1
+        if j - i > bestn
+            bestn = j - i
+            best = s.get(i)
+        i = j
+    return best
+
+def mode_all(xs: list) -> list
+    var n = len(xs)
+    if n == 0
+        return []
+    var s = sorted_copy(xs)
+    var counts = []
+    var i = 0
+    while i < n
+        var j = i
+        while j < n and s.get(j) == s.get(i)
+            j += 1
+        counts.append(j - i)
+        i = j
+    var top = 0
+    for c in counts
+        if c > top
+            top = c
+    var out = []
+    i = 0
+    var k = 0
+    while i < n
+        j = i
+        while j < n and s.get(j) == s.get(i)
+            j += 1
+        if counts.get(k) == top
+            out.append(s.get(i))
+        k += 1
+        i = j
+    return out
+
+def minv(xs: list) -> float
+    if len(xs) == 0
+        return 0.0
+    var m = xs.get(0)
+    for x in xs
+        if x < m
+            m = x
+    return m
+
+def maxv(xs: list) -> float
+    if len(xs) == 0
+        return 0.0
+    var m = xs.get(0)
+    for x in xs
+        if x > m
+            m = x
+    return m
+
+def span(xs: list) -> float
+    if len(xs) == 0
+        return 0.0
+    return maxv(xs) - minv(xs)
+
+def variance(xs: list) -> float
+    var n = len(xs)
+    if n < 2
+        return 0.0
+    var m = mean(xs)
+    var s = 0.0
+    for x in xs
+        var d = x - m
+        s = s + d * d
+    return s / float(n)
+
+def variance_sample(xs: list) -> float
+    var n = len(xs)
+    if n < 2
+        return 0.0
+    var m = mean(xs)
+    var s = 0.0
+    for x in xs
+        var d = x - m
+        s = s + d * d
+    return s / float(n - 1)
+
+def stddev(xs: list) -> float
+    return sqrt(variance(xs))
+
+def stddev_sample(xs: list) -> float
+    return sqrt(variance_sample(xs))
+
+def mad(xs: list) -> float
+    var n = len(xs)
+    if n == 0
+        return 0.0
+    var m = mean(xs)
+    var s = 0.0
+    for x in xs
+        var d = x - m
+        if d < 0.0
+            d = -d
+        s = s + d
+    return s / float(n)
+
+def quantile(xs: list, q: float) -> float
+    var n = len(xs)
+    if n == 0
+        return 0.0
+    if q <= 0.0
+        return minv(xs)
+    if q >= 1.0
+        return maxv(xs)
+    var s = sorted_copy(xs)
+    var pos = q * float(n - 1)
+    var lo = int(pos)
+    var hi = lo + 1
+    if hi >= n
+        return s.get(lo)
+    var frac = pos - float(lo)
+    return s.get(lo) * (1.0 - frac) + s.get(hi) * frac
+
+def percentile(xs: list, p: float) -> float
+    return quantile(xs, p / 100.0)
+
+def iqr(xs: list) -> float
+    return quantile(xs, 0.75) - quantile(xs, 0.25)
+
+def skewness(xs: list) -> float
+    var n = len(xs)
+    if n < 3
+        return 0.0
+    var m = mean(xs)
+    var sd = stddev(xs)
+    if sd == 0.0
+        return 0.0
+    var s = 0.0
+    for x in xs
+        var d = (x - m) / sd
+        s = s + d * d * d
+    return s / float(n)
+
+def kurtosis(xs: list) -> float
+    var n = len(xs)
+    if n < 4
+        return 0.0
+    var m = mean(xs)
+    var sd = stddev(xs)
+    if sd == 0.0
+        return 0.0
+    var s = 0.0
+    for x in xs
+        var d = (x - m) / sd
+        s = s + d * d * d * d
+    return s / float(n) - 3.0
+
+def covariance(xs: list, ys: list) -> float
+    var n = len(xs)
+    if len(ys) < n
+        n = len(ys)
+    if n < 2
+        return 0.0
+    var mx = mean(xs)
+    var my = mean(ys)
+    var s = 0.0
+    var i = 0
+    while i < n
+        s = s + (xs.get(i) - mx) * (ys.get(i) - my)
+        i += 1
+    return s / float(n)
+
+def correlation(xs: list, ys: list) -> float
+    var n = len(xs)
+    if len(ys) < n
+        n = len(ys)
+    if n < 2
+        return 0.0
+    var mx = mean(xs)
+    var my = mean(ys)
+    var sxy = 0.0
+    var sxx = 0.0
+    var syy = 0.0
+    var i = 0
+    while i < n
+        var dx = xs.get(i) - mx
+        var dy = ys.get(i) - my
+        sxy = sxy + dx * dy
+        sxx = sxx + dx * dx
+        syy = syy + dy * dy
+        i += 1
+    if sxx == 0.0 or syy == 0.0
+        return 0.0
+    return sxy / sqrt(sxx * syy)
+
+def linear_fit(xs: list, ys: list) -> list
+    var n = len(xs)
+    if len(ys) < n
+        n = len(ys)
+    if n < 2
+        return [0.0, 0.0]
+    var mx = mean(xs)
+    var my = mean(ys)
+    var sxy = 0.0
+    var sxx = 0.0
+    var i = 0
+    while i < n
+        var dx = xs.get(i) - mx
+        sxy = sxy + dx * (ys.get(i) - my)
+        sxx = sxx + dx * dx
+        i += 1
+    if sxx == 0.0
+        return [0.0, my]
+    var slope = sxy / sxx
+    return [slope, my - slope * mx]
+
+def zscore(xs: list) -> list
+    var m = mean(xs)
+    var sd = stddev(xs)
+    var out = []
+    for x in xs
+        if sd == 0.0
+            out.append(0.0)
+        else
+            out.append((x - m) / sd)
+    return out
+
+def histogram(xs: list, bins: int) -> list
+    var out = []
+    var i = 0
+    while i < bins
+        out.append(0)
+        i += 1
+    if len(xs) == 0 or bins <= 0
+        return out
+    var lo = minv(xs)
+    var hi = maxv(xs)
+    if hi == lo
+        out.set(0, len(xs))
+        return out
+    var w = (hi - lo) / float(bins)
+    for x in xs
+        var k = int((x - lo) / w)
+        if k >= bins
+            k = bins - 1
+        if k < 0
+            k = 0
+        out.set(k, out.get(k) + 1)
+    return out
+
+def moving_average(xs: list, w: int) -> list
+    var n = len(xs)
+    var out = []
+    if w <= 0 or n == 0
+        return out
+    var i = 0
+    while i + w <= n
+        var s = 0.0
+        var j = i
+        while j < i + w
+            s = s + xs.get(j)
+            j += 1
+        out.append(s / float(w))
+        i += 1
+    return out
+
+def ema(xs: list, alpha: float) -> list
+    var out = []
+    if len(xs) == 0
+        return out
+    var cur = xs.get(0)
+    out.append(cur)
+    var i = 1
+    while i < len(xs)
+        cur = alpha * xs.get(i) + (1.0 - alpha) * cur
+        out.append(cur)
+        i += 1
+    return out
+
+def weighted_mean(xs: list, ws: list) -> float
+    var n = len(xs)
+    if len(ws) < n
+        n = len(ws)
+    var s = 0.0
+    var w = 0.0
+    var i = 0
+    while i < n
+        s = s + xs.get(i) * ws.get(i)
+        w = w + ws.get(i)
+        i += 1
+    if w == 0.0
+        return 0.0
+    return s / w
+
+def geometric_mean(xs: list) -> float
+    var n = len(xs)
+    if n == 0
+        return 0.0
+    var s = 0.0
+    for x in xs
+        if x <= 0.0
+            return 0.0
+        s = s + log(x)
+    return exp(s / float(n))
+
+def harmonic_mean(xs: list) -> float
+    var n = len(xs)
+    if n == 0
+        return 0.0
+    var s = 0.0
+    for x in xs
+        if x == 0.0
+            return 0.0
+        s = s + 1.0 / x
+    return float(n) / s
+
+def entropy(xs: list) -> float
+    var n = len(xs)
+    if n == 0
+        return 0.0
+    var s = 0.0
+    for x in xs
+        if x > 0.0
+            s = s + x * log(x)
+    return -s / float(n)
+
+def unique_count(xs: list) -> int
+    var seen = {}
+    for x in xs
+        seen.set(to_str(x), 1)
+    return seen.len()
+
+def cumulative(xs: list) -> list
+    var out = []
+    var s = 0.0
+    for x in xs
+        s = s + x
+        out.append(s)
+    return out
+
+def diff(xs: list) -> list
+    var out = []
+    var i = 1
+    while i < len(xs)
+        out.append(xs.get(i) - xs.get(i - 1))
+        i += 1
+    return out
+
+def describe(xs: list) -> dict
+    var d = {}
+    d.set("n", len(xs))
+    d.set("mean", mean(xs))
+    d.set("median", median(xs))
+    d.set("min", minv(xs))
+    d.set("max", maxv(xs))
+    d.set("stddev", stddev(xs))
+    d.set("q1", quantile(xs, 0.25))
+    d.set("q3", quantile(xs, 0.75))
+    return d

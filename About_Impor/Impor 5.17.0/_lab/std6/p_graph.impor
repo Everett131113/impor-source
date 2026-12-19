@@ -1,0 +1,3 @@
+use std.graph
+var g = Graph(true)
+print(g.names)

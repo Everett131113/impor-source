@@ -1,0 +1,13 @@
+use seg_a
+var xs = [5, 3, 8, 1, 9, 2]
+var st = SegSum(xs)
+print(st.query(0, 3))
+print(st.all_sum())
+st.update(1, 10)
+print(st.query(0, 3))
+
+@@rt:390144
+@@dep:seg_a:1272:# lib/std/seg.impor —— 区间结构
+# 迭代式线段树（区间和 / 区间最值）:_sum(self) -> int
+        return self.t.get(1)
+

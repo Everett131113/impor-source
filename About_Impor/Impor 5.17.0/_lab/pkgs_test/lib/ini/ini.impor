@@ -1,0 +1,42 @@
+# ini 0.1.0 — INI 配置解析
+# 键名统一扁平成 "段.键"，方便直接用 d["db.host"] 取；段名缺省为 default。
+
+def parse(text)
+    var out = {}
+    var sec = "default"
+    for raw in strlines(text)
+        var line = trim(raw)
+        if len(line) > 0
+            var c0 = strcut(line, 0, 1)
+            if c0 != "#" and c0 != ";"
+                if c0 == "["
+                    var e = strfind(line, "]")
+                    if e > 0
+                        set sec = strcut(line, 1, e)
+                else
+                    var eq = strfind(line, "=")
+                    if eq > 0
+                        var k = trim(strcut(line, 0, eq))
+                        var v = trim(strcut(line, eq + 1, len(line)))
+                        out[sec + "." + k] = v
+    return out
+
+def get(d, sec, key, dflt)
+    try
+        return d[sec + "." + key]
+    catch e
+        return dflt
+
+def sections(d)
+    var out = []
+    for k in d
+        var p = strfind(k, ".")
+        var s = strcut(k, 0, p)
+        var seen = false
+        for w in out
+            if w == s
+                set seen = true
+        if seen == false
+            arrappend(out, s)
+    arrsort(out)
+    return out

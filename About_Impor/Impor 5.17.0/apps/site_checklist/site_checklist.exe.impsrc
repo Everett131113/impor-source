@@ -1,0 +1,336 @@
+// site_checklist.impor —— 现场巡检清单（1.0.0）
+// ---------------------------------------------------------------------------
+// 干什么：读一份巡检模板，逐项问、逐项判，最后出一份能打印签字的 HTML 记录。
+// 给谁用：设备巡检、班前点检、安全自查。他们现在的做法是打印一张纸，
+//         拿笔填，回来再抄进 Excel——抄错、漏项、字迹认不出，是常态。
+//
+// 为什么不是「填好的表 -> 判定」：那种做法和检测报告生成器重复了。
+// 清单的价值在「逐项引导」——漏掉一项就出不了记录，这才叫清单。
+//
+// 用法：
+//     site_checklist.exe                          # 用同目录 checklist-template.txt
+//     site_checklist.exe 我的模板.txt              # 指定模板
+//     site_checklist.exe 我的模板.txt 张工 夜班    # 带巡检人和班次
+//
+// 模板格式（每行一项，| 分隔）：
+//     项目名|类型|判据|说明
+//     出口压力|num|0.60~0.80|MPa
+//     油位|enum|正常,偏低,缺油|视镜
+//     急停|bool|正常|按一次
+//     管道泄漏|text||写位置
+// 以 # 开头的行是注释，第一行注释用作标题。
+//
+// 判定规则：
+//     num   "0.60~0.80" 区间 / ">=8" 下限 / "<=95" 上限
+//     enum  逗号分隔的选项，第一项视为合格
+//     bool  输入 正常/OK/是/y/1 视为合格
+//     text  只记录，不判定
+// ---------------------------------------------------------------------------
+
+const VER = "1.0.0"
+const DEF_TPL = "checklist-template.txt"
+
+var g_tpl = DEF_TPL
+var g_who = "（未填写）"
+var g_shift = "（未填写）"
+
+def has(s, sub)
+    if strfind(s, sub) >= 0
+        return 1
+    return 0
+
+def pad2(s)
+    if len(s) == 1
+        return "0" + s
+    return s
+
+def trim_all(s)
+    return trim(s)
+
+def is_dig(c)
+    if strfind("0123456789", c) >= 0
+        return 1
+    return 0
+
+# 判断一段文字是不是数字。为什么必须有这个：
+# to_num("正常") 会安静地返回 0，于是「出口压力」填了「正常」就被判成不合格，
+# 记录里看着像设备超压，实际是填错格了。清单可以拒收，但不能编造结论。
+def looks_num(s)
+    var t = trim(s)
+    if len(t) == 0
+        return 0
+    var i = 0
+    var dots = 0
+    while i < len(t)
+        var c = strcut(t, i, i + 1)
+        if c == "-" and i == 0
+            set i = i + 1
+        if i < len(t)
+            var d = strcut(t, i, i + 1)
+            if d == "."
+                set dots = dots + 1
+                if dots > 1
+                    return 0
+            else
+                if not is_dig(d)
+                    return 0
+        set i = i + 1
+    return 1
+
+# ============ 判定 ============
+# 返回 "合格" / "不合格" / "记录"
+def judge(typ, rule, val)
+    var t = trim(typ)
+    var v = trim(val)
+    if t == "text"
+        return "记录"
+    if t == "bool"
+        var u = upper(v)
+        if u == "正常" or u == "OK" or u == "是" or u == "Y" or u == "1" or u == "TRUE"
+            return "合格"
+        if len(u) == 0
+            return "未填"
+        return "不合格"
+    if t == "enum"
+        var opts = strsplit(rule, ",")
+        if len(opts) == 0
+            return "记录"
+        if trim(opts[0]) == v
+            return "合格"
+        var i = 0
+        while i < len(opts)
+            if trim(opts[i]) == v
+                return "不合格"
+            set i = i + 1
+        return "未识别"
+    if t == "num"
+        if len(v) == 0
+            return "未填"
+        if not looks_num(v)
+            return "未识别"
+        var r = trim(rule)
+        if has(r, "~")
+            var k = strfind(r, "~")
+            var lo = to_num(trim(strcut(r, 0, k)))
+            var hi = to_num(trim(strcut(r, k + 1, len(r))))
+            var x = to_num(v)
+            if len(v) == 0
+                return "未填"
+            if x >= lo and x <= hi
+                return "合格"
+            return "不合格"
+        if has(r, ">=")
+            var lo2 = to_num(trim(strcut(r, 2, len(r))))
+            var x2 = to_num(v)
+            if len(v) == 0
+                return "未填"
+            if x2 >= lo2
+                return "合格"
+            return "不合格"
+        if has(r, "<=")
+            var hi2 = to_num(trim(strcut(r, 2, len(r))))
+            var x3 = to_num(v)
+            if len(v) == 0
+                return "未填"
+            if x3 <= hi2
+                return "合格"
+            return "不合格"
+        return "记录"
+    return "记录"
+
+# ============ 时间 ============
+def fmt_now()
+    var f = strsplit(now(), " ")
+    if len(f) < 5
+        return now()
+    var mon = "JanFebMarAprMayJunJulAugSepOctNovDec"
+    var mi = div(strfind(mon, f[1]), 3) + 1
+    return f[4] + "-" + pad2(str(mi)) + "-" + pad2(f[2]) + " " + f[3]
+
+def stamp_compact()
+    var f = strsplit(now(), " ")
+    if len(f) < 5
+        return "record"
+    var mon = "JanFebMarAprMayJunJulAugSepOctNovDec"
+    var mi = div(strfind(mon, f[1]), 3) + 1
+    var hm = strreplace(f[3], ":", "")
+    return f[4] + pad2(str(mi)) + pad2(f[2]) + "-" + hm
+
+def esc(s)
+    var t = strreplace(s, "&", "&amp;")
+    set t = strreplace(t, "<", "&lt;")
+    set t = strreplace(t, ">", "&gt;")
+    return t
+
+# ============ 主流程 ============
+var cli = args()
+# 第一个参数只有「确实是个文件」才算模板。现场没人愿意先敲一遍
+# checklist-template.txt 才轮到自己填名字——直接 site_checklist.exe 张工 夜班 就该能跑。
+if len(cli) >= 1
+    if fileexists(cli[0])
+        set g_tpl = cli[0]
+        if len(cli) >= 2
+            set g_who = cli[1]
+        if len(cli) >= 3
+            set g_shift = cli[2]
+    else
+        set g_who = cli[0]
+        if len(cli) >= 2
+            set g_shift = cli[1]
+
+print("现场巡检清单 v", VER)
+
+if not fileexists(g_tpl)
+    print("")
+    print("找不到模板：", g_tpl)
+    print("模板格式：项目名|类型|判据|说明")
+    print("示例见 checklist-template.txt")
+    exit(1)
+
+var text = fileread(g_tpl)
+var lines = strsplit(text, "\n")
+
+var title = "现场巡检记录"
+var names = []
+var types = []
+var rules = []
+var notes = []
+var i = 0
+while i < len(lines)
+    var raw = lines[i]
+    if len(raw) > 0 and strcut(raw, len(raw) - 1, len(raw)) == "\r"
+        set raw = strcut(raw, 0, len(raw) - 1)
+    var t = trim(raw)
+    if len(t) > 0 and strstart(t, "#")
+        if len(names) == 0
+            set title = trim(strcut(t, 1, len(t)))
+    if len(t) > 0 and not strstart(t, "#")
+        var f = strsplit(t, "|")
+        if len(f) >= 3
+            arrappend(names, trim(f[0]))
+            arrappend(types, trim(f[1]))
+            arrappend(rules, trim(f[2]))
+            if len(f) >= 4
+                arrappend(notes, trim(f[3]))
+            else
+                arrappend(notes, "")
+    set i = i + 1
+
+var n = len(names)
+if n == 0
+    print("")
+    print("模板里没有解析出任何项目。检查每行是否是 项目|类型|判据|说明")
+    exit(2)
+
+print("")
+print("模板：", g_tpl)
+print("项目数：", n)
+print("巡检人：", g_who, "   班次：", g_shift)
+print("")
+print("逐项输入。num 填数字，enum 填选项文字，bool 填 正常/异常，text 随便写。")
+print("直接回车跳过（会在记录里标成「未填」，不会假装合格）。")
+print("")
+
+var vals = []
+var marks = []
+i = 0
+while i < n
+    print("[" + str(i + 1) + "/" + str(n) + "] " + names[i] + "   （" + types[i] + "）")
+    if len(rules[i]) > 0
+        print("    判据：" + rules[i])
+    if len(notes[i]) > 0
+        print("    说明：" + notes[i])
+    var v = input()
+    set v = trim(v)
+    arrappend(vals, v)
+    var m = judge(types[i], rules[i], v)
+    arrappend(marks, m)
+    print("    -> " + m)
+    print("")
+    set i = i + 1
+
+# ---- 汇总 ----
+var n_ok = 0
+var n_bad = 0
+var n_miss = 0
+var n_rec = 0
+i = 0
+while i < n
+    var m = marks[i]
+    if m == "合格"
+        set n_ok = n_ok + 1
+    if m == "不合格"
+        set n_bad = n_bad + 1
+    if m == "未填" or m == "未识别"
+        set n_miss = n_miss + 1
+    if m == "记录"
+        set n_rec = n_rec + 1
+    set i = i + 1
+
+print("")
+print("汇总：合格 ", n_ok, "  不合格 ", n_bad, "  未填 ", n_miss, "  记录 ", n_rec)
+
+# ---- 生成 HTML ----
+# 花括号在 Impor 字符串里是插值符，直接写 CSS/HTML 会被当变量求值，
+# 所以统一用 @LB@ / @RB@ 占位，最后一次替换。
+var LB = chr(123)
+var RB = chr(125)
+
+var h = ""
+set h = h + "<!DOCTYPE html><html lang='zh'><head><meta charset='utf-8'>"
+set h = h + "<title>" + esc(title) + "</title><style>"
+set h = h + "body@LB@font-family:'Microsoft YaHei',sans-serif;max-width:900px;margin:32px auto;padding:0 20px;color:#1a1a1a;line-height:1.6@RB@"
+set h = h + "h1@LB@font-size:22px;border-bottom:2px solid #1a1a1a;padding-bottom:10px@RB@"
+set h = h + ".meta@LB@color:#555;font-size:14px;margin:12px 0 24px@RB@"
+set h = h + "table@LB@width:100%;border-collapse:collapse;font-size:14px@RB@"
+set h = h + "th,td@LB@border:1px solid #bbb;padding:8px 10px;text-align:left;vertical-align:top@RB@"
+set h = h + "th@LB@background:#f2f2f2;font-weight:600@RB@"
+set h = h + ".ok@LB@color:#0a7d28;font-weight:600@RB@"
+set h = h + ".bad@LB@color:#c00;font-weight:600;background:#fff2f2@RB@"
+set h = h + ".miss@LB@color:#b8860b;font-weight:600@RB@"
+set h = h + ".sign@LB@margin-top:36px;display:flex;justify-content:space-between;font-size:14px@RB@"
+set h = h + ".sign div@LB@width:30%;border-top:1px solid #333;padding-top:6px;text-align:center@RB@"
+set h = h + "@media print@LB@body@LB@margin:0@RB@.noscreen@LB@display:none@RB@@RB@"
+set h = h + "</style></head><body>"
+set h = h + "<h1>" + esc(title) + "</h1>"
+set h = h + "<div class='meta'>巡检时间：" + fmt_now() + "　　巡检人：" + esc(g_who) + "　　班次：" + esc(g_shift) + "</div>"
+set h = h + "<table><tr><th style='width:26%'>项目</th><th style='width:22%'>判据</th><th style='width:26%'>实测/实际情况</th><th style='width:12%'>判定</th><th>说明</th></tr>"
+
+i = 0
+while i < n
+    var cls = ""
+    var m = marks[i]
+    if m == "合格"
+        set cls = "ok"
+    if m == "不合格"
+        set cls = "bad"
+    if m == "未填" or m == "未识别"
+        set cls = "miss"
+    var show_val = vals[i]
+    if len(show_val) == 0
+        set show_val = "—"
+    set h = h + "<tr><td>" + esc(names[i]) + "</td><td>" + esc(rules[i]) + "</td><td>" + esc(show_val) + "</td><td class='" + cls + "'>" + m + "</td><td>" + esc(notes[i]) + "</td></tr>"
+    set i = i + 1
+
+set h = h + "</table>"
+set h = h + "<div class='meta' style='margin-top:20px'>合计 " + str(n) + " 项：合格 " + str(n_ok) + "，不合格 " + str(n_bad) + "，未填 " + str(n_miss) + "，仅记录 " + str(n_rec) + "。</div>"
+if n_bad > 0 or n_miss > 0
+    set h = h + "<div style='color:#c00;font-size:14px;margin-top:8px'>存在不合格或未填项，本记录不能作为合格结论使用，需复检并注明原因。</div>"
+set h = h + "<div class='sign'><div>巡检人签字</div><div>班组长签字</div><div>日期</div></div>"
+set h = h + "</body></html>"
+
+set h = strreplace(h, "@LB@", LB)
+set h = strreplace(h, "@RB@", RB)
+
+var out = "巡检记录-" + stamp_compact() + ".html"
+if filewrite(out, h)
+    print("")
+    print("已生成 ", out, "（", len(h), " 字节），用浏览器打开后 Ctrl+P 直接打印签字。")
+else
+    print("")
+    print("写 HTML 失败：", out)
+
+print("完成。")
+exit(0)
+
+@@rt:386895

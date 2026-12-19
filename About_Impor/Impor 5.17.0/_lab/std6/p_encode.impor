@@ -1,0 +1,2 @@
+use std.encode
+print(hex_encode("AB"))

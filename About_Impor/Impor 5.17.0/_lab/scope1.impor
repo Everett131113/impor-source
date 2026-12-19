@@ -1,0 +1,16 @@
+def build(n)
+  var a = []
+  var i = 0
+  while i < n
+    set a = a + [i]
+    set i = i + 1
+  return [type(a), len(a)]
+
+var r = build(30000)
+print("函数局部：", r)
+
+def count_len(x)
+  return len(x)
+
+var g = build(30000)
+print("返回后再 len：", count_len(g), type(g))

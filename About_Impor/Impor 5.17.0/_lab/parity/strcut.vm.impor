@@ -1,0 +1,1 @@
+print(strcut("abcdef", 1, 3))

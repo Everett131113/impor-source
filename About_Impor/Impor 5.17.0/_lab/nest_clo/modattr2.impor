@@ -1,0 +1,7 @@
+import std.netbin as nb
+def ms()
+    return nb.tick_ms()
+def ms2()
+    var t = nb.tick_ms()
+    return t
+print("in-func=", ms() > 0, ms2() > 0)

@@ -1,0 +1,30 @@
+VM：sqlite 窄桥长成通用 FFI，std 标准库在原生后端真正跑起来
+
+通用 FFI（新增 imp_ffi.c / imp_ffi.h，删掉 imp_sqlite_bridge）
+- 白名单：内置 sqlite3 三名 + .impor/ffi_allow.json（4 级候选目录，basename 大小写不敏感）
+- 库缓存 32、A→W 自动切换（cstr 参数 UTF-8 → UTF-16，中文路径才打得开）
+- 受控缓冲区 128 块：ffi_alloc 返回真地址，off+len 越界报 E1099
+- 参数/返回类型名与自举侧 rt_ffi_* 逐字一致；整数与浮点参数混用直接拒绝（x64 选寄存器由类型定）
+- 返回分五档原型：int(32 位 + 符号扩展) / int64 / double / void / cstr
+- 14 个内建：ffi_alloc…ffi_call、mem_get8、mem_put8
+
+VM 侧（imp_vm.c）
+- 内建由 3 个扩到 14 个，名表与枚举逐项对齐
+- 模块搜索根补 impor/std/、impor/ —— import std.mem 以前落到「std 保留空表」，于是每个方法都报 E1006
+- import 不再吞模块错误（半张空表曾把真原因埋成 E1010）
+- 第二条 call_builtin 路径补 g_err 检查；错误只打印一次（g_err_reported + imp_vm_error_reported）
+
+前端（imp_parse.c）
+- 认 export 修饰词与名单式导出（export def f / export f），std/*.impor 恢复可加载
+
+实测（原生 VM，x64）
+- msvcrt.strlen=5；VirtualAlloc 返回真地址；memset + mem_get8=65,65
+- ffi_alloc_str("中文ab") size=9 且回读一致；sqrt(16.0)=4.0
+- version.dll 不在清单：E1099 三段文案，exit 1，不崩
+- std.mem：alloc/get8/put8/move 全通
+- std.netbin：TCP 回环 connect → send_text_fast("PING") → recv 得 PONG:PING，close/cleanup=0
+- t07_sqlite 仍 3 2；六道闸门 6/6；任务计分表 8/8（DIFF 0 GAP 0）
+
+文档
+- docs/semantics.md §11 重写为通用 FFI 契约（含「白名单是引用声明不是安全边界」）
+- 新增 §13 模块契约：export / 搜索根 / 错误不静默

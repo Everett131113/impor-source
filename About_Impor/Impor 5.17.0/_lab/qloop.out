@@ -1,0 +1,10 @@
+prepare 0
+ncol 2
+step0 100
+  cell 0 ty 1
+  cell 1 ty 3
+  next step 100
+  cell 0 ty 1
+  cell 1 ty 3
+  next step 101
+rows 2 [{'0': 1, '1': 3}, {'0': 1, '1': 3}]

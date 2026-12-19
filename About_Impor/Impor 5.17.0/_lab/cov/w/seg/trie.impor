@@ -1,0 +1,202 @@
+# lib/std/trie.impor —— 前缀树（字典树）
+# 用途：自动补全、词频统计、前缀计数、最长前缀匹配。
+# 节点用字典表示（kids / end / cnt），比一层层实例快，也更好存快照。
+
+def node_new()
+    return {"kids": {}, "end": 0, "cnt": 0}
+
+def sort_str(xs: list) -> list
+    var n = len(xs)
+    if n <= 1
+        return xs.copy()
+    var half = int(n / 2)
+    var a = sort_str(xs[0:half])
+    var b = sort_str(xs[half:n])
+    var out = []
+    var i = 0
+    var j = 0
+    while i < len(a) and j < len(b)
+        if a[i] <= b[j]
+            out.append(a[i])
+            i += 1
+        else
+            out.append(b[j])
+            j += 1
+    while i < len(a)
+        out.append(a[i])
+        i += 1
+    while j < len(b)
+        out.append(b[j])
+        j += 1
+    return out
+
+class Trie
+    def __init__(self)
+        self.root = node_new()
+        self.words = 0
+        self.nodes = 1
+
+    def clear(self)
+        self.root = node_new()
+        self.words = 0
+        self.nodes = 1
+
+    def wc(self) -> int
+        return self.words
+
+    def node_count(self) -> int
+        return self.nodes
+
+    def insert(self, w: str) -> int
+        var node = self.root
+        var i = 0
+        var n = len(w)
+        while i < n
+            var ch = w[i:i + 1]
+            var nxt = node.get("kids").get(ch)
+            if nxt == nil
+                nxt = node_new()
+                node.get("kids").set(ch, nxt)
+                self.nodes += 1
+            node = nxt
+            node.set("cnt", node.get("cnt") + 1)
+            i += 1
+        if node.get("end") == 0
+            node.set("end", 1)
+            self.words += 1
+        return self.words
+
+    def find_node(self, w: str)
+        var node = self.root
+        var i = 0
+        var n = len(w)
+        while i < n
+            node = node.get("kids").get(w[i:i + 1])
+            if node == nil
+                return nil
+            i += 1
+        return node
+
+    def has(self, w: str) -> bool
+        var node = self.find_node(w)
+        if node == nil
+            return false
+        return node.get("end") == 1
+
+    def count_prefix(self, p: str) -> int
+        var node = self.find_node(p)
+        if node == nil
+            return 0
+        return node.get("cnt")
+
+    def remove(self, w: str) -> bool
+        var node = self.find_node(w)
+        if node == nil or node.get("end") == 0
+            return false
+        node.set("end", 0)
+        self.words -= 1
+        var node2 = self.root
+        var i = 0
+        var n = len(w)
+        while i < n
+            node2 = node2.get("kids").get(w[i:i + 1])
+            node2.set("cnt", node2.get("cnt") - 1)
+            i += 1
+        return true
+
+    def longest_prefix(self, w: str) -> str
+        var node = self.root
+        var best = -1
+        var i = 0
+        var n = len(w)
+        while i < n
+            node = node.get("kids").get(w[i:i + 1])
+            if node == nil
+                break
+            if node.get("end") == 1
+                best = i + 1
+            i += 1
+        if best < 0
+            return ""
+        return w[0:best]
+
+    def complete(self, p: str, limit: int) -> list
+        var out = []
+        var node = self.find_node(p)
+        if node == nil
+            return out
+        walk_collect(node, p, out, limit)
+        return out
+
+    def words_sorted(self) -> list
+        var out = []
+        walk_collect(self.root, "", out, 100000)
+        return out
+
+def walk_collect(node, buf: str, out: list, limit: int)
+    if len(out) >= limit
+        return
+    if node.get("end") == 1
+        out.append(buf)
+    var ks = sort_str(node.get("kids").keys())
+    var i = 0
+    while i < len(ks)
+        walk_collect(node.get("kids").get(ks[i]), buf + ks[i], out, limit)
+        if len(out) >= limit
+            return
+        i += 1
+
+def build(words: list) -> Trie
+    var t = Trie()
+    var i = 0
+    while i < len(words)
+        t.insert(words[i])
+        i += 1
+    return t
+
+def common_prefix_of(words: list) -> str
+    if len(words) == 0
+        return ""
+    var first = words[0]
+    var k = len(first)
+    var i = 1
+    while i < len(words)
+        var w = words[i]
+        var j = 0
+        while j < k and j < len(w)
+            if w[j:j + 1] != first[j:j + 1]
+                break
+            j += 1
+        k = j
+        if k == 0
+            return ""
+        i += 1
+    return first[0:k]
+
+def word_freq(words: list) -> list
+    var t = build(words)
+    var out = []
+    var ws = t.words_sorted()
+    var i = 0
+    while i < len(ws)
+        out.append([ws[i], t.count_prefix(ws[i])])
+        i += 1
+    return out
+
+def demo() -> list
+    var ws = ["apple", "app", "apply", "apt", "banana", "band", "bandana"]
+    var t = build(ws)
+    var r = []
+    r.append(t.wc())
+    r.append(t.has("app"))
+    r.append(t.has("ap"))
+    r.append(t.count_prefix("app"))
+    r.append(t.complete("app", 4))
+    r.append(t.longest_prefix("appliance"))
+    r.append(t.node_count())
+    r.append(common_prefix_of(["flower", "flow", "flight"]))
+    r.append(len(word_freq(["a", "b", "a"])))
+    t.remove("app")
+    r.append(t.has("app"))
+    r.append(t.count_prefix("ap"))
+    return r

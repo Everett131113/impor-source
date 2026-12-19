@@ -1,0 +1,12 @@
+def _chain(handler, mws, idx) {
+    if idx >= len(mws) {
+        return handler
+    }
+    var outer = mws[idx]
+    var inner = _chain(handler, mws, idx + 1)
+    def wrapped(req) {
+        return outer(req, inner)
+    }
+    return wrapped
+}
+print(_chain)

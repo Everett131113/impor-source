@@ -1,0 +1,12 @@
+class Parser
+    var toks: list
+    def __init__(self, t: list)
+        set self.toks = t
+    def parse(self)
+        return len(self.toks)
+
+def parse(src: str)
+    var p = Parser([src])
+    return p.parse()
+
+print(parse("abc"))

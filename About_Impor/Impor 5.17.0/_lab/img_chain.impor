@@ -1,0 +1,11 @@
+import std.image as image
+
+var h = image.load("_lab/tiny.png")
+print("h=" + to_str(h))
+print("size=" + to_str(image.size(h)))
+print("p00=" + to_str(image.pixel(h, 0, 0)))
+print("p10=" + to_str(image.pixel(h, 1, 0)))
+print("p20=" + to_str(image.pixel(h, 2, 0)))
+print("save=" + to_str(image.save_png(h, "_lab/tiny_out.png")))
+print("close=" + to_str(image.close(h)))
+print("err=" + to_str(image.error()))

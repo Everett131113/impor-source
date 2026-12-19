@@ -1,0 +1,7 @@
+writeln("_lab/w3.txt", "aaa")
+writeln("_lab/w3.txt", "bbb")
+print("readlines:", readlines("_lab/w3.txt"))
+print("args:", args())
+print("mkdir:", mkdir("_lab/d2"))
+print("remove:", remove("_lab/w3.txt"))
+print("exists:", file_exists("_lab/w3.txt"))

@@ -1,0 +1,7 @@
+use mathx
+print("LOADED")
+
+@@rt:392861
+@@dep:mathx:3558:# std/mathx —— 数值与位运算工具
+# 纯 Impor 实现，不依赖任何 C 侧特殊:
+    return float(sum_list(xs)) / float(len(xs))

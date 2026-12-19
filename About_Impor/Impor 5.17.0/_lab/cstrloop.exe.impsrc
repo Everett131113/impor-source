@@ -1,0 +1,15 @@
+var lib = "msvcrt.dll"
+var keep = []
+var t0 = clock()
+var last = t0
+var i = 0
+while i < 3000
+    var s = ffi_call(lib, "getenv", ["PATH"], "cstr", ["cstr"], "cdecl")
+    keep.append(len(s))
+    set i = i + 1
+    if i % 300 == 0
+        var now = clock()
+        print(i, "累计", now - t0, "本300", now - last)
+        set last = now
+print("done", len(keep))
+@@rt:407659

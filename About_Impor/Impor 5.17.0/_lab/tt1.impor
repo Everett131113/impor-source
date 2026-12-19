@@ -1,0 +1,7 @@
+var keep = [1, 2, 3]
+var i = 0
+while i < 20000 {
+    var junk = [i]
+    set i = i + 1
+}
+print("T1 小列表存活:", type(keep), len(keep))

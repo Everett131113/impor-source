@@ -1,0 +1,4 @@
+var x = nil
+print(x)
+print(str(x))
+print(type(x))

@@ -1,0 +1,28 @@
+jsonx.get=1
+jsonx.get_bad=-1
+jsonx.keys=['a', 'b']
+jsonx.has=TrueFalse
+jsonx.is_json=TrueFalse
+csvx.parse=3/b,c
+csvx.to_line=x,"y,z"
+csvx.table=2
+ini.host=localhost
+ini.get=info
+ini.miss=dflt
+ini.sections=['db', 'log']
+uuidx.len=36 dashes=4
+uuidx.short=10
+hashx.fnv=440920331
+hashx.djb2=193485963
+hashx.bucket=2
+hashx.hex32=1a47e90b
+urlx.scheme=https host=impor.example.com path=/a/b
+urlx.q=2
+urlx.join=https://h/api/users
+logx.tail=['[WARN] slow', '[ERROR] boom']
+logx.line=[INFO] hi
+retryx.try_ok=42
+retryx.try_bad=-1
+retryx.attempt=-1
+retryx.ok=FalseTrue
+retryx.err_nonempty=True

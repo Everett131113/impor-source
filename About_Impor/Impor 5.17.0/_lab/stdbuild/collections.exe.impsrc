@@ -1,0 +1,190 @@
+# std/collections —— 容器实现（后进先出、先进先出、双端、计数器、优先队列）
+
+class Stack
+    def __init__(self)
+        self.items = []
+
+    def push(self, x)
+        self.items.append(x)
+
+    def pop(self)
+        var n = len(self.items)
+        if n == 0
+            raise Exception("Stack 为空")
+        var v = self.items.get(n - 1)
+        self.items.pop()
+        return v
+
+    def peek(self)
+        var n = len(self.items)
+        if n == 0
+            raise Exception("Stack 为空")
+        return self.items.get(n - 1)
+
+    def size(self)
+        return len(self.items)
+
+    def empty(self)
+        return len(self.items) == 0
+
+    def clear(self)
+        self.items.clear()
+
+    def to_list(self)
+        return self.items
+
+class Queue
+    def __init__(self)
+        self.items = []
+        self.head = 0
+
+    def push(self, x)
+        self.items.append(x)
+
+    def pop(self)
+        if self.head >= len(self.items)
+            raise Exception("Queue 为空")
+        var v = self.items.get(self.head)
+        self.head += 1
+        return v
+
+    def peek(self)
+        if self.head >= len(self.items)
+            raise Exception("Queue 为空")
+        return self.items.get(self.head)
+
+    def size(self)
+        return len(self.items) - self.head
+
+    def empty(self)
+        return self.size() == 0
+
+    def clear(self)
+        self.items = []
+        self.head = 0
+
+class Deque
+    def __init__(self)
+        self.items = []
+
+    def push_back(self, x)
+        self.items.append(x)
+
+    def push_front(self, x)
+        self.items.insert(0, x)
+
+    def pop_back(self)
+        var n = len(self.items)
+        if n == 0
+            raise Exception("Deque 为空")
+        var v = self.items.get(n - 1)
+        self.items.pop()
+        return v
+
+    def pop_front(self)
+        if len(self.items) == 0
+            raise Exception("Deque 为空")
+        return self.items.pop(0)
+
+    def size(self)
+        return len(self.items)
+
+    def empty(self)
+        return len(self.items) == 0
+
+class Counter
+    def __init__(self)
+        self.map = {}
+        self.total = 0
+
+    def add(self, k)
+        var cur = self.map.get(k)
+        if cur == nil
+            self.map.set(k, 1)
+        else
+            self.map.set(k, cur + 1)
+        self.total += 1
+
+    def get(self, k)
+        var v = self.map.get(k)
+        if v == nil
+            return 0
+        return v
+
+    def keys(self)
+        return self.map.keys()
+
+    def values(self)
+        return self.map.values()
+
+    def size(self)
+        return self.map.len()
+
+    def total_count(self)
+        return self.total
+
+    def most_common_key(self)
+        var best = nil
+        var bestn = -1
+        for k in self.map.keys()
+            var n = self.map.get(k)
+            if n > bestn
+                bestn = n
+                best = k
+        return best
+
+class PriorityQueue
+    def __init__(self)
+        self.heap = []
+
+    def _sift_up(self, i)
+        while i > 0
+            var p = int((i - 1) / 2)
+            if self.heap.get(p).get(0) <= self.heap.get(i).get(0)
+                return
+            var a = self.heap.get(p)
+            var b = self.heap.get(i)
+            self.heap.set(p, b)
+            self.heap.set(i, a)
+            i = p
+
+    def _sift_down(self, i)
+        var n = len(self.heap)
+        while true
+            var l = i * 2 + 1
+            var r = l + 1
+            var m = i
+            if l < n and self.heap.get(l).get(0) < self.heap.get(m).get(0)
+                m = l
+            if r < n and self.heap.get(r).get(0) < self.heap.get(m).get(0)
+                m = r
+            if m == i
+                return
+            var a = self.heap.get(m)
+            var b = self.heap.get(i)
+            self.heap.set(m, b)
+            self.heap.set(i, a)
+            i = m
+
+    def push(self, prio, val)
+        self.heap.append([prio, val])
+        self._sift_up(len(self.heap) - 1)
+
+    def pop(self)
+        var n = len(self.heap)
+        if n == 0
+            raise Exception("PriorityQueue 为空")
+        var top = self.heap.get(0).get(1)
+        var last = self.heap.get(n - 1)
+        self.heap.pop()
+        if len(self.heap) > 0
+            self.heap.set(0, last)
+            self._sift_down(0)
+        return top
+
+    def size(self)
+        return len(self.heap)
+
+    def empty(self)
+        return len(self.heap) == 0
+@@rt:388464

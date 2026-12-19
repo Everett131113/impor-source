@@ -1,0 +1,11 @@
+use std.table
+var t = Table(["a", "b"])
+print(t.cols)
+@@rt:390144
+@@dep:std.table:1290:// std/table.impor — 把二维数据渲染成对齐的纯文本表（终端/日志用）
+
+de:  return out
+}
+
+export render
+export repeat_str

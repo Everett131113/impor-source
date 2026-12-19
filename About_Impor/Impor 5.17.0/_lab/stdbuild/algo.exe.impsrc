@@ -1,0 +1,281 @@
+# std/algo —— 排序、查找、递归与动态规划的常用实现
+# 排序一律在副本上做，不改调用者的列表
+
+def insert_sort(xs: list) -> list
+    var a = xs.copy()
+    var i = 1
+    while i < len(a)
+        var v = a.get(i)
+        var j = i - 1
+        while j >= 0 and a.get(j) > v
+            a.set(j + 1, a.get(j))
+            j -= 1
+        a.set(j + 1, v)
+        i += 1
+    return a
+
+def select_sort(xs: list) -> list
+    var a = xs.copy()
+    var n = len(a)
+    var i = 0
+    while i < n
+        var m = i
+        var j = i + 1
+        while j < n
+            if a.get(j) < a.get(m)
+                m = j
+            j += 1
+        if m != i
+            var t = a.get(i)
+            a.set(i, a.get(m))
+            a.set(m, t)
+        i += 1
+    return a
+
+def bubble_sort(xs: list) -> list
+    var a = xs.copy()
+    var n = len(a)
+    var i = 0
+    while i < n
+        var swapped = false
+        var j = 0
+        while j < n - i - 1
+            if a.get(j) > a.get(j + 1)
+                var t = a.get(j)
+                a.set(j, a.get(j + 1))
+                a.set(j + 1, t)
+                swapped = true
+            j += 1
+        if not swapped
+            return a
+        i += 1
+    return a
+
+def shell_sort(xs: list) -> list
+    var a = xs.copy()
+    var n = len(a)
+    var gap = int(n / 2)
+    while gap > 0
+        var i = gap
+        while i < n
+            var v = a.get(i)
+            var j = i
+            while j >= gap and a.get(j - gap) > v
+                a.set(j, a.get(j - gap))
+                j -= gap
+            a.set(j, v)
+            i += 1
+        gap = int(gap / 2)
+    return a
+
+def _quick(a: list, lo: int, hi: int)
+    if lo >= hi
+        return
+    var mid = int((lo + hi) / 2)
+    var pivot = a.get(mid)
+    var i = lo
+    var j = hi
+    while i <= j
+        while i <= j and a.get(i) < pivot
+            i += 1
+        while i <= j and a.get(j) > pivot
+            j -= 1
+        if i <= j
+            var t = a.get(i)
+            a.set(i, a.get(j))
+            a.set(j, t)
+            i += 1
+            j -= 1
+    _quick(a, lo, j)
+    _quick(a, i, hi)
+
+def quick_sort(xs: list) -> list
+    var a = xs.copy()
+    _quick(a, 0, len(a) - 1)
+    return a
+
+def _merge(a: list, tmp: list, lo: int, mid: int, hi: int)
+    var i = lo
+    var j = mid + 1
+    var k = lo
+    while i <= mid and j <= hi
+        if a.get(i) <= a.get(j)
+            tmp.set(k, a.get(i))
+            i += 1
+        else
+            tmp.set(k, a.get(j))
+            j += 1
+        k += 1
+    while i <= mid
+        tmp.set(k, a.get(i))
+        i += 1
+        k += 1
+    while j <= hi
+        tmp.set(k, a.get(j))
+        j += 1
+        k += 1
+    var x = lo
+    while x <= hi
+        a.set(x, tmp.get(x))
+        x += 1
+
+def _msort(a: list, tmp: list, lo: int, hi: int)
+    if lo >= hi
+        return
+    var mid = int((lo + hi) / 2)
+    _msort(a, tmp, lo, mid)
+    _msort(a, tmp, mid + 1, hi)
+    _merge(a, tmp, lo, mid, hi)
+
+def merge_sort(xs: list) -> list
+    var a = xs.copy()
+    var n = len(a)
+    if n < 2
+        return a
+    var tmp = []
+    var i = 0
+    while i < n
+        tmp.append(0)
+        i += 1
+    _msort(a, tmp, 0, n - 1)
+    return a
+
+def heap_sort(xs: list) -> list
+    var a = xs.copy()
+    var n = len(a)
+    var i = int(n / 2) - 1
+    while i >= 0
+        _sift(a, i, n)
+        i -= 1
+    var end = n - 1
+    while end > 0
+        var t = a.get(0)
+        a.set(0, a.get(end))
+        a.set(end, t)
+        _sift(a, 0, end)
+        end -= 1
+    return a
+
+def _sift(a: list, root: int, n: int)
+    while true
+        var l = root * 2 + 1
+        var m = root
+        if l < n and a.get(l) > a.get(m)
+            m = l
+        if l + 1 < n and a.get(l + 1) > a.get(m)
+            m = l + 1
+        if m == root
+            return
+        var t = a.get(root)
+        a.set(root, a.get(m))
+        a.set(m, t)
+        root = m
+
+def counting_sort(xs: list) -> list
+    if len(xs) == 0
+        return []
+    var lo = xs.get(0)
+    var hi = lo
+    for x in xs
+        if x < lo
+            lo = x
+        if x > hi
+            hi = x
+    var cnt = []
+    var i = 0
+    var span = hi - lo + 1
+    while i < span
+        cnt.append(0)
+        i += 1
+    for x in xs
+        cnt.set(x - lo, cnt.get(x - lo) + 1)
+    var out = []
+    i = 0
+    while i < span
+        var k = cnt.get(i)
+        while k > 0
+            out.append(i + lo)
+            k -= 1
+        i += 1
+    return out
+
+def is_sorted(xs: list) -> bool
+    var i = 1
+    while i < len(xs)
+        if xs.get(i - 1) > xs.get(i)
+            return false
+        i += 1
+    return true
+
+def linear_search(xs: list, target) -> int
+    var i = 0
+    while i < len(xs)
+        if xs.get(i) == target
+            return i
+        i += 1
+    return -1
+
+def binary_search(xs: list, target) -> int
+    var lo = 0
+    var hi = len(xs) - 1
+    while lo <= hi
+        var mid = int((lo + hi) / 2)
+        var v = xs.get(mid)
+        if v == target
+            return mid
+        if v < target
+            lo = mid + 1
+        else
+            hi = mid - 1
+    return -1
+
+def lower_bound(xs: list, target) -> int
+    var lo = 0
+    var hi = len(xs)
+    while lo < hi
+        var mid = int((lo + hi) / 2)
+        if xs.get(mid) < target
+            lo = mid + 1
+        else
+            hi = mid
+    return lo
+
+def upper_bound(xs: list, target) -> int
+    var lo = 0
+    var hi = len(xs)
+    while lo < hi
+        var mid = int((lo + hi) / 2)
+        if xs.get(mid) <= target
+            lo = mid + 1
+        else
+            hi = mid
+    return lo
+
+def nth_element(xs: list, k: int)
+    var a = quick_sort(xs)
+    if k < 0 or k >= len(a)
+        return nil
+    return a.get(k)
+
+def kth_smallest(xs: list, k: int)
+    return nth_element(xs, k - 1)
+
+def top_k(xs: list, k: int) -> list
+    var a = merge_sort(xs)
+    a.reverse()
+    if k > len(a)
+        return a
+    return a[0:k]
+
+def dedup_sorted(xs: list) -> list
+    var out = []
+    if len(xs) == 0
+        return out
+    out.append(xs.get(0))
+    var i = 1
+    while i < len(xs)
+        if xs.get(i) != out.get(len(out) - 1)
+            out.append(xs.get(i))
+        i += 1
+    return out
+@@rt:388464

@@ -1,0 +1,4 @@
+def g(a, b = 5)
+    return a * b
+var h = g
+print(h(2), h(2, 3))

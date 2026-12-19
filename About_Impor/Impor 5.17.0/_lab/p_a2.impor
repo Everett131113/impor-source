@@ -1,0 +1,10 @@
+print("hash=" + str(hash("abc")))
+print("json=" + json_encode({"a": 1, "b": [1, 2]}))
+var d = json_decode("{\"x\": 5}")
+print("decode x=" + str(d["x"]))
+var p = "C:/Users/41482/Desktop/Impor_Master_Files/About_Impor/Impor 5.17.0/_lab/t_write.txt"
+filewrite(p, "a")
+filewrite(p, "b")
+print("cat=" + filecat(p))
+print("lines=" + str(len(filelines("C:/Users/41482/Desktop/Impor_Master_Files/About_Impor/Impor 5.17.0/_lab/t_append.txt"))))
+print("regex_match=" + str(regex_match("abc123", "[0-9]+")))

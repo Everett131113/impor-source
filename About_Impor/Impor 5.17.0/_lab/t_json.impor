@@ -1,0 +1,12 @@
+q = chr(34)
+s = "{" + q + "a" + q + ": [1, 2], " + q + "b" + q + ": " + q + "x" + q + ", " + q + "c" + q + ": 1.5, " + q + "d" + q + ": nil, " + q + "e" + q + ": true}"
+print(json_encode(json_decode(s)))
+print(json_encode([1, "a", nil, true, {"k": "v"}]))
+print(json_decode("[1,2]"))
+print(type_of(1))
+print(type_of(1.5))
+print(type_of("s"))
+print(type_of([1]))
+print(type_of({"a":1}))
+print(type_of(nil))
+print(type_of(true))

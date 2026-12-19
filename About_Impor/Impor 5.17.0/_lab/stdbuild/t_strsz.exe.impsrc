@@ -1,0 +1,7 @@
+var s = "ab中cd"
+print("idx " + s[2])
+print("slice [" + s[2:3] + "]")
+print("len " + str(len(s)))
+print("code " + str(ord(s[2])))
+
+@@rt:388464

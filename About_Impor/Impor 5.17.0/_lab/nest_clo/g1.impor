@@ -1,0 +1,8 @@
+import std.netbin as nb
+def spin()
+    var i = 0
+    while i < 200
+        set i = i + 1
+    gc()
+    return nb.tick_ms()
+print("g1=", spin() > 0)

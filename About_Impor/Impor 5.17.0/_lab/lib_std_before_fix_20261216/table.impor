@@ -1,0 +1,211 @@
+# std/table —— 内存表格：按列名取列、筛选、排序、分组聚合、左右联表、转 CSV
+
+class Table
+    def __init__(self, cols: list)
+        self.cols = cols.copy()
+        self.rows = []
+
+    def add_row(self, vals: list)
+        self.rows.append(vals.copy())
+
+    def size(self) -> int
+        return len(self.rows)
+
+    def col_index(self, name: str) -> int
+        i = 0
+        while i < len(self.cols)
+            if self.cols.get(i) == name
+                return i
+            i += 1
+        return -1
+
+    def col(self, name: str) -> list
+        i = self.col_index(name)
+        out = []
+        if i < 0
+            return out
+        for r in self.rows
+            if i < len(r)
+                out.append(r.get(i))
+            else
+                out.append(nil)
+        return out
+
+    def at(self, r: int, c: str)
+        i = self.col_index(c)
+        if i < 0 or r < 0 or r >= len(self.rows)
+            return nil
+        return self.rows.get(r).get(i)
+
+    def filter(self, fn) -> Table
+        t = Table(self.cols)
+        for r in self.rows
+            if fn(r)
+                t.add_row(r)
+        return t
+
+    def select(self, names: list) -> Table
+        t = Table(names)
+        idx = []
+        for n in names
+            idx.append(self.col_index(n))
+        for r in self.rows
+            nr = []
+            for i in idx
+                if i >= 0 and i < len(r)
+                    nr.append(r.get(i))
+                else
+                    nr.append(nil)
+            t.add_row(nr)
+        return t
+
+    def sort_by(self, name: str, desc: bool) -> Table
+        i = self.col_index(name)
+        t = Table(self.cols)
+        for r in self.rows
+            t.add_row(r)
+        if i < 0
+            return t
+        n = len(t.rows)
+        # 归并排序，稳定且最坏 O(n log n)
+        t.rows = sort_rows(t.rows, i, desc)
+        return t
+
+    def group_sum(self, key: str, val: str) -> dict
+        ki = self.col_index(key)
+        vi = self.col_index(val)
+        out = {}
+        if ki < 0 or vi < 0
+            return out
+        for r in self.rows
+            k = to_str(r.get(ki))
+            v = r.get(vi)
+            if out.has(k)
+                out.set(k, out.get(k) + v)
+            else
+                out.set(k, v)
+        return out
+
+    def group_count(self, key: str) -> dict
+        ki = self.col_index(key)
+        out = {}
+        if ki < 0
+            return out
+        for r in self.rows
+            k = to_str(r.get(ki))
+            if out.has(k)
+                out.set(k, out.get(k) + 1)
+            else
+                out.set(k, 1)
+        return out
+
+    def group_avg(self, key: str, val: str) -> dict
+        sums = self.group_sum(key, val)
+        counts = self.group_count(key)
+        out = {}
+        for k in sums.keys()
+            out.set(k, sums.get(k) / float(counts.get(k)))
+        return out
+
+    def total(self, name: str) -> float
+        s = 0.0
+        for x in self.col(name)
+            if type(x) == "int" or type(x) == "float"
+                s = s + x
+        return s
+
+    def to_csv(self) -> str
+        out = ""
+        i = 0
+        while i < len(self.cols)
+            if i > 0
+                out = out + ","
+            out = out + csv_escape(to_str(self.cols.get(i)))
+            i += 1
+        out = out + "\n"
+        for r in self.rows
+            i = 0
+            while i < len(r)
+                if i > 0
+                    out = out + ","
+                out = out + csv_escape(to_str(r.get(i)))
+                i += 1
+            out = out + "\n"
+        return out
+
+def csv_escape(s: str) -> str
+    if s.find(",") < 0 and s.find("\"") < 0 and s.find("\n") < 0
+        return s
+    out = "\""
+    i = 0
+    while i < len(s)
+        c = s.slice(i, i + 1)
+        if c == "\""
+            out = out + "\"\""
+        else
+            out = out + c
+        i += 1
+    return out + "\""
+
+def sort_rows(rows: list, col: int, desc: bool) -> list
+    n = len(rows)
+    if n <= 1
+        return rows
+    half = int(n / 2)
+    left = sort_rows(rows.slice(0, half), col, desc)
+    right = sort_rows(rows.slice(half, n), col, desc)
+    out = []
+    i = 0
+    j = 0
+    while i < len(left) and j < len(right)
+        a = left.get(i).get(col)
+        b = right.get(j).get(col)
+        put_left = true
+        if desc
+            if b > a
+                put_left = false
+        else
+            if a > b
+                put_left = false
+        if put_left
+            out.append(left.get(i))
+            i += 1
+        else
+            out.append(right.get(j))
+            j += 1
+    while i < len(left)
+        out.append(left.get(i))
+        i += 1
+    while j < len(right)
+        out.append(right.get(j))
+        j += 1
+    return out
+
+def join(left: Table, right: Table, key: str) -> Table
+    cols = left.cols.copy()
+    for c in right.cols
+        if c != key
+            cols.append(c)
+    t = Table(cols)
+    li = left.col_index(key)
+    ri = right.col_index(key)
+    index = {}
+    for r in right.rows
+        index.set(to_str(r.get(ri)), r)
+    for r in left.rows
+        k = to_str(r.get(li))
+        merged = r.copy()
+        if index.has(k)
+            rr = index.get(k)
+            j = 0
+            while j < len(rr)
+                if j != ri
+                    merged.append(rr.get(j))
+                j += 1
+        else
+            j = 0
+            while j < len(right.cols) - 1
+                merged.append(nil)
+                j += 1
+        t.add_row(merged)
+    return t

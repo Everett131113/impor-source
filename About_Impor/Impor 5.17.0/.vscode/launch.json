@@ -1,0 +1,24 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "impor",
+      "request": "launch",
+      "name": "调试当前 Impor 脚本",
+      "program": "${file}"
+    },
+    {
+      "type": "impor",
+      "request": "launch",
+      "name": "调试演示脚本（fib）",
+      "program": "${workspaceFolder}/examples/debug_demo.impor"
+    },
+    {
+      "type": "impor",
+      "request": "launch",
+      "name": "调试演示脚本并在入口暂停",
+      "program": "${workspaceFolder}/examples/debug_demo.impor",
+      "stopOnEntry": true
+    }
+  ]
+}

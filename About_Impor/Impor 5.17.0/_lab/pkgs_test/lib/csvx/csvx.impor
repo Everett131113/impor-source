@@ -1,0 +1,52 @@
+# csvx 0.1.0 — CSV 读写
+# 引号用 chr(34) 构造，避免字符串字面量里的 \{ 转义规则干扰。
+
+def parse_line(line, sep)
+    var out = []
+    var cur = ""
+    var inq = false
+    var q = chr(34)
+    var i = 0
+    while i < len(line)
+        var ch = line[i]
+        if ch == q
+            if inq
+                set inq = false
+            else
+                set inq = true
+        else
+            if ch == sep
+                if inq
+                    set cur = cur + ch
+                else
+                    arrappend(out, cur)
+                    set cur = ""
+            else
+                set cur = cur + ch
+        set i = i + 1
+    arrappend(out, cur)
+    return out
+
+def to_line(row, sep)
+    var q = chr(34)
+    var parts = []
+    for v in row
+        var s = str(v)
+        if strfind(s, sep) >= 0
+            arrappend(parts, q + s + q)
+        else
+            arrappend(parts, s)
+    return strjoin(parts, sep)
+
+def parse(text, sep)
+    var out = []
+    for line in strlines(trim(text))
+        if len(trim(line)) > 0
+            arrappend(out, parse_line(line, sep))
+    return out
+
+def head(text, sep)
+    var rows = parse(text, sep)
+    if len(rows) == 0
+        return []
+    return rows[0]

@@ -1,0 +1,159 @@
+// 探针 v2：非阻塞 connect + select 超时
+// ---------------------------------------------------------------
+// v1 的错：fd_set 里 SOCKET 是 8 字节对齐成员（UINT_PTR），这种结构
+//   typedef struct fd_set { u_int fd_count; SOCKET fd_array[64]; } fd_set;
+// 在 64 位下 fd_array 从偏移 8 开始（偏移 4 起是 padding），sizeof = 520。
+// v1 把句柄写在偏移 4，等于写进 padding，select 看到空集 → 立刻返回 -1。
+//
+// 本版测两个真实场景：
+//   A 不可路由地址 10.255.255.1:502 → 期望 select 超时返回 0
+//   B 本机 127.0.0.1:1（没人监听）   → 期望 select 立刻 >0，SO_ERROR = 10061
+
+const WS = "ws2_32.dll"
+const CRT = "msvcrt.dll"
+const K32 = "kernel32.dll"
+
+def mem_set8(addr, v)
+    ffi_call(CRT, "memset", [addr, v, 1], "addr", ["addr", "int", "int"], "cdecl")
+
+def clear(addr, n)
+    ffi_call(CRT, "memset", [addr, 0, n], "addr", ["addr", "int", "int"], "cdecl")
+
+def tick()
+    return ffi_call(K32, "GetTickCount", [], "int", [], "stdcall")
+
+def wr32(addr, v)
+    mem_set8(addr, v - div(v, 256) * 256)
+    mem_set8(addr + 1, div(v, 256) - div(v, 65536) * 256)
+    mem_set8(addr + 2, div(v, 65536) - div(v, 16777216) * 256)
+    mem_set8(addr + 3, div(v, 16777216) - div(v, 4294967296) * 256)
+
+def wr64(addr, v)
+    wr32(addr, v - div(v, 4294967296) * 4294967296)
+    wr32(addr + 4, div(v, 4294967296))
+
+# 一次完整的"带超时连接"。返回 socket 句柄；失败返回 -1，并把类别放进 g_cls。
+var g_cls = 0     # 0 成功 1 超时 2 拒绝/不可达 3 其他
+def connect_to(ip4, pl, ms)
+
+    var wsa = ffi_alloc(400)
+    var rc = ffi_call(WS, "WSAStartup", [514, wsa], "int", ["int", "addr"], "stdcall")
+    if rc != 0
+        print("  WSAStartup 失败 ", rc)
+        return -1
+
+    var s = ffi_call(WS, "socket", [2, 1, 6], "int", ["int", "int", "int"], "stdcall")
+    if s < 0
+        print("  socket 失败")
+        return -1
+
+    # 非阻塞
+    var one = ffi_alloc(8)
+    clear(one, 8)
+    mem_set8(one, 1)
+    var io = ffi_call(WS, "ioctlsocket", [s, -2147195266, one], "int",
+        ["int", "int", "addr"], "stdcall")
+    if io != 0
+        print("  ioctlsocket 失败 ", io)
+        ffi_call(WS, "closesocket", [s], "int", ["int"], "stdcall")
+        return -1
+
+    var sa = ffi_alloc(16)
+    clear(sa, 16)
+    mem_set8(sa + 0, 2)
+    mem_set8(sa + 1, 0)
+    mem_set8(sa + 2, div(pl, 256))
+    mem_set8(sa + 3, pl - div(pl, 256) * 256)
+    mem_set8(sa + 4, div(ip4, 16777216))
+    mem_set8(sa + 5, div(ip4 - div(ip4, 16777216) * 16777216, 65536))
+    mem_set8(sa + 6, div(ip4 - div(ip4, 65536) * 65536, 256))
+    mem_set8(sa + 7, ip4 - div(ip4, 256) * 256)
+
+    var cr = ffi_call(WS, "connect", [s, sa, 16], "int", ["int", "addr", "int"], "stdcall")
+    if cr == 0
+        # 立刻连上（同机回环常见）
+        set g_cls = 0
+        return s
+
+    # select 等可写。fd_array 从偏移 8 开始。
+    var wfds = ffi_alloc(520)
+    clear(wfds, 520)
+    mem_set8(wfds + 0, 1)
+    wr64(wfds + 8, s)
+
+    var tv = ffi_alloc(8)
+    clear(tv, 8)
+    wr32(tv + 0, div(ms, 1000))
+    wr32(tv + 4, (ms - div(ms, 1000) * 1000) * 1000)
+
+    # 连接失败时 Windows 不把 socket 放进 writefds，而是放进 exceptfds。
+    var efds = ffi_alloc(520)
+    clear(efds, 520)
+    mem_set8(efds + 0, 1)
+    wr64(efds + 8, s)
+
+    var sel = ffi_call(WS, "select", [0, 0, wfds, efds, tv], "int",
+        ["int", "addr", "addr", "addr", "addr"], "stdcall")
+    print("    [diag] select=", sel, " wcount=", mem_get8(wfds + 0), " ecount=", mem_get8(efds + 0), " h=", s)
+
+    # 诊断：不管 select 说什么，先读一次 SO_ERROR 看看内核眼里的状态
+    var err0 = ffi_alloc(8)
+    clear(err0, 8)
+    var elen0 = ffi_alloc(8)
+    clear(elen0, 8)
+    wr32(elen0, 4)
+    ffi_call(WS, "getsockopt", [s, 65535, 4103, err0, elen0], "int",
+        ["int", "int", "int", "addr", "addr"], "stdcall")
+    var ec0 = mem_get8(err0) + mem_get8(err0 + 1) * 256 + mem_get8(err0 + 2) * 65536
+    print("    [diag] SO_ERROR=", ec0)
+
+    if sel == 0
+        set g_cls = 1
+        ffi_call(WS, "closesocket", [s], "int", ["int"], "stdcall")
+        return -1
+    if sel < 0
+        set g_cls = 3
+        ffi_call(WS, "closesocket", [s], "int", ["int"], "stdcall")
+        return -1
+
+    # 可写了：读 SO_ERROR 判断到底连上没有
+    var err = ffi_alloc(8)
+    clear(err, 8)
+    var elen = ffi_alloc(8)
+    clear(elen, 8)
+    wr32(elen, 4)
+    ffi_call(WS, "getsockopt", [s, 65535, 4103, err, elen], "int",
+        ["int", "int", "int", "addr", "addr"], "stdcall")
+    var ec = mem_get8(err) + mem_get8(err + 1) * 256 + mem_get8(err + 2) * 65536
+    if ec != 0
+        print("  SO_ERROR = ", ec)
+        set g_cls = 2
+        ffi_call(WS, "closesocket", [s], "int", ["int"], "stdcall")
+        return -1
+
+    set g_cls = 0
+    return s
+
+print("=== A) 不可路由 10.255.255.1:502，超时 3000 ms ===")
+var ta = tick()
+var sa1 = connect_to(184549121, 502, 3000)
+var tb = tick()
+print("  返回 ", sa1, "  类别 ", g_cls, "  耗时 ", tb - ta, " ms")
+if sa1 >= 0
+    ffi_call(WS, "closesocket", [sa1], "int", ["int"], "stdcall")
+
+print("=== B) 本机 127.0.0.1:1，超时 3000 ms ===")
+var tc = tick()
+var sb1 = connect_to(2130706433, 1, 3000)
+var td = tick()
+print("  返回 ", sb1, "  类别 ", g_cls, "  耗时 ", td - tc, " ms")
+if sb1 >= 0
+    ffi_call(WS, "closesocket", [sb1], "int", ["int"], "stdcall")
+
+print("=== C) 本机 127.0.0.1:9 （discard，通常也没人听）超时 500 ms ===")
+var te = tick()
+var sc1 = connect_to(2130706433, 9, 500)
+var tf = tick()
+print("  返回 ", sc1, "  类别 ", g_cls, "  耗时 ", tf - te, " ms")
+if sc1 >= 0
+    ffi_call(WS, "closesocket", [sc1], "int", ["int"], "stdcall")

@@ -1,0 +1,5 @@
+import std.mem as mem
+var a = mem.alloc(32)
+print("after alloc type=" + type_of(a))
+mem.zero(a, 32)
+print("mem.zero ok")

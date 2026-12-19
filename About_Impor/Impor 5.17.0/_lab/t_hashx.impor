@@ -1,0 +1,6 @@
+import std.hashx as hashx
+print("fnv1a  " + hashx.fnv1a_hex("hello"))
+print("crc32  " + hashx.crc32_hex("hello"))
+print("djb2   " + hashx.djb2_hex("hello"))
+print("adler  " + hashx.u32hex(hashx.adler32("hello")))
+print("sum    " + str(hashx.sum_bytes("hello")))

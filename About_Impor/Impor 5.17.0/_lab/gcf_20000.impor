@@ -1,0 +1,7 @@
+var a = []
+var i = 0
+while i < 20000 {
+    set a = a + [i]
+    set i = i + 1
+}
+print("n=20000", type(a), len(a), a)

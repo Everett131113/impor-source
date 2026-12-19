@@ -1,0 +1,7 @@
+print(1 + 2)
+print(2.5 * 2)
+print("a" + "b")
+print(int(7 / 2))
+print(true == 1)
+print(not true)
+print(true and false)

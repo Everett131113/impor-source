@@ -1,0 +1,3 @@
+def write_line(a)
+    return a
+export write_line

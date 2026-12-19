@@ -1,0 +1,23 @@
+import std.db as db
+var L = "_lab/trace.log"
+def tr(s)
+    writeln(L, to_str(clock()) + " " + s)
+tr("start")
+var d = db.Db("_lab/trace.db")
+tr("open ok=" + to_str(d.ok()) + " err=" + d.err)
+d.exec("drop table if exists t")
+tr("drop")
+d.exec("create table t(a int, b text)")
+tr("create")
+d.begin()
+var i = 0
+while i < 10000
+    d.exec("insert into t values(" + to_str(i) + ",'c" + to_str(i % 100) + "')")
+    set i = i + 1
+    if i % 1000 == 0
+        tr("inserted " + to_str(i))
+d.commit()
+tr("commit")
+var rows = d.query("select a,b from t where a < 500")
+tr("query500 -> " + to_str(len(rows)))
+print("ok", len(rows))

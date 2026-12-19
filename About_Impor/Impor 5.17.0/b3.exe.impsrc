@@ -1,0 +1,11 @@
+var a = [1, true, 1, 0]
+print(a.count(true))
+print(a.index(true))
+print(a.count(1))
+print(a.count(1.0))
+print(a.index(false))
+if true in a { print("in-hit") } else { print("in-miss") }
+if 0 in a { print("zero-hit") }
+var s = [true, 1]
+print(len(s))
+@@rt:407659

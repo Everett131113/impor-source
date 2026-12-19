@@ -1,0 +1,10 @@
+var g = "C:/Windows/System32/winsqlite3.dll"
+var out = ffi_alloc(8)
+var rc = ffi_call(g, "sqlite3_open", [":memory:", out], "int", ["cstr", "addr"], "cdecl")
+print("open rc", rc)
+var h = ffi_read_i64(out)
+print("handle", h)
+var e1 = ffi_call(g, "sqlite3_exec",[h, "create table t(a int, b text)", 0, 0, 0], "int", ["addr", "cstr", "addr", "addr", "addr"], "cdecl")
+print("create rc", e1)
+var e2 = ffi_call(g, "sqlite3_exec",[h, "insert into t values(1,'x');insert into t values(2,'y')", 0, 0, 0], "int", ["addr", "cstr", "addr", "addr", "addr"], "cdecl")
+print("insert rc", e2)

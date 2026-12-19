@@ -1,0 +1,7 @@
+var s = ""
+var j = 0
+while j < 60000 {
+    set s = s + "x"
+    set j = j + 1
+}
+print("字符串长度:", len(s))

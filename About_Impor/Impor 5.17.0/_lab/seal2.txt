@@ -1,0 +1,26 @@
+==> 在干净目录构建：C:\Users\41482\AppData\Local\Temp\sealpack-2bf307c4
+    rules_v2.impor : 已生成  规则引擎.exe
+    sealed   : 已移出 1 个中间文件（.impsrc / 生成的 .c）
+    sealed   : 产物目录应只剩一个文件，任何明文源码都不随产物分发
+    sha256   :
+    492f223b207d8beda624ca5556b675e29672c5855999f798ae6ae4541480998f
+    已生成 规则引擎.exe
+[PASS] 构建完成：规则引擎.exe
+[PASS] 无 .impsrc / .c 残留
+[PASS] 目录内只剩产物一个文件
+==> 试跑一次（6 秒超时；未结束只提示，不判失败）
+    退出码：0
+[PASS] 产物可启动
+==> 打包：C:\Users\41482\Desktop\Impor_Master_Files\About_Impor\Impor 5.17.0\dist\规则引擎-1.2.1-sealed.zip
+
+================ 交付包已生成 ================
+包路径   : C:\Users\41482\Desktop\Impor_Master_Files\About_Impor\Impor 5.17.0\dist\规则引擎-1.2.1-sealed.zip
+包大小   : 121,121 字节
+exe 大小 : 419,840 字节
+exe 哈希 : 492f223b207d8beda624ca5556b675e29672c5855999f798ae6ae4541480998f
+包哈希   : 4360eea7d1a04d6e04b0f73807b66a0fc5b4c38eb6df161f47db62712dff2855
+包内文件 : 规则引擎.exe  README.txt  MANIFEST.txt
+==============================================
+
+提醒：这个包没有代码签名。客户双击时 Windows 可能提示「未知发布者」，
+      这是没买证书的正常现象，不是程序有毒。买证书后按 docs/签名指南.md 补签。

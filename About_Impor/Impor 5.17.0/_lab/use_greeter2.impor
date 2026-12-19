@@ -1,0 +1,2 @@
+import greeter2
+print(greeter2.hi("impor"))

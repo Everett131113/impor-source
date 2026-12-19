@@ -1,0 +1,13 @@
+import std.fs as fs
+import std.text as tx
+def main()
+    var p = "_lab/conf.ini"
+    fs.write_text(p, "[db]\nhost=127.0.0.1\nport=5432\n")
+    print("exists:", fs.exists(p), "  size:", fs.size(p))
+    var body = fs.read(p)
+    print("读回字节数:", len(body))
+    print("首行:", tx.substring(body, 0, 4))
+    var all = fs.list("_lab")
+    print("_lab 条目数:", len(all))
+    print("重复测试:", tx.repeat_str("ab", 3))
+main()

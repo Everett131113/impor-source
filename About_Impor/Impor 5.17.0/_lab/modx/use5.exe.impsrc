@@ -1,0 +1,8 @@
+import mylib5
+print("cur [" + mylib5.make("ab") + "]")
+
+@@rt:390144
+@@dep:mylib5:435:class Token
+    def __init__(self, kind: str, te:rc: str)
+    var x = Lx(src)
+    return x.cur()

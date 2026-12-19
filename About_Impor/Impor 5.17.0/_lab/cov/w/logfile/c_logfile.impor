@@ -1,0 +1,2 @@
+use logfile
+print("LOADED")

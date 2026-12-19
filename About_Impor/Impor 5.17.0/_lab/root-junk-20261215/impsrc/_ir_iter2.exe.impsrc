@@ -1,0 +1,4 @@
+var s = "abc"
+for ch in s { print("ch", ch) }
+
+@@rt:382250

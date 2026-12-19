@@ -1,0 +1,20 @@
+import std.db as db
+var d = db.Db("_lab/q.db")
+var slot = ffi_alloc(8)
+var g = db.lib_path()
+var rc = ffi_call(g, "sqlite3_prepare_v2", [d.h, "select a,b from t", -1, slot, 0], "int", ["addr","cstr","int","addr","addr"], "cdecl")
+var st = ffi_read_i64(slot)
+var t0 = clock()
+var i = 0
+var acc = 0
+while i < 2000
+    acc += ffi_call(g, "sqlite3_column_count", [st], "int", ["addr"], "cdecl")
+    i += 1
+var dt = clock() - t0
+print("2000 次 ffi_call 用时", dt, "ms，每次", dt * 1000.0 / 2000.0, "µs")
+@@rt:407659
+@@dep:std.db:5272:# std/db —— SQLite 访问层（用系统自带的库，不需要下载任何东西）
+#
+# 为什:l")
+            set self.h = 0
+        return 0

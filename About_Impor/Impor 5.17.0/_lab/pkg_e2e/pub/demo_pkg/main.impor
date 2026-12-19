@@ -1,0 +1,4 @@
+important<<DAY<<english("English"):
+// demo_pkg 项目入口
+import demo_pkg_lib
+print(demo_pkg_lib.greet())

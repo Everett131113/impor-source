@@ -1,0 +1,16 @@
+# hashx 对表：右边全是公开的标准值，错一位就露馅
+import std.hashx as hashx
+
+print("fnv1a_empty  ", hashx.u32(hashx.fnv1a("")), "期望 2166136261")
+print("fnv1a_a      ", hashx.u32(hashx.fnv1a("a")), "期望 3826002220")
+print("fnv1a_abc    ", hashx.u32(hashx.fnv1a("abc")), "期望 440920331")
+print("fnv1a_foobar ", hashx.u32(hashx.fnv1a("foobar")), "期望 3214735720")
+print("djb2_abc     ", hashx.u32(hashx.djb2("abc")), "期望 193485963")
+print("adler32_abc  ", hashx.u32(hashx.adler32("abc")), "期望 38600999")
+print("adler32_wiki ", hashx.u32(hashx.adler32("Wikipedia")), "期望 300286872")
+print("crc32_empty  ", hashx.u32(hashx.crc32("")), "期望 0")
+print("crc32_abc    ", hashx.u32(hashx.crc32("abc")), "期望 891568578")
+print("crc32_123    ", hashx.u32(hashx.crc32("123456789")), "期望 3421780262")
+print("crc32_hex_abc", hashx.crc32_hex("abc"))
+print("sdbm_abc     ", hashx.u32(hashx.sdbm("abc")))
+print("hamming_a_b  ", hashx.hamming_str("A", "B"))

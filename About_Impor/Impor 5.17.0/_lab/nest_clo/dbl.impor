@@ -1,0 +1,13 @@
+var __dbg = false
+
+export def debug(on)
+    set __dbg = on
+    return __dbg
+
+def peek()
+    if __dbg {
+        return "on"
+    }
+    return "off"
+
+print(debug(true), peek())

@@ -1,0 +1,13 @@
+use graph2
+var g = Graph(true)
+g.add_node("a")
+g.add_node("b")
+g.add_node("c")
+g.add_edge("a", "b", 1)
+g.add_edge("b", "c", 2)
+print(bfs_path(g, "a", "c"))
+
+@@rt:390653
+@@dep:graph2:6358:# std/graph —— 邻接表图：BFS/DFS、连通分量、最短路、拓扑排序、并查集、最小:        if v > m
+            m = v
+    return m

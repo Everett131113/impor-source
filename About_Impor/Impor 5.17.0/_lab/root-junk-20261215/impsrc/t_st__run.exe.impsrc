@@ -1,0 +1,4 @@
+import std.string
+print(upper("abc"))
+print(strsplit("a,b", ","))
+@@rt:383736

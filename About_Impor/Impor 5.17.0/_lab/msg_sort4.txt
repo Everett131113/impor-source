@@ -1,0 +1,15 @@
+补 sorted/sorted_desc/index_of/hash 四个内建，修自举 hash 静默算错
+
+- g_pk_names 100→104：sorted sorted_desc（返回新数组，稳定归并，不动入参）、
+  index_of（字符串给码点索引，数组给值相等索引）、hash（MD5(str(v)) 32 位小写）
+- sorted 的比较另写 pk_cmp_sort 照 rt_cmp_sort：bool 一律不可比，落到
+  to_str 后按字节比，所以 sorted([true,1,false,0]) 是 [0,1,False,True]
+- 自举 rt_hash 原来直接 rt_str_of(v)，非字符串拿到 NULL，于是 hash(123)/
+  hash(nil)/hash(true) 全是 MD5("") = d41d8cd9…，静默算错。改成先 rt_tostr
+- imp_vm.c 导出 imp_vm_str_of / imp_vm_repr_of，扩展包复用同一份 str/repr
+  口径，不再自己写第二套浮点格式
+- tests/builtin_math 加 sortfind（19 行），五用例 128 行两后端逐行全等
+- 文档 §18：四个内建的必错点、hash 修复前后对照、差集 120（别名覆盖 8）
+
+闸门：conformance 171、两后端一致性、错误码契约、JSON AST 通过；
+固定点与账本仍红（工作区另一条未提交线，本次未动）。

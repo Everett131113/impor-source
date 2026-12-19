@@ -1,0 +1,4 @@
+var inner = {"n": 1}
+var wrap = {"in": inner}
+inner["n"] = 5
+print(wrap)

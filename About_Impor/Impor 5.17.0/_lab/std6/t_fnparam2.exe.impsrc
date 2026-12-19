@@ -1,0 +1,9 @@
+def dbl(x)
+    return x * 2
+
+def apply(f, v)
+    return f(v)
+
+print(apply(dbl, 5))
+
+@@rt:390144

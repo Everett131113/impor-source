@@ -1,0 +1,2 @@
+use strfmt
+print("LOADED")

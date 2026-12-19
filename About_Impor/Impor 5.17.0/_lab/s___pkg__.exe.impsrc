@@ -1,0 +1,180 @@
+// __pkg__.impor — Impor (I++) 内置标准库包入口
+// 用法：
+//   use std.text            // 注入文本工具到当前作用域
+//   import std.collections  // 访问 collections.map(...)
+//   use std                  // 注入全部标准库子模块
+//
+// 子模块会被运行时自动挂到 std 包命名空间（std.text / std.mathx / ...）。
+
+import std.text as text
+import std.mathx as mathx
+import std.collections as collections
+import std.algo as algo
+import std.csv as csv
+import std.json as json
+import std.fs as fs
+import std.path as path
+import std.regex as regex
+import std.time as time
+import std.http as http
+import std.thread as thread
+import std.atomic as atomic
+import std.sort as sort
+import std.random as random
+import std.stats as stats
+import std.channel as channel
+import std.pool as pool
+import std.sync as sync
+import std.image as image
+import std.bytes as bytes
+import std.ui as ui
+
+export text
+export mathx
+export collections
+export algo
+export csv
+export json
+export fs
+export path
+export regex
+export time
+export http
+export thread
+export atomic
+export sort
+export random
+export stats
+export channel
+export pool
+export sync
+export image
+export bytes
+export ui
+
+@@rt:408416
+@@dep:std.text:3336:// std/text.impor — Impor (I++) 内置标准库：文本工具
+// 使用:rt count_sub
+export split_lines
+export is_blank
+
+@@dep:std.mathx:1532:// std/mathx.impor — Impor (I++) 内置标准库：数学工具（纯 Im:port sum
+export avg
+export min_of
+export max_of
+
+@@dep:std.collections:2330:// std/collections.impor — Impor (I++) 内置标准库：集合工:nd_index
+export take
+export drop
+export flatten
+
+@@dep:std.algo:1911:// std/algo.impor — Impor (I++) 内置标准库：排序与查找（v3.9:xport bsearch
+export min_index
+export max_index
+
+@@dep:std.csv:915:// std/csv.impor — 极简 CSV（逗号分隔，无引号转义）
+// 使用：impo:
+export join_row
+export stringify
+export column
+
+@@dep:std.json:1350:// std/json.impor — JSON 解析与序列化（运行时内建 json_encod:eys_of
+export has
+export array_len
+export merge
+
+@@dep:std.fs:739:// std/fs.impor — 文件读写与目录操作
+// 使用：import std.fs :
+export size
+export read_json
+export write_json
+
+@@dep:std.path:1889:// std/path.impor — 跨平台路径拼接与拆分（解释器 / C 后端同一套实现）
+: basename
+export dirname
+export ext
+export stem
+
+@@dep:std.regex:718:// std/regex.impor — 正则封装（底层是运行时内建 regex_match/f:export replace_all
+export count
+export contains
+
+@@dep:std.time:734:// std/time.impor — 时间格式化与时长换算（底层 clock()/now()）:t seconds
+export since
+export human
+export pad2
+
+@@dep:std.http:4806:# std/http.impor — HTTP(S) 客户端（v4.3.2 硬化）
+#
+# 两条:us
+export request
+export configure
+export ready
+
+@@dep:std.thread:1753:// std/thread.impor — 线程工具：起线程、等结果、并行 map（纯 Impo: cpus
+export map_parallel
+export range_parallel
+
+@@dep:std.atomic:1109:// std/atomic.impor — 原子量（64 位整数）与互斥锁的薄封装
+// 使用：:
+export leave
+export try_enter
+export with_lock
+
+@@dep:std.sort:1442:// std/sort.impor — 排序与查找（纯 Impor 实现，不改动入参）
+// 使:t
+export sort_by
+export search
+export is_sorted
+
+@@dep:std.random:692:// std/random.impor — 随机数工具（复用内置 randi / randstr:choice
+export shuffled
+export pick
+export token
+
+@@dep:std.stats:2337:// std/stats.impor — 统计工具（纯算术，纯 Impor 实现，三端一致）
+/:nce
+export stddev
+export mode
+export percentile
+
+@@dep:std.channel:4538:// std/channel.impor — 通道（v4.3.1：条件变量版）
+// 用法：im:in
+export stats
+export select
+export select_now
+
+@@dep:std.pool:1800:// std/pool.impor — 线程池（v4.3）
+// 用法：import std.p:ol
+export submit
+export pending
+export shutdown
+
+@@dep:std.sync:1048:// std/sync.impor — 锁与条件变量（v4.3.1）
+// 用法：import :
+export wait_ms
+export notify
+export notify_all
+
+@@dep:std.image:3335:# std/image.impor — 图像读取 / 像素访问 / PNG 导出（v4.3.2）:or_image_close",[handle], "int",["int"]) == 1
+}
+
+@@dep:std.bytes:5695:// std/bytes.impor — 字节缓冲（纯 Impor，v5.11.0）
+//
+//:port from_base64
+export data_uri
+export head_hex
+@@dep:std.encoding:3854:// std/encoding.impor — base64 / hex / URL 编码（纯 :export to_hex
+export from_hex
+export url_encode
+
+@@dep:std.ui:9584:// std/ui.impor — 用 Impor 操作页面 DOM（经命名管道，纯 Impor:export local_remove
+export on
+export poll_event
+
+@@dep:std.ipc:4295:# std/ipc.impor — Windows 命名管道（v5.10.0）
+#
+# 这一层只:nes
+export closed
+export close
+export close_all

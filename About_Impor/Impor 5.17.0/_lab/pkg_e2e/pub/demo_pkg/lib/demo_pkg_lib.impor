@@ -1,0 +1,5 @@
+important<<DAY<<english("English"):
+// demo_pkg 库模块
+def greet()
+    return "你好，demo_pkg！"
+export greet

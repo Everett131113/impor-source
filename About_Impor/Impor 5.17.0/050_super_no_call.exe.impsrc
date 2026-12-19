@@ -1,0 +1,5 @@
+class A
+    def f()
+        super.g
+
+@@rt:423061

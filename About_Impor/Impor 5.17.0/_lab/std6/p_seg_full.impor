@@ -1,0 +1,7 @@
+use seg
+var xs = [5, 3, 8, 1, 9, 2]
+var st = SegSum(xs)
+print(st.query(0, 3))
+print(st.all_sum())
+st.update(1, 10)
+print(st.query(0, 3))

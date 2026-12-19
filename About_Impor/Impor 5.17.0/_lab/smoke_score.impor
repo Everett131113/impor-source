@@ -1,0 +1,20 @@
+import std.json as json
+import std.csv as csv
+import std.regex as regex
+import std.datetime as dt
+import std.db as db
+
+var d = json.parse('{"x": 1, "s": "hi"}')
+print("C parsed", d["x"], d["s"])
+print("B json", json.dumps({"b": 2, "a": [1, 2]}))
+var rows = csv.parse("name,n\na,1\na,2")
+print("D csv", len(rows), rows[1][0])
+print("E re", regex.find_all("[a-z]+@[a-z]+", "x bob@acme y eve@corp"))
+print("F date", dt.diff_days(2026, 1, 1, 2026, 12, 18), dt.weekday_name_en(2026, 12, 18))
+print("G cn", len("中文abc"), "中文abc"[1:3])
+var h = db.Db("_lab/score_smoke.db")
+h.exec("CREATE TABLE IF NOT EXISTS t(a INTEGER, b TEXT)")
+h.exec("DELETE FROM t")
+h.exec("INSERT INTO t VALUES(1, 'x')")
+print("H db", h.scalar("SELECT count(*) FROM t"))
+h.close()

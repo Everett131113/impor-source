@@ -1,0 +1,45 @@
+const WS = "ws2_32.dll"
+const CRT = "msvcrt.dll"
+const K32 = "kernel32.dll"
+
+def mem_set8(addr, v)
+    ffi_call(CRT, "memset", [addr, v, 1], "addr", ["addr", "int", "int"], "cdecl")
+
+def tick()
+    return ffi_call(K32, "GetTickCount", [], "int", [], "stdcall")
+
+def set_rcv_timeout(s, ms)
+    var d = ffi_alloc(4)
+    mem_set8(d + 0, ms - div(ms, 256) * 256)
+    mem_set8(d + 1, div(ms, 256) - div(ms, 65536) * 256)
+    mem_set8(d + 2, div(ms, 65536))
+    mem_set8(d + 3, 0)
+    return ffi_call(WS, "setsockopt", [s, 65535, 4102, d, 4], "int", ["int", "int", "int", "addr", "int"], "stdcall")
+
+var cli = args()
+var port = 15030
+if len(cli) >= 1
+    set port = to_num(cli[0])
+
+var wsa = ffi_alloc(400)
+ffi_call(WS, "WSAStartup", [514, wsa], "int", ["int", "addr"], "stdcall")
+var s = ffi_call(WS, "socket", [2, 1, 6], "int", ["int", "int", "int"], "stdcall")
+var sa = ffi_alloc(16)
+mem_set8(sa + 0, 2)
+mem_set8(sa + 2, div(port, 256))
+mem_set8(sa + 3, port - div(port, 256) * 256)
+mem_set8(sa + 4, 127)
+mem_set8(sa + 7, 1)
+var cr = ffi_call(WS, "connect", [s, sa, 16], "int", ["int", "addr", "int"], "stdcall")
+print("connect=", cr)
+print("set_timeout=", set_rcv_timeout(s, 2000))
+
+var buf = ffi_alloc(64)
+var t0 = tick()
+var k = ffi_call(WS, "recv", [s, buf, 32, 0], "int", ["int", "addr", "int", "int"], "stdcall")
+var t1 = tick()
+var e1 = ffi_call(WS, "WSAGetLastError", [], "int", [], "stdcall")
+print("recv=", k, " ms=", t1 - t0, " err_immediately=", e1)
+var e2 = ffi_call(WS, "WSAGetLastError", [], "int", [], "stdcall")
+print("err_second_call=", e2)
+ffi_call(WS, "closesocket", [s], "int", ["int"], "stdcall")

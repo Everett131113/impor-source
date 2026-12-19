@@ -1,0 +1,7 @@
+use validate
+print("LOADED")
+
+@@rt:392861
+@@dep:validate:5791:# std/validate —— 校验器：邮箱、手机号、身份证、IP、URL、密码强度、范围检:           return i
+        i += 1
+    return -1

@@ -1,0 +1,2 @@
+interface S { def area() { return 0 } }
+class A implements S { }

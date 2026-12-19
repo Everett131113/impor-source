@@ -1,0 +1,2 @@
+import std.math as m
+print("ok math")

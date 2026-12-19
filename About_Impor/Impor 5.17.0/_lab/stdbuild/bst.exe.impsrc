@@ -1,0 +1,245 @@
+# lib/std/bst.impor —— 二叉搜索树与 AVL 平衡树
+# 节点是字典 {k, v, l, r, h}，递归插入/删除后按高度差旋转。
+# 适合做有序映射、范围查询、第 k 小。
+
+def mk(k, v)
+    return {"k": k, "v": v, "l": nil, "r": nil, "h": 1}
+
+def hgt(n) -> int
+    if n == nil
+        return 0
+    return n.get("h")
+
+def fix(n)
+    var a = hgt(n.get("l"))
+    var b = hgt(n.get("r"))
+    if a > b
+        n.set("h", a + 1)
+    else
+        n.set("h", b + 1)
+
+def rot_right(y)
+    var x = y.get("l")
+    var t = x.get("r")
+    x.set("r", y)
+    y.set("l", t)
+    fix(y)
+    fix(x)
+    return x
+
+def rot_left(x)
+    var y = x.get("r")
+    var t = y.get("l")
+    y.set("l", x)
+    x.set("r", t)
+    fix(x)
+    fix(y)
+    return y
+
+def bal(n)
+    if n == nil
+        return 0
+    return hgt(n.get("l")) - hgt(n.get("r"))
+
+def insert(n, k, v)
+    if n == nil
+        return mk(k, v)
+    if k < n.get("k")
+        n.set("l", insert(n.get("l"), k, v))
+    elif k > n.get("k")
+        n.set("r", insert(n.get("r"), k, v))
+    else
+        n.set("v", v)
+        return n
+    fix(n)
+    var b = bal(n)
+    if b > 1 and k < n.get("l").get("k")
+        return rot_right(n)
+    if b < -1 and k > n.get("r").get("k")
+        return rot_left(n)
+    if b > 1 and k > n.get("l").get("k")
+        n.set("l", rot_left(n.get("l")))
+        return rot_right(n)
+    if b < -1 and k < n.get("r").get("k")
+        n.set("r", rot_right(n.get("r")))
+        return rot_left(n)
+    return n
+
+def find(n, k)
+    while n != nil
+        if k == n.get("k")
+            return n.get("v")
+        if k < n.get("k")
+            n = n.get("l")
+        else
+            n = n.get("r")
+    return nil
+
+def min_node(n)
+    while n != nil and n.get("l") != nil
+        n = n.get("l")
+    return n
+
+def remove(n, k)
+    if n == nil
+        return nil
+    if k < n.get("k")
+        n.set("l", remove(n.get("l"), k))
+    elif k > n.get("k")
+        n.set("r", remove(n.get("r"), k))
+    else
+        if n.get("l") == nil
+            return n.get("r")
+        if n.get("r") == nil
+            return n.get("l")
+        var m = min_node(n.get("r"))
+        n.set("k", m.get("k"))
+        n.set("v", m.get("v"))
+        n.set("r", remove(n.get("r"), m.get("k")))
+    fix(n)
+    var b = bal(n)
+    if b > 1 and bal(n.get("l")) >= 0
+        return rot_right(n)
+    if b > 1 and bal(n.get("l")) < 0
+        n.set("l", rot_left(n.get("l")))
+        return rot_right(n)
+    if b < -1 and bal(n.get("r")) <= 0
+        return rot_left(n)
+    if b < -1 and bal(n.get("r")) > 0
+        n.set("r", rot_right(n.get("r")))
+        return rot_left(n)
+    return n
+
+def inorder(n) -> list
+    var out = []
+    var stack = []
+    var cur = n
+    while cur != nil or len(stack) > 0
+        while cur != nil
+            stack.append(cur)
+            cur = cur.get("l")
+        cur = stack.pop()
+        out.append([cur.get("k"), cur.get("v")])
+        cur = cur.get("r")
+    return out
+
+def keys_of(n) -> list
+    var xs = inorder(n)
+    var out = []
+    var i = 0
+    while i < len(xs)
+        out.append(xs.get(i).get(0))
+        i += 1
+    return out
+
+def size_of(n) -> int
+    if n == nil
+        return 0
+    return 1 + size_of(n.get("l")) + size_of(n.get("r"))
+
+def depth_of(n) -> int
+    return hgt(n)
+
+def range_query(n, lo, hi) -> list
+    var out = []
+    if n == nil
+        return out
+    if n.get("k") > lo
+        var sub = range_query(n.get("l"), lo, hi)
+        var i = 0
+        while i < len(sub)
+            out.append(sub.get(i))
+            i += 1
+    if n.get("k") >= lo and n.get("k") <= hi
+        out.append([n.get("k"), n.get("v")])
+    if n.get("k") < hi
+        sub = range_query(n.get("r"), lo, hi)
+        i = 0
+        while i < len(sub)
+            out.append(sub.get(i))
+            i += 1
+    return out
+
+def kth(n, k)
+    var cur = n
+    while cur != nil
+        var ln = size_of(cur.get("l"))
+        if k == ln + 1
+            return cur.get("k")
+        if k <= ln
+            cur = cur.get("l")
+        else
+            k = k - ln - 1
+            cur = cur.get("r")
+    return nil
+
+def is_bst(n, lo, hi) -> bool
+    if n == nil
+        return true
+    var k = n.get("k")
+    if lo != nil and k <= lo
+        return false
+    if hi != nil and k >= hi
+        return false
+    if not (is_bst(n.get("l"), lo, k))
+        return false
+    return is_bst(n.get("r"), k, hi)
+
+class OrderedMap
+    def __init__(self)
+        self.root = nil
+        self.n = 0
+
+    def put(self, k, v)
+        if find(self.root, k) == nil
+            self.n += 1
+        self.root = insert(self.root, k, v)
+
+    def get(self, k)
+        return find(self.root, k)
+
+    def remove(self, k)
+        if find(self.root, k) != nil
+            self.n -= 1
+        self.root = remove(self.root, k)
+
+    def size(self) -> int
+        return self.n
+
+    def keys(self) -> list
+        return keys_of(self.root)
+
+    def entries(self) -> list
+        return inorder(self.root)
+
+    def between(self, lo, hi) -> list
+        return range_query(self.root, lo, hi)
+
+    def height(self) -> int
+        return depth_of(self.root)
+
+def demo() -> list
+    var root = nil
+    var xs = [50, 30, 70, 20, 40, 60, 80, 10, 25]
+    var i = 0
+    while i < len(xs)
+        root = insert(root, xs[i], xs[i] * 2)
+        i += 1
+    var r = []
+    r.append(keys_of(root))
+    r.append(find(root, 40))
+    r.append(depth_of(root))
+    r.append(size_of(root))
+    r.append(kth(root, 3))
+    r.append(is_bst(root, nil, nil))
+    root = remove(root, 30)
+    r.append(keys_of(root))
+    r.append(is_bst(root, nil, nil))
+    var m = OrderedMap()
+    m.put(2, "b")
+    m.put(1, "a")
+    m.put(3, "c")
+    r.append(m.entries())
+    r.append(m.between(20, 60))
+    return r
+@@rt:388464

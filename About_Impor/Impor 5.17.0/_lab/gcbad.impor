@@ -1,0 +1,27 @@
+var a = []
+var i = 0
+while i < 40000 {
+    set a = a + [i]
+    set i = i + 1
+    if type(a) != "list" {
+        print("坏了：i =", i, "type =", type(a), "len =", len(a))
+        set i = 40000
+    }
+}
+print("循环结束 i =", i)
+if type(a) == "list" {
+    print("最终 len =", len(a))
+}
+
+def build(n) {
+    var x = []
+    var k = 0
+    while k < n {
+        set x = x + [k]
+        set k = k + 1
+    }
+    return x
+}
+
+var y = build(30000)
+print("函数里造 30000：", type(y), len(y))

@@ -1,0 +1,4 @@
+print("before")
+var z = 0
+print(10 / z)
+print("after")

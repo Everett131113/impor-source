@@ -1,0 +1,15 @@
+补完 ④ HTTP 服务端与 ⑥ 沙箱预算实测，并归档一条 P0 缺陷
+
+④ 新增 impor/std/websrv.impor（纯 Impor，跑在 std.socket 之上）：
+   router/route/not_found/text/plain/serve，实测 GET /、GET /api?x=1&y=2、
+   POST /echo（中文体）、404 自定义 miss 全通，100 次串行 GET 平均 3.13 ms。
+   老 httpd.impor 仍被解析器缺陷挡住（报错点错位在第 882 行）。
+   踩坑：Content-Length 是字节、len() 是字符，判断收包必须用 sock.bytelen。
+
+⑥ 验证 imp.exe 的 --max-steps/--max-ms/--max-mem/--max-alloc 七个用例：
+   E1020/E1021/E1022/E1024 都能在指令边界停住、exit 1、带行号与修复建议。
+
+修复：vm_add_checked 里两串相加分配失败原本静默返回 nil（len 打印 0、exit 0），
+   现在报 E1022。
+新增 P0 缺陷记录：长循环 set a = a + [i] 三万次以上，VM 里 a 变 int、len 为 0，
+   静默算错；自举后端同规模报 E1013。已写最小复现与排查方向。

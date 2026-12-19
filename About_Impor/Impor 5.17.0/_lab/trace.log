@@ -1,0 +1,16 @@
+0.001 start
+0.016 open ok=True err=
+0.02 drop
+0.037 create
+0.067 inserted 1000
+0.098 inserted 2000
+0.122 inserted 3000
+0.15 inserted 4000
+0.175 inserted 5000
+0.2 inserted 6000
+0.224 inserted 7000
+0.258 inserted 8000
+0.281 inserted 9000
+0.306 inserted 10000
+0.319 commit
+0.343 query500 -> 500

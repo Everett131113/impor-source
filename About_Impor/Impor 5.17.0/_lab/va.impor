@@ -1,0 +1,14 @@
+def split_like(c, n)
+    var base = div(c, n)
+    var rest = c - base * n
+    var out = []
+    var i = 0
+    var part = base
+    while i < n
+        set part = base
+        if i < rest
+            set part = base + 1
+        out.append(part)
+        i += 1
+    return out
+print("A:", split_like(10, 3), split_like(11, 4))

@@ -1,0 +1,4 @@
+print("t=" + str(true) + " f=" + str(false))
+var n = nil
+print("n=" + str(n))
+print("direct=" + str(nil))

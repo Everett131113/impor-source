@@ -1,0 +1,15 @@
+var t = now()
+print("now type=" + type(t) + " val=" + str(t))
+var s = "abc"
+print("s[1]=" + s[1] + " ord=" + str(ord(s[1])))
+print("pow=" + str(9 ** 0.5))
+var p = "C:/Users/41482/Desktop/Impor_Master_Files/About_Impor/Impor 5.17.0/_lab/t_append.txt"
+var f = open(p, "a")
+writeln(f, "line1")
+writeln(f, "line2")
+f.close()
+print("lines=" + str(len(filelines(p))))
+print("hash=" + str(hash("abc")))
+print("json=" + json_encode({"a": 1, "b": [1,2]}))
+var d = json_decode("{\"x\": 5}")
+print("decode x=" + str(d["x"]))

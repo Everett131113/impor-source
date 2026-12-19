@@ -1,0 +1,7 @@
+use rand
+print("LOADED")
+
+@@rt:392861
+@@dep:rand:3761:# std/rand —— 确定性伪随机数（MINSTD 线性同余，乘法与模都在 47 位整数安:     out.append(i)
+        i += 1
+    return out

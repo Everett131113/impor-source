@@ -1,0 +1,15 @@
+[lock]
+version = "1.1"
+generated_by = "impor pkg"
+generated_at = "2026-12-19 13:01:57"
+registry = "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\About_Impor\\Impor 5.17.0\\dist\\registry"
+
+[demo_pkg]
+version = "0.1.0"
+source = "registry:C:\\Users\\41482\\Desktop\\Impor_Master_Files\\About_Impor\\Impor 5.17.0\\dist\\registry#demo_pkg@0.1.0"
+hash = "1685f97f685f"
+dir_sha256 = "1685f97f685fd1579554bb23cfd3256a9dee9dced505c5c32ea404a8ada3a1ab"
+sha256 = "0ccd83c608fa483cbe7d34e677a51fdf60d05f6b3774a1e84ff8e10b93eea694"
+requested = ">=0.1.0"
+installed_at = "2026-12-19 13:01:57"
+requires = []

@@ -1,0 +1,3 @@
+print("b", strbytes("中文"))
+print("n", len(strbytes("中文")))
+print("ascii", strbytes("abc"))

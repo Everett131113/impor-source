@@ -1,0 +1,2 @@
+var s = "abcdef"
+print(s[1:3])

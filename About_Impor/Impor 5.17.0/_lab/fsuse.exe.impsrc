@@ -1,0 +1,24 @@
+import std.fs as fs
+import std.text as tx
+def main()
+    var p = "_lab/conf.ini"
+    fs.write_text(p, "[db]\nhost=127.0.0.1\nport=5432\n")
+    print("exists:", fs.exists(p), "  size:", fs.size(p))
+    var body = fs.read(p)
+    print("读回字节数:", len(body))
+    print("首行:", tx.substring(body, 0, 4))
+    var all = fs.list("_lab")
+    print("_lab 条目数:", len(all))
+    print("重复测试:", tx.repeat_str("ab", 3))
+main()
+@@rt:408416
+@@dep:std.fs:739:// std/fs.impor — 文件读写与目录操作
+// 使用：import std.fs :
+export size
+export read_json
+export write_json
+
+@@dep:std.text:3336:// std/text.impor — Impor (I++) 内置标准库：文本工具
+// 使用:rt count_sub
+export split_lines
+export is_blank

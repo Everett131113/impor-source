@@ -1,0 +1,4 @@
+def f(a = true, b):
+    return a
+
+@@rt:423061

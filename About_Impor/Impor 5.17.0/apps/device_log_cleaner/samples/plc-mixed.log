@@ -1,0 +1,19 @@
+2026-12-15 08:00:01 [ERROR] PLC comm timeout addr=40001
+2026-12-15 08:00:02 [INFO] reconnect attempt 1
+2026-12-15 08:00:05 [ERROR] PLC comm timeout addr=40001
+2026/12/15 08:00:09 WARN: Modbus CRC error (unit 3)
+2026/12/15 08:00:11 WARN: Modbus CRC error (unit 3)
+2026/12/15 08:00:14 [INFO] heartbeat ok
+[2026-12-15 08:00:18] E 温度超限 CH1=81.6 上限=80
+[2026-12-15 08:00:22] E 温度超限 CH1=82.1 上限=80
+[2026-12-15 08:00:26] Alarm 急停按钮被按下
+2026-12-15 08:00:31 [INFO] operator reset
+2026-12-15 08:00:35 [DEBUG] poll cycle 1204 done in 12ms
+20261215 080039 错误 通讯中断 unit=3
+20261215 080041 [ERROR] PLC comm timeout addr=40001
+2026-12-15 08:00:45 [INFO] 设备恢复连接
+  continuation line without timestamp - should attach
+2026-12-15 08:01:02 [FATAL] 主控板无响应
+2026-12-15 08:01:07 [WARN] 电池电压低 22.4V
+2026-12-15 08:01:12 [ERROR] PLC comm timeout addr=40002
+2026-12-15 08:01:20 [INFO] 完成本班次记录

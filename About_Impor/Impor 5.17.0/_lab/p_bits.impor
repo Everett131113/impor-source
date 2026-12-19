@@ -1,0 +1,6 @@
+print("xor=" + str(6 ^ 3))
+print("and=" + str(6 & 3))
+print("or=" + str(6 | 3))
+print("shl=" + str(1 << 4))
+print("shr=" + str(256 >> 4))
+print("not=" + str(~5))

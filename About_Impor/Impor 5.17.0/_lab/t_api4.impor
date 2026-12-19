@@ -1,0 +1,9 @@
+var s = "  hi  "
+var t = "a,b,c"
+var u = "abc"
+print("strip  [" + s.strip() + "]")
+print("split  " + str(len(t.split(","))))
+print("startsw " + str(u.startswith("ab")))
+print("endsw  " + str(u.endswith("bc")))
+print("replace " + u.replace("b", "X"))
+print("join   " + join(["p","q"], "-"))

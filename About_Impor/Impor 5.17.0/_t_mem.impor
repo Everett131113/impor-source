@@ -1,0 +1,5 @@
+import std.mem as mem
+var b = mem.alloc(64)
+print("alloc ok = " + to_str(b > 0))
+mem.free(b)
+print("mem done")

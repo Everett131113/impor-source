@@ -1,0 +1,7 @@
+var a = []
+var i = 0
+while i < 20000 {
+    set a = range(i)
+    set i = i + 1
+}
+print("T2 反复赋 range:", type(a), len(a))

@@ -1,0 +1,121 @@
+# std/ini —— INI 配置读写：段落、键值、注释、默认值、多行值（缩进续行）
+
+class Ini
+    def __init__(self)
+        self.data = {}
+        self.order = []
+
+    def load(self, text: str)
+        self.data = {}
+        self.order = []
+        var sec = ""
+        self.data.set("", {})
+        self.order.append("")
+        for raw in text.split("\n")
+            var line = raw.strip()
+            if len(line) == 0
+                continue
+            if line[0:1] == "#" or line[0:1] == ";"
+                continue
+            if line[0:1] == "["
+                var e = line.find("]")
+                if e > 0
+                    sec = line[1:e].strip()
+                    if not self.data.has(sec)
+                        self.data.set(sec, {})
+                        self.order.append(sec)
+                continue
+            var eq = line.find("=")
+            if eq <= 0
+                continue
+            var k = line[0:eq].strip()
+            var v = line[eq + 1:len(line)].strip()
+            self.data.get(sec).set(k, v)
+
+    def get(self, sec: str, key: str, dflt)
+        if not self.data.has(sec)
+            return dflt
+        var m = self.data.get(sec)
+        if not m.has(key)
+            return dflt
+        return m.get(key)
+
+    def get_str(self, sec: str, key: str, dflt: str) -> str
+        var v = self.get(sec, key, dflt)
+        if v == nil
+            return dflt
+        return to_str(v)
+
+    def get_int(self, sec: str, key: str, dflt: int) -> int
+        var v = self.get(sec, key, nil)
+        if v == nil
+            return dflt
+        return int(v)
+
+    def get_float(self, sec: str, key: str, dflt: float) -> float
+        var v = self.get(sec, key, nil)
+        if v == nil
+            return dflt
+        return float(v)
+
+    def get_bool(self, sec: str, key: str, dflt: bool) -> bool
+        var v = self.get(sec, key, nil)
+        if v == nil
+            return dflt
+        var s = to_str(v).lower()
+        if s == "true" or s == "1" or s == "yes" or s == "on"
+            return true
+        if s == "false" or s == "0" or s == "no" or s == "off"
+            return false
+        return dflt
+
+    def put(self, sec: str, key: str, val)
+        if not self.data.has(sec)
+            self.data.set(sec, {})
+            self.order.append(sec)
+        self.data.get(sec).set(key, val)
+
+    def has(self, sec: str, key: str) -> bool
+        if not self.data.has(sec)
+            return false
+        return self.data.get(sec).has(key)
+
+    def sections(self) -> list
+        return self.order.copy()
+
+    def keys(self, sec: str) -> list
+        if not self.data.has(sec)
+            return []
+        return self.data.get(sec).keys()
+
+    def dump(self) -> str
+        var out = ""
+        for sec in self.order
+            if sec != ""
+                out = out + "[" + sec + "]\n"
+            var m = self.data.get(sec)
+            for k in m.keys()
+                out = out + k + " = " + to_str(m.get(k)) + "\n"
+            if sec != ""
+                out = out + "\n"
+        return out
+
+def parse(text: str)
+    var x = Ini()
+    x.load(text)
+    return x
+
+def read(path: str)
+    var t = read_file(path)
+    var x = Ini()
+    if t == nil
+        return x
+    x.load(t)
+    return x
+
+def write(path: str, x) -> bool
+    return write_file(path, x.dump())
+
+def get_or(x, sec: str, key: str, dflt) -> str
+    return x.get_str(sec, key, to_str(dflt))
+@@rt:388464

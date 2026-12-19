@@ -1,0 +1,26 @@
+var g = "C:/Windows/System32/winsqlite3.dll"
+var out = ffi_alloc(8)
+ffi_call(g, "sqlite3_open", ["_lab/stage.db", out], "int", ["cstr","addr"], "cdecl")
+var h = ffi_read_i64(out)
+var slot = ffi_alloc(8)
+var rc = ffi_call(g, "sqlite3_prepare_v2", [h, "select a,b,c from t", -1, slot, 0], "int", ["addr","cstr","int","addr","addr"], "cdecl")
+print("prepare", rc)
+var st = ffi_read_i64(slot)
+var ncol = ffi_call(g, "sqlite3_column_count", [st], "int", ["addr"], "cdecl")
+var rows = []
+var t0 = clock()
+var step = ffi_call(g, "sqlite3_step", [st], "int", ["addr"], "cdecl")
+var k = 0
+while step == 100
+    var row = {}
+    row.set("a", ffi_call(g, "sqlite3_column_int64", [st, 0], "int64", ["addr","int"], "cdecl"))
+    row.set("b", ffi_call(g, "sqlite3_column_text", [st, 1], "cstr", ["addr","int"], "cdecl"))
+    row.set("c", ffi_call(g, "sqlite3_column_double", [st, 2], "float", ["addr","int"], "cdecl"))
+    rows.append(row)
+    set k = k + 1
+    if k % 200 == 0
+        print("  ", k, "行", clock() - t0, "ms")
+    set step = ffi_call(g, "sqlite3_step", [st], "int", ["addr"], "cdecl")
+ffi_call(g, "sqlite3_finalize", [st], "int", ["addr"], "cdecl")
+print("总", k, "行", clock() - t0, "ms")
+@@rt:407659

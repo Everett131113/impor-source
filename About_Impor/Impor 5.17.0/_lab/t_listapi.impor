@@ -1,0 +1,9 @@
+var xs = [10, 20, 30]
+print("idx0 " + str(xs[0]))
+var g = xs.get(1)
+print("get1 " + str(g))
+xs.set(2, 99)
+print("set2 " + str(xs[2]))
+var d = {}
+d.set("k", 5)
+print("dictget " + str(d.get("k")))

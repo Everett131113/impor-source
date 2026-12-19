@@ -1,0 +1,9 @@
+CI 加一道账本闸门
+
+gates.yml 在 AST 等价之后跑 tools\ledger_check.ps1：核账本头 == 当前
+impor\imporc.exe 的真实 SHA-256、回滚目标在账本里、verify_bootstrap.ps1
+的 expectedFixedPoint 与账本一致。
+
+写清了它的局限：脚本里那条「只追加」是拿工作区跟 git HEAD 比，在 CI 里
+HEAD 就是本次提交，所以那一项在 CI 退化为自查；防改写实际靠 PR diff 被
+看见 + 提交前本地跑一次。不把局限写出来，这道闸门就成了摆设。

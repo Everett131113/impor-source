@@ -1,0 +1,2 @@
+import std.netbin as m
+print("ok netbin")

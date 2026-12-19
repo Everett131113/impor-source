@@ -1,0 +1,35 @@
+var K32 = "C:/Windows/System32/kernel32.dll"
+var MSV = "C:/Windows/System32/msvcrt.dll"
+
+# 1) 通用调用：msvcrt.strlen（cstr 参数 + int 返回）
+var n = ffi_call(MSV, "strlen", ["hello"], "int", ["cstr"])
+print("strlen=" + to_str(n) + " type=" + type(n))
+
+# 2) kernel32.VirtualAlloc（整数参数 + 返回地址）
+var p = ffi_call(K32, "VirtualAlloc", [0, 4096, 12288, 4], "int64", ["int", "int", "int", "int"])
+print("alloc=" + to_str(p > 0))
+
+# 3) msvcrt.memset 写字节，再 mem_get8 读回
+ffi_call(MSV, "memset", [p, 65, 4], "int", ["addr", "int", "int"])
+print("bytes=" + to_str(mem_get8(p)) + "," + to_str(mem_get8(p + 3)))
+
+# 4) ffi_alloc 出来的受控缓冲区：写 i64 / 读回 / 读大小
+var b = ffi_alloc(16)
+ffi_write_i64(b, 1234567890123)
+print("roundtrip=" + to_str(ffi_read_i64(b)) + " size=" + to_str(ffi_buffer_size(b)))
+
+# 5) ffi_alloc_str + ffi_read_str
+var s = ffi_alloc_str("中文ab")
+print("str=" + ffi_read_str(s) + " size=" + to_str(ffi_buffer_size(s)))
+
+# 6) 浮点：msvcrt.sqrt（纯 double 参数 + double 返回）
+var r = ffi_call(MSV, "sqrt", [16.0], "double", ["double"])
+print("sqrt=" + to_str(r))
+
+# 7) 白名单外的库必须被拒（不静默）
+var bad = ffi_call("C:/Windows/System32/version.dll", "GetFileVersionInfoSizeA", ["x", 0], "int", ["cstr", "addr"])
+print("bad=" + to_str(bad))
+
+# 8) 释放
+ffi_call(K32, "VirtualFree", [p, 0, 32768], "int", ["addr", "int", "int"])
+print("buffers=" + to_str(ffi_buffers()))

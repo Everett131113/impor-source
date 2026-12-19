@@ -1,0 +1,28 @@
+import std.crypto as crypto
+var bs = [97, 98, 99]
+var m = crypto._pad(bs)
+print("mlen", len(m))
+import std.crypto as c2
+var st = c2._sha_h0()
+var k = c2._sha_k()
+var w = []
+var i = 0
+while i < 16
+    var j = i * 4
+    w.append((m[j] << 24) | (m[j + 1] << 16) | (m[j + 2] << 8) | m[j + 3])
+    i += 1
+print("w0", w[0])
+print("w1", w[1])
+print("w15", w[15])
+i = 16
+while i < 64
+    var x = w[i - 15]
+    var y = w[i - 2]
+    var s0 = c2._rotr(x, 7) ^ c2._rotr(x, 18) ^ (x >> 3)
+    var s1 = c2._rotr(y, 17) ^ c2._rotr(y, 19) ^ (y >> 10)
+    w.append((w[i - 16] + s0 + w[i - 7] + s1) & 4294967295)
+    i += 1
+print("w16", w[16])
+print("w17", w[17])
+var rotr_t = c2._rotr(2147483648, 1)
+print("rotr_test", rotr_t)

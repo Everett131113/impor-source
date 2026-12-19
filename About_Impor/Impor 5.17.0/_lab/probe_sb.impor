@@ -1,0 +1,4 @@
+print("b0", strbyte("中", 0))
+print("b2", strbyte("中", 2))
+print("b3", strbyte("中", 3))
+print("b9", strbyte("中", 9))

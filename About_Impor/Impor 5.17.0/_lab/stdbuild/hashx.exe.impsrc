@@ -1,0 +1,150 @@
+# std/hashx —— 32 位校验和：FNV-1a、CRC32、Adler-32、DJB2、SDBM、xorshift
+#
+# 5.18.16 重写：改用语言自己的位运算符（& | ^ ~ << >>）。
+# 旧版调用的 band/bor/bxor/bnot/shl/shr 从来不是 Impor 的内建函数，
+# 所以这些函数一运行就 E1099；旧版还用 `h = shl(h, 0)` 想「截到 32 位」，
+# 而左移 0 位是恒等，截断根本没发生。
+#
+# 现在的口径：每个算法每步都把结果压回 int32 补码。这些算法都是按 32 位
+# 寄存器定义的，64 位里多出来的高位必须扔掉，扔了才能对上公开的标准值。
+# 打印统一走 u32hex()（无符号十六进制），因为值域本身是补码。
+
+def u32(x: int) -> int
+    # 取低 32 位，按无符号看
+    return x & 4294967295
+
+def i32(x: int) -> int
+    # 取低 32 位，按有符号补码看：高半区整体下移，0xFFFFFFFF 变 -1
+    return ((x & 4294967295) ^ 2147483648) - 2147483648
+
+def bytes_of(s: str) -> list
+    # 按字节取，不按字符取——这些算法定义在字节流上
+    var out = []
+    var i = 0
+    var n = len(s)
+    while i < n
+        out.append(strbyte(s, i))
+        i += 1
+    return out
+
+def hex32(v: int) -> str
+    # 32 位无符号十六进制，8 位定宽大写。lib/std 里原本调用的 u32hex()
+    # 不是 Impor 的内建函数，一调用就 E1099，所以这里自己拼。
+    var tab = "0123456789ABCDEF"
+    var x = u32(v)
+    var s = ""
+    var i = 0
+    while i < 8
+        var d = (x >> 28) & 15
+        s = s + tab[d:d + 1]
+        x = u32(x << 4)
+        i += 1
+    return s
+
+def fnv1a(s: str) -> int
+    var h = -2128831035                      # 2166136261 的 int32 补码
+    for b in bytes_of(s)
+        h = i32(h ^ b)
+        h = i32(h * 16777619)
+    return h
+
+def fnv1a_hex(s: str) -> str
+    return hex32(fnv1a(s))
+
+def djb2(s: str) -> int
+    var h = 5381
+    for b in bytes_of(s)
+        h = i32(h * 33 + b)
+    return h
+
+def djb2_hex(s: str) -> str
+    return hex32(djb2(s))
+
+def sdbm(s: str) -> int
+    var h = 0
+    for b in bytes_of(s)
+        h = i32(b + (h << 6) + (h << 16) - h)
+    return h
+
+def adler32(s: str) -> int
+    var a = 1
+    var b = 0
+    for x in bytes_of(s)
+        a = (a + x) % 65521
+        b = (b + a) % 65521
+    return (b << 16) | a
+
+def crc_table() -> list
+    # 多项式 0xEDB88320（反射形式）的 256 项查找表，一次算好反复用
+    var tab = []
+    var i = 0
+    while i < 256
+        var c = i
+        var k = 0
+        while k < 8
+            if (c & 1) == 1
+                c = i32((u32(c) >> 1) ^ 3988292384)
+            else
+                c = i32(u32(c) >> 1)
+            k += 1
+        tab.append(c)
+        i += 1
+    return tab
+
+def crc32(s: str) -> int
+    var tab = crc_table()
+    var crc = -1
+    for b in bytes_of(s)
+        var idx = (crc ^ b) & 255
+        crc = i32((u32(crc) >> 8) ^ u32(tab[idx]))
+    return i32(~u32(crc))
+
+def crc32_hex(s: str) -> str
+    return hex32(crc32(s))
+
+def xorshift(s: str, seed: int) -> int
+    # 32 位 xorshift 混合，适合给哈希表打散
+    var h = i32(seed)
+    if h == 0
+        h = -1831433054                      # 0x92D68CA4
+    for b in bytes_of(s)
+        h = i32(h ^ b)
+        h = i32(h ^ (h << 13))
+        h = i32(h ^ (u32(h) >> 17))
+        h = i32(h ^ (h << 5))
+    return h
+
+def sum_bytes(s: str) -> int
+    var h = 0
+    for b in bytes_of(s)
+        h = h + b
+    return h
+
+def bucket_of(s: str, buckets: int) -> int
+    # 负数取模在 Impor 里是 Python 语义（结果为正），所以不必先取绝对值
+    if buckets <= 0
+        return 0
+    return u32(fnv1a(s)) % buckets
+
+def hamming_str(a: str, b: str) -> int
+    # 逐字节比，返回不同的二进制位数（不是字符差异个数）
+    var n = len(a)
+    if len(b) < n
+        n = len(b)
+    var c = 0
+    var i = 0
+    while i < n
+        var x = strbyte(a, i) ^ strbyte(b, i)
+        while x != 0
+            x = x & (x - 1)                  # 清掉最低的 1，清几次就有几个 1
+            c += 1
+        i += 1
+    return c
+
+def checksum_line(line: str) -> str
+    return crc32_hex(line)
+
+def verify_line(line: str, sum_hex: str) -> bool
+    return crc32_hex(line) == sum_hex
+
+@@rt:388464

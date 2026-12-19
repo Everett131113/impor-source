@@ -1,0 +1,11 @@
+def _t() {
+    try
+        var z = 1 / 0
+    catch e
+        return 1
+    if 1 == 1 {
+        return 2
+    }
+    return 3
+}
+print(to_str(_t()))

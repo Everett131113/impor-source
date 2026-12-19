@@ -1,0 +1,2 @@
+print("before-exit"); exit(7)
+@@rt:383736

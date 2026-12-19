@@ -1,0 +1,24 @@
+import std.db as db
+def main()
+    var d = db.Db("_lab/p2.db")
+    print("open", d.ok())
+    print("drop", d.exec("drop table if exists o"))
+    print("create", d.exec("create table o(id int, city text, amount float)"))
+    var sql = "insert into o values(7,'c7',10.5)"
+    print("sql=", sql)
+    print("ins1", d.exec(sql))
+    var i = 7
+    var sql2 = "insert into o values(" + to_str(i) + "," + db.lit("city" + to_str(i % 100)) + "," + to_str((i % 997) * 1.5) + ")"
+    print("sql2=", sql2)
+    print("ins2", d.exec(sql2), "err=", d.last_error())
+    var rows = d.query("select id, amount, typeof(amount) as ty from o")
+    print("rows=", len(rows))
+    for x in rows
+        print("row", x)
+main()
+@@rt:408057
+@@dep:std.db:5580:# std/db —— SQLite 访问层（用系统自带的库，不需要下载任何东西）
+#
+# 为什:l")
+            set self.h = 0
+        return 0

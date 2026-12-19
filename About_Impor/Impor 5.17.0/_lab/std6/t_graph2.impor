@@ -1,0 +1,8 @@
+use graph2
+var g = Graph(true)
+g.add_node("a")
+g.add_node("b")
+g.add_node("c")
+g.add_edge("a", "b", 1)
+g.add_edge("b", "c", 2)
+print(bfs_path(g, "a", "c"))

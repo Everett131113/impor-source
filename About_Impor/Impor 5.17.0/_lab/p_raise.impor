@@ -1,0 +1,10 @@
+print("div=" + str(div(7, 2)) + "," + str(div(-7, 2)))
+var s = "abcdef"
+print("cut=" + strcut(s, 0, 3) + "|" + strcut(s, 3, 6))
+print("split=" + str(len(strsplit("a b  c", " "))))
+print("pad=" + strpad("ab", 5, "-") + "|")
+try
+    expect(1 == 2, "断言失败样例")
+    print("no error")
+catch e
+    print("expect caught: " + str(e))

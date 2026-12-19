@@ -1,0 +1,6 @@
+运行错误: 第2行: IndexError: list index out of range [E1003]
+  为什么： 下标超出了容器的有效范围（Impor 下标从 0 开始，不支持负数下标）。
+  修复： 先用 len(容器) 检查边界，或改用 for x in 容器 / range(len(容器)) 遍历。
+  文档： docs/errors.md#E1003
+调用栈（自顶向下）:
+  <main>

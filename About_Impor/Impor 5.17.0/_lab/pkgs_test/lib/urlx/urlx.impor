@@ -1,0 +1,53 @@
+# urlx 0.1.0 — URL 解析
+# 只做拆解与取值，不发请求；空段用空串表示，不返回 nil（调用方不用到处判空）。
+
+def parse(url)
+    var out = {}
+    var rest = url
+    var p = strfind(rest, "://")
+    if p >= 0
+        out["scheme"] = strcut(rest, 0, p)
+        set rest = strcut(rest, p + 3, len(rest))
+    else
+        out["scheme"] = ""
+    var q = strfind(rest, "?")
+    var path_part = rest
+    if q >= 0
+        out["query"] = strcut(rest, q + 1, len(rest))
+        set path_part = strcut(rest, 0, q)
+    else
+        out["query"] = ""
+    var sl = strfind(path_part, "/")
+    if sl >= 0
+        out["host"] = strcut(path_part, 0, sl)
+        out["path"] = strcut(path_part, sl, len(path_part))
+    else
+        out["host"] = path_part
+        out["path"] = "/"
+    return out
+
+def query_get(url, key)
+    var u = parse(url)
+    var qs = u["query"]
+    if len(qs) == 0
+        return ""
+    for pair in strsplit(qs, "&")
+        var e = strfind(pair, "=")
+        if e >= 0
+            if strcut(pair, 0, e) == key
+                return strcut(pair, e + 1, len(pair))
+    return ""
+
+def join(base, path)
+    var b = base
+    var p = path
+    if len(b) > 0
+        if strcut(b, len(b) - 1, len(b)) == "/"
+            set b = strcut(b, 0, len(b) - 1)
+    if len(p) > 0
+        if strcut(p, 0, 1) == "/"
+            set p = strcut(p, 1, len(p))
+    return b + "/" + p
+
+def host_of(url)
+    return parse(url)["host"]

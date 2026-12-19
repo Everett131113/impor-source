@@ -1,0 +1,7 @@
+var a = range(10000)
+var i = 0
+while i < 2000 {
+    set a = a + [i]
+    set i = i + 1
+}
+print("B 起点10000 + 2000次:", type(a), len(a))

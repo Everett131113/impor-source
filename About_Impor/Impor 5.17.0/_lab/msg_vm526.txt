@@ -1,0 +1,34 @@
+VM 侧四条修复：FFI 指针被截断、set 作用域、bool 算术、模块缺失定位
+
+一、cstr 返回值必须按 64 位原型读（imp_ffi.c）
+5.25 的 ret=cstr 分支先用 int 原型调用、再把 int 强转指针，RAX 高 32 位被截掉，
+返回的指针高位归零。zlibVersion() 当场 0xC0000005；compress() 有时能读、有时崩。
+这是「段错误时有时无」的真实来源之一。改成用指针原型直读。
+
+二、set 不再静默造局部变量（imp_parse.c store_name）
+函数体里 set 一个还没有的名字，原来 local_declare 出一个只在函数内活着的临时量，
+模块级 var 永远读不到新值、而且没有任何报错。std/image 的 ready() 因此一直返回
+False。现在写在全局（模块顶层就是模块字典），与自举侧一致。
+
+三、bool 不参与算术（imp_vm.c）
+ARITH / ARITH_FAST / BIN_FAST 三个宏入口统一拦截：true + 1 报 E1002，
+true < 2 仍是 E1099。与「bool 是独立类型、true == 1 为 False」自洽。
+
+四、import 不存在的模块：报错点名模块（imp_vm.c）
+std 保留命名空间仍然给空表，但空表里带 __module_missing__ 记号，
+首次访问成员即报 E1015 并说出模块名与搜索根，不再只是「dict 没有方法 'compress'」。
+
+五、顺手对齐的三件小事
+- 词法层把 ! 直接翻译成 not（std/image 用 if !fileexists(path)）
+- 内建别名表 8 条（fileexists→file_exists 等，只收语义完全等价的），
+  同时注入模块表，因为模块函数的 LOAD_GLOBAL 只认模块表
+- bindings/zlib/zlib_bind.impor 四个 export def 缺花括号，补齐
+
+六、实测（原生 VM，x64）
+std.image：load/size/pixel/save_png/close 全绿（4×3 PNG，alpha=128 原样，输出 112 字节）
+bindings/zlib：version=1.3.2、crc32(hello)=907060870、compress→32 位十六进制→原样还原
+六道闸门 6/6；parity 在册差异 1/25（chain-method）；计分表 8/8 DIFF 0 GAP 0
+
+文档：semantics.md §11.1 补 ffi_open/ffi_free/ffi_reset（17 内建）、§11.4 记指针截断实例、
+§13 尾部更新模块缺失口径、新增 §14（bool 与名字作用域，含 image/zlib 实测表）；
+后端一致表 #24 记不复现、#25 记两侧都拒绝的定案。

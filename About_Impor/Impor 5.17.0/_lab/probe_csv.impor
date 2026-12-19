@@ -1,0 +1,7 @@
+import std.csv as csv
+print("len_n", len("a\nb"))
+print("split", len(csv.split_records("sku,qty\nA,3\nB,5")))
+print("parse", len(csv.parse("sku,qty\nA,3\nB,5")))
+var nl = 10
+var t = "sku,qty" + chr(nl) + "A,3" + chr(nl) + "B,5"
+print("chr_parse", len(csv.parse(t)))

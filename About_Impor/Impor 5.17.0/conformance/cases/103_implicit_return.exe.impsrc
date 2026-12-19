@@ -1,0 +1,57 @@
+important<<DAY<<english("English"):
+// 隐式返回（v2.9 特性，5.17.6 补齐 C 后端与 --py 的方法/闭包分支）
+// 末行表达式语句 = return 它的值；末行不是表达式就返回 none。
+def 双倍(x)
+    x * 2
+
+def 报告(x)
+    print("计算中")
+    x + 10
+
+def 调用者(x)
+    双倍(x)
+
+class 盒 {
+    def 值() {
+        7
+    }
+    def 加(n) {
+        print("盒", n)
+        n * 3
+    }
+}
+
+var 盒1 = new 盒()
+print(双倍(21))
+print(报告(5))
+print(调用者(4))
+print(盒1.值())
+print(盒1.加(5))
+
+// 闭包：内层 def 的末行同样是隐式返回
+def 造(n)
+    def 内(x)
+        x + n
+    内
+
+var f = 造(10)
+print(f(5))
+
+// 末行不是表达式（if）→ none，不能顺手返回分支里的值
+def 取绝对(x)
+    if x > 0
+        x
+    else
+        -x
+
+print(取绝对(-3))
+
+// defer + 隐式返回的顺序（先算末行、再跑清理块）不放进本用例：
+// imporc 目前明确不支持 defer，会整例编译失败；那条用 tests/test_implicit_return.py 钉。
+def 尾表达式(x)
+    if x > 1
+        print("x 大于 1")
+    x * 5
+
+print(尾表达式(3))
+@@rt:417777

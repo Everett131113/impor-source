@@ -1,0 +1,14 @@
+var a = []
+var i = 0
+while i < 120000 {
+    set a = a + [i]
+    set i = i + 1
+}
+print("类型:", type(a), "长度:", len(a), "首元素:", a[0], "尾元素:", a[119999])
+var s = ""
+var j = 0
+while j < 120000 {
+    set s = s + "x"
+    set j = j + 1
+}
+print("字符串长度:", len(s))

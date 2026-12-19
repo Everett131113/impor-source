@@ -1,0 +1,10 @@
+var a = []
+var b = a + [1]
+print("a:", a, "len", len(a))
+print("b:", b, "len", len(b), "type", type(b))
+var c = [1, 2]
+var d = c + [3]
+print("d:", d, "len", len(d))
+var e = [1]
+var f = [2]
+print("e+f:", e + f, "len", len(e + f))

@@ -1,0 +1,5 @@
+name.b.impor: 第1行: NameError: 名字未定义：nope [E1008]
+  为什么： 这里既没有叫 nope 的变量/参数，也没有同名函数或内建。
+  修复： 检查拼写；要用就先声明（var nope = ... 或 def nope(...)），并且声明写在使用之前。
+  文档： docs/errors.md#E1008
+name.b.impor : 第 2 行: 编译失败，不生成产物

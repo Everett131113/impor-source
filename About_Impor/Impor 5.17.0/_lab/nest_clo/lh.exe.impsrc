@@ -1,0 +1,15 @@
+var t = "a|b|imx_std_netbin___dbg|c|"
+print("has-mid", list_has(t, "imx_std_netbin___dbg"))
+print("has-first", list_has(t, "a"))
+print("has-miss", list_has(t, "zzz"))
+print("has-prefix", list_has(t, "imx_std_netbin"))
+print("has-sub", list_has(t, "b|imx"))
+var big = ""
+var i = 0
+while i < 200
+    set big = big + "s" + to_str(i) + "|"
+    set i = i + 1
+set big = big + "imx_std_netbin___dbg|"
+print("len", len(big), "has-big", list_has(big, "imx_std_netbin___dbg"))
+
+@@rt:416322

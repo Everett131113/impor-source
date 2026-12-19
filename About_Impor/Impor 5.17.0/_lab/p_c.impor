@@ -1,0 +1,15 @@
+var nested = [[1, 2], [3, 4]]
+print("nested=" + str(nested[1][0]))
+print("round2=" + str(round(2.567, 2)))
+print("randstr=" + str(len(randstr(8))))
+print("arrfind=" + str(arrfind([5, 6, 7], 6)))
+var w = filewrite("C:/Users/41482/Desktop/Impor_Master_Files/About_Impor/Impor 5.17.0/_lab/t_io.txt", "hello")
+print("write=" + str(w))
+print("read=" + fileread("C:/Users/41482/Desktop/Impor_Master_Files/About_Impor/Impor 5.17.0/_lab/t_io.txt"))
+print("exists=" + str(fileexists("C:/Users/41482/Desktop/Impor_Master_Files/About_Impor/Impor 5.17.0/_lab/t_io.txt")))
+var q = 0
+try
+    set q = 10 / 0
+catch e
+    print("caught=" + str(type(e)))
+print("done=" + str(q))

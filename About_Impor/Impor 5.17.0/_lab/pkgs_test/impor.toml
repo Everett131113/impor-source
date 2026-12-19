@@ -1,0 +1,22 @@
+[project]
+name = "pkgs_test"
+version = "0.1.0"
+entry = "main.impor"
+sandbox_default = false
+
+[module_search_paths]
+paths = ["./lib"]
+
+[dependencies]
+strkit = ">=0.1.0"
+mathx = ">=0.1.0"
+arrx = ">=0.1.0"
+datex = ">=0.1.0"
+jsonx = ">=0.1.0"
+csvx = ">=0.1.0"
+ini = ">=0.1.0"
+uuidx = ">=0.1.0"
+hashx = ">=0.1.0"
+urlx = ">=0.1.0"
+logx = ">=0.1.0"
+retryx = ">=0.1.0"

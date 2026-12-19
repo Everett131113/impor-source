@@ -1,0 +1,16 @@
+use bst
+var xs = [50, 30, 70, 20, 40, 60, 80, 10, 25]
+var root = nil
+var i = 0
+while i < len(xs)
+    root = insert(root, xs[i], xs[i] * 2)
+    i += 1
+var r2 = remove(root, 30)
+print("删 30 后 " + str(keys_of(r2)))
+print("is_bst " + str(is_bst(r2, nil, nil)))
+var m = OrderedMap()
+m.put(2, "b")
+m.put(1, "a")
+m.put(3, "c")
+print(m.entries())
+print(m.between(20, 60))

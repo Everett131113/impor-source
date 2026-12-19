@@ -1,0 +1,26 @@
+binary: filereadb / filewriteb / filewritebytes 三个内建打通字节级 I/O
+
+问题（实测，不是推测）：
+- VM 的 fileread 走 Windows 文本模式，0x1A 当 EOF 停下，真实 PNG(48923B) 只读出 6 字节；
+  非法 UTF-8 又被 imp_str_new 按 U+FFFD 改写 —— 返回残片且不报错，属静默算错。
+- 解释器的 fileread 是 encoding="utf-8" 文本读，读 PNG 直接 E1099，一个字节也拿不到。
+
+做法：文本与字节分两套名字，字节串口径与 std/bytes.impor 一致
+（第 i 个字符的码点 = 第 i 个字节，len() 即字节数）。
+- VM（imp_bi_pack.c）：pk_filereadb（"rb" 精确读）、pk_filewriteb（码点>255 报 E1005）、
+  pk_filewritebytes（整数数组老接口）；名字表 文件 8 → 9 项。
+- 解释器（builtins.py）：builtin_filereadb / builtin_filewriteb；
+  builtin_filewritebytes 的越界错误从被 IOError 包住的 E1099 改成 E1005，与 VM 对齐。
+- builtin_manifest.py：两个新名字登记进 INTERPRETER_ONLY_BUILTINS。
+- c_runtime.c：自举编译产物是 C 字符串（char*+strlen），装不下 NUL，做不到；
+  在分派末尾加专门文案，替掉"C 后端不认识这个内建函数"，指明改用 imp.exe / filewritebytes。
+
+实测：
+- tests/binary_io/run.ps1 6 项全过：VM 与解释器逐行相同（8 / 0 1 26 65 127 128 137 255 /
+  8 / True / 8），自举产物报错含「只能在 VM」与 filewritebytes。
+- imp.exe 自身 10,490,880 字节走 filereadb → filewriteb 往返，SHA-256 两侧均为
+  2FB49592E6C5009A51412FCEF544595D7ABD21F3119B5A7F5BF83D3A8E33F6A1。
+- tests/builtin_math/run.ps1 5 用例仍全绿；tools/verify_all.ps1 六道闸门全绿。
+
+docs/后端一致表-20261216.md 追加 §19（含 g_pk_err 是回调不是标志、build.ps1 增量、
+路径反斜杠转义三个踩坑记录）。

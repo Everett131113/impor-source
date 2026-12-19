@@ -1,0 +1,8 @@
+[project]
+name = "uuidx"
+version = "0.1.0"
+description = "标识生成：随机十六进制、UUID 形状的 id、短 id"
+tags = ["id", "uuid", "random"]
+entry = "uuidx.impor"
+
+[dependencies]

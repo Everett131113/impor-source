@@ -1,0 +1,243 @@
+# 5.18.16：Impor 没有 join 内建，字面量也不能直接调方法。
+# 本模块原来有 4 处 `" ".join(xs)` 这种写法，编译期就过不去。
+def _strx_join(xs: list, sep: str) -> str
+    var s = ""
+    var i = 0
+    var n = len(xs)
+    while i < n
+        if i > 0
+            s = s + sep
+        s = s + xs[i]
+        i += 1
+    return s
+# std/strx —— 字符串处理（切分、拼接、对齐、大小写、查找、格式化）
+
+def is_space(c: int) -> bool
+    return c == 32 or c == 9 or c == 13 or c == 10
+
+def is_digit_char(c: int) -> bool
+    return c >= 48 and c <= 57
+
+def is_alpha_char(c: int) -> bool
+    if c >= 65 and c <= 90
+        return true
+    if c >= 97 and c <= 122
+        return true
+    return false
+
+def is_alnum_char(c: int) -> bool
+    return is_digit_char(c) or is_alpha_char(c)
+
+def char_at(s: str, i: int) -> int
+    return s.cp_at(i)
+
+def repeat(s: str, n: int) -> str
+    if n <= 0
+        return ""
+    var out = ""
+    var i = 0
+    while i < n
+        out = out + s
+        i += 1
+    return out
+
+def ljust(s: str, width: int, pad: str) -> str
+    var n = len(s)
+    if n >= width
+        return s
+    return s + repeat(pad, width - n)
+
+def rjust(s: str, width: int, pad: str) -> str
+    var n = len(s)
+    if n >= width
+        return s
+    return repeat(pad, width - n) + s
+
+def center(s: str, width: int, pad: str) -> str
+    var n = len(s)
+    if n >= width
+        return s
+    var total = width - n
+    var left = int(total / 2)
+    var right = total - left
+    return repeat(pad, left) + s + repeat(pad, right)
+
+def zfill(s: str, width: int) -> str
+    return rjust(s, width, "0")
+
+def count_char(s: str, c: str) -> int
+    var n = len(s)
+    var i = 0
+    var k = 0
+    while i < n
+        if s.cp_at(i) == c.cp_at(0)
+            k += 1
+        i += 1
+    return k
+
+def count_sub(s: str, sub: str) -> int
+    if len(sub) == 0
+        return 0
+    var n = 0
+    var i = 0
+    while true
+        var p = s.find(sub)
+        if p < 0
+            return n
+        n += 1
+        s = s.slice(p + len(sub))
+        i += 1
+        if i > 100000
+            return n
+    return n
+
+def starts_with(s: str, p: str) -> bool
+    return s.startswith(p)
+
+def ends_with(s: str, p: str) -> bool
+    return s.endswith(p)
+
+def strip_all(s: str) -> str
+    return s.strip()
+
+def split_lines(s: str) -> list
+    return s.split("\n")
+
+def join_lines(xs: list) -> str
+    # 5.18.16：`"\n".join(xs)` 在 Impor 里是语法错误——字面量不能直接调方法，
+    # 而且 join 也不是内建。这里显式拼，行为一样。
+    var s = ""
+    var i = 0
+    var n = len(xs)
+    while i < n
+        if i > 0
+            s = s + "\n"
+        s = s + xs[i]
+        i += 1
+    return s
+
+def words(s: str) -> list
+    return s.split("")
+
+def title(s: str) -> str
+    var parts = s.split("")
+    var out = []
+    for w in parts
+        if len(w) == 0
+            out.append(w)
+        elif len(w) == 1
+            out.append(w.upper())
+        else
+            out.append(w[0:1].upper() + w.slice(1))
+    return _strx_join(out, " ")
+
+def reverse(s: str) -> str
+    var n = len(s)
+    var out = ""
+    var i = n - 1
+    while i >= 0
+        out = out + s[i:i + 1]
+        i -= 1
+    return out
+
+def is_palindrome(s: str) -> bool
+    return reverse(s) == s
+
+def to_int(s: str, fallback: int) -> int
+    var t = s.strip()
+    if len(t) == 0
+        return fallback
+    var neg = false
+    var i = 0
+    if t.cp_at(0) == 45
+        neg = true
+        i = 1
+    var v = 0
+    var n = len(t)
+    while i < n
+        var c = t.cp_at(i)
+        if c < 48 or c > 57
+            return fallback
+        v = v * 10 + (c - 48)
+        i += 1
+    if neg
+        return -v
+    return v
+
+def to_float(s: str, fallback: float) -> float
+    var t = s.strip()
+    if len(t) == 0
+        return fallback
+    var dot = t.find(".")
+    if dot < 0
+        return float(to_int(t, 0))
+    var ip = to_int(t[0:dot], 0)
+    var fp = to_int(t.slice(dot + 1), 0)
+    var scale = 1
+    var k = len(t) - dot - 1
+    while k > 0
+        scale *= 10
+        k -= 1
+    return float(ip) + float(fp) / float(scale)
+
+def pad_left(s: str, width: int) -> str
+    return ljust(s, width, " ")
+
+def pad_right(s: str, width: int) -> str
+    return rjust(s, width, " ")
+
+def truncate(s: str, width: int, tail: str) -> str
+    if len(s) <= width
+        return s
+    if width <= len(tail)
+        return tail
+    return s[0:width - len(tail)] + tail
+
+def ellipsis(s: str, width: int) -> str
+    return truncate(s, width, "...")
+
+def indent_lines(s: str, prefix: str) -> str
+    var parts = s.split("\n")
+    var out = []
+    for p in parts
+        out.append(prefix + p)
+    return _strx_join(out, "\n")
+
+def dedent_lines(s: str) -> str
+    var parts = s.split("\n")
+    var out = []
+    for p in parts
+        out.append(p.strip())
+    return _strx_join(out, "\n")
+
+def condense_spaces(s: str) -> str
+    return _strx_join(s.split(""), " ")
+
+def replace_all(s: str, a: str, b: str) -> str
+    return s.replace(a, b)
+
+def first_upper(s: str) -> str
+    if len(s) == 0
+        return s
+    return s[0:1].upper() + s.slice(1)
+
+def snake_to_camel(s: str) -> str
+    var parts = s.split("_")
+    var out = ""
+    for p in parts
+        out = out + first_upper(p)
+    return out
+
+def camel_to_snake(s: str) -> str
+    var n = len(s)
+    var out = ""
+    var i = 0
+    while i < n
+        var c = s[i:i + 1]
+        var cu = c.upper()
+        if i > 0 and c == cu and len(c) == 1 and c != "_"
+            out = out + "_"
+        out = out + c.lower()
+        i += 1
+    return out
+@@rt:388464

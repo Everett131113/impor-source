@@ -1,0 +1,316 @@
+# std/matx —— 矩阵：用「列表的列表」按行存，乘法走 ikj 顺序，缓存友好
+
+def zeros(rows: int, cols: int) -> list
+    var m = []
+    var i = 0
+    while i < rows
+        var r = []
+        var j = 0
+        while j < cols
+            r.append(0.0)
+            j += 1
+        m.append(r)
+        i += 1
+    return m
+
+def ones(rows: int, cols: int) -> list
+    var m = []
+    var i = 0
+    while i < rows
+        var r = []
+        var j = 0
+        while j < cols
+            r.append(1.0)
+            j += 1
+        m.append(r)
+        i += 1
+    return m
+
+def identity(n: int) -> list
+    var m = zeros(n, n)
+    var i = 0
+    while i < n
+        m.get(i).set(i, 1.0)
+        i += 1
+    return m
+
+def from_rows(rows: list) -> list
+    var out = []
+    for r in rows
+        out.append(r.copy())
+    return out
+
+def rows_of(m: list) -> int
+    return len(m)
+
+def cols_of(m: list) -> int
+    if len(m) == 0
+        return 0
+    return len(m.get(0))
+
+def get(m: list, i: int, j: int) -> float
+    if i < 0 or i >= len(m)
+        return 0.0
+    var row = m.get(i)
+    if j < 0 or j >= len(row)
+        return 0.0
+    return row.get(j)
+
+def set_at(m: list, i: int, j: int, v: float) -> list
+    if i >= 0 and i < len(m)
+        var row = m.get(i)
+        if j >= 0 and j < len(row)
+            row.set(j, v)
+    return m
+
+def add(a: list, b: list) -> list
+    var out = []
+    var i = 0
+    while i < len(a)
+        var ra = a.get(i)
+        var rb = b.get(i)
+        var r = []
+        var j = 0
+        while j < len(ra)
+            r.append(ra.get(j) + rb.get(j))
+            j += 1
+        out.append(r)
+        i += 1
+    return out
+
+def sub(a: list, b: list) -> list
+    var out = []
+    var i = 0
+    while i < len(a)
+        var ra = a.get(i)
+        var rb = b.get(i)
+        var r = []
+        var j = 0
+        while j < len(ra)
+            r.append(ra.get(j) - rb.get(j))
+            j += 1
+        out.append(r)
+        i += 1
+    return out
+
+def scale(a: list, k: float) -> list
+    var out = []
+    for ra in a
+        var r = []
+        for x in ra
+            r.append(x * k)
+        out.append(r)
+    return out
+
+def mul(a: list, b: list) -> list
+    var n = rows_of(a)
+    var m = cols_of(a)
+    var p = cols_of(b)
+    var out = zeros(n, p)
+    var i = 0
+    while i < n
+        var ra = a.get(i)
+        var ri = out.get(i)
+        var k = 0
+        while k < m
+            var aik = ra.get(k)
+            if aik != 0.0
+                var rb = b.get(k)
+                var j = 0
+                while j < p
+                    ri.set(j, ri.get(j) + aik * rb.get(j))
+                    j += 1
+            k += 1
+        i += 1
+    return out
+
+def transpose(a: list) -> list
+    var n = rows_of(a)
+    var m = cols_of(a)
+    var out = zeros(m, n)
+    var i = 0
+    while i < n
+        var ra = a.get(i)
+        var j = 0
+        while j < m
+            out.get(j).set(i, ra.get(j))
+            j += 1
+        i += 1
+    return out
+
+def trace(a: list) -> float
+    var n = rows_of(a)
+    var s = 0.0
+    var i = 0
+    while i < n and i < cols_of(a)
+        s = s + get(a, i, i)
+        i += 1
+    return s
+
+def minor(a: list, r: int, c: int) -> list
+    var out = []
+    var i = 0
+    while i < len(a)
+        if i != r
+            var row = a.get(i)
+            var nr = []
+            var j = 0
+            while j < len(row)
+                if j != c
+                    nr.append(row.get(j))
+                j += 1
+            out.append(nr)
+        i += 1
+    return out
+
+def det(a: list) -> float
+    var n = rows_of(a)
+    if n == 0
+        return 0.0
+    if n == 1
+        return a.get(0).get(0)
+    if n == 2
+        return a.get(0).get(0) * a.get(1).get(1) - a.get(0).get(1) * a.get(1).get(0)
+    if n == 3
+        return a.get(0).get(0) * (a.get(1).get(1) * a.get(2).get(2) - a.get(1).get(2) * a.get(2).get(1)) - a.get(0).get(1) * (a.get(1).get(0) * a.get(2).get(2) - a.get(1).get(2) * a.get(2).get(0)) + a.get(0).get(2) * (a.get(1).get(0) * a.get(2).get(1) - a.get(1).get(1) * a.get(2).get(0))
+    var s = 0.0
+    var j = 0
+    while j < n
+        var v = a.get(0).get(j)
+        if v != 0.0
+            var sign = 1.0
+            if j % 2 == 1
+                sign = -1.0
+            s = s + sign * v * det(minor(a, 0, j))
+        j += 1
+    return s
+
+def cofactor(a: list) -> list
+    var n = rows_of(a)
+    var out = zeros(n, n)
+    var i = 0
+    while i < n
+        var j = 0
+        while j < n
+            var sign = 1.0
+            if (i + j) % 2 == 1
+                sign = -1.0
+            out.get(i).set(j, sign * det(minor(a, i, j)))
+            j += 1
+        i += 1
+    return out
+
+def inverse(a: list) -> list
+    var d = det(a)
+    if d == 0.0
+        return []
+    return scale(transpose(cofactor(a)), 1.0 / d)
+
+def equal(a: list, b: list, eps: float) -> bool
+    if eps <= 0.0
+        eps = 0.0000001
+    if rows_of(a) != rows_of(b)
+        return false
+    var i = 0
+    while i < len(a)
+        var ra = a.get(i)
+        var rb = b.get(i)
+        if len(ra) != len(rb)
+            return false
+        var j = 0
+        while j < len(ra)
+            var d = ra.get(j) - rb.get(j)
+            if d < 0.0
+                d = -d
+            if d > eps
+                return false
+            j += 1
+        i += 1
+    return true
+
+def to_str_m(a: list) -> str
+    var out = ""
+    for row in a
+        var line = "["
+        var j = 0
+        while j < len(row)
+            if j > 0
+                line = line + ", "
+            line = line + to_str(row.get(j))
+            j += 1
+        out = out + line + "]\n"
+    return out
+
+def mat_vec(a: list, v: list) -> list
+    var out = []
+    for row in a
+        var s = 0.0
+        var j = 0
+        while j < len(row) and j < len(v)
+            s = s + row.get(j) * v.get(j)
+            j += 1
+        out.append(s)
+    return out
+
+def pow_mat(a: list, e: int) -> list
+    var n = rows_of(a)
+    var r = identity(n)
+    var base = from_rows(a)
+    while e > 0
+        if e % 2 == 1
+            r = mul(r, base)
+        base = mul(base, base)
+        e = int(e / 2)
+    return r
+
+def is_square(a: list) -> bool
+    return rows_of(a) == cols_of(a)
+
+def is_symmetric(a: list, eps: float) -> bool
+    if eps <= 0.0
+        eps = 0.0000001
+    var n = rows_of(a)
+    if n != cols_of(a)
+        return false
+    var i = 0
+    while i < n
+        var j = 0
+        while j < n
+            var d = get(a, i, j) - get(a, j, i)
+            if d < 0.0
+                d = -d
+            if d > eps
+                return false
+            j += 1
+        i += 1
+    return true
+
+def row_sums(a: list) -> list
+    var out = []
+    for row in a
+        var s = 0.0
+        for x in row
+            s = s + x
+        out.append(s)
+    return out
+
+def col_sums(a: list) -> list
+    var out = []
+    var m = cols_of(a)
+    var j = 0
+    while j < m
+        var s = 0.0
+        for row in a
+            s = s + row.get(j)
+        out.append(s)
+        j += 1
+    return out
+
+def apply_fn(a: list, fn) -> list
+    var out = []
+    for row in a
+        var r = []
+        for x in row
+            r.append(fn(x))
+        out.append(r)
+    return out

@@ -1,0 +1,19 @@
+bool-print     同     boot=[True | False] vm=[True | False]
+nil-print      同     boot=[nil] vm=[nil]
+type-nil       同     boot=[nil] vm=[nil]
+default-arg    同     boot=[8 | 3] vm=[8 | 3]
+strbyte        同     boot=[97 | 228] vm=[97 | 228]
+strcut         同     boot=[bc] vm=[bc]
+str-slice      同     boot=[bc] vm=[bc]
+to-num         同     boot=[120 | 3.5] vm=[120 | 3.5]
+num            同     boot=[120] vm=[120]
+to-float       同     boot=[3.5] vm=[3.5]
+dict-remove    同     boot=[{'b': 2} | 1] vm=[{'b': 2} | 1]
+nested-alias   同     boot=[{'in': {'n': 5}}] vm=[{'in': {'n': 5}}]
+dict-set-ret   同     boot=[{'k': 1} | {'k': 1}] vm=[{'k': 1} | {'k': 1}]
+str-methods    同     boot=[ab] vm=[ab]
+sci-literal    同     boot=[1000.0] vm=[1000.0]
+power-op       同     boot=[1024] vm=[1024]
+
+不一致 0 / 16
+CSV: C:\Users\41482\Desktop\总Impor文件\关于Impor\Impor 5.17.0\_lab\parity\parity.csv

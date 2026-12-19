@@ -1,0 +1,6 @@
+// 探针：ffi_call 在 C 后端（imporc build）里到底能不能用
+print("start")
+var t = ffi_call("kernel32.dll", "GetTickCount", [], "int", [], "stdcall")
+print("tick=", t)
+print("done")
+@@rt:386895

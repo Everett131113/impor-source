@@ -1,0 +1,4 @@
+[VM 错误] 运行错误: 第2行: AttributeError: int 没有属性 'nope' [E1006]
+  为什么： 访问了对象上不存在的属性或方法；Impor 不会为不存在的成员造一个 nil。
+  修复： 检查拼写，或在访问前用 if x has 属性 之类的判断（或先 print(type(x)) 看清对象）。
+  文档： docs/errors.md#E1006

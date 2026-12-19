@@ -1,0 +1,2 @@
+print(nil)
+print(type(wait(0)))

@@ -1,0 +1,3 @@
+use std.table
+var t = Table(["a", "b"])
+print(t.cols)

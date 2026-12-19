@@ -1,0 +1,8 @@
+[project]
+name = "arrx"
+version = "0.1.0"
+description = "数组工具：分块、展平、去重、紧凑化、首尾取值"
+tags = ["array", "list", "collect"]
+entry = "arrx.impor"
+
+[dependencies]

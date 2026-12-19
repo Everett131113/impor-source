@@ -1,0 +1,40 @@
+# logx 0.1.0 — 文件日志
+# 追加写入用 fileread + filewrite 组合实现：内建 open 在 VM 后端尚未注册，
+# 包只依赖两端都有的 fileread/filewrite/fileexists。
+
+def line(level, msg)
+    return "[" + upper(level) + "] " + msg
+
+def write(path, level, msg)
+    var old = ""
+    if fileexists(path)
+        set old = fileread(path)
+        if len(old) > 0
+            if strcut(old, len(old) - 1, len(old)) != "\n"
+                set old = old + "\n"
+    filewrite(path, old + line(level, msg) + "\n")
+    return true
+
+def info(path, msg)
+    return write(path, "info", msg)
+
+def warn(path, msg)
+    return write(path, "warn", msg)
+
+def error(path, msg)
+    return write(path, "error", msg)
+
+def tail(path, n)
+    expect(n >= 1, true, "tail 的行数必须 >= 1")
+    if fileexists(path) == false
+        return []
+    var rows = strlines(trim(fileread(path)))
+    var out = []
+    var start = len(rows) - n
+    if start < 0
+        set start = 0
+    var i = start
+    while i < len(rows)
+        arrappend(out, rows[i])
+        set i = i + 1
+    return out

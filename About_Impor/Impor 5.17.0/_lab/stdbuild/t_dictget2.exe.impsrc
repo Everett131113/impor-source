@@ -1,0 +1,7 @@
+var d = {"a": 1}
+print(d.get("a"))
+print(d.get("zz"))
+print(d.get("zz", "fb"))
+print(d.get("a", 99))
+
+@@rt:387401

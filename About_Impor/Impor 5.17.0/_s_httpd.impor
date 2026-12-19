@@ -1,0 +1,2 @@
+import std.httpd as m
+print("ok httpd")

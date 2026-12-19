@@ -1,0 +1,11 @@
+def esc(s) {
+    return s
+}
+def page(name, latest, n, url) {
+    var rows = ""
+    rows = rows + "<tr><td><b>" + esc(name) + "</b></td><td>"
+        + esc(latest) + "</td><td>" + to_str(n) + "</td><td>"
+        + "<a href=\"/" + esc(url) + "\">x</a></td></tr>"
+    return rows
+}
+print(page("a", "1.0", 2, "z"))

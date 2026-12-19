@@ -1,0 +1,6 @@
+import std.csv as csv
+var r = csv.parse("sku,qty\nA,3\nB,5")
+print("rows", len(r))
+print("r0type", type(r[0]))
+print("r0", r[0])
+print("r1", r[1])

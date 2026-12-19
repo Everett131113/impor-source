@@ -1,0 +1,23 @@
+var g = "C:/Windows/System32/winsqlite3.dll"
+var out = ffi_alloc(8)
+ffi_call(g, "sqlite3_open", ["_lab/stage.db", out], "int", ["cstr","addr"], "cdecl")
+var h = ffi_read_i64(out)
+def runq(n)
+    var slot = ffi_alloc(8)
+    ffi_call(g, "sqlite3_prepare_v2", [h, "select a,b,c from t limit " + to_str(n), -1, slot, 0], "int", ["addr","cstr","int","addr","addr"], "cdecl")
+    var st = ffi_read_i64(slot)
+    var rows = []
+    var step = ffi_call(g, "sqlite3_step", [st], "int", ["addr"], "cdecl")
+    while step == 100
+        var row = {}
+        row.set("a", ffi_call(g, "sqlite3_column_int64", [st, 0], "int64", ["addr","int"], "cdecl"))
+        row.set("b", ffi_call(g, "sqlite3_column_text", [st, 1], "cstr", ["addr","int"], "cdecl"))
+        row.set("c", ffi_call(g, "sqlite3_column_double", [st, 2], "float", ["addr","int"], "cdecl"))
+        rows.append(row)
+        set step = ffi_call(g, "sqlite3_step", [st], "int", ["addr"], "cdecl")
+    ffi_call(g, "sqlite3_finalize", [st], "int", ["addr"], "cdecl")
+    return len(rows)
+print("start")
+print("500 ->", runq(500))
+print("1000 ->", runq(1000))
+print("2000 ->", runq(2000))

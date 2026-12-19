@@ -1,0 +1,2 @@
+import _memmod as mm
+print("ok")

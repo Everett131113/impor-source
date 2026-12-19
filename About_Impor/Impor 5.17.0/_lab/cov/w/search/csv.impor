@@ -1,0 +1,183 @@
+# std/csv —— CSV 读写：支持双引号包裹、内嵌逗号与换行、"" 转义
+
+def parse_line(line: str, delim: str) -> list
+    var out = []
+    var cur = ""
+    var quoted = false
+    var i = 0
+    var n = len(line)
+    while i < n
+        var c = line[i:i + 1]
+        if quoted
+            if c == "\""
+                if i + 1 < n and line[i + 1:i + 2] == "\""
+                    cur = cur + "\""
+                    i += 2
+                    continue
+                quoted = false
+                i += 1
+                continue
+            cur = cur + c
+            i += 1
+            continue
+        if c == "\""
+            quoted = true
+            i += 1
+            continue
+        if c == delim
+            out.append(cur)
+            cur = ""
+            i += 1
+            continue
+        cur = cur + c
+        i += 1
+    out.append(cur)
+    return out
+
+def split_records(text: str) -> list
+    # 按换行切记录，但引号里的换行不切
+    var out = []
+    var cur = ""
+    var quoted = false
+    var i = 0
+    var n = len(text)
+    while i < n
+        var c = text[i:i + 1]
+        if c == "\""
+            quoted = not quoted
+            cur = cur + c
+            i += 1
+            continue
+        if (c == "\n" or c == "\r") and not quoted
+            if len(cur) > 0
+                out.append(cur)
+            cur = ""
+            if c == "\r" and i + 1 < n and text[i + 1:i + 2] == "\n"
+                i += 2
+            else
+                i += 1
+            continue
+        cur = cur + c
+        i += 1
+    if len(cur) > 0
+        out.append(cur)
+    return out
+
+def parse(text: str, delim: str) -> list
+    var rows = []
+    for rec in split_records(text)
+        rows.append(parse_line(rec, delim))
+    return rows
+
+def escape_field(s: str) -> str
+    var need = false
+    var i = 0
+    while i < len(s)
+        var c = s[i:i + 1]
+        if c == "," or c == "\"" or c == "\n" or c == "\r"
+            need = true
+        i += 1
+    if not need
+        return s
+    var out = "\""
+    i = 0
+    while i < len(s)
+        c = s[i:i + 1]
+        if c == "\""
+            out = out + "\"\""
+        else
+            out = out + c
+        i += 1
+    return out + "\""
+
+def to_line(row: list, delim: str) -> str
+    var out = ""
+    var i = 0
+    while i < len(row)
+        if i > 0
+            out = out + delim
+        out = out + escape_field(to_str(row.get(i)))
+        i += 1
+    return out
+
+def dump(rows: list, delim: str) -> str
+    var out = ""
+    for row in rows
+        out = out + to_line(row, delim) + "\n"
+    return out
+
+def parse_dicts(text: str, delim: str) -> list
+    var rows = parse(text, delim)
+    if len(rows) == 0
+        return []
+    var head = rows.get(0)
+    var out = []
+    var i = 1
+    while i < len(rows)
+        var r = rows.get(i)
+        var d = {}
+        var j = 0
+        while j < len(head)
+            if j < len(r)
+                d.set(head.get(j), r.get(j))
+            else
+                d.set(head.get(j), "")
+            j += 1
+        out.append(d)
+        i += 1
+    return out
+
+def column(rows: list, idx: int) -> list
+    var out = []
+    for r in rows
+        if idx < len(r)
+            out.append(r.get(idx))
+        else
+            out.append("")
+    return out
+
+def column_by_name(rows: list, name: str) -> list
+    if len(rows) == 0
+        return []
+    var idx = -1
+    var head = rows.get(0)
+    var i = 0
+    while i < len(head)
+        if head.get(i) == name
+            idx = i
+        i += 1
+    if idx < 0
+        return []
+    var out = []
+    var r = 1
+    while r < len(rows)
+        var row = rows.get(r)
+        if idx < len(row)
+            out.append(row.get(idx))
+        else
+            out.append("")
+        r += 1
+    return out
+
+def width(rows: list) -> int
+    var w = 0
+    for r in rows
+        if len(r) > w
+            w = len(r)
+    return w
+
+def normalize(rows: list) -> list
+    var w = width(rows)
+    var out = []
+    for r in rows
+        var nr = r.copy()
+        while len(nr) < w
+            nr.append("")
+        out.append(nr)
+    return out
+
+def to_tsv(rows: list) -> str
+    return dump(rows, "\t")
+
+def parse_tsv(text: str) -> list
+    return parse(text, "\t")

@@ -1,0 +1,4 @@
+[project]
+name = "mypkg"
+version = "1.0.0"
+entry = "hello.impor"

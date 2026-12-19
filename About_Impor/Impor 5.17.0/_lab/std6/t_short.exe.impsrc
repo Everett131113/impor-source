@@ -1,0 +1,15 @@
+var lo = nil
+var k = 5
+if lo != nil and k <= lo
+    print("不应到这里")
+else
+    print("短路正常")
+if lo == nil or k < lo
+    print("or 短路正常")
+var z = 0
+if z == 0 and 10 / z > 1
+    print("不应到这里")
+else
+    print("and 除零未触发 = 短路")
+
+@@rt:391858

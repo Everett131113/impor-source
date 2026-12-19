@@ -1,0 +1,34 @@
+P0：长循环累积的列表会静默变成 0 —— 定位并修掉四层根因
+
+症状：原生 VM 里 a = a + [i] 跑到约 1.6 万次后 type(a) 变 int/nil，
+退出码仍是 0。算错了却不报错，对业务脚本是最坏的一类故障。
+
+根因（四条叠在一起）：
+1. vm_list_concat 用 if (!r) 判空，而 imp_v_nil() 不是 0（NaN-box 位型），
+   分配失败的分支是死代码 —— 失败被静默当成功，返回 nil。
+2. GC 水位只算 GC 对象 payload，列表的 items 数组（1.4 GB 的主体）不计入，
+   25000 次迭代全程只回收 1 次。
+3. imp.exe 是 tcc 生成的 32 位 i386（PE machine 0x014C），
+   堆到 1.41 GB、65079 块时连 129888 字节的块都拿不到。
+4. func_trace 漏标函数对象的 mod（模块字典），分代账目靠清扫时逐个加减会歪。
+
+修法：
+- vm_list_concat 判空改 imp_v_is_ptr，失败报 E1013（行号 + 为什么 + 修复）
+- imp_alloc 新增 since_gc 计数；GC 压力阈值自适应（存活 x2，下限 4 MB）
+- 整堆回收跳过 has_young_child 脏集扫描（结束时脏集本来就要清空）
+- IMP_NO_GC 覆盖 safepoint 的 pending 路径（此前只关了 maybe_collect，
+  所以「关掉 GC 也复现」是被误导的结论）
+- func_trace 补 mark(f->mod)；回收末尾 recount_generations 重算分代账目
+
+验收（实跑）：
+- 25000 次累积 -> list 25000；函数局部 30000 次 -> list 30000
+- 带 type 检测跑满 40000 次，len 40000
+- range(100000) + 20 万次垃圾分配：GC 4 次，存活稳定 1.06 MB，系统字节 12.9 MB
+- 关 GC 撞上限：E1013 列表拼接分配失败，exit 1（不再是 int 0 / exit 0）
+- 单测（除既有坏测 test_set）全通过；conformance 170/170（新增 144 用例）
+- std 编译面 59/61（仍失败：httpd 嵌套函数报错错位、httpdbin 编译期 E1013）
+
+遗留（已写进文档，不掩盖）：
+- 32 位地址空间约 2 GB 的硬顶还在，彻底解决要换 64 位工具链
+- test_set 在基线版本就 332 秒 + exit 1 失败，不是本轮引入，门禁要可信得先修它
+- O(n^2) 累积本身慢（tcc 不优化），推荐写法要先 reserve 或一次性构造

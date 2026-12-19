@@ -1,0 +1,3 @@
+def write(a, b)
+    return a
+export write

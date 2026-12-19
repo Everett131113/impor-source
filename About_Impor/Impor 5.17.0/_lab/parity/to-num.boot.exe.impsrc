@@ -1,0 +1,4 @@
+print(to_num("120"))
+print(to_num("3.5"))
+
+@@rt:421516

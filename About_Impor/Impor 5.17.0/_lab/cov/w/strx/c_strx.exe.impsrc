@@ -1,0 +1,8 @@
+use strx
+print("LOADED")
+
+@@rt:392861
+@@dep:strx:5370:# 5.18.16：Impor 没有 join 内建，字面量也不能直接调方法。
+# 本模块原来有: = out + c.lower()
+        i += 1
+    return out

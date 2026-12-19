@@ -1,0 +1,13 @@
+var g = "C:/Windows/System32/winsqlite3.dll"
+var out = ffi_alloc(8)
+ffi_call(g, "sqlite3_open", [":memory:", out], "int", ["cstr","addr"], "cdecl")
+var h = ffi_read_i64(out)
+var slot = ffi_alloc(8)
+ffi_call(g, "sqlite3_prepare_v2", [h, "select 10.5, 3.0, 2.25", -1, slot, 0], "int", ["addr","cstr","int","addr","addr"], "cdecl")
+var st = ffi_read_i64(slot)
+print("step", ffi_call(g, "sqlite3_step", [st], "int", ["addr"], "cdecl"))
+print("ty0", ffi_call(g, "sqlite3_column_type", [st, 0], "int", ["addr","int"], "cdecl"))
+print("double0", ffi_call(g, "sqlite3_column_double", [st, 0], "double", ["addr","int"], "cdecl"))
+print("double1", ffi_call(g, "sqlite3_column_double", [st, 1], "double", ["addr","int"], "cdecl"))
+print("double2", ffi_call(g, "sqlite3_column_double", [st, 2], "double", ["addr","int"], "cdecl"))
+print("float0", ffi_call(g, "sqlite3_column_double", [st, 0], "float", ["addr","int"], "cdecl"))

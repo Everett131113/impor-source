@@ -1,0 +1,4 @@
+var b = [0] * 5
+print(b, len(b))
+var r = range(5)
+print(type(r), len(r), r[4])

@@ -1,0 +1,3 @@
+import lexer2
+var toks = lexer2.tokenize("1 + 2")
+print(lexer2.kinds(toks))

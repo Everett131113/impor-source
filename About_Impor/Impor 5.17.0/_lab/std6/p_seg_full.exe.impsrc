@@ -1,0 +1,12 @@
+use seg
+var xs = [5, 3, 8, 1, 9, 2]
+var st = SegSum(xs)
+print(st.query(0, 3))
+print(st.all_sum())
+st.update(1, 10)
+print(st.query(0, 3))
+
+@@rt:390144
+@@dep:seg:5517:# lib/std/seg.impor —— 区间结构
+# 迭代式线段树（区间和 / 区间最值）: r.append(range_sum_fast(ps, 1, 4))
+    return r

@@ -1,0 +1,33 @@
+pkg: 三后端 import 语义对齐——包内部模块只在包内可见（修掉一致表 §15 那一行）
+
+§15 里记着一处三侧两个结果：主脚本 import multi_util（包内部模块）——
+Python 前端过、两个原生后端 E1015。根因三处，全修。
+
+1) impor pkg add 不再写 ./lib/<name>
+   那条等于把包内部摊平到项目名字空间：别人包里的 util.impor 会被自己的
+   import util 命中。现在只写 ./lib，并新增 _drop_path_entry 把旧项目里
+   自动写入的那条清掉（实测 paths = ["./lib", "./lib/multi"] → ["./lib"]）。
+   输出文案从「搜索路径 ./lib/<name>」改为「搜索路径 ./lib」。
+
+2) impor/config.py 去掉「每个已安装包目录各自成根」
+   v4.0.1 为了让旧式包 <pkg>/<name>.impor 能 import 才加的，代价是缓存里所有
+   包的内部文件都成了项目级搜索根。现在删除，注释里写清为什么当初加、为什么能删。
+
+3) 删掉捷径不能损失能力：三侧补齐 <根>/<名>/<名>.impor 形态
+   interpreter._find_user_module_path 原来只认 __pkg__.impor 与 <名>.impor，
+   现在补同目录同名入口（clink.py、imp_vm.c form 1、自举 mi_read_module 早已有）。
+   旧式包 hello2 因此照旧可用。
+
+4) 解释器补「模块自己的目录优先」
+   _load_module 在模块执行期间把模块所在目录顶到 module_search_paths[0]，
+   执行完移除（递归 import 天然成栈）。此前只有 VM 与自举有这层，Python 前端
+   靠 toml 里 ./lib/<name> 那条捷径顶着 —— 捷径一删就露。现在三侧同语义。
+
+实测（impor_multi，pkg add 到 lib/multi/）
+  | 场景                          | Python 前端 | 原生 VM | 自举产物        |
+  | import multi（包内 import 邻居）| [vm]       | [vm]    | [vm]            |
+  | 主脚本 import multi_util       | E1015      | E1015   | 编译期 E1015    |
+  | 旧式包 import hello2           | hi, still  | hi, still | hi, still     |
+
+六道闸门 6/6 全绿（conformance / parity / 错误契约 / AST / 固定点 ⑲ / 账本）。
+文档：docs/后端一致表-20261216.md §15 改写为「三侧一致 + 四处根因」。

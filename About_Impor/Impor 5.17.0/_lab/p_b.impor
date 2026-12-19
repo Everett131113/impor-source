@@ -1,0 +1,13 @@
+def double(x)
+    return x * 2
+def apply(f, v)
+    return f(v)
+print("hof=" + str(apply(double, 21)))
+print("map=" + str(map(double, [1, 2, 3])))
+class Box
+    def init(self, v)
+        self.v = v
+    def get(self)
+        return self.v
+var b = Box(7)
+print("class=" + str(b.get()))

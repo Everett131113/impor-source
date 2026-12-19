@@ -1,0 +1,7 @@
+var s = "a" + "b"
+    + "c"
+    + "d"
+print(s)
+var t = 1
+    + 2
+print(t)

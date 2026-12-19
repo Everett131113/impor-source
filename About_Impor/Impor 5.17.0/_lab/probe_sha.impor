@@ -1,0 +1,7 @@
+import std.crypto as crypto
+print("empty", crypto.sha256_hex(""))
+print("abc  ", crypto.sha256_hex("abc"))
+print("hello", crypto.sha256_hex("hello"))
+print("cn   ", crypto.sha256_hex("中文"))
+print("hmac ", crypto.hmac_sha256_hex("key", "The quick brown fox jumps over the lazy dog"))
+print("eq   ", crypto.const_eq("abc", "abc"), crypto.const_eq("abc", "abd"))

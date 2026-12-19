@@ -1,0 +1,202 @@
+# std/mathx —— 数值与位运算工具
+# 纯 Impor 实现，不依赖任何 C 侧特殊支持
+
+PI = 3.14159265358979
+E = 2.71828182845905
+TAU = 6.28318530717959
+
+def sq(x: int) -> int
+    return x * x
+
+def cube(x: int) -> int
+    return x * x * x
+
+def sign(x: int) -> int
+    if x > 0
+        return 1
+    if x < 0
+        return -1
+    return 0
+
+def clamp(x: int, lo: int, hi: int) -> int
+    if x < lo
+        return lo
+    if x > hi
+        return hi
+    return x
+
+def min2(a: int, b: int) -> int
+    if a < b
+        return a
+    return b
+
+def max2(a: int, b: int) -> int
+    if a > b
+        return a
+    return b
+
+def min3(a: int, b: int, c: int) -> int
+    return min2(min2(a, b), c)
+
+def max3(a: int, b: int, c: int) -> int
+    return max2(max2(a, b), c)
+
+def gcd(a: int, b: int) -> int
+    while b != 0
+        t = a % b
+        a = b
+        b = t
+    if a < 0
+        return -a
+    return a
+
+def lcm(a: int, b: int) -> int
+    if a == 0 or b == 0
+        return 0
+    g = gcd(a, b)
+    return abs(a / g * b)
+
+def is_even(n: int) -> bool
+    return n % 2 == 0
+
+def is_odd(n: int) -> bool
+    return n % 2 != 0
+
+def is_prime(n: int) -> bool
+    if n < 2
+        return false
+    if n % 2 == 0
+        return n == 2
+    d = 3
+    while d * d <= n
+        if n % d == 0
+            return false
+        d += 2
+    return true
+
+def primes_below(n: int) -> list
+    out = []
+    i = 2
+    while i < n
+        if is_prime(i)
+            out.append(i)
+        i += 1
+    return out
+
+def sieve(n: int) -> list
+    if n < 2
+        return []
+    flags = []
+    i = 0
+    while i <= n
+        flags.append(true)
+        i += 1
+    flags[0] = false
+    flags[1] = false
+    p = 2
+    while p * p <= n
+        if flags[p]
+            q = p * p
+            while q <= n
+                flags[q] = false
+                q += p
+        p += 1
+    out = []
+    k = 2
+    while k <= n
+        if flags[k]
+            out.append(k)
+        k += 1
+    return out
+
+def factorial(n: int) -> int
+    if n < 0
+        return 0
+    r = 1
+    i = 2
+    while i <= n
+        r *= i
+        i += 1
+    return r
+
+def fib(n: int) -> int
+    a = 0
+    b = 1
+    i = 0
+    while i < n
+        t = a + b
+        a = b
+        b = t
+        i += 1
+    return a
+
+def pow_int(base: int, exp: int) -> int
+    r = 1
+    b = base
+    e = exp
+    while e > 0
+        if e % 2 == 1
+            r *= b
+        b *= b
+        e = int(e / 2)
+    return r
+
+def digit_sum(n: int) -> int
+    v = abs(n)
+    s = 0
+    while v > 0
+        s += v % 10
+        v = int(v / 10)
+    return s
+
+def digits(n: int) -> list
+    v = abs(n)
+    if v == 0
+        return [0]
+    out = []
+    while v > 0
+        out.append(v % 10)
+        v = int(v / 10)
+    out = reverse_list(out)
+    return out
+
+def reverse_list(xs: list) -> list
+    out = []
+    i = len(xs) - 1
+    while i >= 0
+        out.append(xs[i])
+        i -= 1
+    return out
+
+def sum_list(xs: list) -> int
+    s = 0
+    for x in xs
+        s += x
+    return s
+
+def max_list(xs: list) -> int
+    if len(xs) == 0
+        return 0
+    m = xs[0]
+    i = 1
+    while i < len(xs)
+        if xs[i] > m
+            m = xs[i]
+        i += 1
+    return m
+
+def min_list(xs: list) -> int
+    if len(xs) == 0
+        return 0
+    m = xs[0]
+    i = 1
+    while i < len(xs)
+        if xs[i] < m
+            m = xs[i]
+        i += 1
+    return m
+
+def avg_list(xs: list) -> float
+    if len(xs) == 0
+        return 0.0
+    return float(sum_list(xs)) / float(len(xs))

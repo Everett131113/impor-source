@@ -1,0 +1,14 @@
+use bst
+var xs = [50, 30, 70, 20, 40, 60, 80, 10, 25]
+var root = nil
+var i = 0
+while i < len(xs)
+    root = insert(root, xs[i], xs[i] * 2)
+    print("插到 " + str(xs[i]) + " 后 keys=" + str(keys_of(root)))
+    i += 1
+
+@@rt:391858
+@@dep:bst:5616:# lib/std/bst.impor —— 二叉搜索树与 AVL 平衡树
+# 节点是字典 {k:())
+    r.append(m.between(20, 60))
+    return r

@@ -1,0 +1,6 @@
+print("strbyte " + str(strbyte("a", 0)))
+print("byte2 " + str(strbyte("中", 0)))
+print("lenzh " + str(len("中")))
+print("strcut [" + strcut("ab中cd", 2, 3) + "]")
+
+@@rt:388464

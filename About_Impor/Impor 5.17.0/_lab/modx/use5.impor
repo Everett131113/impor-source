@@ -1,0 +1,2 @@
+import mylib5
+print("cur [" + mylib5.make("ab") + "]")

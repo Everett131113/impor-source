@@ -1,0 +1,20 @@
+== 账本 ==
+  文件   docs\release-ledger.json
+  条目   14 代
+  账本哈希 B7D56CA55EB192E229FA6F87DB6DF8862402A68084C7AECA85BFD8A364DE3A32
+
+== 结构 ==
+  [v] 字段齐全，代次严格递增
+  [v] 哈希无重复，日期不倒流
+
+== 与真实文件对齐 ==
+  当前种子 3,478,016 字节  8DBD57B141E68609475276F11B81832A37A37DFDE9F5CB002B27E318ABEA1557
+  [v] 账本头 == 当前种子（第 23 代）
+  prev    3,440,640 字节  9F5B4CE7A827A68CD6EFBB5338232D4C2FC7A7DCEE3590103EAB6A23769CF9AC
+  [v] 回滚目标 = 账本第 18 代
+  [v] verify_bootstrap.ps1 的 expectedFixedPoint == 账本头
+
+== 只追加（对 git HEAD 里那一版） ==
+  [v] HEAD 的 10 代全部原样保留，本次新增 4 代
+
+判定：通过 —— 账本头 = 第 23 代 8DBD57B1…ABEA1557，3,478,016 字节，14 条全部可核

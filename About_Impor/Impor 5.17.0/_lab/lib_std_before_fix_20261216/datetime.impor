@@ -1,0 +1,176 @@
+# std/datetime —— 日历计算：闰年、月份天数、儒略日序号互转、星期、加减、ISO 周
+# 日期序号统一按「1970-01-01 = 0」的天数，跟 Unix 一致，跨月跨年全部是整数加减。
+
+def is_leap(y: int) -> bool
+    if y % 400 == 0
+        return true
+    if y % 100 == 0
+        return false
+    return y % 4 == 0
+
+def days_in_month(y: int, m: int) -> int
+    if m == 2
+        if is_leap(y)
+            return 29
+        return 28
+    if m == 4 or m == 6 or m == 9 or m == 11
+        return 30
+    return 31
+
+def days_in_year(y: int) -> int
+    if is_leap(y)
+        return 366
+    return 365
+
+def days_from_civil(y: int, m: int, d: int) -> int
+    # Howard Hinnant 的整数算法：无分支表，全部是整除与加减
+    yy = y
+    if m <= 2
+        yy = y - 1
+    era = int(yy / 400)
+    if yy < 0 and yy % 400 != 0
+        era = era - 1
+    yoe = yy - era * 400
+    mp = m + 12
+    if m > 2
+        mp = m
+    doy = int((153 * (mp - 3) + 2) / 5) + d - 1
+    doe = yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy
+    return era * 146097 + doe - 719468
+
+def civil_from_days(z: int) -> list
+    z = z + 719468
+    era = int(z / 146097)
+    if z < 0 and z % 146097 != 0
+        era = era - 1
+    doe = z - era * 146097
+    yoe = int((doe - int(doe / 1460) + int(doe / 36524) - int(doe / 146096)) / 365)
+    y = yoe + era * 400
+    doy = doe - (365 * yoe + int(yoe / 4) - int(yoe / 100))
+    mp = int((5 * doy + 2) / 153)
+    d = doy - int((153 * mp + 2) / 5) + 1
+    m = mp + 3
+    if mp >= 10
+        m = mp - 9
+        y = y + 1
+    return [y, m, d]
+
+def weekday(y: int, m: int, d: int) -> int
+    # 0 = 周日, 1 = 周一 ... 6 = 周六
+    z = days_from_civil(y, m, d)
+    w = (z + 4) % 7
+    if w < 0
+        w = w + 7
+    return w
+
+def weekday_name(y: int, m: int, d: int) -> str
+    names = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
+    return names.get(weekday(y, m, d))
+
+def weekday_name_en(y: int, m: int, d: int) -> str
+    names = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+    return names.get(weekday(y, m, d))
+
+def is_weekend(y: int, m: int, d: int) -> bool
+    w = weekday(y, m, d)
+    return w == 0 or w == 6
+
+def add_days(y: int, m: int, d: int, n: int) -> list
+    return civil_from_days(days_from_civil(y, m, d) + n)
+
+def diff_days(y1: int, m1: int, d1: int, y2: int, m2: int, d2: int) -> int
+    return days_from_civil(y2, m2, d2) - days_from_civil(y1, m1, d1)
+
+def day_of_year(y: int, m: int, d: int) -> int
+    return days_from_civil(y, m, d) - days_from_civil(y, 1, 1) + 1
+
+def week_of_year(y: int, m: int, d: int) -> int
+    # ISO-8601：第 1 周是含 1 月 4 日的那一周，周一开头
+    z = days_from_civil(y, m, d)
+    iso_wd = weekday(y, m, d)
+    if iso_wd == 0
+        iso_wd = 7
+    thursday = z + (4 - iso_wd)
+    ty = civil_from_days(thursday).get(0)
+    jan1 = days_from_civil(ty, 1, 1)
+    return int((thursday - jan1) / 7) + 1
+
+def iso_year(y: int, m: int, d: int) -> int
+    z = days_from_civil(y, m, d)
+    iso_wd = weekday(y, m, d)
+    if iso_wd == 0
+        iso_wd = 7
+    thursday = z + (4 - iso_wd)
+    return civil_from_days(thursday).get(0)
+
+def pad2(n: int) -> str
+    if n < 10
+        return "0" + to_str(n)
+    return to_str(n)
+
+def format_date(y: int, m: int, d: int) -> str
+    return to_str(y) + "-" + pad2(m) + "-" + pad2(d)
+
+def format_cn(y: int, m: int, d: int) -> str
+    return to_str(y) + "年" + to_str(m) + "月" + to_str(d) + "日"
+
+def format_iso_week(y: int, m: int, d: int) -> str
+    return to_str(iso_year(y, m, d)) + "-W" + pad2(week_of_year(y, m, d))
+
+def parse_date(s: str) -> list
+    parts = s.split("-")
+    if len(parts) < 3
+        return [0, 0, 0]
+    return [int(parts.get(0)), int(parts.get(1)), int(parts.get(2))]
+
+def compare(a: list, b: list) -> int
+    za = days_from_civil(a.get(0), a.get(1), a.get(2))
+    zb = days_from_civil(b.get(0), b.get(1), b.get(2))
+    if za < zb
+        return -1
+    if za > zb
+        return 1
+    return 0
+
+def month_grid(y: int, m: int) -> list
+    # 返回按周排列的日期格，空格用 0 占位，可直接画日历
+    first = days_from_civil(y, m, 1)
+    wd = (first + 4) % 7
+    if wd < 0
+        wd = wd + 7
+    cells = []
+    i = 0
+    while i < wd
+        cells.append(0)
+        i += 1
+    total = days_in_month(y, m)
+    d = 1
+    while d <= total
+        cells.append(d)
+        d += 1
+    while len(cells) % 7 != 0
+        cells.append(0)
+    rows = []
+    i = 0
+    while i < len(cells)
+        rows.append(cells.slice(i, i + 7))
+        i += 7
+    return rows
+
+def age_on(birth: list, today: list) -> int
+    y = today.get(0) - birth.get(0)
+    if today.get(1) < birth.get(1)
+        y = y - 1
+    elif today.get(1) == birth.get(1) and today.get(2) < birth.get(2)
+        y = y - 1
+    return y
+
+def next_weekday(y: int, m: int, d: int, target: int) -> list
+    cur = days_from_civil(y, m, d)
+    i = 0
+    while i < 14
+        c = civil_from_days(cur + i)
+        if weekday(c.get(0), c.get(1), c.get(2)) == target
+            return c
+        i += 1
+    return [y, m, d]

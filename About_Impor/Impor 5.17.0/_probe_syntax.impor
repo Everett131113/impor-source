@@ -1,0 +1,22 @@
+def f(x) {
+    var r = 0
+    if x > 0 {
+        set r = 1
+    } else {
+        set r = 2
+    }
+    return r
+}
+
+def g() {
+    try
+        var z = 1 / 0
+        print("no")
+    catch e
+        // 空块只放注释，看看能不能编译
+    return 7
+}
+
+print("f(1)=" + to_str(f(1)))
+print("f(-1)=" + to_str(f(-1)))
+print("g()=" + to_str(g()))
