@@ -5205,6 +5205,11 @@ def ann_is_float(name: str) -> bool
 def gen_stmt()
     # 期望当前 token 是一条语句关键字
     var t = gtok
+    # 5.19.1：每条语句的开头写下当前行号，运行期报错（E1xxx）才能指到真行，
+    # 而不是一律「第0行」。同一处顺带打一次步数记号（只有 --sandbox 编进来才计数）。
+    out("g_cur_line = " + to_str(mi_line_at(gpos)) + ";")
+    if gsandbox == 1
+        out("RT_TICK();")
     # 每条语句开头把括号深度归零：万一某条语句里漏了收尾括号，不把后续整个文件带歪
     set gpdepth = 0
     # 5.17.5：隐式返回标记默认清掉，只有最外层的兜底表达式语句会重新置位
@@ -8084,12 +8089,8 @@ if len(gt2) > 0
             print("用法：imporc [run|build|check] <脚本> [-o 输出]  或  imporc version")
             exit(2)
 
-# 5.18.1：--sandbox 的真实边界，说清楚，不装作支持。
-# 数语句要代码生成器在每条语句开头打点，原生后端目前一行都不打（报错里的「第0行」
-# 就是这个原因），所以 -DRT_STEPS 编进去也是空转。与其静默吞掉 --max-steps，
-# 不如在编译时说一句：墙钟闸门（--max-ms）是有的，步数闸门还没有。
-if gsandbox == 1
-    print("提示：原生后端暂不按语句数截断（未做逐语句打点），--max-steps 不会生效；截断死循环请用 --max-ms。")
+# 5.18.2：--sandbox 编进来就是真计数了：gen_stmt 每条语句写一次 RT_TICK()，
+# 运行库在 g_bg_steps > 0 时比较上限并报 E1020。没有 --sandbox 的产物零成本。
 
 # v3.8.1：随包运行时和 tcc 按可执行文件所在目录定位，不再要求当前目录是仓库。
 # 5.18：编译命令的拼装。
