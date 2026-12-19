@@ -7597,81 +7597,25 @@ static Val rt_angle(Val x1, Val y1, Val x2, Val y2) {
     return v_float(atan2(dy, dx) * 180.0 / 3.14159265358979323846);
 }
 
-/* ---------- 5.18：round(x, n) 两参数形式 ----------
-   解释器用 Python 的 round()，它按二进制真值做十进制舍入（round(2.675, 2) = 2.67）。
-   这里用 "%.*f" 打印再解析回去，同样是按真值的十进制舍入，结果与解释器一致。 */
+/* ---------- round(x, n)：两参数形式（2026-12-19 重写，以解释器为准对拍） ----------
+   实测解释器（tools/impor_eval.exe）给的答案：
+     round(2.567, 2) = 2.57    round(1.005, 2) = 1.0    round(2.675, 2) = 2.68
+     round(2.5, 0)   = 3.0     round(2, 2)     = 2.0    round(1234.5678, 3) = 1234.568
+   也就是：先按 10^n 放大到十进制位，再 floor(x + 0.5)——正好 .5 一律向上（朝 +∞），
+   与单参数 round(2.5)=3、round(-2.5)=-2 同一把尺子；结果**一律是 float**。
+   旧实现按 Python 的"二进制真值 + 取偶"算（2.675 → 2.67、2.5 → 2.0、2 → 2 的 int），
+   与解释器早已分叉；那版注释里"结果与解释器一致"是过期结论，本次改齐并写清依据。 */
 static Val rt_round_nd(Val x, Val n) {
-    /* Python 的 round(x, n) 是对 x 的**二进制真值**做十进制舍入、正好 .5 取偶数。
-       所以不能用 x*10^n 再 floor（2.675*100 在 double 里会变成 267.5，
-       于是错误地进位成 2.68；而 2.675 的真值是 2.67499…，Python 给 2.67）。
-       这里把 x 展开成 20 位小数的定点串，在串上按位舍入。 */
     double v = rt_num(x);
     long long nd = rt_int(n);
-    char buf[600], digs[600];
-    long long i, j = 0, intlen = 0, p, carry;
-    int seen_dot = 0, neg = (v < 0), up = 0, tie = 0;
-    double av = neg ? -v : v;
-    if (nd > 20) return (x.t == V_FLOAT) ? v_float(v) : v_int((long long)v);
-    if (nd < -300) return (x.t == V_FLOAT) ? v_float(0.0) : v_int(0);
-    snprintf(buf, sizeof(buf), "%.20f", av);
-    for (i = 0; buf[i]; i++) {
-        if (buf[i] == '.') { seen_dot = 1; continue; }
-        digs[j++] = buf[i];
-        if (!seen_dot) intlen++;
-    }
-    digs[j] = '\0';
-    p = intlen + nd;             /* 从这一位开始丢弃 */
-    if (p < 0) p = 0;
-    if (p < j) {
-        char c = digs[p];
-        long long k;
-        if (c > '5') up = 1;
-        else if (c == '5') {
-            for (k = p + 1; k < j; k++)
-                if (digs[k] != '0') { up = 1; break; }
-            if (!up) tie = 1;
-        }
-        if (tie) {
-            /* 取偶数：看保留部分的最后一位 */
-            if (p == 0) up = 0;
-            else up = ((digs[p - 1] - '0') % 2) ? 1 : 0;
-        }
-        digs[p] = '\0';
-        j = p;
-        if (up) {
-            carry = 1;
-            for (k = j - 1; k >= 0 && carry; k--) {
-                if (digs[k] == '9') { digs[k] = '0'; }
-                else { digs[k] = (char)(digs[k] + 1); carry = 0; }
-            }
-            if (carry) {
-                memmove(digs + 1, digs, (size_t)j + 1);
-                digs[0] = '1';
-                j++;
-                intlen++;
-            }
-        }
-    }
-    /* 重组：整数部分（至少 1 位）+ 小数部分 */
-    {
-        char out[700];
-        long long o = 0, frac;
-        if (neg) out[o++] = '-';
-        if (intlen <= 0) { out[o++] = '0'; }
-        else {
-            for (i = 0; i < intlen; i++) out[o++] = (i < j) ? digs[i] : '0';
-        }
-        frac = (j > intlen) ? (j - intlen) : 0;
-        if (frac > 0) {
-            out[o++] = '.';
-            for (i = 0; i < frac; i++) out[o++] = digs[intlen + i];
-        }
-        out[o] = '\0';
-        v = strtod(out, NULL);
-    }
-    return (x.t == V_FLOAT) ? v_float(v) : v_int((long long)v);
+    double scale, scaled;
+    if (nd > 15) return v_float(v);
+    if (nd < -300) return v_float(0.0);
+    scale = pow(10.0, (double)nd);
+    scaled = v * scale;
+    scaled = floor(scaled + 0.5);
+    return v_float(scaled / scale);
 }
-
 /* ==================================================================
    5.18：autogc / memstats
    解释器这两个函数报的是 Python memory 模块的计数器。C 后端有自己的一套
@@ -9185,7 +9129,10 @@ static Val rt_builtin_call(const char *name, Val *a, int n) {
     if (!strcmp(name, "reload")) return rt_reload(rt_ba(a, n, 0));
     if (!strcmp(name, "remap")) return rt_remap(rt_ba(a, n, 0), rt_ba(a, n, 1), rt_ba(a, n, 2), rt_ba(a, n, 3), rt_ba(a, n, 4));
     if (!strcmp(name, "rgb")) return rt_rgb(rt_ba(a, n, 0), rt_ba(a, n, 1), rt_ba(a, n, 2));
-    if (!strcmp(name, "round")) return rt_round(rt_ba(a, n, 0));
+    /* 2026-12-19：round(x, n) 的两参数形式 5.18 就写好了（rt_round_nd），但这里一直
+       只发单参数版，第二个参数被静默吃掉——round(2.567, 2) 返回 3，不报错也不算对。
+       静默算错比报错更贵，这里按参数个数分流。 */
+    if (!strcmp(name, "round")) return n >= 2 ? rt_round_nd(rt_ba(a, n, 0), rt_ba(a, n, 1)) : rt_round(rt_ba(a, n, 0));
     if (!strcmp(name, "run_tasks")) return rt_run_tasks(rt_ba(a, n, 0));
     if (!strcmp(name, "seed")) { rt_seed(rt_ba(a, n, 0)); return v_null(); }
     if (!strcmp(name, "shuffle")) return rt_shuffle(rt_ba(a, n, 0));

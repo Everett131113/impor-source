@@ -38,7 +38,7 @@
 | 2 | 调用**必须**带括号 | `print "x"` | `print("x")` |
 | 3 | 整除只有一个函数，`/` 永远浮点 | `7 // 2`、`int(7/2)` | `div(7, 2)` |
 | 4 | 没有 `**`、`++`、`--`、`:=`、`<>`、`..` | `x++`、`2 ** 10` | `x += 1`、连乘 |
-| 5 | 没有推导式、lambda、默认参数、`*args`、关键字实参 | `[x*2 for x in xs]`、`def f(x=1)` | 显式 `for` + `arrappend`；函数体内赋默认值 |
+| 5 | 没有推导式、装饰器、`async`、默认参数、`*args`、`**kw`、关键字实参；**lambda 和闭包是有的**（`var f = lambda x: x * 1`、`def` 套 `def` 捕获外层变量都能用） | `[x*2 for x in xs]`、`def f(x=1)` | 显式 `for` + `arrappend`；函数体内赋默认值。`def f(x=1)` 在 C 后端"看着能跑"，解释器里 `x` 是 `None`——别用 |
 | 6 | 字符串**默认插值**，花括号是活的 | `"共 {n} 项"` 想输出字面花括号 | 见 §5 花括号专条 |
 | 7 | 实例化必须 `new`，构造器固定 `__init__(self, ...)` | `Dog("旺财")` | `new Dog("旺财")` |
 | 8 | 继承写**括号**，不是冒号 | `class Dog : Animal {}` | `class Dog(Animal) {}` |
@@ -129,6 +129,8 @@ try {
 签名要点（实测，写错会静默算错或 E1099）：
 
 - `pow(a, b)` / `sqrt(x)` **返回 float**：`pow(2, 3)` 是 `8.0`，不是 `8`；`num("3")` 返回 int `3`
+- `round(x)` 四舍五入、正好的 `.5` 一律**向上**，返回 int（`round(2.5)`=3、`round(-2.5)`=-2）；`round(x, n)` 保留 n 位小数、**一定返回 float**（`round(2.567, 2)`=2.57、`round(2.5, 0)`=3.0、`round(2, 2)`=2.0），n 为负就舍到十位以上（`round(1234, -2)`=1200.0）
+- `map(fn, 数组)` / `filter(fn, 数组)`：**函数在前、数组在后**；`any(数组)` / `all(数组)` 只收数组（传函数报 E1002）。`fn` 可以是 `def` 名，也可以是 `lambda x: ...`
 - `expect(actual, expected)` 是**相等断言**，不是 `(条件, 消息)`：不等才报 E1007，消息里写「期望 <expected>，实际 <actual>」。想断条件就写 `expect(x > 0, true)`
 - `getenv(name)` 变量不存在返回 **nil**（不是空串）；要默认值用 `getenv(name, "默认")`
 - `args()` 返回脚本参数列表（`args()[0]` 起，不含脚本名）；`exit(n)` 直接以 n 退出；`input("提示")` 读一行；`system(cmd)` 跑命令、子进程输出直通、返回退出码
@@ -240,7 +242,7 @@ print(asc)
 
 反序用 `arrsort(xs, true)` 的形式同样原地生效。降序也可以复制后自己反着读：`for i in range(len(asc) - 1, -1, -1)`。
 
-验证方式（两套都得 100%）：`impor_native.exe test` 应 156/156；`ai/eval/run.ps1` 两个后端当前 30/30。
+验证方式（两套都得 100%）：`impor_native.exe test` 应 157/157；`ai/eval/run.ps1` 两个后端当前 30/30。
 
 ---
 
@@ -296,7 +298,7 @@ print(asc)
 
 1. 所有 `//` 都不是在算整除？
 2. 每个函数调用都有括号？
-3. 没有 `**`、`++`、推导式、lambda、默认参数？
+3. 没有 `**`、`++`、推导式、装饰器、默认参数？（lambda 和闭包有）
 4. 整除处写的是 `div(a, b)` 而不是 `/`？
 5. 字符串里有 `{` 吗？有的话要么是**想插值**，要么换成 `chr(123)`。
 6. 路径用的是 `/` 或 `\\`？
@@ -307,4 +309,4 @@ print(asc)
 
 ## 10. 已知未覆盖（不要写进代码）
 
-`async` / `await` / `final` 出现即报错（E2001）。位运算 `& | ^ ~ <<` 不存在。列表推导、生成器表达式、解包赋值、装饰器、`try/except` 都没有——异常用 `try/catch/finally`。包管理器具在：`pkg init / add / install / lock / list / check / remove / search / upgrade / registry`（无公共索引，registry 可指向本地目录或 URL）；标准库靠 `import std.xxx`，49 个模块见 `docs/spec-5.17.md` 附录 C。
+`async` / `await` / `final` 出现即报错（E2001）。**两个后端已知分叉，别踩**：①大于等于 1000 的浮点数打印不一致（C 产物 `1200.0`，解释器 `1.2e+003`），要比对文本先 `int()` 收整；②`def f(x=1)` 这种默认参数 C 后端当 1 用、解释器当 `None`，两边都别写。位运算 `& | ^ ~ <<` 不存在。列表推导、生成器表达式、解包赋值、装饰器、`try/except` 都没有——异常用 `try/catch/finally`。包管理器具在：`pkg init / add / install / lock / list / check / remove / search / upgrade / registry`（无公共索引，registry 可指向本地目录或 URL）；标准库靠 `import std.xxx`，49 个模块见 `docs/spec-5.17.md` 附录 C。

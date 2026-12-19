@@ -1,0 +1,9 @@
+lambda 8 function
+closure 11 15
+fstring n=3 n+1=4
+map [2, 3, 4]
+filter [2, 3]
+any-all False True True False
+round1 3 4 -2 -3
+roundN 2.57 3.0 2.0 1234.568
+roundN-neg 1200 10

@@ -1,0 +1,31 @@
+# 函数值这三件事：lambda、闭包、f-string，加 map/filter 的参数顺序和 round(x, n)。
+# 2026-12-19 实测：过去规格写"没有 lambda、闭包"，其实两个后端都跑得通。
+# 只输出确定值。
+
+# 1. lambda 当值用
+var double = lambda x: x * 2
+print("lambda", double(4), type(double))
+
+# 2. def 套 def 的闭包
+def adder(n)
+    def inner(x)
+        return x + n
+    return inner
+var add10 = adder(10)
+print("closure", add10(1), add10(5))
+
+# 3. f-string：花括号里可以直接算
+var n = 3
+print("fstring", "n={n}", "n+1={n + 1}")
+
+# 4. map / filter 的函数在前
+def add1(x)
+    return x + 1
+print("map", map(add1, [1, 2, 3]))
+print("filter", filter(lambda x: x > 1, [1, 2, 3]))
+print("any-all", any([0, 0]), any([0, 2]), all([1, 2]), all([1, 0]))
+
+# 5. round 的两种形态
+print("round1", round(2.5), round(3.5), round(-2.5), round(-3.5))
+print("roundN", round(2.567, 2), round(2.5, 0), round(2, 2), round(1234.5678, 3))
+print("roundN-neg", int(round(1234, -2)), int(round(5, -1)))
