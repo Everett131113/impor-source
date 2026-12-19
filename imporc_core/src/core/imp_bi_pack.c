@@ -38,8 +38,9 @@ __declspec(dllimport) int __stdcall WideCharToMultiByte(unsigned int cp, unsigne
 /* ---------------- 名字表 ---------------- */
 
 static const char *const g_pk_names[] = {
-    /* 文件 6 */
+    /* 文件 9 */
     "exedir", "filecat", "filelines", "filelist", "filemkdir", "filemv",
+    "filereadb", "filewriteb", "filewritebytes",
     /* 字符串 10 */
     "strcount", "strend", "strfind", "strftime", "strjoin",
     "strlines", "strpad", "strreplace", "strsplit", "strstart",
@@ -231,6 +232,211 @@ static ImpV pk_filecat(ImpV *a, int n)
     out = imp_str_new(buf, l1 + l2);
     free(buf);
     return out;
+}
+
+/* filereadb(path)：按「原始字节」整文件读成字节串。
+ *
+ * 为什么单开一个：fileread 是**文本**口径（Windows CRT 文本模式把 CRLF 折成 LF，
+ * 碰见 0x1A 当 EOF 停下，非法 UTF-8 按 U+FFFD 改写），拿它读 PNG/zip/exe 会静默
+ * 得到一段残片 —— 实测 48923 字节的 PNG 只读出 6 字节，且不报错。
+ *
+ * 字节串的口径照 impor/std/bytes.impor：第 i 个字符的码点就是第 i 个字节（0..255），
+ * 于是 len(s) == 文件字节数，s[i] 的 ord() == 该字节值，切片/拼接全部复用字符串能力。
+ * 写回用 filewriteb，两者配对，不跟 fileread 混用。 */
+static ImpV pk_filereadb(ImpV *a, int n)
+{
+    FILE *fp;
+    const char *path;
+    size_t plen = 0, cap = 0, len = 0, got;
+    unsigned char *raw = NULL, *enc;
+    size_t i, o = 0;
+    ImpV s;
+    if (n < 1) {
+        PK_TYPE_ERR("filereadb 要一个路径。", "filereadb(\"a.bin\")", "filereadb 没收到参数");
+        return imp_v_nil();
+    }
+    path = pk_str(a[0], &plen, "filereadb");
+    fp = pk_fopen(path, "rb");
+    if (!fp) {
+        PK_VAL_ERR("文件打不开。", "先确认路径存在、且不是目录。", "filereadb: 打不开 %s", path);
+        return imp_v_nil();
+    }
+    for (;;) {
+        if (len + 65536 > cap) {
+            size_t nc = cap ? cap * 2 : 131072;
+            unsigned char *nb;
+            while (nc < len + 65536) nc *= 2;
+            nb = (unsigned char *)realloc(raw, nc);
+            if (!nb) {
+                free(raw);
+                fclose(fp);
+                pk_err("MemoryError", "E1013", "内存不足。", "分块读，或换 64 位发行物。",
+                       "filereadb: 申请 %lld 字节失败", (long long)nc);
+                return imp_v_nil();
+            }
+            raw = nb;
+            cap = nc;
+        }
+        got = fread(raw + len, 1, 65536, fp);
+        len += got;
+        if (got < 65536) break;
+    }
+    fclose(fp);
+    /* 每个字节编码成「码点 = 字节值」的 UTF-8：<0x80 一字节，其余两字节。
+     * 不能把原始字节直接塞进 imp_str_new —— 0x80..0xFF 单独出现不是合法 UTF-8，
+     * 会被按 U+FFFD 改写，字节就丢了。 */
+    enc = (unsigned char *)malloc(len * 2 + 1);
+    if (!enc) {
+        free(raw);
+        pk_err("MemoryError", "E1013", "内存不足。", "分块读，或换 64 位发行物。",
+               "filereadb: 申请 %lld 字节失败", (long long)(len * 2 + 1));
+        return imp_v_nil();
+    }
+    for (i = 0; i < len; i++) {
+        unsigned b = raw[i];
+        if (b < 0x80) {
+            enc[o++] = (unsigned char)b;
+        } else {
+            enc[o++] = (unsigned char)(0xC0 | (b >> 6));
+            enc[o++] = (unsigned char)(0x80 | (b & 0x3F));
+        }
+    }
+    s = imp_str_new((const char *)enc, o);
+    free(enc);
+    free(raw);
+    return s;
+}
+
+/* filewriteb(path, bytes)：把字节串按原始字节写回文件，返回写入的字节数。
+ * 码点必须都在 0..255 里 —— 越界直接报错，不截低 8 位（std.bytes.from_ints 那边
+ * 才是显式取模的地方，这里默默截断就等于静默算错）。 */
+static ImpV pk_filewriteb(ImpV *a, int n)
+{
+    FILE *fp;
+    const char *path, *s;
+    size_t plen = 0, slen = 0;
+    char pbuf[1024];
+    unsigned char *out;
+    size_t i = 0, o = 0, used;
+    if (n < 2) {
+        PK_TYPE_ERR("filewriteb 要路径和字节串两个参数。", "filewriteb(\"a.bin\", b)",
+                    "filewriteb 只收到 %d 个参数", n);
+        return imp_v_nil();
+    }
+    path = pk_str(a[0], &plen, "filewriteb");
+    s = pk_str(a[1], &slen, "filewriteb");
+    if (plen >= sizeof(pbuf)) {
+        PK_VAL_ERR("路径太长。", "Windows 下超过 1000 字节的路径这里不支持。",
+                   "filewriteb: 路径长 %lld 字节，上限 %d", (long long)plen, (int)sizeof(pbuf) - 1);
+        return imp_v_nil();
+    }
+    memcpy(pbuf, path, plen);
+    pbuf[plen] = '\0';
+    out = (unsigned char *)malloc(slen + 1);
+    if (!out) {
+        pk_err("MemoryError", "E1013", "内存不足。", "分块写，或换 64 位发行物。",
+               "filewriteb: 申请 %lld 字节失败", (long long)(slen + 1));
+        return imp_v_nil();
+    }
+    while (i < slen) {
+        ImpRune cp = imp_u8_decode(s + i, slen - i, &used);
+        if (!used) {
+            free(out);
+            PK_VAL_ERR("字节串里有非法编码。", "字节串应来自 filereadb 或 std.bytes.from_ints。",
+                       "filewriteb: 第 %lld 字节处无法解码", (long long)i);
+            return imp_v_nil();
+        }
+        if (cp > 255) {
+            free(out);
+            PK_VAL_ERR("字节串里有大于 255 的字符。", "要写文本请用 filewrite；要写字节请用 ord() 0..255。",
+                       "filewriteb: 第 %lld 字节处码点是 %lld", (long long)i, (long long)cp);
+            return imp_v_nil();
+        }
+        out[o++] = (unsigned char)cp;
+        i += used;
+    }
+    fp = pk_fopen(pbuf, "wb");
+    if (!fp) {
+        free(out);
+        PK_VAL_ERR("文件写不了。", "确认目录存在、且没有别的程序占着这个文件。",
+                   "filewriteb: 打不开 %s", pbuf);
+        return imp_v_nil();
+    }
+    if (o && fwrite(out, 1, o, fp) != o) {
+        fclose(fp);
+        free(out);
+        PK_VAL_ERR("没写完。", "检查磁盘空间和权限。", "filewriteb: %s 只写入部分字节", pbuf);
+        return imp_v_nil();
+    }
+    fclose(fp);
+    free(out);
+    return imp_int_from_i64((int64_t)o);
+}
+
+/* filewritebytes(path, 表)：把 0..255 的整数表按字节写文件，返回 true。
+ *
+ * 这是原生工具链的老接口（汇编器/PE 写出器只能拿整数表），口径照
+ * impor/builtins.py 的 builtin_filewritebytes：越界直接报错，不做取模。
+ * 有字节串（filereadb 读出来的那种）就优先用 filewriteb，少一层转换。 */
+static ImpV pk_filewritebytes(ImpV *a, int n)
+{
+    FILE *fp;
+    const char *path;
+    size_t plen = 0, cnt, i;
+    char pbuf[1024];
+    unsigned char *out;
+    if (n < 2) {
+        PK_TYPE_ERR("filewritebytes 要路径和整数数组两个参数。", "filewritebytes(\"a.bin\", [80, 78, 71])",
+                    "filewritebytes 只收到 %d 个参数", n);
+        return imp_v_nil();
+    }
+    path = pk_str(a[0], &plen, "filewritebytes");
+    if (!pk_is_list(a[1])) {
+        PK_TYPE_ERR("第二个参数要整数数组。", "filewritebytes(\"a.bin\", [80, 78, 71])",
+                    "filewritebytes() 拿到的是 %s，不是数组", imp_obj_type_name(a[1]));
+        return imp_v_nil();
+    }
+    if (plen >= sizeof(pbuf)) {
+        PK_VAL_ERR("路径太长。", "Windows 下超过 1000 字节的路径这里不支持。",
+                   "filewritebytes: 路径长 %lld 字节，上限 %d", (long long)plen, (int)sizeof(pbuf) - 1);
+        return imp_v_nil();
+    }
+    memcpy(pbuf, path, plen);
+    pbuf[plen] = '\0';
+    cnt = imp_list_obj_len(a[1]);
+    out = (unsigned char *)malloc(cnt ? cnt : 1);
+    if (!out) {
+        pk_err("MemoryError", "E1013", "内存不足。", "分块写，或换 64 位发行物。",
+               "filewritebytes: 申请 %lld 字节失败", (long long)(cnt ? cnt : 1));
+        return imp_v_nil();
+    }
+    for (i = 0; i < cnt; i++) {
+        ImpV v = imp_list_obj_get(a[1], i);
+        long long b = pk_i64(v, "filewritebytes");
+        if (b < 0 || b > 255) {
+            free(out);
+            PK_VAL_ERR("字节值必须在 0..255。", "先按 256 取模再写，或检查数据来源。",
+                       "filewritebytes: 第 %lld 个元素是 %lld", (long long)i, b);
+            return imp_v_nil();
+        }
+        out[i] = (unsigned char)b;
+    }
+    fp = pk_fopen(pbuf, "wb");
+    if (!fp) {
+        free(out);
+        PK_VAL_ERR("文件写不了。", "确认目录存在、且没有别的程序占着这个文件。",
+                   "filewritebytes: 打不开 %s", pbuf);
+        return imp_v_nil();
+    }
+    if (cnt && fwrite(out, 1, cnt, fp) != cnt) {
+        fclose(fp);
+        free(out);
+        PK_VAL_ERR("没写完。", "检查磁盘空间和权限。", "filewritebytes: %s 只写入部分字节", pbuf);
+        return imp_v_nil();
+    }
+    fclose(fp);
+    free(out);
+    return imp_v_bool(1);
 }
 
 /* strlines 的前置：按 \n 切、去行尾 \r。空串给空数组（与 rt_strlines 一致）。 */
@@ -1825,6 +2031,7 @@ typedef ImpV (*PkFn)(ImpV *, int);
 
 static const PkFn g_pk_fn[] = {
     pk_exedir, pk_filecat, pk_filelines, pk_filelist, pk_filemkdir, pk_filemv,
+    pk_filereadb, pk_filewriteb, pk_filewritebytes,
     pk_strcount, pk_strend, pk_strfind, pk_strftime, pk_strjoin,
     pk_strlines, pk_strpad, pk_strreplace, pk_strsplit, pk_strstart,
     pk_arrappend, pk_arrcount, pk_arrdup, pk_arrfill, pk_arrfind,

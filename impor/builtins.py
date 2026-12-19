@@ -539,6 +539,45 @@ def make_builtins(interp):
         except Exception as e:
             raise ImporException("IOError", str(e), 0)
 
+    def builtin_filereadb(path):
+        """filereadb(path)：按原始字节读文件，返回「字节串」。
+
+        口径与 VM 侧 pk_filereadb、std/bytes.impor 一致：第 i 个字符的码点就是第 i 个字节
+        （0..255），于是 len() 就是文件字节数、ord(s[i]) 就是字节值。
+        和 fileread 的区别：fileread 是**文本**口径（换行归一、非法 UTF-8 报错），
+        拿它读 PNG/zip/exe 会静默得到残片；要按字节处理就只用 filereadb。
+        """
+        _check_sandbox("filereadb")
+        try:
+            with open(path, "rb") as f:
+                return f.read().decode("latin-1")
+        except Exception as e:
+            raise ImporException("IOError", str(e), 0)
+
+    def builtin_filewriteb(path, data):
+        """filewriteb(path, 字节串)：把字节串按原始字节写回文件，返回写入的字节数。
+
+        码点必须都在 0..255：越界直接 ValueError，不悄悄截低 8 位（那属于静默算错）。
+        """
+        _check_sandbox("filewriteb")
+        raw = bytearray()
+        s = data if isinstance(data, str) else str(data)
+        for ch in s:
+            n = ord(ch)
+            if n > 255:
+                raise ImporException(
+                    "ValueError",
+                    "filewriteb: 字节串里出现了码点 %d（>255）；要写文本请用 filewrite，要写字节请用 ord() 0..255" % n,
+                    0,
+                )
+            raw.append(n)
+        try:
+            with open(path, "wb") as f:
+                f.write(raw)
+            return len(raw)
+        except Exception as e:
+            raise ImporException("IOError", str(e), 0)
+
     def builtin_filewritebytes(path, data):
         """filewritebytes(path, 表)：把 0-255 的整数序列按字节写入文件。
 
@@ -546,13 +585,19 @@ def make_builtins(interp):
         普通 filewrite 只能写 UTF-8 文本，无法表示 0x00 等控制字节。
         """
         _check_sandbox("filewritebytes")
+        raw = bytearray()
+        for v in list(data):
+            n = int(v)
+            if n < 0 or n > 255:
+                # 不放进下面的 try：越界是 ValueError（E1005），不是 I/O 故障。
+                # VM 侧 pk_filewritebytes 报的也是 E1005，两后端要能逐条对上。
+                raise ImporException(
+                    "ValueError",
+                    "filewritebytes: 字节值必须在 0..255（收到 %d）" % n,
+                    0,
+                )
+            raw.append(n)
         try:
-            raw = bytearray()
-            for v in list(data):
-                n = int(v)
-                if n < 0 or n > 255:
-                    raise ValueError("字节值必须在 0..255 范围内")
-                raw.append(n)
             with open(path, "wb") as f:
                 f.write(raw)
             return True
@@ -1051,6 +1096,7 @@ def make_builtins(interp):
         "open": builtin_open, "readln": builtin_readln, "writeln": builtin_writeln,
         "filemv": builtin_filemv, "filecat": builtin_filecat,
         "fileread": builtin_fileread, "filewrite": builtin_filewrite,
+        "filereadb": builtin_filereadb, "filewriteb": builtin_filewriteb,
         "filewritebytes": builtin_filewritebytes,
         "filelist": builtin_filelist, "filemkdir": builtin_filemkdir,
         "fileexists": builtin_fileexists, "filesize": builtin_filesize,
@@ -1266,6 +1312,8 @@ BUILTIN_DOCS = {
     "fileread": "fileread(路径)：读取整个文件为字符串。",
     "filewrite": "filewrite(路径, 内容)：覆盖写入文件。",
     "filewritebytes": "filewritebytes(路径, 表)：把 0-255 的整数表按字节写入文件（原生工具链）。",
+    "filereadb": "filereadb(路径)：按原始字节读文件，返回字节串（第 i 个字符的码点 = 第 i 个字节）。",
+    "filewriteb": "filewriteb(路径, 字节串)：把字节串按原始字节写回文件，返回写入字节数。",
     "filelist": "filelist(目录)：返回目录下文件名数组。",
     "filemkdir": "filemkdir(目录)：创建目录，已存在则忽略。",
     "fileexists": "fileexists(路径)：路径存在返回 true。",

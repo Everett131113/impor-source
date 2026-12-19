@@ -9098,6 +9098,17 @@ static Val rt_builtin_call(const char *name, Val *a, int n) {
     if (!strcmp(name, "imporc_module")) return rt_module_new(rt_ba(a, n, 0), rt_ba(a, n, 1));
     if (!strcmp(name, "split")) return rt_strsplit(rt_ba(a, n, 0), rt_ba(a, n, 1), rt_ba(a, n, 2));
     if (!strcmp(name, "strsplit")) return rt_strsplit(rt_ba(a, n, 0), rt_ba(a, n, 1), rt_ba(a, n, 2));
+    /* 二进制读写（filereadb / filewriteb）：这里必须给一条能照着办的错，不能留
+       "C 后端不认识这个内建函数"。原因是硬约束不是遗漏 —— 自举编译产物把字符串
+       存成 C 字符串（char *s + strlen），遇到 0x00 就断，装不下原始字节；
+       VM 与解释器的字符串是带长度的，才能做字节串。读方向没有等价替代，
+       写方向可以退回 filewritebytes(路径, 0..255 的整数数组)。 */
+    if (!strcmp(name, "filereadb") || !strcmp(name, "filewriteb")) {
+        rt_abort("filereadb / filewriteb 只能在 VM（imporc_core\\build\\imp.exe）或解释器里用："
+                 "自举编译产物把字符串存成 C 字符串，遇到 0x00 就断，装不下原始字节。"
+                 "要按字节处理文件，请用 imp.exe 跑脚本；只写不读的话可以改用 "
+                 "filewritebytes(路径, 0..255 的整数数组)。");
+    }
     /* 分派失败必须带上名字：以前只报一句"不认识这个内建函数"，既不知道是谁、
        也没法照着补，实测 examples 里就卡在这种没有信息的报错上。 */
     {

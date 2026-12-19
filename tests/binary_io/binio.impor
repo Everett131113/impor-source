@@ -1,0 +1,21 @@
+// binio：二进制读写往返（filereadb / filewriteb / filewritebytes）
+// 造一个含 NUL、0x1A(EOF)、0x80、0xFF 的确定性字节序列，走三遍写读，逐一核对。
+var d = "_lab/binio_tmp"
+filemkdir(d)
+var p1 = d + "/a.bin"
+var src = [0, 1, 26, 65, 127, 128, 137, 255]
+filewritebytes(p1, src)
+var b = filereadb(p1)
+print(len(b))
+var line = ""
+var i = 0
+while i < len(b) {
+    line = line + to_str(ord(b[i])) + " "
+    set i = i + 1
+}
+print(trim(line))
+var p2 = d + "/b.bin"
+print(filewriteb(p2, b))
+var c = filereadb(p2)
+print(c == b)
+print(len(c))
