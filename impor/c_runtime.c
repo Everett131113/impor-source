@@ -5175,6 +5175,14 @@ static Val rt_filewrite(Val path, Val content) {
     fclose(fp);
     return v_bool(1);
 }
+static Val rt_fileappend(Val path, Val content) {
+    FILE *fp = rt_fopen_utf8(rt_str_of(path), "ab");
+    if (!fp) rt_abort(rt_fio_msgf("fileappend", "追加", rt_str_of(path)));
+    Val cs = rt_tostr(content);
+    fwrite(cs.s, 1, strlen(cs.s), fp);
+    fclose(fp);
+    return v_bool(1);
+}
 static Val rt_filemv(Val oldpath, Val newpath) {
 #ifdef _WIN32
     wchar_t wold[4096], wnew[4096];
@@ -9108,6 +9116,7 @@ static Val rt_builtin_call(const char *name, Val *a, int n) {
     if (!strcmp(name, "ffi_write_str")) return rt_ffi_write_str(rt_ba(a, n, 0), rt_ba(a, n, 1), rt_ba(a, n, 2));
     if (!strcmp(name, "ffi_free")) return rt_ffi_free(rt_ba(a, n, 0));
     if (!strcmp(name, "ffi_reset")) return rt_ffi_reset();
+    if (!strcmp(name, "fileappend")) return rt_fileappend(rt_ba(a, n, 0), rt_ba(a, n, 1));
     if (!strcmp(name, "filecat")) return rt_filecat(rt_ba(a, n, 0), rt_ba(a, n, 1));
     if (!strcmp(name, "fileexists")) return rt_fileexists(rt_ba(a, n, 0));
     if (!strcmp(name, "filelines")) return rt_filelines(rt_ba(a, n, 0));

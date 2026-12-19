@@ -1,0 +1,4 @@
+read abc
+len 3
+after-overwrite xy
+exists True

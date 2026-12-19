@@ -1,0 +1,16 @@
+# fileappend：追加写。这是"加一个内建函数"的最小成本样板（2026-12-19）。
+# 只输出确定值：路径固定、内容固定，不打印大小和时间。
+
+var f = "conformance_append_probe.txt"
+filewrite(f, "")
+fileappend(f, "a")
+fileappend(f, "b")
+fileappend(f, "c")
+print("read", fileread(f))
+print("len", len(fileread(f)))
+
+# 覆盖写会把旧的清掉，追加不会
+filewrite(f, "x")
+fileappend(f, "y")
+print("after-overwrite", fileread(f))
+print("exists", fileexists(f))
