@@ -1,0 +1,8 @@
+class D3
+    def __init__(self, s: str)
+        self.s = s
+        self.ops3 = ["**=", "<<=", ">>=", "..."]
+    def zzz(self)
+        return 1
+var q = D3("x")
+print("D3 " + str(q.zzz()))

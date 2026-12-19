@@ -1,0 +1,3 @@
+print(RuntimeError)
+var y = new RuntimeError()
+print(str(y))

@@ -1,0 +1,6 @@
+use json
+print("LOADED")
+
+@@rt:391910
+@@dep:json:7575:# std/json —— JSON 解析与生成（自带词法，不依赖正则；数字用 strtod 走:    return out + "}"
+    return quote(to_str(v))

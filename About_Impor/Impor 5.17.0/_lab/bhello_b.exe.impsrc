@@ -1,0 +1,6 @@
+print("hello from bootstrap test")
+var x = 0
+while x < 3
+    print("  count ", x)
+    set x = x + 1
+@@rt:386895

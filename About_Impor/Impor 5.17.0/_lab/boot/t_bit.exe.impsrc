@@ -1,0 +1,38 @@
+# 位运算实测：每个值都能手算，跑错一位就看得见
+var a = 12 & 10
+print("and", a)
+var b = 12 | 10
+print("or", b)
+var c = 12 ^ 10
+print("xor", c)
+var d = ~5
+print("bnot", d)
+var e = 1 << 4
+print("shl", e)
+var f = 256 >> 4
+print("shr", f)
+# 优先级：1 | (2 ^ (3 & (4 << 1))) = 1 | (2 ^ (3 & 8)) = 1 | (2 ^ 0) = 3
+var g = 1 | 2 ^ 3 & 4 << 1
+print("prec", g)
+# 加比移位紧：(1 + 2) << 3 = 24
+var h = 1 + 2 << 3
+print("addshl", h)
+# 位运算参与比较：& 比 == 松，所以 (a & b) == 8 要写括号；不写括号就是 a & (b == 8)
+var i = (12 & 10) == 8
+print("cmpparen", i)
+# 32 位掩码场景：取低 8 位
+var j = 0x1234 & 0xFF
+print("mask8", j)
+# 哈希里最常见的形态
+var k = 0
+var s = "abc"
+var n = 0
+while n < len(s)
+    set k = (k * 31 + strbyte(s, n)) & 0x7FFFFFFF
+    set n = n + 1
+print("hash", k)
+
+print("hex", 0x1F)
+print("hexbig", 0xDEADBEEF)
+
+@@rt:386895

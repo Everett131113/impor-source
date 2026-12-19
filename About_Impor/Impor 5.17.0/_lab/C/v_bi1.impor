@@ -1,0 +1,3 @@
+print(ValueError)
+print(type(ValueError))
+print(Exception)

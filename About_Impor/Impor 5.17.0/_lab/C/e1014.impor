@@ -1,0 +1,8 @@
+interface S
+    def area()
+
+class A implements S
+    def hi()
+        return 1
+
+print(1)

@@ -1,0 +1,5 @@
+class C2
+    var n: int = 5
+print("ok")
+
+@@rt:388464

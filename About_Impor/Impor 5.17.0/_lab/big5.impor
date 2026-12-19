@@ -1,0 +1,7 @@
+var keep = []
+var i = 0
+while i < 5
+    keep.append([0] * 60000000)
+    print("已分配", i + 1, "块，每块 6000 万元素")
+    i += 1
+print(len(keep), len(keep[4]))

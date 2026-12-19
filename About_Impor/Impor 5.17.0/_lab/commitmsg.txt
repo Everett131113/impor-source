@@ -1,0 +1,24 @@
+补 dict.remove，八个带 demo 的模块真跑清一遍（7/8）
+
+c_runtime.c：
+- rt_method 的 V_DICT 分支补 remove / pop，解锁 lib/std/lru 与 lib/std/state
+  （两个模块几十处 self.map.remove(k)，以前整片落到「字典无此方法」）
+- rt_dict_remove 只做槽位压缩、不逐个 free：被摘掉的槽可能仍被某个 C 局部变量
+  持有，就地 free 会变成悬垂指针。核心侧本来就有 M_D_REMOVE。
+
+实测（全部用 use + demo() 真跑，不只看编过）：
+  encode 12 / lru 8 / ring 11 / sched 7 / seg 9 / state 14 / trie 11  -> 7 个通过
+  bst 失败：RuntimeError 类型不可比较 E1099
+
+bst 的失败已定性但没修，写进 docs/标准库-真实状态-20261216.md §3.8.2：
+不是语法问题，是两个叠在一起的内存语义问题——
+① 槽位 use-after-free：var t = x.get("r") 拿裸指针，x.set("r", y) 里
+   rt_val_free 把旧 Arr 就地放掉，t 悬垂；
+② 读写不对称：读给共享指针、写做深拷贝，一次 AVL 旋转把同一节点写成共享的图，
+   删 30 后 keys_of 输出 [10,20,10,20,25,40,40,10,20,...] 重复。
+试过「读改成 dup」与「rt_val_free 改空实现、所有权全交 GC」两条路，都回退：
+前者让 d[k].append 静默失效，后者 E1099 消失但重复照旧且后面访问冲突退出。
+要收这个口子得先定值语义规范（字典/list 是值类型还是引用类型、读出副本还是别名、
+覆盖后旧值谁回收），再统一读/写/传参/返回/GC 五处。规范定之前 bst 标为已知不可用。
+
+回归：conformance 167/167，sweep 171/171，固定点不变。

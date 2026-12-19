@@ -1,0 +1,8 @@
+[VM 错误] 运行错误: 第0行: ModuleNotFound: 找不到模块 mod_a [E1015]
+  为什么： import 的文件在所有搜索根里都不存在；模块名拼错或文件没放对位置。
+  修复： 检查模块名拼写，并确认 xxx.impor 在脚本目录、impor\ 或 lib\ 里。
+  文档： docs/errors.md#E1015
+运行错误：运行错误: 第0行: ModuleNotFound: 找不到模块 mod_a [E1015]
+  为什么： import 的文件在所有搜索根里都不存在；模块名拼错或文件没放对位置。
+  修复： 检查模块名拼写，并确认 xxx.impor 在脚本目录、impor\ 或 lib\ 里。
+  文档： docs/errors.md#E1015

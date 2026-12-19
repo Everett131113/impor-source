@@ -1,0 +1,8 @@
+writeln("_lab/bi_tmp.txt", "line1")
+print(div(7, 2))
+print(div(-7, 2))
+print(remap(5, 0, 10, 0, 100))
+print(angle(0, 0, 1, 1))
+print(zip([1, 2, 3], [4, 5, 6]))
+print(readln("_lab/bi_tmp.txt"))
+print(wait(0.01))

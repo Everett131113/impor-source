@@ -1,0 +1,12 @@
+class Box
+    var n: int
+    def __init__(self, t: int)
+        set self.n = t
+    def size(self)
+        return self.n
+
+def size(t: int)
+    return t * 2
+
+var b = Box(7)
+print("A2 " + str(b.size()) + " / " + str(size(3)))

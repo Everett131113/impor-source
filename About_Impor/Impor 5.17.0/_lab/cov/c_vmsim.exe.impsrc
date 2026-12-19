@@ -1,0 +1,8 @@
+use vmsim
+print("LOADED")
+
+@@rt:391910
+@@dep:vmsim:10292:# std/vmsim —— 教学级栈式虚拟机：汇编器 + 反汇编器 + 执行器
+# 指令全是三:4\nLOADA\nPRINT\nHALT"
+    return run_src(src)
+

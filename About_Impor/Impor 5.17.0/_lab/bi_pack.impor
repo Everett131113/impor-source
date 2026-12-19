@@ -1,0 +1,70 @@
+# imp_bi_pack 五组内建验收（46 个名字，逐条打印实跑值）
+# 口径：全部与 impor/c_runtime.c 同名 rt_* 对齐
+
+# ---- 文件 6 ----
+print("1 exedir=" + exedir())
+print("2 filecat=" + filecat("_lab/pk_a.txt", "_lab/pk_b.txt"))
+var ls = filelines("_lab/pk_a.txt")
+print("3 filelines len=" + to_str(len(ls)) + " first=" + ls[0])
+print("4 filelist len=" + to_str(len(filelist("_lab"))))
+print("5 filemkdir=" + to_str(filemkdir("_lab/pkdir")))
+print("6 filemv=" + to_str(filemv("_lab/pkdir/mv.txt", "_lab/pkdir/mv2.txt")))
+print("7 exists=" + to_str(fileexists("_lab/pkdir/mv2.txt")))
+
+# ---- 字符串 10 ----
+print("8 strcount=" + to_str(strcount("ababab", "ab")))
+print("9 strstart=" + to_str(strstart("hello", "he")) + "/" + to_str(strstart("hello", "x")))
+print("10 strend=" + to_str(strend("hello", "lo")))
+print("11 strfind=" + to_str(strfind("ohmyabc", "abc")))
+print("12 strftime=" + strftime("%Y-%m-%d", 0))
+print("13 strjoin=" + strjoin(["a", "b", "c"], "-"))
+print("14 strlines len=" + to_str(len(strlines("x\ny\n"))))
+print("15 strpad=[" + strpad("7", 3, "0") + "]")
+print("16 strreplace=" + strreplace("a-b-c", "-", "+"))
+print("17 strsplit=" + to_str(len(strsplit("a,b,c", ","))) + "/" + to_str(len(strsplit("  a  b ", nil))))
+
+# ---- 数组 10 ----
+var a = [1, 2, 3]
+arrappend(a, 4)
+print("18 arrappend=" + to_str(arrcount(a, 4)))
+print("19 arrcount=" + to_str(arrcount([1, 1, 2], 1)))
+print("20 arrdup=" + to_str(arrcount(arrdup(a), 4)))
+print("21 arrfill=" + to_str(arrcount(arrfill(5, 9), 9)))
+print("22 arrfind=" + to_str(arrfind([5, 6, 7], 6)))
+print("23 arrinsert=" + to_str(arrfind(arrinsert([1, 3], 1, 2), 2)))
+print("24 arrpop=" + to_str(arrpop(a)) + " left4=" + to_str(arrcount(a, 4)))
+print("25 arrremove=" + to_str(arrcount(arrremove([1, 2, 3], 2), 2)))
+print("26 arrrev pos1=" + to_str(arrfind(arrrev([1, 2, 3]), 1)))
+var so = [3, 1, 2]
+arrsort(so)
+print("27 arrsort pos1=" + to_str(arrfind(so, 1)))
+
+# ---- 随机 13 ----
+seed(42)
+var r1 = randi(1, 6)
+print("28 randi=" + to_str(r1 >= 1 and r1 <= 6))
+print("29 randint fixed=" + to_str(randint(5, 5) == 5))
+var r3 = randrange(10)
+print("30 randrange=" + to_str(r3 >= 0 and r3 < 10))
+var r4 = random()
+print("31 random=" + to_str(r4 >= 0.0 and r4 < 1.0))
+var r7 = gauss(0, 1)
+print("32 gauss finite=" + to_str(r7 == r7))
+print("35 randstr len=" + to_str(len(randstr(8))))
+print("36 choice=" + to_str(choice([5]) == 5))
+print("37 choices=" + to_str(arrcount(choices([7], 3), 7)))
+var sm = sample([1, 2, 3], 2)
+print("38 sample len=" + to_str(len(sm)))
+var shuf = [1, 2, 3]
+shuffle(shuf)
+print("39 shuffle keep=" + to_str(arrcount(shuf, 1) == 1 and arrcount(shuf, 3) == 1))
+
+# ---- 时间 7 ----
+print("40 clock=" + to_str(clock() >= 0.0))
+print("41 cpu_count=" + to_str(cpu_count() >= 1))
+print("42 ctime=" + ctime())
+print("43 monotonic=" + to_str(monotonic() > 0.0))
+print("44 now=" + now())
+sleep(0.01)
+print("45 sleep ok=" + to_str(monotonic() > 0.0))
+print("46 time=" + to_str(time() > 1700000000.0))

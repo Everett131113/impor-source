@@ -1,0 +1,7 @@
+def f(n)
+    if n > 0
+        var t = 1
+    t = 2
+    return t
+print(f(0))
+print(f(1))

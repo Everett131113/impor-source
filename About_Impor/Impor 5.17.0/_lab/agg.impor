@@ -1,0 +1,10 @@
+import std.db as db
+def main()
+    var d = db.Db("_lab/db_crud.db")
+    var r = d.query("select sum(amount) as s, max(amount) as m, count(*) as c from orders")
+    print("agg:", r[0])
+    var r2 = d.query("select id, amount, typeof(amount) as t from orders where id in (0,1,2,3)")
+    for x in r2
+        print(x)
+    print("to_str(1.5)=", to_str(1.5), " (7*1.5)=", to_str(7 * 1.5))
+main()

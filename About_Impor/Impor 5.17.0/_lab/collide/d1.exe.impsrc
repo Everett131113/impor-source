@@ -1,0 +1,10 @@
+class D1
+    def __init__(self, s: str)
+        self.s = s
+        self.kws = {}
+    def zzz(self)
+        return 1
+var q = D1("x")
+print("D1 " + str(q.zzz()))
+
+@@rt:388464

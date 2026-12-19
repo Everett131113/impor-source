@@ -1,0 +1,6 @@
+use regex
+print("LOADED")
+
+@@rt:391910
+@@dep:regex:10261:# std/regex —— 回溯式正则：字面量、. * + ? [] [^] | () ^ $:spans(pat, s))
+    return len(find_all(pat, s))

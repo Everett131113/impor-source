@@ -1,0 +1,6 @@
+exception MyErr
+
+print("before")
+raise MyErr("boom")
+
+@@rt:395947

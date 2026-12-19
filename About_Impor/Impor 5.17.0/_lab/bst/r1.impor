@@ -1,0 +1,8 @@
+var y = {"k": 50, "l": {"k": 30, "l": nil, "r": nil}, "r": {"k": 70, "l": nil, "r": nil}}
+var x = y.get("l")
+var t = x.get("r")
+x.set("r", y)
+y.set("l", t)
+print(x)
+print(x.get("r").get("k"))
+print(x.get("r").get("l"))

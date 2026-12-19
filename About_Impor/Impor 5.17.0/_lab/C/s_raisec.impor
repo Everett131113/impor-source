@@ -1,0 +1,5 @@
+try
+    raise ValueError("bad")
+catch e
+    print("caught:" + str(e))
+print("done")

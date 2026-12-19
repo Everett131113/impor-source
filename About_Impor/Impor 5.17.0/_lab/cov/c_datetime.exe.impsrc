@@ -1,0 +1,7 @@
+use datetime
+print("LOADED")
+
+@@rt:391910
+@@dep:datetime:5000:# std/datetime —— 日历计算：闰年、月份天数、儒略日序号互转、星期、加减、ISO:    return c
+        i += 1
+    return [y, m, d]

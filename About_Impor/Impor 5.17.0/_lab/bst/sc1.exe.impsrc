@@ -1,0 +1,8 @@
+def f(n) -> int
+    if n > 0
+        var t = 1
+    t = 5
+    return t
+print(f(1))
+
+@@rt:392730

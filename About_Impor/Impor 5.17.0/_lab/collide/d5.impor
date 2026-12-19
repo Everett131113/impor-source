@@ -1,0 +1,25 @@
+class D5
+    def __init__(self, s: str)
+        self.s = s
+    def m1(self)
+        return 1
+    def m2(self)
+        return 2
+    def m3(self)
+        return 3
+    def m4(self)
+        return 4
+    def m5(self)
+        return 5
+    def m6(self)
+        return 6
+    def m7(self)
+        return 7
+    def m8(self)
+        return 8
+    def m9(self)
+        return 9
+    def m10(self)
+        return 10
+var q = D5("x")
+print("D5 " + str(q.m10()))

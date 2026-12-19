@@ -1,0 +1,11 @@
+def f(n)
+    if n > 0
+        var sub = [1]
+    var i = 0
+    sub = [2, 3]
+    while i < len(sub)
+        i += 1
+    return i
+print(f(1))
+
+@@rt:392730

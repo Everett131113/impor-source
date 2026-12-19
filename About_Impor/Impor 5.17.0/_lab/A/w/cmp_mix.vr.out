@@ -1,0 +1,8 @@
+[VM 错误] 运行错误: 第1行: RuntimeError: 类型不可比较：int 与 str [E1099]
+  为什么： Impor 只定义了数字之间、字符串之间的比较；跨类型比大小时没有任何合理答案。
+  修复： 先把两边转成同一类型再比较，例如 str(a) < str(b) 或 int(a) < b。
+  文档： docs/errors.md#E1099
+运行错误：运行错误: 第1行: RuntimeError: 类型不可比较：int 与 str [E1099]
+  为什么： Impor 只定义了数字之间、字符串之间的比较；跨类型比大小时没有任何合理答案。
+  修复： 先把两边转成同一类型再比较，例如 str(a) < str(b) 或 int(a) < b。
+  文档： docs/errors.md#E1099

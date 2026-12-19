@@ -1,0 +1,6 @@
+use chart
+print("A")
+print(_ch_fixed(3.14159, 2))
+print("B")
+print(fmt_num(3.14159))
+print("C")

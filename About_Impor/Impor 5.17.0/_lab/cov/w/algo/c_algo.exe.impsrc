@@ -1,0 +1,8 @@
+use algo
+print("LOADED")
+
+@@rt:392861
+@@dep:algo:6069:# std/algo —— 排序、查找、递归与动态规划的常用实现
+# 排序一律在副本上做，不改调:.append(xs.get(i))
+        i += 1
+    return out

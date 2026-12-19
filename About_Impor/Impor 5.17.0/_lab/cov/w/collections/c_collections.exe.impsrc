@@ -1,0 +1,6 @@
+use collections
+print("LOADED")
+
+@@rt:392861
+@@dep:collections:4281:# std/collections —— 容器实现（后进先出、先进先出、双端、计数器、优先队列）:f empty(self)
+        return len(self.heap) == 0

@@ -1,0 +1,11 @@
+def helper(k)
+    return 100
+
+def f(t)
+    var x = helper("a")
+    if t >= x
+        return "BIG"
+    return "SMALL"
+
+print(f(120))
+print(f(70))

@@ -1,0 +1,8 @@
+use fs
+print("LOADED")
+
+@@rt:391910
+@@dep:fs:3987:# std/fs —— 纯字符串路径处理：切分、拼接、规范化、后缀替换、相对判断
+# 不做系统调:in parts(p)
+        s = s + c + "/"
+    return s

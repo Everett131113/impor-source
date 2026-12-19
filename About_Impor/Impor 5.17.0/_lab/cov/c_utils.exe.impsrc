@@ -1,0 +1,8 @@
+use utils
+print("LOADED")
+
+@@rt:391910
+@@dep:utils:4847:# std/utils —— 断言、日志、计时、路径、编码、随机数、常用小工具
+
+def ass:: list, n: int) -> list
+    return xs[n:len(xs)]

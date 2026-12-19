@@ -1,0 +1,29 @@
+class Base
+    def __init__(self, v = 4)
+        set self.v = v
+    def tag(self, p = "x")
+        return p + to_str(self.v)
+
+class Sub(Base)
+    def __init__(self, v = 9)
+        super.__init__(v)
+    def tag(self, p = "y")
+        return super.tag(p) + "!"
+
+var b = Base()
+var s = Sub()
+print(b.v, s.v)
+print(b.tag(), s.tag())
+print(b.tag("A"), s.tag("B"))
+
+def outer(n)
+    def pick(a = 1, b = 100)
+        return a + b + n
+    return pick
+
+var p2 = outer(5)
+print(p2(), p2(2), p2(2, 3))
+
+def nodef(a, b)
+    return a + b
+print(nodef(1, 2))

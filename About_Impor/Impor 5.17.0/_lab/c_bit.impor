@@ -1,0 +1,17 @@
+var a = 12 & 10
+print("and", a)
+var b = 12 | 10
+print("or", b)
+var c = 12 ^ 10
+print("xor", c)
+var d = ~5
+print("not", d)
+var e = 1 << 4
+print("shl", e)
+var f = 256 >> 4
+print("shr", f)
+var g = 1 | 2 ^ 3 & 4 << 1
+print("prec", g)
+var h = 1 + 2 << 3
+print("addfirst", h)
+print("cmp", (12 & 10) == 8)

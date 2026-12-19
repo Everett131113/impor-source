@@ -1,0 +1,9 @@
+use trie
+var r = demo()
+print("RETLEN " + str(len(r)))
+
+@@rt:391910
+@@dep:trie:5048:# lib/std/trie.impor —— 前缀树（字典树）
+# 用途：自动补全、词频统计、:
+    r.append(t.count_prefix("ap"))
+    return r

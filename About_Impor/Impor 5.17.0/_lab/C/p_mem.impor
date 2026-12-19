@@ -1,0 +1,5 @@
+var keep = []
+var i = 0
+while i < 2000000
+    keep.append(i)
+    set i = i + 1

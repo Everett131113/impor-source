@@ -1,0 +1,9 @@
+interface S
+    def area()
+
+class A implements S
+    def area()
+        return 2
+
+var a = new A()
+print(a.area())

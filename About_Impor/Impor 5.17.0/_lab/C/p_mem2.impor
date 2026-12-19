@@ -1,0 +1,6 @@
+var s = "0123456789abcdef"
+var n = 0
+while n < 40
+    set s = s + s
+    set n = n + 1
+print(len(s))

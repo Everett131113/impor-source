@@ -1,0 +1,5 @@
+var s = "abc"
+var r = s & 1
+print(r)
+
+@@rt:386895

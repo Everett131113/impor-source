@@ -1,0 +1,9 @@
+exception MyErr
+
+try
+    raise MyErr("bad")
+catch MyErr
+    print("caught type")
+print("done")
+
+@@rt:395947

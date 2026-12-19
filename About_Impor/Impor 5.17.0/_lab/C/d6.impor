@@ -1,0 +1,6 @@
+class Box
+    def scale(self, k = 2)
+        return k * 10
+var b = new Box()
+print(b.scale())
+print(b.scale(3))

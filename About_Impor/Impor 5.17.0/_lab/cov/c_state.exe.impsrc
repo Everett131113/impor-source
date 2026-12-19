@@ -1,0 +1,9 @@
+use state
+var r = demo()
+print("RETLEN " + str(len(r)))
+
+@@rt:391910
+@@dep:state:3807:# lib/std/state.impor —— 有限状态机与事件总线
+# 状态机用「源状态|事:t(0))
+    r.append(b.count("tick"))
+    return r

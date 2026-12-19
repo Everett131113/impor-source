@@ -1,0 +1,9 @@
+use matx
+print("LOADED")
+
+@@rt:391910
+@@dep:matx:7095:# std/matx —— 矩阵：用「列表的列表」按行存，乘法走 ikj 顺序，缓存友好
+
+de:pend(fn(x))
+        out.append(r)
+    return out

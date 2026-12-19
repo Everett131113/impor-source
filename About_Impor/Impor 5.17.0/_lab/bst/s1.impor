@@ -1,0 +1,12 @@
+var root = nil
+root = bst.insert(root, 50, 100)
+print("50 ok")
+root = bst.insert(root, 30, 60)
+print("30 ok")
+root = bst.insert(root, 70, 140)
+print("70 ok")
+root = bst.insert(root, 20, 40)
+print("20 ok")
+root = bst.insert(root, 40, 80)
+print("40 ok")
+print(bst.keys_of(root))

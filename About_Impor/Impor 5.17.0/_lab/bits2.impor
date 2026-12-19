@@ -1,0 +1,4 @@
+x = 1
+y = 31
+print("var shl", x << y)
+print("var and", (0 - 1) & 4294967295)

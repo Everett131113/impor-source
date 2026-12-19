@@ -1,0 +1,10 @@
+use bst
+var m = OrderedMap()
+m.put(50, 100)
+print("put50 root=" + str(m.root))
+m.put(30, 60)
+print("put30 root=" + str(m.root))
+m.put(70, 140)
+print("put70 root=" + str(m.root))
+m.put(20, 40)
+print("put20 root=" + str(m.root))

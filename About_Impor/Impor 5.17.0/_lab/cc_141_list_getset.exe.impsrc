@@ -1,0 +1,12 @@
+# list.get / list.set：负索引从尾部数，get 越界给 nil，set 越界静默。
+# 5.18.17 之前自举编译器的 V_ARR 分支没有这两个方法，77 处 list.get 一跑就 E1006。
+var xs = [10, 20, 30]
+print(xs.get(0), xs.get(2))
+print(xs.get(-1), xs.get(-3))
+xs.set(1, 99)
+print(xs)
+xs.set(-2, 77)
+print(xs)
+print(len(xs))
+
+@@rt:390144

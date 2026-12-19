@@ -1,0 +1,7 @@
+class C4
+    var n: int
+    def size(self)
+        return self.n
+print("ok")
+
+@@rt:388464

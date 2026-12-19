@@ -1,0 +1,12 @@
+{
+  "port": 18200,
+  "root": "apps/impor_registry/_store",
+  "token": "",
+  "max_conns": 8,
+  "cap": 65536,
+  "idle_ms": 5000,
+  "sleep_ms": 1,
+  "cors": true,
+  "logfile": "apps/impor_registry/_live/access.log",
+  "stopfile": "apps/impor_registry/_live/stop.flag"
+}

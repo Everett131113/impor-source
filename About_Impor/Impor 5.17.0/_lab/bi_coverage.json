@@ -1,0 +1,775 @@
+{
+ "vm": [
+  "__dict__",
+  "__import__",
+  "__init__",
+  "__list__",
+  "abs",
+  "acos",
+  "angle",
+  "append_file",
+  "args",
+  "asin",
+  "atan",
+  "atan2",
+  "atomic_add",
+  "atomic_cas",
+  "atomic_exchange",
+  "atomic_load",
+  "atomic_new",
+  "atomic_store",
+  "atomic_sub",
+  "band",
+  "bnot",
+  "bor",
+  "bxor",
+  "ceil",
+  "chr",
+  "cond_new",
+  "cond_notify",
+  "cond_notify_all",
+  "cond_wait",
+  "cond_wait_ms",
+  "copy",
+  "cos",
+  "div",
+  "dpad",
+  "dwidth",
+  "exit",
+  "exp",
+  "expect",
+  "ffi_alloc",
+  "ffi_alloc_str",
+  "ffi_buffer_size",
+  "ffi_buffers",
+  "ffi_call",
+  "ffi_free",
+  "ffi_open",
+  "ffi_read_f64",
+  "ffi_read_i64",
+  "ffi_read_str",
+  "ffi_read_str_at",
+  "ffi_reset",
+  "ffi_write_f64",
+  "ffi_write_i64",
+  "ffi_write_str",
+  "file_exists",
+  "file_size",
+  "filter",
+  "float",
+  "floor",
+  "gc_check",
+  "gc_collect",
+  "gc_disable",
+  "gc_enable",
+  "gc_live_bytes",
+  "gc_live_objects",
+  "gc_pending",
+  "getenv",
+  "host_call",
+  "hypot",
+  "int",
+  "json_dump",
+  "json_parse",
+  "len",
+  "log",
+  "log10",
+  "log2",
+  "map",
+  "max",
+  "mem_get8",
+  "mem_put8",
+  "min",
+  "mutex_lock",
+  "mutex_new",
+  "mutex_trylock",
+  "mutex_unlock",
+  "now_ms",
+  "now_s",
+  "now_us",
+  "num",
+  "ord",
+  "pow",
+  "print",
+  "range",
+  "read_file",
+  "readln",
+  "regex_find",
+  "regex_find_all",
+  "regex_match",
+  "regex_replace",
+  "regex_spans",
+  "regex_split",
+  "remap",
+  "remove_file",
+  "round",
+  "shl",
+  "shr",
+  "sin",
+  "sleep_ms",
+  "sqrt",
+  "str",
+  "str_is_ascii",
+  "strbyte",
+  "strbytes",
+  "strcut",
+  "tan",
+  "thread_alive",
+  "thread_id",
+  "thread_join",
+  "thread_spawn",
+  "to_float",
+  "to_num",
+  "to_str",
+  "type",
+  "u32hex",
+  "wait",
+  "wall_s",
+  "write_file",
+  "writeln",
+  "zip"
+ ],
+ "vm_all": [
+  "__dict__",
+  "__import__",
+  "__init__",
+  "__list__",
+  "abs",
+  "acos",
+  "angle",
+  "append_file",
+  "args",
+  "asin",
+  "atan",
+  "atan2",
+  "atomic_add",
+  "atomic_cas",
+  "atomic_exchange",
+  "atomic_load",
+  "atomic_new",
+  "atomic_store",
+  "atomic_sub",
+  "band",
+  "bnot",
+  "bor",
+  "bxor",
+  "ceil",
+  "chr",
+  "cond_new",
+  "cond_notify",
+  "cond_notify_all",
+  "cond_wait",
+  "cond_wait_ms",
+  "copy",
+  "cos",
+  "div",
+  "dpad",
+  "dwidth",
+  "exit",
+  "exp",
+  "expect",
+  "ffi_alloc",
+  "ffi_alloc_str",
+  "ffi_buffer_size",
+  "ffi_buffers",
+  "ffi_call",
+  "ffi_free",
+  "ffi_open",
+  "ffi_read_f64",
+  "ffi_read_i64",
+  "ffi_read_str",
+  "ffi_read_str_at",
+  "ffi_reset",
+  "ffi_write_f64",
+  "ffi_write_i64",
+  "ffi_write_str",
+  "file_exists",
+  "file_size",
+  "fileexists",
+  "fileread",
+  "filesize",
+  "filewrite",
+  "filter",
+  "float",
+  "floor",
+  "gc",
+  "gc_check",
+  "gc_collect",
+  "gc_disable",
+  "gc_enable",
+  "gc_live_bytes",
+  "gc_live_objects",
+  "gc_pending",
+  "getenv",
+  "host_call",
+  "hypot",
+  "int",
+  "json_decode",
+  "json_dump",
+  "json_encode",
+  "json_parse",
+  "len",
+  "log",
+  "log10",
+  "log2",
+  "map",
+  "max",
+  "mem_get8",
+  "mem_put8",
+  "min",
+  "mutex_lock",
+  "mutex_new",
+  "mutex_trylock",
+  "mutex_unlock",
+  "now_ms",
+  "now_s",
+  "now_us",
+  "num",
+  "ord",
+  "pow",
+  "print",
+  "range",
+  "read_file",
+  "readln",
+  "regex_find",
+  "regex_find_all",
+  "regex_match",
+  "regex_replace",
+  "regex_spans",
+  "regex_split",
+  "remap",
+  "remove",
+  "remove_file",
+  "round",
+  "shl",
+  "shr",
+  "sin",
+  "sleep_ms",
+  "sqrt",
+  "str",
+  "str_is_ascii",
+  "strbyte",
+  "strbytes",
+  "strcut",
+  "tan",
+  "thread_alive",
+  "thread_id",
+  "thread_join",
+  "thread_spawn",
+  "to_float",
+  "to_num",
+  "to_str",
+  "type",
+  "type_of",
+  "u32hex",
+  "wait",
+  "wall_s",
+  "write_file",
+  "writeln",
+  "zip"
+ ],
+ "python": [
+  "abs",
+  "all",
+  "angle",
+  "any",
+  "args",
+  "arrappend",
+  "arrcount",
+  "arrdup",
+  "arrfill",
+  "arrfind",
+  "arrinsert",
+  "arrpop",
+  "arrremove",
+  "arrrev",
+  "arrsort",
+  "autogc",
+  "breakpoint",
+  "ceil",
+  "chr",
+  "clamp",
+  "clock",
+  "distance",
+  "div",
+  "enumerate",
+  "exedir",
+  "exit",
+  "expect",
+  "ffi_alloc",
+  "ffi_alloc_str",
+  "ffi_buffer_size",
+  "ffi_buffers",
+  "ffi_call",
+  "ffi_open",
+  "ffi_read_f64",
+  "ffi_read_i64",
+  "ffi_read_str",
+  "ffi_read_str_at",
+  "ffi_write_f64",
+  "ffi_write_i64",
+  "ffi_write_str",
+  "filecat",
+  "fileexists",
+  "filelines",
+  "filelist",
+  "filemkdir",
+  "filemv",
+  "fileread",
+  "filereadb",
+  "filesize",
+  "filewrite",
+  "filewriteb",
+  "filewritebytes",
+  "filter",
+  "floor",
+  "fps",
+  "frame",
+  "gc",
+  "hash",
+  "import_path",
+  "input",
+  "inputstr",
+  "int",
+  "json_decode",
+  "json_encode",
+  "len",
+  "lerp",
+  "list",
+  "lower",
+  "map",
+  "max",
+  "max_arr",
+  "mem",
+  "mem_get8",
+  "memstats",
+  "min",
+  "min_arr",
+  "now",
+  "open",
+  "ord",
+  "pause",
+  "print",
+  "proc_kill",
+  "proc_spawn",
+  "proc_wait",
+  "randi",
+  "randstr",
+  "range",
+  "readln",
+  "regex_find",
+  "regex_match",
+  "regex_replace",
+  "reload",
+  "remap",
+  "rgb",
+  "round",
+  "run_tasks",
+  "seed",
+  "shuffle",
+  "sign",
+  "sleep",
+  "snapshot",
+  "sorted",
+  "sorted_desc",
+  "str",
+  "strcount",
+  "strcut",
+  "strend",
+  "strfind",
+  "strjoin",
+  "strlines",
+  "strpad",
+  "strreplace",
+  "strsplit",
+  "strstart",
+  "sum_arr",
+  "system",
+  "task_status",
+  "to_num",
+  "to_str",
+  "trim",
+  "type",
+  "type_of",
+  "upper",
+  "vec2",
+  "wait",
+  "watch",
+  "writeln",
+  "zip"
+ ],
+ "only_py": [
+  "all",
+  "any",
+  "arrappend",
+  "arrcount",
+  "arrdup",
+  "arrfill",
+  "arrfind",
+  "arrinsert",
+  "arrpop",
+  "arrremove",
+  "arrrev",
+  "arrsort",
+  "autogc",
+  "breakpoint",
+  "clamp",
+  "clock",
+  "distance",
+  "enumerate",
+  "exedir",
+  "filecat",
+  "filelines",
+  "filelist",
+  "filemkdir",
+  "filemv",
+  "filereadb",
+  "filewriteb",
+  "filewritebytes",
+  "fps",
+  "frame",
+  "hash",
+  "import_path",
+  "input",
+  "inputstr",
+  "lerp",
+  "list",
+  "lower",
+  "max_arr",
+  "mem",
+  "memstats",
+  "min_arr",
+  "now",
+  "open",
+  "pause",
+  "proc_kill",
+  "proc_spawn",
+  "proc_wait",
+  "randi",
+  "randstr",
+  "reload",
+  "rgb",
+  "run_tasks",
+  "seed",
+  "shuffle",
+  "sign",
+  "sleep",
+  "snapshot",
+  "sorted",
+  "sorted_desc",
+  "strcount",
+  "strend",
+  "strfind",
+  "strjoin",
+  "strlines",
+  "strpad",
+  "strreplace",
+  "strsplit",
+  "strstart",
+  "sum_arr",
+  "system",
+  "task_status",
+  "trim",
+  "upper",
+  "vec2",
+  "watch"
+ ],
+ "probe": {
+  "all": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "any": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "arrappend": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "arrcount": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "arrdup": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "arrfill": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "arrfind": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "arrinsert": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "arrpop": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "arrremove": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "arrrev": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "arrsort": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "autogc": {
+   "vm": "missing",
+   "py": "ok"
+  },
+  "breakpoint": {
+   "vm": "missing",
+   "py": "ok"
+  },
+  "clamp": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "clock": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "distance": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "enumerate": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "exedir": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "filecat": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "filelines": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "filelist": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "filemkdir": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "filemv": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "filereadb": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "filewriteb": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "filewritebytes": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "fps": {
+   "vm": "missing",
+   "py": "ok"
+  },
+  "frame": {
+   "vm": "missing",
+   "py": "ok"
+  },
+  "hash": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "import_path": {
+   "vm": "missing",
+   "py": "ok"
+  },
+  "input": {
+   "vm": "missing",
+   "py": "ok"
+  },
+  "inputstr": {
+   "vm": "missing",
+   "py": "ok"
+  },
+  "lerp": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "list": {
+   "vm": "missing",
+   "py": "ok"
+  },
+  "lower": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "max_arr": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "mem": {
+   "vm": "missing",
+   "py": "ok"
+  },
+  "memstats": {
+   "vm": "missing",
+   "py": "ok"
+  },
+  "min_arr": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "now": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "open": {
+   "vm": "missing",
+   "py": "ok"
+  },
+  "pause": {
+   "vm": "missing",
+   "py": "ok"
+  },
+  "proc_kill": {
+   "vm": "missing",
+   "py": "ok"
+  },
+  "proc_spawn": {
+   "vm": "missing",
+   "py": "ok"
+  },
+  "proc_wait": {
+   "vm": "missing",
+   "py": "ok"
+  },
+  "randi": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "randstr": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "reload": {
+   "vm": "missing",
+   "py": "ok"
+  },
+  "rgb": {
+   "vm": "missing",
+   "py": "ok"
+  },
+  "run_tasks": {
+   "vm": "missing",
+   "py": "ok"
+  },
+  "seed": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "shuffle": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "sign": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "sleep": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "snapshot": {
+   "vm": "missing",
+   "py": "ok"
+  },
+  "sorted": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "sorted_desc": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "strcount": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "strend": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "strfind": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "strjoin": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "strlines": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "strpad": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "strreplace": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "strsplit": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "strstart": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "sum_arr": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "system": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "task_status": {
+   "vm": "missing",
+   "py": "ok"
+  },
+  "trim": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "upper": {
+   "vm": "ok",
+   "py": "ok"
+  },
+  "vec2": {
+   "vm": "missing",
+   "py": "ok"
+  },
+  "watch": {
+   "vm": "missing",
+   "py": "ok"
+  }
+ }
+}

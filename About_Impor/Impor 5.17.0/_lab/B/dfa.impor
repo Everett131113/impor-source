@@ -1,0 +1,9 @@
+def f(a, b=3)
+    return a + b
+print(f(1))
+print(f(1, 5))
+def g(a, b=2, c=10)
+    return a * 100 + b * 10 + c
+print(g(1))
+print(g(1, 3))
+print(g(1, 3, 7))

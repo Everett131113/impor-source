@@ -1,0 +1,15 @@
+use bst
+var m = OrderedMap()
+var xs = [50, 30, 70, 20, 40, 60, 80, 10, 25]
+var i = 0
+while i < len(xs)
+    m.put(xs[i], xs[i] * 2)
+    i += 1
+print("keys=" + str(m.keys()))
+print("size=" + str(m.size()))
+print("height=" + str(m.height()))
+print("between=" + str(m.between(20, 60)))
+print("kth=" + str(m.kth(3)))
+m.remove(30)
+print("after-remove30=" + str(m.keys()))
+print("find40=" + str(m.find(40)))

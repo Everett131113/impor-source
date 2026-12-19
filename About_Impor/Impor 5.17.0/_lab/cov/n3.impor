@@ -1,0 +1,5 @@
+print(to_num("120"))
+print(int("120"))
+print(num("120"))
+print(to_num("3.5"))
+print(float("3.5"))

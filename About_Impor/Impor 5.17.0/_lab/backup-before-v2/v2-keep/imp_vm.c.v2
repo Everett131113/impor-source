@@ -1,0 +1,2868 @@
+/* imp_vm.c —— 字节码虚拟机主循环
+ *
+ * 主循环的结构是「一个派发表 + 每条指令一个标号」，指令体只写一遍：
+ * 有 computed goto 时 `goto *tab[op]` 直接跳标号；没有时退回到
+ * `dispatch:` 处的 switch 跳表，再 goto 同一批标号。
+ * 两条路共用指令体，不会出现「优化路径和兼容路径行为不一致」。
+ */
+#include "imp_parse.h"
+#include "imp_vm.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+
+#include "imp_obj.h"
+#include "imp_cjson.h"
+#include "imp_cregex.h"
+
+/* imp_ctime.c：高精度计时 */
+long long imp_now_us(void);
+long long imp_now_ms(void);
+double    imp_now_seconds(void);
+double    imp_wall_seconds(void);
+void      imp_sleep_ms(int ms);
+#include "imp_set.h"
+
+#define VM_STACK_VALUES (1u << 20)     /* 8 MB 值栈：一次 malloc，永不搬家 */
+#define VM_MAX_FRAMES   2048
+
+typedef struct {
+    ImpFunc *fn;
+    uint32_t ip;
+    ImpV    *base;      /* 局部槽位起点（= 形参第 0 个） */
+} Frame;
+
+static ImpV       *g_stack = NULL;
+static Frame      *g_frames = NULL;
+static ImpV        g_globals = 0;
+static ImpVmStats  g_stats;
+static char        g_err[256];
+
+/* ---------------- 5.18 嵌入钩子 ----------------
+ * 四个静态量，默认全关。不注册时主循环只多一条 `if (g_watch)`，
+ * CLI/imporc 的行为与改动前逐字节一致（conformance 144 用例是对账口径）。 */
+static ImpOutHook      g_out_hook  = NULL;
+static void           *g_out_ud    = NULL;
+static ImpErrHook      g_err_hook  = NULL;
+static void           *g_err_ud    = NULL;
+static ImpHostCallHook g_host_hook = NULL;
+static void           *g_host_ud   = NULL;
+static volatile long long g_budget = 0;   /* 剩余指令数；<=0 不限 */
+static volatile long long g_deadline_us = 0;  /* 墙钟截止（绝对微秒）；0 不限 */
+static long long       g_tick = 0;        /* 时间检查的节流计数器 */
+static volatile int    g_break    = 0;    /* 0 正常 / 1 预算用尽 / 2 宿主急停 */
+static volatile int    g_watch    = 0;    /* 0 = 主循环不做任何嵌入检查 */
+
+void imp_vm_set_out_hook(ImpOutHook fn, void *ud) { g_out_hook = fn; g_out_ud = ud; }
+void imp_vm_set_err_hook(ImpErrHook fn, void *ud) { g_err_hook = fn; g_err_ud = ud; }
+void imp_vm_set_host_hook(ImpHostCallHook fn, void *ud) { g_host_hook = fn; g_host_ud = ud; }
+
+void imp_vm_set_budget(long long instructions)
+{
+    g_budget = instructions;
+    g_watch = (instructions > 0 || g_deadline_us || g_break) ? 1 : 0;
+}
+long long imp_vm_budget_left(void) { return g_budget; }
+void imp_vm_set_deadline_us(long long abs_us)
+{
+    g_deadline_us = abs_us > 0 ? abs_us : 0;
+    g_watch = (g_budget > 0 || abs_us > 0 || g_break) ? 1 : 0;
+}
+void imp_vm_request_break(int reason) { g_break = reason > 0 ? reason : 2; g_watch = 1; }
+int  imp_vm_break_reason(void) { return g_break; }
+
+void imp_vm_clear_break(void)
+{
+    g_break = 0;
+    g_tick = 0;
+    g_watch = (g_budget > 0 || g_deadline_us) ? 1 : 0;
+}
+
+/* 错误出口：注册了钩子就交给宿主，否则保持原来的 stderr/stdout 打印。 */
+static void report_err(const char *msg)
+{
+    if (g_err_hook) { g_err_hook(msg, g_err_ud); return; }
+    printf("[VM 错误] %s\n", msg);
+}
+
+/* 热重载时清掉上一次的全局符号：脚本重新编译后，顶层 var/def 会重新写入。
+ * 旧的 dict 直接换掉——里面的函数对象属于上一版编译产物，不会再被调用。 */
+void imp_vm_reset_globals(void)
+{
+    if (!g_globals) return;
+    imp_gc_remove_root(&g_globals);
+    g_globals = imp_dict_obj_new();
+    imp_gc_add_root(&g_globals);
+}
+
+/* 嵌入层用：把返回值转成字符串。实现在 to_str 定义之后。 */
+ImpV imp_vm_value_to_str(ImpV v);
+
+enum { BI_PRINT = 0, BI_LEN, BI_STR, BI_INT, BI_FLOAT, BI_ABS, BI_TYPE, BI_RANGE, BI_TO_STR,
+       BI_MAP, BI_FILTER, BI_IMPORT, BI_DICT, BI_LIST,
+       BI_SQRT, BI_FLOOR, BI_CEIL, BI_ROUND, BI_SIN, BI_COS, BI_TAN,
+       BI_ASIN, BI_ACOS, BI_ATAN, BI_ATAN2, BI_EXP, BI_LOG, BI_LOG2, BI_LOG10,
+       BI_POW, BI_MIN, BI_MAX, BI_HYPOT, BI_CHR, BI_ORD,
+       BI_BAND, BI_BOR, BI_BXOR, BI_BNOT, BI_SHL, BI_SHR, BI_U32HEX,
+       BI_DWIDTH, BI_DPAD,
+       BI_READ_FILE, BI_WRITE_FILE, BI_APPEND_FILE, BI_FILE_EXISTS,
+       BI_REMOVE_FILE, BI_GETENV, BI_FILE_SIZE, BI_JSON_PARSE, BI_JSON_DUMP,
+       BI_REGEX_FIND, BI_REGEX_MATCH, BI_REGEX_FIND_ALL, BI_REGEX_SPLIT, BI_REGEX_REPLACE,
+       BI_REGEX_SPANS, BI_STR_IS_ASCII,
+       BI_NOW_US, BI_NOW_MS, BI_NOW_S, BI_WALL_S, BI_SLEEP_MS,
+       BI_GC_COLLECT, BI_GC_LIVE_OBJECTS, BI_GC_LIVE_BYTES, BI_GC_CHECK,
+       BI_GC_DISABLE, BI_GC_ENABLE, BI_GC_PENDING,
+       BI_HOST_CALL,
+       BI_NOOP, BI_COUNT };
+
+static const char *g_bi_names[BI_COUNT] = {
+    "print", "len", "str", "int", "float", "abs", "type", "range", "to_str",
+    "map", "filter", "__import__", "__dict__", "__list__",
+    "sqrt", "floor", "ceil", "round", "sin", "cos", "tan",
+    "asin", "acos", "atan", "atan2", "exp", "log", "log2", "log10",
+    "pow", "min", "max", "hypot", "chr", "ord",
+    "band", "bor", "bxor", "bnot", "shl", "shr", "u32hex",
+    "dwidth", "dpad",
+    "read_file", "write_file", "append_file", "file_exists",
+    "remove_file", "getenv", "file_size", "json_parse", "json_dump",
+    "regex_find", "regex_match", "regex_find_all", "regex_split", "regex_replace",
+    "regex_spans", "str_is_ascii",
+    "now_us", "now_ms", "now_s", "wall_s", "sleep_ms",
+    "gc_collect", "gc_live_objects", "gc_live_bytes", "gc_check",
+    "gc_disable", "gc_enable", "gc_pending",
+    "host_call",
+    "__init__"
+};
+
+static ImpV g_bi[BI_COUNT];
+
+/* ---------------- 小工具 ---------------- */
+
+static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
+
+static uint32_t rd32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+const char *imp_vm_last_error(void) { return g_err; }
+void imp_vm_clear_error(void) { g_err[0] = 0; }
+
+static void set_err(const char *fmt, ...)
+{
+    va_list ap;
+    if (g_err[0]) return;              /* 只留第一个错，后面的多半是它的连锁反应 */
+    va_start(ap, fmt);
+    vsnprintf(g_err, sizeof(g_err), fmt, ap);
+    va_end(ap);
+}
+
+ImpV imp_vm_globals(void) { return g_globals; }
+
+ImpV imp_builtin_lookup(const char *name, size_t len)
+{
+    int i;
+    for (i = 0; i < BI_COUNT; i++) {
+        size_t n = strlen(g_bi_names[i]);
+        if (n == len && memcmp(g_bi_names[i], name, len) == 0) return g_bi[i];
+    }
+    return imp_v_nil();
+}
+
+ImpV imp_vm_get_global(const char *name, size_t len)
+{
+    ImpV out = 0;
+    if (!g_globals) return imp_v_nil();
+    if (imp_dict_obj_get(g_globals, name, len, &out)) return out;
+    return imp_builtin_lookup(name, len);
+}
+
+int imp_vm_set_global(const char *name, size_t len, ImpV v)
+{
+    if (!g_globals) return -1;
+    return imp_dict_obj_set(g_globals, name, len, v);
+}
+
+void imp_vm_stats(ImpVmStats *out) { if (out) *out = g_stats; }
+
+/* ---------------- 值 → 字符串 ---------------- */
+
+/* 浮点转字符串：取能 strtod 还原的最短位数。
+ * %.17g 会把 0.1 打成 0.10000000000000001，print 出来极难看；
+ * Python 的做法也是最短往返。 */
+static int fmt_double_short(char *buf, size_t cap, double d)
+{
+    int prec;
+    for (prec = 15; prec < 17; prec++) {
+        snprintf(buf, cap, "%.*g", prec, d);
+        if (strtod(buf, NULL) == d) return (int)strlen(buf);
+    }
+    return snprintf(buf, cap, "%.17g", d);
+}
+
+static ImpV to_str(ImpV v);
+
+#if defined(_WIN32)
+/* 只声明要用的那个 API，省得把整个 windows.h 拽进来跟 tcc 的其他声明打架 */
+__declspec(dllimport) int __stdcall MultiByteToWideChar(unsigned int cp, unsigned long flags,
+                                                        const char *s, int cb, wchar_t *out, int cch);
+#define IMP_CP_UTF8 65001
+static FILE *open_utf8(const char *path, const char *mode)
+{
+    wchar_t wp[1024], wm[16];
+    if (MultiByteToWideChar(IMP_CP_UTF8, 0, path, -1, wp, 1024) <= 0) return NULL;
+    if (MultiByteToWideChar(IMP_CP_UTF8, 0, mode, -1, wm, 16) <= 0) return NULL;
+    return _wfopen(wp, wm);
+}
+static int remove_utf8(const char *path)
+{
+    wchar_t wp[1024];
+    if (MultiByteToWideChar(IMP_CP_UTF8, 0, path, -1, wp, 1024) <= 0) return -1;
+    return _wremove(wp);
+}
+#else
+static FILE *open_utf8(const char *path, const char *mode) { return fopen(path, mode); }
+static int remove_utf8(const char *path) { return remove(path); }
+#endif
+
+/* 单个码点的终端列宽：0 = 组合符/零宽，2 = 东亚宽字，其余 1 */
+static int g_stats_on = 0;
+
+static int dwidth_cp(uint32_t cp)
+{
+    if (cp == 0) return 0;
+    if (cp < 32) return 0;
+    if (cp < 0x1100) return 1;
+    if (cp <= 0x115F) return 2;
+    if (cp >= 0x2E80 && cp <= 0x303E) return 2;
+    if (cp >= 0x3041 && cp <= 0x33FF) return 2;
+    if (cp >= 0x3400 && cp <= 0x4DBF) return 2;
+    if (cp >= 0x4E00 && cp <= 0x9FFF) return 2;
+    if (cp >= 0xA000 && cp <= 0xA4CF) return 2;
+    if (cp >= 0xAC00 && cp <= 0xD7A3) return 2;
+    if (cp >= 0xF900 && cp <= 0xFAFF) return 2;
+    if (cp >= 0xFE30 && cp <= 0xFE6F) return 2;
+    if (cp >= 0xFF00 && cp <= 0xFF60) return 2;
+    if (cp >= 0xFFE0 && cp <= 0xFFE6) return 2;
+    if (cp >= 0x1F300 && cp <= 0x1F64F) return 2;
+    if (cp >= 0x1F900 && cp <= 0x1F9FF) return 2;
+    if (cp >= 0x20000 && cp <= 0x3FFFD) return 2;
+    if (cp >= 0x0300 && cp <= 0x036F) return 0;
+    if (cp >= 0x200B && cp <= 0x200F) return 0;
+    return 1;
+}
+
+/* 字符串累加器：repr 里到处要拼，先攒再一次性造字符串，避免 O(n^2) */
+typedef struct { char *p; size_t len, cap; } SBuf;
+
+static void sb_init(SBuf *b)
+{
+    b->cap = 64;
+    b->len = 0;
+    b->p = (char *)malloc(b->cap);
+    if (b->p) b->p[0] = 0;
+}
+
+static void sb_need(SBuf *b, size_t extra)
+{
+    size_t need = b->len + extra + 1;
+    if (!b->p) return;
+    if (need <= b->cap) return;
+    while (b->cap < need) b->cap *= 2;
+    {
+        char *np = (char *)realloc(b->p, b->cap);
+        if (!np) { free(b->p); b->p = NULL; b->len = 0; return; }
+        b->p = np;
+    }
+}
+
+static void sb_add(SBuf *b, const char *s, size_t n)
+{
+    if (!b->p) return;
+    sb_need(b, n);
+    if (!b->p) return;
+    memcpy(b->p + b->len, s, n);
+    b->len += n;
+    b->p[b->len] = 0;
+}
+
+static void sb_ch(SBuf *b, char c) { sb_add(b, &c, 1); }
+
+static void sb_str(SBuf *b, ImpV s)
+{
+    if (imp_v_is_ptr(s) && imp_obj_type(s) == IMP_OT_STR)
+        sb_add(b, imp_str_data(s), imp_str_bytes(s));
+}
+
+/* 字典的 repr：{k: v, ...}。超过 8 项就折叠，避免一个大表把终端刷穿 */
+static ImpV to_str_dict(ImpV v)
+{
+    ImpDictO *d = (ImpDictO *)imp_v_as_ptr(v);
+    SBuf b;
+    size_t cursor = 0, klen;
+    const char *k;
+    int64_t val;
+    int first = 1, count = 0;
+    ImpV out;
+    if (!d) return imp_str_new("{}", 2);
+    sb_init(&b);
+    if (!b.p) return imp_str_new("{}", 2);
+    sb_ch(&b, '{');
+    while (imp_dict_iter(&d->d, &cursor, &k, &klen, &val)) {
+        ImpV kv = (ImpV)(uint64_t)val;
+        if (!first) { sb_add(&b, ", ", 2); }
+        first = 0;
+        if (count >= 8) { sb_add(&b, "...", 3); break; }
+        sb_add(&b, k, klen < 64 ? klen : 64);
+        sb_add(&b, ": ", 2);
+        sb_str(&b, to_str(kv));
+        count++;
+    }
+    sb_ch(&b, '}');
+    out = imp_str_new(b.p, b.len);
+    free(b.p);
+    return out;
+}
+
+/* 列表的 repr：手动攒缓冲，不依赖任何格式化库 */
+static ImpV to_str_list(ImpV v)
+{
+    size_t cap = 64, len = 0, i, n = imp_list_obj_len(v);
+    char *buf = (char *)malloc(cap);
+    ImpV r;
+    if (!buf) return imp_str_new("[]", 2);
+    buf[len++] = '[';
+    for (i = 0; i < n; i++) {
+        ImpV s = to_str(imp_list_obj_get(v, i));
+        size_t sl = imp_str_bytes(s), need = len + sl + 4;
+        if (i) {
+            if (need > cap) { while (cap < need) cap *= 2; {
+                char *nb = (char *)realloc(buf, cap);
+                if (!nb) { free(buf); return imp_str_new("[]", 2); }
+                buf = nb;
+            } }
+            buf[len++] = ',';
+            buf[len++] = ' ';
+        } else if (need > cap) {
+            while (cap < need) cap *= 2;
+            {
+                char *nb = (char *)realloc(buf, cap);
+                if (!nb) { free(buf); return imp_str_new("[]", 2); }
+                buf = nb;
+            }
+        }
+        memcpy(buf + len, imp_str_data(s), sl);
+        len += sl;
+    }
+    if (len + 2 > cap) {
+        char *nb = (char *)realloc(buf, len + 2);
+        if (!nb) { free(buf); return imp_str_new("[]", 2); }
+        buf = nb;
+    }
+    buf[len++] = ']';
+    r = imp_str_new(buf, len);
+    free(buf);
+    return r;
+}
+
+static ImpV to_str(ImpV v)
+{
+    char tmp[80];
+    int n;
+
+    if (imp_v_is_ptr(v)) {
+        int t = imp_obj_type(v);
+        if (t == IMP_OT_STR) return v;
+        if (t == IMP_OT_LIST) return to_str_list(v);
+        if (t == IMP_OT_FUNC) {
+            ImpFunc *f = imp_v_as_func(v);
+            n = snprintf(tmp, sizeof(tmp), "<func %s>", (f && f->name) ? f->name : "?");
+            return imp_str_new(tmp, (size_t)n);
+        }
+        if (t == IMP_OT_DICT) return to_str_dict(v);
+        return imp_str_new("<obj>", 5);
+    }
+    if (imp_v_is_double(v)) {
+        double d = imp_v_as_double(v);
+        /* 整数值的 double 按整数打印，和 Python 的 str(3.0) → "3.0" 不同，
+         * 但 Impor 的 print 历来这么显示，保持一致 */
+        if (d == (double)(long long)d && d < 1e15 && d > -1e15)
+            n = snprintf(tmp, sizeof(tmp), "%lld", (long long)d);
+        else
+            n = fmt_double_short(tmp, sizeof(tmp), d);
+        return imp_str_new(tmp, (size_t)n);
+    }
+    if (imp_v_is_int(v)) {
+        n = snprintf(tmp, sizeof(tmp), "%d", imp_v_as_int(v));
+        return imp_str_new(tmp, (size_t)n);
+    }
+    if (imp_v_is_bool(v)) {
+        int b = (int)(v & 1u);
+        return imp_str_new(b ? "true" : "false", b ? 4 : 5);
+    }
+    if (imp_v_is_nil(v) || imp_v_tag(v) == (int)IMP_TAG_UNDEF) return imp_str_new("nil", 3);
+    if (imp_v_is_big(v)) {
+        n = fmt_double_short(tmp, sizeof(tmp), imp_v_as_double(v));
+        return imp_str_new(tmp, (size_t)n);
+    }
+    return imp_str_new("?", 1);
+}
+
+/* 嵌入层入口：和 print 用的是同一套 repr，宿主拿到的字符串与脚本自己打印的一致 */
+ImpV imp_vm_value_to_str(ImpV v)
+{
+    return to_str(v);
+}
+
+/* ---------------- 运算快路径 ---------------- */
+
+static ImpV vm_add(ImpV a, ImpV b)
+{
+    int ta = imp_v_tag(a), tb = imp_v_tag(b);
+    if (ta == (int)IMP_TAG_INT && tb == (int)IMP_TAG_INT) {
+        int64_t r = (int64_t)(int32_t)(uint32_t)(a & IMP_PAYLOAD)
+                  + (int64_t)(int32_t)(uint32_t)(b & IMP_PAYLOAD);
+        if (r >= -2147483648LL && r <= 2147483647LL) return imp_v_int((int32_t)r);
+    }
+    if (ta == (int)IMP_TAG_PTR && tb == (int)IMP_TAG_PTR) {
+        ImpObj *oa = imp_obj_of(imp_v_as_ptr(a));
+        ImpObj *ob = imp_obj_of(imp_v_as_ptr(b));
+        if (oa->type == IMP_OT_STR && ob->type == IMP_OT_STR) {
+            size_t la = imp_str_bytes(a), lb = imp_str_bytes(b);
+            char *buf = (char *)malloc(la + lb);
+            ImpV r;
+            if (!buf) return imp_v_nil();
+            memcpy(buf, imp_str_data(a), la);
+            memcpy(buf + la, imp_str_data(b), lb);
+            r = imp_str_new(buf, la + lb);
+            free(buf);
+            return r;
+        }
+    }
+    return imp_v_add(a, b);
+}
+
+static int vm_eq(ImpV a, ImpV b)
+{
+    if (a == b) return 1;
+    if (imp_v_is_number(a) && imp_v_is_number(b)) return imp_v_cmp(a, b) == 0;
+    if (imp_v_is_ptr(a) && imp_v_is_ptr(b)) {
+        ImpObj *oa = imp_obj_of(imp_v_as_ptr(a));
+        ImpObj *ob = imp_obj_of(imp_v_as_ptr(b));
+        if (oa->type == IMP_OT_STR && ob->type == IMP_OT_STR) return imp_str_equal(a, b);
+    }
+    return 0;
+}
+
+/* 成员判断 `x in 容器`。
+ * 字符串特判成「子串」：现实中 for c in "abc" 之外的用法几乎都是查子串，
+ * 这也是参考实现的口径。字典按「有没有这个键」判，集合按哈希表判。 */
+static int vm_contains(ImpV cont, ImpV item)
+{
+    if (!imp_v_is_ptr(cont)) return 0;
+    {
+        ImpObj *o = imp_obj_of(imp_v_as_ptr(cont));
+        if (o->type == IMP_OT_LIST) {
+            size_t n = imp_list_obj_len(cont), i;
+            for (i = 0; i < n; i++)
+                if (vm_eq(imp_list_obj_get(cont, i), item)) return 1;
+            return 0;
+        }
+        if (o->type == IMP_OT_SET) return imp_set_obj_has(cont, item);
+        if (o->type == IMP_OT_DICT) {
+            ImpV out;
+            if (!imp_v_is_ptr(item)) return 0;
+            if (imp_obj_of(imp_v_as_ptr(item))->type != IMP_OT_STR) return 0;
+            return imp_dict_obj_get(cont, imp_str_data(item), imp_str_bytes(item), &out);
+        }
+        if (o->type == IMP_OT_STR) {
+            /* 子串查找：needle 为空恒真 */
+            size_t nb, hb, i;
+            const char *h, *nd;
+            if (!imp_v_is_ptr(item)) return 0;
+            if (imp_obj_of(imp_v_as_ptr(item))->type != IMP_OT_STR) return 0;
+            nb = imp_str_bytes(item);
+            hb = imp_str_bytes(cont);
+            if (nb == 0) return 1;
+            if (nb > hb) return 0;
+            h = imp_str_data(cont);
+            nd = imp_str_data(item);
+            for (i = 0; i + nb <= hb; i++)
+                if (memcmp(h + i, nd, nb) == 0) return 1;
+            return 0;
+        }
+    }
+    return 0;
+}
+
+/* 比较：数字按数值，字符串按字节序（UTF-8 字节序就是码位序），其余不可比 */
+static int vm_cmp(ImpV a, ImpV b, int *ok)
+{
+    if (imp_v_is_number(a) && imp_v_is_number(b)) {
+        int c = imp_v_cmp(a, b);
+        *ok = (c != 2);
+        return c;
+    }
+    if (imp_v_is_ptr(a) && imp_v_is_ptr(b)) {
+        ImpObj *oa = imp_obj_of(imp_v_as_ptr(a));
+        ImpObj *ob = imp_obj_of(imp_v_as_ptr(b));
+        if (oa->type == IMP_OT_STR && ob->type == IMP_OT_STR) {
+            size_t la = imp_str_bytes(a), lb = imp_str_bytes(b);
+            size_t n = la < lb ? la : lb;
+            int c = n ? memcmp(imp_str_data(a), imp_str_data(b), n) : 0;
+            *ok = 1;
+            if (c) return c < 0 ? -1 : 1;
+            return la < lb ? -1 : (la > lb ? 1 : 0);
+        }
+    }
+    *ok = 0;
+    return 0;
+}
+
+static ImpV vm_subscr(ImpV obj, ImpV key)
+{
+    if (imp_v_is_ptr(obj)) {
+        ImpObj *o = imp_obj_of(imp_v_as_ptr(obj));
+        if (o->type == IMP_OT_LIST) {
+            long i = (long)imp_v_as_int(key);
+            size_t n = imp_list_obj_len(obj);
+            if (i < 0) i += (long)n;
+            if (i < 0 || (size_t)i >= n) { set_err("列表下标越界：%ld", i); return imp_v_nil(); }
+            return imp_list_obj_get(obj, (size_t)i);
+        }
+        if (o->type == IMP_OT_STR) {
+            long i = (long)imp_v_as_int(key);
+            size_t n = imp_str_len_cp(obj);
+            if (i < 0) i += (long)n;
+            if (i < 0 || (size_t)i >= n) { set_err("字符串下标越界：%ld", i); return imp_v_nil(); }
+            return imp_str_slice_cp(obj, i, i + 1);
+        }
+        if (o->type == IMP_OT_DICT) {
+            ImpV out = 0;
+            if (!imp_v_is_ptr(key)) return imp_v_nil();
+            if (imp_dict_obj_get(obj, imp_str_data(key), imp_str_bytes(key), &out)) return out;
+            return imp_v_nil();
+        }
+    }
+    set_err("不支持下标操作");
+    return imp_v_nil();
+}
+
+static int vm_store_subscr(ImpV obj, ImpV key, ImpV val)
+{
+    if (imp_v_is_ptr(obj)) {
+        ImpObj *o = imp_obj_of(imp_v_as_ptr(obj));
+        if (o->type == IMP_OT_LIST) {
+            long i = (long)imp_v_as_int(key);
+            size_t n = imp_list_obj_len(obj);
+            if (i < 0) i += (long)n;
+            if (i < 0 || (size_t)i >= n) { set_err("列表赋值下标越界：%ld", i); return -1; }
+            return imp_list_obj_set(obj, (size_t)i, val);
+        }
+        if (o->type == IMP_OT_DICT && imp_v_is_ptr(key))
+            return imp_dict_obj_set(obj, imp_str_data(key), imp_str_bytes(key), val);
+    }
+    set_err("不支持下标赋值");
+    return -1;
+}
+
+/* ---------------- 内置函数 ---------------- */
+
+static ImpV vm_execute(ImpFunc *entry, ImpV *args, int argc);
+
+/* ---------------- 内建方法：list / str / dict 上的 .xxx() ----------------
+ * 没有方法表的好处是省内存，坏处是 xs.append(v) 这种写法得在这儿认一遍名字。
+ * 认名字用长度+memcmp，全部是字面量常量，编译器会折成整数比较。 */
+
+enum {
+    M_NONE = 0,
+    M_L_APPEND = 1, M_L_POP, M_L_LEN, M_L_REVERSE, M_L_CLEAR, M_L_EXTEND, M_L_INSERT, M_L_INDEX, M_L_CONTAINS,
+    M_L_GET, M_L_SET, M_L_SUM, M_L_SORT, M_L_COPY, M_L_COUNT, M_L_FIRST, M_L_LAST, M_L_SLICE, M_L_REMOVE,
+    M_S_UPPER, M_S_LOWER, M_S_STRIP, M_S_FIND, M_S_REPLACE, M_S_STARTSWITH, M_S_ENDSWITH, M_S_CONTAINS, M_S_SPLIT, M_S_JOIN,
+    M_S_SLICE, M_S_CP_AT, M_S_REPEAT,
+    M_S_RFIND, M_S_ZFILL, M_S_LJUST, M_S_RJUST, M_S_CENTER, M_S_LSTRIP, M_S_RSTRIP,
+    M_S_ISDIGIT, M_S_ISALPHA, M_S_ISALNUM, M_S_ISSPACE, M_S_COUNT, M_S_CAPITALIZE, M_S_GET,
+    M_D_KEYS, M_D_VALUES, M_D_ITEMS, M_D_GET, M_D_HAS, M_D_REMOVE, M_D_SET, M_D_LEN, M_D_CLEAR
+};
+
+/* 把任意键值归一化成字节串：字符串原样，数字转十进制，其余取类型名。
+ * 没有它，d.set(k, v) 里的 k 只能当字符串用。 */
+static const char *key_bytes(ImpV k, char *buf, size_t cap, size_t *len)
+{
+    if (imp_v_is_ptr(k) && imp_obj_type(k) == IMP_OT_STR) {
+        *len = imp_str_bytes(k);
+        return imp_str_data(k);
+    }
+    if (imp_v_is_int(k)) {
+        int n = snprintf(buf, cap, "%d", (int)imp_v_as_int(k));
+        *len = (size_t)n;
+        return buf;
+    }
+    if (imp_v_is_number(k)) {
+        int n = snprintf(buf, cap, "%g", imp_v_as_double(k));
+        *len = (size_t)n;
+        return buf;
+    }
+    if (imp_v_is_bool(k)) {
+        const char *s = (k & 1u) ? "true" : "false";
+        *len = strlen(s);
+        memcpy(buf, s, *len + 1);
+        return buf;
+    }
+    if (imp_v_is_nil(k)) { memcpy(buf, "nil", 4); *len = 3; return buf; }
+    memcpy(buf, "?", 2);
+    *len = 1;
+    return buf;
+}
+
+static int sort_cmp(const void *pa, const void *pb)
+{
+    ImpV a = *(const ImpV *)pa, b = *(const ImpV *)pb;
+    int an = imp_v_is_number(a), bn = imp_v_is_number(b);
+    if (an && bn) {
+        double x = imp_v_as_double(a), y = imp_v_as_double(b);
+        return x < y ? -1 : (x > y ? 1 : 0);
+    }
+    if (an) return -1;
+    if (bn) return 1;
+    if (imp_v_is_ptr(a) && imp_v_is_ptr(b) &&
+        imp_obj_type(a) == IMP_OT_STR && imp_obj_type(b) == IMP_OT_STR) {
+        size_t la = imp_str_bytes(a), lb = imp_str_bytes(b);
+        size_t m = la < lb ? la : lb;
+        int c = memcmp(imp_str_data(a), imp_str_data(b), m);
+        if (c) return c;
+        return la < lb ? -1 : (la > lb ? 1 : 0);
+    }
+    return 0;
+}
+
+static void sort_vals(ImpV *items, size_t n)
+{
+    if (n > 1) qsort(items, n, sizeof(ImpV), sort_cmp);
+}
+
+static int method_id(ImpV obj, const char *name, size_t len)
+{
+    int t;
+    if (!imp_v_is_ptr(obj)) return M_NONE;
+    t = imp_obj_type(obj);
+#define EQ(s) (len == sizeof(s) - 1 && memcmp(name, s, len) == 0)
+    if (t == IMP_OT_LIST) {
+        if (EQ("append")) return M_L_APPEND;
+        if (EQ("pop")) return M_L_POP;
+        if (EQ("len")) return M_L_LEN;
+        if (EQ("reverse")) return M_L_REVERSE;
+        if (EQ("clear")) return M_L_CLEAR;
+        if (EQ("extend")) return M_L_EXTEND;
+        if (EQ("insert")) return M_L_INSERT;
+        if (EQ("index")) return M_L_INDEX;
+        if (EQ("contains")) return M_L_CONTAINS;
+        if (EQ("get")) return M_L_GET;
+        if (EQ("set")) return M_L_SET;
+        if (EQ("sum")) return M_L_SUM;
+        if (EQ("sort")) return M_L_SORT;
+        if (EQ("copy")) return M_L_COPY;
+        if (EQ("count")) return M_L_COUNT;
+        if (EQ("first")) return M_L_FIRST;
+        if (EQ("last")) return M_L_LAST;
+        if (EQ("slice")) return M_L_SLICE;
+        if (EQ("remove")) return M_L_REMOVE;
+        return M_NONE;
+    }
+    if (t == IMP_OT_STR) {
+        if (EQ("upper")) return M_S_UPPER;
+        if (EQ("lower")) return M_S_LOWER;
+        if (EQ("strip")) return M_S_STRIP;
+        if (EQ("find")) return M_S_FIND;
+        if (EQ("replace")) return M_S_REPLACE;
+        if (EQ("startswith")) return M_S_STARTSWITH;
+        if (EQ("endswith")) return M_S_ENDSWITH;
+        if (EQ("contains")) return M_S_CONTAINS;
+        if (EQ("split")) return M_S_SPLIT;
+        if (EQ("join")) return M_S_JOIN;
+        if (EQ("slice")) return M_S_SLICE;
+        if (EQ("cp_at")) return M_S_CP_AT;
+        if (EQ("repeat")) return M_S_REPEAT;
+        if (EQ("rfind")) return M_S_RFIND;
+        if (EQ("zfill")) return M_S_ZFILL;
+        if (EQ("ljust")) return M_S_LJUST;
+        if (EQ("rjust")) return M_S_RJUST;
+        if (EQ("center")) return M_S_CENTER;
+        if (EQ("lstrip")) return M_S_LSTRIP;
+        if (EQ("rstrip")) return M_S_RSTRIP;
+        if (EQ("isdigit")) return M_S_ISDIGIT;
+        if (EQ("isalpha")) return M_S_ISALPHA;
+        if (EQ("isalnum")) return M_S_ISALNUM;
+        if (EQ("isspace")) return M_S_ISSPACE;
+        if (EQ("count")) return M_S_COUNT;
+        if (EQ("capitalize")) return M_S_CAPITALIZE;
+        if (EQ("get")) return M_S_GET;
+        return M_NONE;
+    }
+    if (t == IMP_OT_DICT) {
+        if (EQ("keys")) return M_D_KEYS;
+        if (EQ("values")) return M_D_VALUES;
+        if (EQ("items")) return M_D_ITEMS;
+        if (EQ("get")) return M_D_GET;
+        if (EQ("has")) return M_D_HAS;
+        if (EQ("remove")) return M_D_REMOVE;
+        if (EQ("set")) return M_D_SET;
+        if (EQ("len")) return M_D_LEN;
+        if (EQ("clear")) return M_D_CLEAR;
+        return M_NONE;
+    }
+#undef EQ
+    return M_NONE;
+}
+
+/* ASCII 范围内的字节级小写/大写；多字节字符原样保留（对标识符和中文都安全） */
+static ImpV str_case(ImpV s, int upper)
+{
+    size_t n = imp_str_bytes(s);
+    const char *d = imp_str_data(s);
+    char *b = (char *)malloc(n + 1);
+    size_t i;
+    ImpV r;
+    if (!b) return s;
+    for (i = 0; i < n; i++) {
+        char c = d[i];
+        if (upper) { if (c >= 'a' && c <= 'z') c = (char)(c - 32); }
+        else { if (c >= 'A' && c <= 'Z') c = (char)(c + 32); }
+        b[i] = c;
+    }
+    b[n] = 0;
+    r = imp_str_new(b, n);
+    free(b);
+    return r;
+}
+
+static ImpV str_strip(ImpV s)
+{
+    size_t n = imp_str_bytes(s);
+    const char *d = imp_str_data(s);
+    size_t a = 0, z = n;
+    while (a < z && (d[a] == ' ' || d[a] == '\t' || d[a] == '\r' || d[a] == '\n')) a++;
+    while (z > a && (d[z - 1] == ' ' || d[z - 1] == '\t' || d[z - 1] == '\r' || d[z - 1] == '\n')) z--;
+    return imp_str_new(d + a, z - a);
+}
+
+/* 字节级查找，返回码位下标；找不到 -1 */
+static int64_t str_find_cp(ImpV hay, ImpV needle)
+{
+    size_t hn = imp_str_bytes(hay), nn = imp_str_bytes(needle);
+    const char *h = imp_str_data(hay), *nd = imp_str_data(needle);
+    size_t i;
+    if (nn == 0) return 0;
+    if (nn > hn) return -1;
+    for (i = 0; i + nn <= hn; i++) {
+        if (memcmp(h + i, nd, nn) == 0) {
+            /* 把字节偏移换成码位下标 */
+            size_t k, cp = 0;
+            for (k = 0; k < i; k++) if (((unsigned char)h[k] & 0xC0) != 0x80) cp++;
+            return (int64_t)cp;
+        }
+    }
+    return -1;
+}
+
+static ImpV str_replace(ImpV s, ImpV from, ImpV to)
+{
+    size_t sn = imp_str_bytes(s), fn = imp_str_bytes(from), tn = imp_str_bytes(to);
+    const char *sd = imp_str_data(s), *fd = imp_str_data(from), *td = imp_str_data(to);
+    size_t i, cap, len = 0, hits = 0;
+    char *buf;
+    ImpV r;
+    if (fn == 0) return s;
+    for (i = 0; i + fn <= sn; i++) if (memcmp(sd + i, fd, fn) == 0) { hits++; i += fn - 1; }
+    cap = sn + hits * (tn > fn ? tn - fn : 0) + 1;
+    buf = (char *)malloc(cap);
+    if (!buf) return s;
+    i = 0;
+    while (i < sn) {
+        if (i + fn <= sn && memcmp(sd + i, fd, fn) == 0) {
+            if (tn) { memcpy(buf + len, td, tn); len += tn; }
+            i += fn;
+        } else {
+            buf[len++] = sd[i++];
+        }
+    }
+    buf[len] = 0;
+    r = imp_str_new(buf, len);
+    free(buf);
+    return r;
+}
+
+static int str_starts_with(ImpV s, ImpV p)
+{
+    size_t sn = imp_str_bytes(s), pn = imp_str_bytes(p);
+    if (pn > sn) return 0;
+    return memcmp(imp_str_data(s), imp_str_data(p), pn) == 0;
+}
+
+static int str_ends_with(ImpV s, ImpV p)
+{
+    size_t sn = imp_str_bytes(s), pn = imp_str_bytes(p);
+    if (pn > sn) return 0;
+    return memcmp(imp_str_data(s) + (sn - pn), imp_str_data(p), pn) == 0;
+}
+
+/* 按分隔串切分；分隔串为空时按空白切，连续空白算一个 */
+static ImpV str_split(ImpV s, ImpV sep)
+{
+    size_t sn = imp_str_bytes(s);
+    const char *sd = imp_str_data(s);
+    ImpV out = imp_list_obj_new(8);
+    size_t start = 0, i = 0;
+    size_t sepn = imp_str_bytes(sep);
+    const char *sepd = imp_str_data(sep);
+    if (sepn == 0) {
+        while (i < sn) {
+            while (i < sn && (sd[i] == ' ' || sd[i] == '\t' || sd[i] == '\r' || sd[i] == '\n')) i++;
+            start = i;
+            while (i < sn && !(sd[i] == ' ' || sd[i] == '\t' || sd[i] == '\r' || sd[i] == '\n')) i++;
+            if (i > start) imp_list_obj_push(out, imp_str_new(sd + start, i - start));
+        }
+        return out;
+    }
+    while (i + sepn <= sn) {
+        if (memcmp(sd + i, sepd, sepn) == 0) {
+            imp_list_obj_push(out, imp_str_new(sd + start, i - start));
+            i += sepn;
+            start = i;
+        } else {
+            i++;
+        }
+    }
+    imp_list_obj_push(out, imp_str_new(sd + start, sn - start));
+    return out;
+}
+
+static ImpV str_join(ImpV sep, ImpV lst)
+{
+    size_t n, i, total = 0;
+    size_t seplen = imp_str_bytes(sep);
+    const char *sepd = imp_str_data(sep);
+    char *buf;
+    size_t pos = 0;
+    ImpV r;
+    if (!imp_v_is_ptr(lst) || imp_obj_type(lst) != IMP_OT_LIST) return imp_str_new("", 0);
+    n = imp_list_obj_len(lst);
+    for (i = 0; i < n; i++) {
+        ImpV e = imp_list_obj_get(lst, i);
+        total += imp_v_is_ptr(e) && imp_obj_type(e) == IMP_OT_STR ? imp_str_bytes(e) : imp_str_bytes(to_str(e));
+    }
+    total += (n > 0 ? n - 1 : 0) * seplen;
+    buf = (char *)malloc(total + 1);
+    if (!buf) return imp_str_new("", 0);
+    for (i = 0; i < n; i++) {
+        ImpV e = imp_list_obj_get(lst, i);
+        ImpV sv = (imp_v_is_ptr(e) && imp_obj_type(e) == IMP_OT_STR) ? e : to_str(e);
+        size_t bl = imp_str_bytes(sv);
+        if (i && seplen) { memcpy(buf + pos, sepd, seplen); pos += seplen; }
+        if (bl) { memcpy(buf + pos, imp_str_data(sv), bl); pos += bl; }
+    }
+    buf[pos] = 0;
+    r = imp_str_new(buf, pos);
+    free(buf);
+    return r;
+}
+
+/* ---- 字符串补齐/判断类方法的小工具 ---- */
+
+static ImpV str_repeat(ImpV s, long k)
+{
+    size_t n = imp_str_bytes(s);
+    const char *d = imp_str_data(s);
+    char *buf;
+    ImpV r;
+    long j;
+    if (k <= 0 || n == 0) return imp_str_new("", 0);
+    buf = (char *)malloc(n * (size_t)k + 1);
+    if (!buf) return s;
+    for (j = 0; j < k; j++) memcpy(buf + (size_t)j * n, d, n);
+    buf[n * (size_t)k] = 0;
+    r = imp_str_new(buf, n * (size_t)k);
+    free(buf);
+    return r;
+}
+
+/* 把 s 填到 width 个码位：pad 串在左边 left 个、右边 right 个 */
+static ImpV str_pad(ImpV s, long width, ImpV pad, long left, long right)
+{
+    size_t n = imp_str_bytes(s);
+    const char *d = imp_str_data(s);
+    size_t plen = imp_str_bytes(pad);
+    const char *pd = imp_str_data(pad);
+    char *buf;
+    size_t pos = 0, i;
+    ImpV r;
+    if (plen == 0) return s;
+    buf = (char *)malloc((size_t)(left + right) * plen + n + 1);
+    if (!buf) return s;
+    for (i = 0; i < (size_t)left; i++) { memcpy(buf + pos, pd, plen); pos += plen; }
+    memcpy(buf + pos, d, n); pos += n;
+    for (i = 0; i < (size_t)right; i++) { memcpy(buf + pos, pd, plen); pos += plen; }
+    buf[pos] = 0;
+    r = imp_str_new(buf, pos);
+    free(buf);
+    return r;
+}
+
+static long str_rfind_cp(ImpV s, ImpV sub)
+{
+    size_t sn = imp_str_bytes(s), bn = imp_str_bytes(sub);
+    const char *sd = imp_str_data(s), *bd = imp_str_data(sub);
+    size_t i;
+    if (bn == 0 || bn > sn) return -1;
+    for (i = sn - bn + 1; i-- > 0;) {
+        if (memcmp(sd + i, bd, bn) == 0) return (long)i;   /* 字节下标，ASCII 下等同码位 */
+    }
+    return -1;
+}
+
+static int str_all_kind(ImpV s, int kind)
+{
+    size_t n = imp_str_bytes(s);
+    const char *d = imp_str_data(s);
+    size_t i;
+    if (n == 0) return 0;
+    for (i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)d[i];
+        int ok;
+        if (c >= 0x80) { if (kind == 3) ok = 0; else ok = 1; }
+        else if (kind == 0) ok = (c >= '0' && c <= '9');
+        else if (kind == 1) ok = ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'));
+        else if (kind == 2) ok = ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'));
+        else ok = (c == ' ' || c == '\t' || c == '\n' || c == '\r');
+        if (!ok) return 0;
+    }
+    return 1;
+}
+
+/* 新模块的全局表：先塞满内建，这样模块函数里的 print/len/str 直接查得到，
+ * LOAD_GLOBAL 也就不需要为主程序全局留后门。 */
+static ImpV new_module_dict(void)
+{
+    ImpV d = imp_dict_obj_new();
+    int i;
+    /* 内建不在 g_globals 里，而在 g_bi[] 内置表；直接抄进去最省事，
+     * 模块函数的 LOAD_GLOBAL 就不必再为主程序全局开后门。 */
+    for (i = 0; i < BI_COUNT; i++)
+        imp_dict_obj_set(d, g_bi_names[i], strlen(g_bi_names[i]), g_bi[i]);
+    return d;
+}
+
+/* 把模块表里所有函数（含类的成员方法）的 mod 指向这张表。
+ * 不做这一步，模块函数被外部调用时 LOAD_GLOBAL 会查到主程序的表上。 */
+static void bind_module_funcs(ImpV tbl_owner, ImpV tbl)
+{
+    size_t cursor = 0, klen;
+    const char *k;
+    int64_t val;
+    ImpDictO *D;
+    if (!imp_v_is_ptr(tbl_owner)) return;
+    if (imp_obj_type(tbl_owner) != IMP_OT_DICT) return;
+    D = (ImpDictO *)imp_v_as_ptr(tbl_owner);
+    if (!D) return;
+    while (imp_dict_iter(&D->d, &cursor, &k, &klen, &val)) {
+        ImpV v = (ImpV)(uint64_t)val;
+        if (!imp_v_is_ptr(v)) continue;
+        if (imp_obj_type(v) == IMP_OT_FUNC) {
+            imp_v_as_func(v)->mod = tbl;
+        } else if (imp_obj_type(v) == IMP_OT_CLASS) {
+            ImpClassO *c = (ImpClassO *)imp_v_as_ptr(v);
+            if (imp_v_is_ptr(c->members) && imp_obj_type(c->members) == IMP_OT_DICT)
+                bind_module_funcs(c->members, tbl);
+        }
+    }
+}
+
+static ImpV method_call(int m, ImpV *a, int argc)
+{
+    ImpV self = argc > 0 ? a[0] : imp_v_nil();
+    ImpV x1 = argc > 1 ? a[1] : imp_v_nil();
+    ImpV x2 = argc > 2 ? a[2] : imp_v_nil();
+    switch (m) {
+    case M_L_APPEND:
+        if (imp_v_is_ptr(self) && imp_obj_type(self) == IMP_OT_LIST) imp_list_obj_push(self, x1);
+        return imp_v_nil();
+    case M_L_POP: {
+        /* pop() 弹末尾，pop(i) 弹第 i 个（i 是负数就从头走）。带下标那次要把尾巴整体左移。 */
+        ImpListO *L = (ImpListO *)imp_v_as_ptr(self);
+        if (!L || L->len == 0) return imp_v_nil();
+        if (argc < 2 || !imp_v_is_int(x1)) return L->items[--L->len];
+        {
+            long i = (long)imp_v_as_int(x1);
+            ImpV v;
+            if (i < 0) i += (long)L->len;
+            if (i < 0 || (size_t)i >= L->len) return imp_v_nil();
+            v = L->items[i];
+            if ((size_t)i + 1 < L->len) memmove(L->items + i, L->items + i + 1,
+                                               sizeof(ImpV) * (L->len - (size_t)i - 1));
+            L->len--;
+            return v;
+        }
+    }
+    case M_L_LEN:
+        return imp_v_int((int32_t)imp_list_obj_len(self));
+    case M_L_REVERSE: {
+        ImpListO *L = (ImpListO *)imp_v_as_ptr(self);
+        size_t i;
+        if (!L) return imp_v_nil();
+        for (i = 0; i < L->len / 2; i++) {
+            ImpV t = L->items[i];
+            L->items[i] = L->items[L->len - 1 - i];
+            L->items[L->len - 1 - i] = t;
+        }
+        return imp_v_nil();
+    }
+    case M_L_CLEAR: {
+        ImpListO *L = (ImpListO *)imp_v_as_ptr(self);
+        if (L) L->len = 0;
+        return imp_v_nil();
+    }
+    case M_L_EXTEND: {
+        size_t i, n;
+        if (!imp_v_is_ptr(x1) || imp_obj_type(x1) != IMP_OT_LIST) return imp_v_nil();
+        n = imp_list_obj_len(x1);
+        for (i = 0; i < n; i++) imp_list_obj_push(self, imp_list_obj_get(x1, i));
+        return imp_v_nil();
+    }
+    case M_L_INSERT: {
+        ImpListO *L = (ImpListO *)imp_v_as_ptr(self);
+        long idx = imp_v_is_int(x1) ? (long)imp_v_as_int(x1) : 0;
+        if (!L) return imp_v_nil();
+        if (idx < 0) idx = 0;
+        if ((size_t)idx > L->len) idx = (long)L->len;
+        imp_list_obj_push(self, imp_v_nil());          /* 先长一格 */
+        {
+            size_t k = L->len - 1;
+            while (k > (size_t)idx) { L->items[k] = L->items[k - 1]; k--; }
+            L->items[idx] = x2;
+        }
+        return imp_v_nil();
+    }
+    case M_L_INDEX: {
+        size_t i, n = imp_list_obj_len(self);
+        for (i = 0; i < n; i++) if (imp_v_equal(imp_list_obj_get(self, i), x1)) return imp_v_int((int32_t)i);
+        return imp_v_int(-1);
+    }
+    case M_L_GET: {
+        ImpListO *l = (ImpListO *)imp_v_as_ptr(self);
+        long i = imp_v_is_int(x1) ? (long)imp_v_as_int(x1) : 0;
+        if (i < 0) i += (long)l->len;
+        if (i < 0 || (size_t)i >= l->len) return imp_v_nil();
+        return l->items[i];
+    }
+    case M_L_SET: {
+        ImpListO *l = (ImpListO *)imp_v_as_ptr(self);
+        long i = imp_v_is_int(x1) ? (long)imp_v_as_int(x1) : 0;
+        if (i < 0) i += (long)l->len;
+        if (i >= 0 && (size_t)i < l->len) l->items[i] = x2;
+        return imp_v_nil();
+    }
+    case M_L_SUM: {
+        ImpListO *l = (ImpListO *)imp_v_as_ptr(self);
+        double s = 0.0;
+        size_t i;
+        for (i = 0; i < l->len; i++) {
+            ImpV v = l->items[i];
+            if (imp_v_is_int(v)) s += (double)imp_v_as_int(v);
+            else if (imp_v_is_number(v)) s += imp_v_as_double(v);
+        }
+        if (s == (double)(long)s && s > -2147483648.0 && s < 2147483647.0)
+            return imp_v_int((int32_t)s);
+        return imp_v_double(s);
+    }
+    case M_L_SORT: {
+        ImpListO *l = (ImpListO *)imp_v_as_ptr(self);
+        sort_vals(l->items, l->len);
+        return self;
+    }
+    case M_L_COPY: {
+        ImpListO *l = (ImpListO *)imp_v_as_ptr(self);
+        ImpV r = imp_list_obj_new(l->len + 1);
+        size_t i;
+        for (i = 0; i < l->len; i++) imp_list_obj_push(r, l->items[i]);
+        return r;
+    }
+    case M_L_COUNT: {
+        ImpListO *l = (ImpListO *)imp_v_as_ptr(self);
+        size_t i;
+        long n = 0;
+        for (i = 0; i < l->len; i++) if (imp_v_equal(l->items[i], x1)) n++;
+        return imp_v_int((int32_t)n);
+    }
+    case M_L_FIRST: {
+        ImpListO *l = (ImpListO *)imp_v_as_ptr(self);
+        return l->len ? l->items[0] : imp_v_nil();
+    }
+    case M_L_LAST: {
+        ImpListO *l = (ImpListO *)imp_v_as_ptr(self);
+        return l->len ? l->items[l->len - 1] : imp_v_nil();
+    }
+    case M_L_SLICE: {
+        ImpListO *l = (ImpListO *)imp_v_as_ptr(self);
+        long a = imp_v_is_int(x1) ? (long)imp_v_as_int(x1) : 0;
+        long b = (argc > 2 && imp_v_is_int(x2)) ? (long)imp_v_as_int(x2) : (long)l->len;
+        ImpV r;
+        size_t i;
+        if (a < 0) a += (long)l->len;
+        if (b < 0) b += (long)l->len;
+        if (a < 0) a = 0;
+        if (b > (long)l->len) b = (long)l->len;
+        r = imp_list_obj_new((size_t)(b > a ? b - a : 0) + 1);
+        for (i = (size_t)a; i < (size_t)b; i++) imp_list_obj_push(r, l->items[i]);
+        return r;
+    }
+    case M_L_REMOVE: {
+        ImpListO *l = (ImpListO *)imp_v_as_ptr(self);
+        size_t i, j;
+        for (i = 0; i < l->len; i++) {
+            if (imp_v_equal(l->items[i], x1)) {
+                for (j = i; j + 1 < l->len; j++) l->items[j] = l->items[j + 1];
+                l->len--;
+                return imp_v_bool(1);
+            }
+        }
+        return imp_v_bool(0);
+    }
+    case M_L_CONTAINS: {
+        size_t i, n = imp_list_obj_len(self);
+        for (i = 0; i < n; i++) if (imp_v_equal(imp_list_obj_get(self, i), x1)) return imp_v_bool(1);
+        return imp_v_bool(0);
+    }
+    case M_S_UPPER: return str_case(self, 1);
+    case M_S_LOWER: return str_case(self, 0);
+    case M_S_STRIP: return str_strip(self);
+    case M_S_FIND: return imp_v_int((int32_t)str_find_cp(self, x1));
+    case M_S_REPLACE: return str_replace(self, x1, x2);
+    case M_S_STARTSWITH: return str_starts_with(self, x1) ? imp_v_bool(1) : imp_v_bool(0);
+    case M_S_ENDSWITH: return str_ends_with(self, x1) ? imp_v_bool(1) : imp_v_bool(0);
+    case M_S_CONTAINS: return str_find_cp(self, x1) >= 0 ? imp_v_bool(1) : imp_v_bool(0);
+    case M_S_SPLIT: return str_split(self, x1);
+    case M_S_JOIN: return str_join(self, x1);
+    case M_S_RFIND: return imp_v_int((int32_t)str_rfind_cp(self, x1));
+    case M_S_GET: {
+        long i = imp_v_is_int(x1) ? (long)imp_v_as_int(x1) : 0;
+        return imp_str_slice_cp(self, i, i + 1);
+    }
+    case M_S_ZFILL: {
+        long w = imp_v_is_int(x1) ? (long)imp_v_as_int(x1) : 0;
+        return str_pad(self, w, imp_str_new("0", 1), w - (long)imp_str_len_cp(self), 0);
+    }
+    case M_S_LJUST: {
+        long w = imp_v_is_int(x1) ? (long)imp_v_as_int(x1) : 0;
+        ImpV pd = (argc > 2 && imp_v_is_ptr(x2) && imp_obj_type(x2) == IMP_OT_STR) ? x2 : imp_str_new(" ", 1);
+        return str_pad(self, w, pd, 0, w - (long)imp_str_len_cp(self));
+    }
+    case M_S_RJUST: {
+        long w = imp_v_is_int(x1) ? (long)imp_v_as_int(x1) : 0;
+        ImpV pd = (argc > 2 && imp_v_is_ptr(x2) && imp_obj_type(x2) == IMP_OT_STR) ? x2 : imp_str_new(" ", 1);
+        return str_pad(self, w, pd, w - (long)imp_str_len_cp(self), 0);
+    }
+    case M_S_CENTER: {
+        long w = imp_v_is_int(x1) ? (long)imp_v_as_int(x1) : 0;
+        ImpV pd = (argc > 2 && imp_v_is_ptr(x2) && imp_obj_type(x2) == IMP_OT_STR) ? x2 : imp_str_new(" ", 1);
+        {
+            long total = w - (long)imp_str_len_cp(self);
+            if (total <= 0) return self;
+            return str_pad(self, w, pd, total / 2, total - total / 2);
+        }
+    }
+    case M_S_LSTRIP: case M_S_RSTRIP: {
+        size_t n = imp_str_bytes(self);
+        const char *d = imp_str_data(self);
+        size_t a0 = 0, b0 = n;
+        if (m == M_S_LSTRIP) {
+            while (a0 < b0) {
+                char c = d[a0];
+                if (c == ' ' || c == '\t' || c == '\n' || c == '\r') a0++; else break;
+            }
+        } else {
+            while (b0 > a0) {
+                char c = d[b0 - 1];
+                if (c == ' ' || c == '\t' || c == '\n' || c == '\r') b0--; else break;
+            }
+        }
+        return imp_str_new(d + a0, b0 - a0);
+    }
+    case M_S_ISDIGIT: return imp_v_bool(str_all_kind(self, 0));
+    case M_S_ISALPHA: return imp_v_bool(str_all_kind(self, 1));
+    case M_S_ISALNUM: return imp_v_bool(str_all_kind(self, 2));
+    case M_S_ISSPACE: return imp_v_bool(str_all_kind(self, 3));
+    case M_S_COUNT: {
+        size_t sn = imp_str_bytes(self), bn = imp_str_bytes(x1);
+        const char *sd = imp_str_data(self), *bd = imp_str_data(x1);
+        size_t i, k = 0;
+        if (bn == 0 || bn > sn) return imp_v_int(0);
+        for (i = 0; i + bn <= sn; ) {
+            if (memcmp(sd + i, bd, bn) == 0) { k++; i += bn; }
+            else i++;
+        }
+        return imp_v_int((int32_t)k);
+    }
+    case M_S_CAPITALIZE: {
+        /* 首字母大写、其余小写：先整串转小写，再把第 0 个码位单独大写后拼回去 */
+        ImpV lo = str_case(self, 0);
+        ImpV head = str_case(imp_str_slice_cp(lo, 0, 1), 1);
+        ImpV tail;
+        char *buf;
+        ImpV r;
+        size_t hn = imp_str_bytes(head), tn, tl;
+        tail = imp_str_slice_cp(lo, 1, imp_str_len_cp(lo));
+        tn = imp_str_bytes(tail);
+        tl = 0;
+        buf = (char *)malloc(hn + tn + 1);
+        if (!buf) return lo;
+        buf[tl] = 0;
+        tl = 0;
+        memcpy(buf + tl, imp_str_data(head), hn); tl += hn;
+        memcpy(buf + tl, imp_str_data(tail), tn); tl += tn;
+        buf[tl] = 0;
+        r = imp_str_new(buf, tl);
+        free(buf);
+        return r;
+    }
+    case M_S_SLICE: {
+        long a = imp_v_is_int(x1) ? (long)imp_v_as_int(x1) : 0;
+        long b = argc > 2 && imp_v_is_int(x2) ? (long)imp_v_as_int(x2) : (long)imp_str_len_cp(self);
+        return imp_str_slice_cp(self, a, b);
+    }
+    case M_S_CP_AT: {
+        long i = imp_v_is_int(x1) ? (long)imp_v_as_int(x1) : 0;
+        return imp_v_int((int32_t)imp_str_cp_at(self, (size_t)i));
+    }
+    case M_S_REPEAT: {
+        long k = imp_v_is_int(x1) ? (long)imp_v_as_int(x1) : 0;
+        size_t n = imp_str_bytes(self);
+        const char *d = imp_str_data(self);
+        char *buf;
+        ImpV r;
+        if (k <= 0 || n == 0) return imp_str_new("", 0);
+        buf = (char *)malloc(n * (size_t)k + 1);
+        if (!buf) return self;
+        { long j; for (j = 0; j < k; j++) memcpy(buf + (size_t)j * n, d, n); }
+        buf[n * (size_t)k] = 0;
+        r = imp_str_new(buf, n * (size_t)k);
+        free(buf);
+        return r;
+    }
+    case M_D_KEYS: case M_D_VALUES: case M_D_ITEMS: {
+        ImpV out = imp_list_obj_new(8);
+        size_t cursor = 0, klen;
+        const char *k;
+        int64_t val;
+        ImpDictO *D = (ImpDictO *)imp_v_as_ptr(self);
+        if (!D) return out;
+        while (imp_dict_iter(&D->d, &cursor, &k, &klen, &val)) {
+            ImpV kv = imp_str_new(k, klen);
+            if (m == M_D_KEYS) imp_list_obj_push(out, kv);
+            else if (m == M_D_VALUES) imp_list_obj_push(out, (ImpV)(uint64_t)val);
+            else imp_list_obj_push(out, imp_list_obj_new(0) ? imp_v_nil() : imp_v_nil());
+        }
+        return out;
+    }
+    case M_D_GET: {
+        ImpV out;
+        char kb[64];
+        size_t kl;
+        const char *kp = key_bytes(x1, kb, sizeof(kb), &kl);
+        if (imp_dict_obj_get(self, kp, kl, &out)) return out;
+        return argc > 2 ? x2 : imp_v_nil();
+    }
+    case M_D_HAS: {
+        ImpV out;
+        char kb[64];
+        size_t kl;
+        const char *kp = key_bytes(x1, kb, sizeof(kb), &kl);
+        return imp_dict_obj_get(self, kp, kl, &out) ? imp_v_bool(1) : imp_v_bool(0);
+    }
+    case M_D_SET: {
+        char kb[64];
+        size_t kl;
+        const char *kp = key_bytes(x1, kb, sizeof(kb), &kl);
+        imp_dict_obj_set(self, kp, kl, x2);
+        return self;
+    }
+    case M_D_LEN: return imp_v_int((int32_t)imp_dict_obj_len(self));
+    case M_D_CLEAR: {
+        ImpDictO *D = (ImpDictO *)imp_v_as_ptr(self);
+        if (D) imp_dict_clear(&D->d);
+        return imp_v_nil();
+    }
+    case M_D_REMOVE: {
+        char kb[64];
+        size_t kl;
+        const char *kp = key_bytes(x1, kb, sizeof(kb), &kl);
+        imp_dict_obj_del(self, kp, kl);
+    }
+        return imp_v_nil();
+    default:
+        return imp_v_nil();
+    }
+}
+
+static ImpV call_builtin(int bi, ImpV *args, int argc)
+{
+    g_stats.builtin_calls++;
+    /* 内置函数体里会成批 new 对象（find_all 一次就能造几万个），这些对象只由 C 局部变量
+     * 持有、不在 VM 值栈上。整个过程必须禁止自动回收，否则它们会被当成垃圾收掉：
+     * 之后 push 进去的就是已释放内存，表现为列表长度神奇地少一大截。 */
+    imp_gc_defer(1);
+    switch (bi) {
+    case BI_PRINT: {
+        int i;
+        /* 嵌入模式：一次 print 拼成一整行交给宿主，不碰 stdout。
+         * 逐参数回调会让宿主看到半行，还得自己判断换行，得不偿失。 */
+        if (g_out_hook) {
+            SBuf ob;
+            sb_init(&ob);
+            for (i = 0; i < argc; i++) {
+                ImpV s = to_str(args[i]);
+                if (i) sb_ch(&ob, ' ');
+                sb_str(&ob, s);
+            }
+            sb_ch(&ob, '\n');
+            if (ob.p) {
+                g_out_hook(ob.p, ob.len, g_out_ud);
+                free(ob.p);
+            }
+            return imp_v_nil();
+        }
+        for (i = 0; i < argc; i++) {
+            ImpV s = to_str(args[i]);
+            if (i) fputc(' ', stdout);
+            fwrite(imp_str_data(s), 1, imp_str_bytes(s), stdout);
+        }
+        fputc('\n', stdout);
+        return imp_v_nil();
+    }
+    case BI_LEN: {
+        if (argc < 1) return imp_v_int(0);
+        if (imp_v_is_ptr(args[0])) {
+            int t = imp_obj_type(args[0]);
+            if (t == IMP_OT_STR) return imp_v_int((int32_t)imp_str_len_cp(args[0]));
+            if (t == IMP_OT_LIST) return imp_v_int((int32_t)imp_list_obj_len(args[0]));
+            if (t == IMP_OT_DICT) return imp_v_int((int32_t)imp_dict_obj_len(args[0]));
+            if (t == IMP_OT_SET) return imp_v_int((int32_t)imp_set_obj_len(args[0]));
+        }
+        return imp_v_int(0);
+    }
+    case BI_STR: case BI_TO_STR: return argc ? to_str(args[0]) : imp_str_new("", 0);
+    case BI_SQRT: return imp_v_double(argc ? sqrt(imp_v_as_double(args[0])) : 0.0);
+    case BI_FLOOR: return imp_v_double(argc ? floor(imp_v_as_double(args[0])) : 0.0);
+    case BI_CEIL: return imp_v_double(argc ? ceil(imp_v_as_double(args[0])) : 0.0);
+    case BI_ROUND: {
+        double x = argc ? imp_v_as_double(args[0]) : 0.0;
+        if (argc > 1 && imp_v_is_int(args[1])) {
+            /* round(x, n)：乘 10^n 取整再除回来，够用且不引第三方 */
+            int n = (int)imp_v_as_int(args[1]);
+            double m = 1.0;
+            int i;
+            if (n > 12) n = 12;
+            if (n < -12) n = -12;
+            for (i = 0; i < (n < 0 ? -n : n); i++) m *= 10.0;
+            if (n >= 0) return imp_v_double(floor(x * m + 0.5) / m);
+            return imp_v_double(floor(x / m + 0.5) * m);
+        }
+        return imp_v_double(floor(x + 0.5));
+    }
+    case BI_SIN: return imp_v_double(argc ? sin(imp_v_as_double(args[0])) : 0.0);
+    case BI_COS: return imp_v_double(argc ? cos(imp_v_as_double(args[0])) : 0.0);
+    case BI_TAN: return imp_v_double(argc ? tan(imp_v_as_double(args[0])) : 0.0);
+    case BI_ASIN: return imp_v_double(argc ? asin(imp_v_as_double(args[0])) : 0.0);
+    case BI_ACOS: return imp_v_double(argc ? acos(imp_v_as_double(args[0])) : 0.0);
+    case BI_ATAN: return imp_v_double(argc ? atan(imp_v_as_double(args[0])) : 0.0);
+    case BI_ATAN2: return imp_v_double(argc > 1 ? atan2(imp_v_as_double(args[0]), imp_v_as_double(args[1])) : 0.0);
+    case BI_EXP: return imp_v_double(argc ? exp(imp_v_as_double(args[0])) : 0.0);
+    case BI_LOG: return imp_v_double(argc ? log(imp_v_as_double(args[0])) : 0.0);
+    case BI_LOG2: return imp_v_double(argc ? (log(imp_v_as_double(args[0])) / log(2.0)) : 0.0);
+    case BI_LOG10: return imp_v_double(argc ? log10(imp_v_as_double(args[0])) : 0.0);
+    case BI_POW: return imp_v_double(argc > 1 ? pow(imp_v_as_double(args[0]), imp_v_as_double(args[1])) : 0.0);
+    case BI_HYPOT: return imp_v_double(argc > 1 ? sqrt(imp_v_as_double(args[0]) * imp_v_as_double(args[0]) +
+                                                     imp_v_as_double(args[1]) * imp_v_as_double(args[1])) : 0.0);
+    case BI_MIN: case BI_MAX: {
+        /* min(1, 2, 3) 和 min([1,2,3]) 两种都给：写算法时两种都用得上 */
+        ImpV best;
+        int i;
+        if (argc == 1 && imp_v_is_ptr(args[0]) && imp_obj_type(args[0]) == IMP_OT_LIST) {
+            size_t n = imp_list_obj_len(args[0]);
+            if (!n) return imp_v_nil();
+            best = imp_list_obj_get(args[0], 0);
+            for (i = 1; i < (int)n; i++) {
+                ImpV v = imp_list_obj_get(args[0], (size_t)i);
+                if (bi == BI_MIN ? imp_v_lt(v, best) : imp_v_lt(best, v)) best = v;
+            }
+            return best;
+        }
+        if (!argc) return imp_v_nil();
+        best = args[0];
+        for (i = 1; i < argc; i++)
+            if (bi == BI_MIN ? imp_v_lt(args[i], best) : imp_v_lt(best, args[i])) best = args[i];
+        return best;
+    }
+    case BI_CHR: {
+        uint32_t cp;
+        if (!argc) return imp_str_new("", 0);
+        cp = (uint32_t)imp_v_as_int(args[0]);
+        return imp_str_from_cps(&cp, 1);
+    }
+    case BI_ORD: {
+        if (!argc) return imp_v_int(0);
+        if (!imp_v_is_ptr(args[0]) || imp_obj_type(args[0]) != IMP_OT_STR) return imp_v_int(0);
+        return imp_v_int((int32_t)imp_str_cp_at(args[0], 0));
+    }
+    /* 32 位无符号位运算：Impor 的 int 是 int32，这里统一按 uint32 算再落回 int32，
+     * 于是负值就是「无符号结果的高位为 1」的补码表示，配合 u32hex 打印正合适 */
+    case BI_BAND: return imp_v_int((int32_t)((uint32_t)imp_v_as_int(argc > 0 ? args[0] : imp_v_int(0)) &
+                                             (uint32_t)imp_v_as_int(argc > 1 ? args[1] : imp_v_int(-1))));
+    case BI_BOR:  return imp_v_int((int32_t)((uint32_t)imp_v_as_int(argc > 0 ? args[0] : imp_v_int(0)) |
+                                             (uint32_t)imp_v_as_int(argc > 1 ? args[1] : imp_v_int(0))));
+    case BI_BXOR: return imp_v_int((int32_t)((uint32_t)imp_v_as_int(argc > 0 ? args[0] : imp_v_int(0)) ^
+                                             (uint32_t)imp_v_as_int(argc > 1 ? args[1] : imp_v_int(0))));
+    case BI_BNOT: return imp_v_int((int32_t)(~(uint32_t)imp_v_as_int(argc > 0 ? args[0] : imp_v_int(0))));
+    case BI_SHL:  return imp_v_int((int32_t)((uint32_t)imp_v_as_int(argc > 0 ? args[0] : imp_v_int(0)) <<
+                                             (uint32_t)(imp_v_as_int(argc > 1 ? args[1] : imp_v_int(0)) & 31)));
+    case BI_SHR:  return imp_v_int((int32_t)((uint32_t)imp_v_as_int(argc > 0 ? args[0] : imp_v_int(0)) >>
+                                             (uint32_t)(imp_v_as_int(argc > 1 ? args[1] : imp_v_int(0)) & 31)));
+    case BI_U32HEX: {
+        static const char *hx = "0123456789abcdef";
+        uint32_t v = (uint32_t)imp_v_as_int(argc > 0 ? args[0] : imp_v_int(0));
+        char buf[8];
+        int i;
+        for (i = 7; i >= 0; i--) { buf[i] = hx[v & 15u]; v >>= 4; }
+        return imp_str_new(buf, 8);
+    }
+    case BI_DWIDTH: {
+        /* 终端显示宽度：东亚宽字算 2 列，组合字符算 0 列。
+         * 表格/进度条/框线全靠这个数对齐，比按字节或按码点数都准 */
+        ImpV s = argc ? args[0] : imp_v_nil();
+        size_t i, n;
+        const uint32_t *cps;
+        int w = 0;
+        if (!imp_v_is_ptr(s) || imp_obj_type(s) != IMP_OT_STR) return imp_v_int(0);
+        cps = imp_str_cps(s, &n);           /* O(1) 拿整张码点表，逐点 cp_at 会退化成平方 */
+        if (cps) { for (i = 0; i < n; i++) w += dwidth_cp(cps[i]); }
+        else { w = (int)n; }                /* 纯 ASCII 串没有码点表，宽度就是长度 */
+        return imp_v_int(w);
+    }
+    case BI_DPAD: {
+        ImpV s = argc ? args[0] : imp_v_nil();
+        int want = argc > 1 ? imp_v_as_int(args[1]) : 0;
+        int have, fill;
+        SBuf b;
+        ImpV out;
+        if (!imp_v_is_ptr(s) || imp_obj_type(s) != IMP_OT_STR) { s = imp_str_new("", 0); }
+        have = 0;
+        {
+            size_t i, n;
+            const uint32_t *cps = imp_str_cps(s, &n);
+            if (cps) { for (i = 0; i < n; i++) have += dwidth_cp(cps[i]); }
+            else { have = (int)n; }
+        }
+        if (have >= want) return s;
+        fill = want - have;
+        sb_init(&b);
+        if (!b.p) return s;
+        sb_add(&b, imp_str_data(s), imp_str_bytes(s));
+        while (fill-- > 0) sb_ch(&b, ' ');
+        out = imp_str_new(b.p, b.len);
+        free(b.p);
+        return out;
+    }
+    case BI_READ_FILE: {
+        ImpV pv = argc ? args[0] : imp_v_nil();
+        FILE *f;
+        long n;
+        char *buf;
+        ImpV out;
+        if (!imp_v_is_ptr(pv) || imp_obj_type(pv) != IMP_OT_STR) return imp_v_nil();
+        f = open_utf8(imp_str_data(pv), "rb");
+        if (!f) return imp_v_nil();
+        fseek(f, 0, SEEK_END);
+        n = ftell(f);
+        if (n < 0) { fclose(f); return imp_v_nil(); }
+        fseek(f, 0, SEEK_SET);
+        buf = (char *)malloc((size_t)n + 1);
+        if (!buf) { fclose(f); return imp_v_nil(); }
+        if (n > 0 && fread(buf, 1, (size_t)n, f) != (size_t)n) { /* 短读就按实际长度走 */ }
+        buf[n] = 0;
+        out = imp_str_new(buf, (size_t)n);
+        free(buf);
+        fclose(f);
+        return out;
+    }
+    case BI_WRITE_FILE: case BI_APPEND_FILE: {
+        ImpV pv = argc ? args[0] : imp_v_nil();
+        ImpV cv = argc > 1 ? args[1] : imp_v_nil();
+        FILE *f;
+        int ok = 0;
+        const char *mode = (bi == BI_APPEND_FILE) ? "ab" : "wb";
+        if (!imp_v_is_ptr(pv) || imp_obj_type(pv) != IMP_OT_STR) return imp_v_bool(0);
+        f = open_utf8(imp_str_data(pv), mode);
+        if (!f) return imp_v_bool(0);
+        if (imp_v_is_ptr(cv) && imp_obj_type(cv) == IMP_OT_STR)
+            ok = fwrite(imp_str_data(cv), 1, imp_str_bytes(cv), f) == imp_str_bytes(cv);
+        else {
+            ImpV sv = to_str(cv);
+            ok = fwrite(imp_str_data(sv), 1, imp_str_bytes(sv), f) == imp_str_bytes(sv);
+        }
+        fclose(f);
+        return imp_v_bool(ok ? 1 : 0);
+    }
+    case BI_FILE_EXISTS: {
+        ImpV pv = argc ? args[0] : imp_v_nil();
+        FILE *f;
+        if (!imp_v_is_ptr(pv) || imp_obj_type(pv) != IMP_OT_STR) return imp_v_bool(0);
+        f = open_utf8(imp_str_data(pv), "rb");
+        if (!f) return imp_v_bool(0);
+        fclose(f);
+        return imp_v_bool(1);
+    }
+    case BI_REMOVE_FILE: {
+        ImpV pv = argc ? args[0] : imp_v_nil();
+        if (!imp_v_is_ptr(pv) || imp_obj_type(pv) != IMP_OT_STR) return imp_v_bool(0);
+        return imp_v_bool(remove_utf8(imp_str_data(pv)) == 0 ? 1 : 0);
+    }
+    case BI_FILE_SIZE: {
+        ImpV pv = argc ? args[0] : imp_v_nil();
+        FILE *f;
+        long n;
+        if (!imp_v_is_ptr(pv) || imp_obj_type(pv) != IMP_OT_STR) return imp_v_int(-1);
+        f = open_utf8(imp_str_data(pv), "rb");
+        if (!f) return imp_v_int(-1);
+        fseek(f, 0, SEEK_END);
+        n = ftell(f);
+        fclose(f);
+        return imp_v_int((int32_t)n);
+    }
+    case BI_GETENV: {
+        ImpV pv = argc ? args[0] : imp_v_nil();
+        const char *v;
+        if (!imp_v_is_ptr(pv) || imp_obj_type(pv) != IMP_OT_STR) return imp_v_nil();
+        v = getenv(imp_str_data(pv));
+        if (!v) return imp_v_nil();
+        return imp_str_new_cstr(v);
+    }
+    case BI_DICT:
+        return imp_dict_obj_new();
+    case BI_LIST:
+        return imp_list_obj_new(4);
+    case BI_IMPORT: {
+        /* 名字可以是 "mathx"，也可以是 "std/mathx" 这种路径片段。
+         * 找到文件 → 编成函数 → 换一张全新的全局表跑一遍，
+         * 那张表就是模块命名空间（普通字典，mod.fn 直接按 key 取） */
+        const char *nm;
+        size_t nl;
+        char path[512];
+        char *src = NULL;
+        size_t len = 0;
+        ImpFunc *mf;
+        ImpV saved, mod;
+        char err[256];
+        if (!argc || !imp_v_is_ptr(args[0])) { set_err("import 需要模块名"); return imp_v_nil(); }
+        nm = imp_str_data(args[0]);
+        nl = imp_str_bytes(args[0]);
+        err[0] = 0;
+        {
+            static const char *dirs[] = { "", "lib/std/", "lib/", "../lib/std/", "../lib/" };
+            static const char *exts[] = { "", ".impor" };
+            int di, ei;
+            for (di = 0; di < 5 && !src; di++) {
+                for (ei = 0; ei < 2 && !src; ei++) {
+                    FILE *fp;
+                    long n;
+                    if (strlen(dirs[di]) + nl + strlen(exts[ei]) + 1 >= sizeof(path)) continue;
+                    path[0] = 0;
+                    strcat(path, dirs[di]);
+                    strncat(path, nm, nl < 200 ? nl : 200);
+                    strcat(path, exts[ei]);
+                    fp = fopen(path, "rb");
+                    if (!fp) continue;
+                    fseek(fp, 0, SEEK_END);
+                    n = ftell(fp);
+                    fseek(fp, 0, SEEK_SET);
+                    if (n < 0) { fclose(fp); continue; }
+                    src = (char *)malloc((size_t)n + 1);
+                    if (!src) { fclose(fp); continue; }
+                    if (n > 0 && fread(src, 1, (size_t)n, fp) != (size_t)n) { free(src); src = NULL; fclose(fp); continue; }
+                    src[n] = 0;
+                    len = (size_t)n;
+                    fclose(fp);
+                }
+            }
+        }
+        if (!src) { set_err("找不到模块 %.*s", (int)nl, nm); return imp_v_nil(); }
+        mf = imp_compile(src, len, err, sizeof(err));
+        free(src);
+        if (!mf) { set_err("模块 %.*s 编译失败：%s", (int)nl, nm, err); return imp_v_nil(); }
+        saved = g_globals;
+        mod = new_module_dict();
+        g_globals = mod;
+        /* 模块主体自己也要认这张表：它是一段普通函数，mod 不设就还是写主程序全局 */
+        mf->mod = mod;
+        vm_execute(mf, NULL, 0);
+        g_globals = saved;
+        bind_module_funcs(mod, mod);
+        return mod;
+    }
+    case BI_MAP:
+    case BI_FILTER: {
+        /* 闭包就是普通函数值，这里直接重入解释器跑它 —— 所以 map/filter 传 lambda 能直接用 */
+        ImpV fv = argc > 0 ? args[0] : imp_v_nil();
+        ImpV src = argc > 1 ? args[1] : imp_v_nil();
+        ImpFunc *uf;
+        ImpV out;
+        size_t n, i;
+        if (!imp_v_is_ptr(src) || imp_obj_type(src) != IMP_OT_LIST) return imp_v_nil();
+        uf = imp_v_as_func(fv);
+        if (!uf) return imp_v_nil();
+        n = imp_list_obj_len(src);
+        out = imp_list_obj_new(n ? n : 8);
+        for (i = 0; i < n; i++) {
+            ImpV item = imp_list_obj_get(src, i);
+            ImpV r;
+            r = vm_execute(uf, &item, 1);         /* 递归解释器跑这个函数 */
+            if (bi == BI_MAP) imp_list_obj_push(out, r);
+            else if (imp_v_truthy(r)) imp_list_obj_push(out, item);
+        }
+        return out;
+    }
+    case BI_INT: {
+        if (!argc) return imp_v_int(0);
+        if (imp_v_is_ptr(args[0]) && imp_obj_type(args[0]) == IMP_OT_STR)
+            return imp_v_int((int32_t)strtol(imp_str_data(args[0]), NULL, 10));
+        return imp_v_int(imp_v_as_int(args[0]));
+    }
+    case BI_FLOAT: {
+        if (!argc) return imp_v_double(0.0);
+        if (imp_v_is_ptr(args[0]) && imp_obj_type(args[0]) == IMP_OT_STR)
+            return imp_v_double(strtod(imp_str_data(args[0]), NULL));
+        return imp_v_double(imp_v_as_double(args[0]));
+    }
+    case BI_ABS: {
+        if (!argc) return imp_v_int(0);
+        if (imp_v_is_int(args[0])) {
+            int32_t x = imp_v_as_int(args[0]);
+            return imp_v_int(x < 0 ? -x : x);
+        }
+        {
+            double d = imp_v_as_double(args[0]);
+            return imp_v_double(d < 0 ? -d : d);
+        }
+    }
+    case BI_TYPE: return imp_str_new_cstr(argc ? imp_obj_type_name(args[0]) : "nil");
+    case BI_JSON_PARSE: {
+        ImpV pv = argc ? args[0] : imp_v_nil();
+        if (!imp_v_is_ptr(pv) || imp_obj_type(pv) != IMP_OT_STR) return imp_v_nil();
+        return imp_cjson_parse(imp_str_data(pv), imp_str_bytes(pv));
+    }
+    case BI_JSON_DUMP: {
+        ImpV pv = argc ? args[0] : imp_v_nil();
+        return imp_cjson_dump(pv);
+    }
+    case BI_REGEX_FIND: {
+        ImpV t1, t2;
+        if (argc < 2) return imp_v_int(-1);
+        t1 = args[0]; t2 = args[1];
+        if (!imp_v_is_ptr(t1) || imp_obj_type(t1) != IMP_OT_STR) return imp_v_int(-1);
+        if (!imp_v_is_ptr(t2) || imp_obj_type(t2) != IMP_OT_STR) return imp_v_int(-1);
+        return imp_v_int((int32_t)imp_cregex_find(imp_str_data(t1), imp_str_bytes(t1),
+                                                  imp_str_data(t2), imp_str_bytes(t2)));
+    }
+    case BI_REGEX_MATCH: {
+        ImpV t1, t2;
+        if (argc < 2) return imp_v_bool(0);
+        t1 = args[0]; t2 = args[1];
+        if (!imp_v_is_ptr(t1) || imp_obj_type(t1) != IMP_OT_STR) return imp_v_bool(0);
+        if (!imp_v_is_ptr(t2) || imp_obj_type(t2) != IMP_OT_STR) return imp_v_bool(0);
+        return imp_v_bool(imp_cregex_match(imp_str_data(t1), imp_str_bytes(t1),
+                                           imp_str_data(t2), imp_str_bytes(t2)));
+    }
+    case BI_REGEX_FIND_ALL:
+    case BI_REGEX_SPLIT: {
+        ImpV t1, t2;
+        int limit = 0;
+        if (argc < 2) return imp_list_obj_new(0);
+        t1 = args[0]; t2 = args[1];
+        if (!imp_v_is_ptr(t1) || imp_obj_type(t1) != IMP_OT_STR) return imp_list_obj_new(0);
+        if (!imp_v_is_ptr(t2) || imp_obj_type(t2) != IMP_OT_STR) return imp_list_obj_new(0);
+        if (argc > 2 && imp_v_is_number(args[2])) limit = imp_v_as_int(args[2]);
+        if (bi == BI_REGEX_SPLIT)
+            return imp_cregex_split(imp_str_data(t1), imp_str_bytes(t1),
+                                    imp_str_data(t2), imp_str_bytes(t2), limit);
+        return imp_cregex_find_all(imp_str_data(t1), imp_str_bytes(t1),
+                                   imp_str_data(t2), imp_str_bytes(t2), limit);
+    }
+    case BI_REGEX_REPLACE: {
+        ImpV t1, t2, t3;
+        int limit = 0;
+        if (argc < 3) return imp_v_nil();
+        t1 = args[0]; t2 = args[1]; t3 = args[2];
+        if (!imp_v_is_ptr(t1) || imp_obj_type(t1) != IMP_OT_STR) return imp_v_nil();
+        if (!imp_v_is_ptr(t2) || imp_obj_type(t2) != IMP_OT_STR) return imp_v_nil();
+        if (!imp_v_is_ptr(t3) || imp_obj_type(t3) != IMP_OT_STR) return imp_v_nil();
+        if (argc > 3 && imp_v_is_number(args[3])) limit = imp_v_as_int(args[3]);
+        return imp_cregex_replace(imp_str_data(t1), imp_str_bytes(t1),
+                                  imp_str_data(t2), imp_str_bytes(t2),
+                                  imp_str_data(t3), imp_str_bytes(t3), limit);
+    }
+    case BI_REGEX_SPANS: {
+        ImpV t1, t2;
+        int limit = 0;
+        if (argc < 2) return imp_list_obj_new(0);
+        t1 = args[0]; t2 = args[1];
+        if (!imp_v_is_ptr(t1) || imp_obj_type(t1) != IMP_OT_STR) return imp_list_obj_new(0);
+        if (!imp_v_is_ptr(t2) || imp_obj_type(t2) != IMP_OT_STR) return imp_list_obj_new(0);
+        if (argc > 2 && imp_v_is_number(args[2])) limit = imp_v_as_int(args[2]);
+        return imp_cregex_spans(imp_str_data(t1), imp_str_bytes(t1),
+                                imp_str_data(t2), imp_str_bytes(t2), limit);
+    }
+    case BI_STR_IS_ASCII: {
+        ImpV pv = argc ? args[0] : imp_v_nil();
+        ImpStr *st;
+        if (!imp_v_is_ptr(pv) || imp_obj_type(pv) != IMP_OT_STR) return imp_v_bool(0);
+        st = (ImpStr *)imp_obj_payload(imp_obj_of(imp_v_as_ptr(pv)));
+        /* ASCII 标记在建串时就算好了：不需要扫全文 */
+        return imp_v_bool((st->flags & IMP_STR_ASCII) ? 1 : 0);
+    }
+    case BI_NOW_US: return imp_v_int((int32_t)imp_now_us());
+    case BI_NOW_MS: return imp_v_int((int32_t)imp_now_ms());
+    case BI_NOW_S:  return imp_v_double(imp_now_seconds());
+    case BI_WALL_S: return imp_v_double(imp_wall_seconds());
+    case BI_SLEEP_MS: {
+        if (argc > 0 && imp_v_is_number(args[0])) imp_sleep_ms(imp_v_as_int(args[0]));
+        return imp_v_nil();
+    }
+    case BI_GC_PENDING: return imp_v_int(g_gc_pending_flag);
+    case BI_GC_DISABLE: {
+        /* 调试用：把延迟回收钉死，分配只记账不回收 */
+        imp_gc_defer(1);
+        return imp_v_nil();
+    }
+    case BI_GC_ENABLE: {
+        imp_gc_defer(0);
+        return imp_v_nil();
+    }
+    case BI_GC_COLLECT: {
+        /* 主动整堆回收：脚本里跑压力测试时用，顺便暴露悬空引用 */
+        imp_gc_collect();
+        return imp_v_nil();
+    }
+    case BI_GC_LIVE_OBJECTS: return imp_v_int((int32_t)imp_gc_live_objects());
+    case BI_GC_LIVE_BYTES:   return imp_v_int((int32_t)imp_gc_live_bytes());
+    case BI_GC_CHECK: {
+        char msg[256];
+        msg[0] = 0;
+        /* 语义：imp_gc_check_heap 返回 0 表示健康。
+         * 健康返回 true，不健康把原因作为字符串返回，方便脚本直接 print。 */
+        if (imp_gc_check_heap(msg, sizeof(msg)) == 0) return imp_v_bool(1);
+        if (!msg[0]) return imp_str_new_cstr("heap corrupt");
+        return imp_str_new_cstr(msg);
+    }
+    case BI_HOST_CALL: {
+        /* 5.18：脚本反向调宿主的 C 函数。
+         *   host_call("名字") / host_call("名字", "参数字符串")
+         * 没注册钩子时返回 nil —— 纯 CLI 里这个调用是安全的空操作，
+         * 不会因为"宿主不存在"直接把脚本炸掉。 */
+        const char *nm;
+        const char *aa;
+        const char *rv;
+        if (argc < 1 || !g_host_hook) return imp_v_nil();
+        nm = imp_str_data(to_str(args[0]));
+        aa = (argc > 1) ? imp_str_data(to_str(args[1])) : "";
+        rv = g_host_hook(g_host_ud, nm, aa);
+        if (!rv) return imp_v_nil();
+        return imp_str_new(rv, strlen(rv));
+    }
+    case BI_NOOP: return imp_v_nil();          /* 默认 __init__：什么都不做 */
+    case BI_RANGE: {
+        /* range(n) / range(a, b) / range(a, b, step)：直接建一个整数列表。
+         * 这是全语言最高频的内置函数，做成连续内存一次填满。 */
+        int32_t a = 0, b = 0, step = 1, i;
+        ImpV lst;
+        if (argc <= 0) return imp_list_obj_new(8);
+        if (argc == 1) { b = imp_v_is_int(args[0]) ? imp_v_as_int(args[0]) : (int32_t)imp_v_as_double(args[0]); }
+        else {
+            a = imp_v_is_int(args[0]) ? imp_v_as_int(args[0]) : (int32_t)imp_v_as_double(args[0]);
+            b = imp_v_is_int(args[1]) ? imp_v_as_int(args[1]) : (int32_t)imp_v_as_double(args[1]);
+            if (argc >= 3) step = imp_v_is_int(args[2]) ? imp_v_as_int(args[2]) : (int32_t)imp_v_as_double(args[2]);
+        }
+        if (step == 0) return imp_list_obj_new(8);
+        lst = imp_list_obj_new(8);
+        if (lst == 0) return imp_v_nil();
+        if (step > 0) { for (i = a; i < b; i += step) imp_list_obj_push(lst, imp_v_int(i)); }
+        else { for (i = a; i > b; i += step) imp_list_obj_push(lst, imp_v_int(i)); }
+        return lst;
+    }
+    default: return imp_v_nil();
+    }
+}
+
+/* ---------------- 主循环 ---------------- */
+
+#if defined(__GNUC__) || defined(__TINYC__) || defined(__clang__)
+#define USE_COMPUTED_GOTO 1
+#endif
+
+/* 沿类链收集字段默认值（方法不进实例） */
+static ImpV collect_defaults(ImpV cls)
+{
+    ImpV d = imp_dict_obj_new();
+    ImpV chain[64];
+    int n = 0, i;
+    ImpV cur = cls;
+    while (imp_v_is_ptr(cur) && imp_obj_type(cur) == IMP_OT_CLASS && n < 64) {
+        chain[n++] = cur;
+        cur = ((ImpClassO *)imp_v_as_ptr(cur))->parent;
+    }
+    for (i = n - 1; i >= 0; i--) {           /* 从根往下叠，子类覆盖父类 */
+        ImpClassO *c = (ImpClassO *)imp_v_as_ptr(chain[i]);
+        ImpDictO *md;
+        size_t cursor = 0, klen;
+        const char *k;
+        int64_t val;
+        if (!imp_v_is_ptr(c->members) || imp_obj_type(c->members) != IMP_OT_DICT) continue;
+        md = (ImpDictO *)imp_v_as_ptr(c->members);
+        while (imp_dict_iter(&md->d, &cursor, &k, &klen, &val)) {
+            ImpV v = (ImpV)(uint64_t)val;
+            if (imp_v_is_ptr(v) && imp_obj_type(v) == IMP_OT_FUNC) continue;
+            imp_dict_obj_set(d, k, klen, v);
+        }
+    }
+    return d;
+}
+
+/* 找方法。实例从自己的类往上找；from_parent 时从父类起步（super 用） */
+static ImpFunc *find_method(ImpV obj, const char *name, size_t len, int from_parent)
+{
+    ImpV cls, fn;
+    if (!imp_v_is_ptr(obj)) return NULL;
+    if (imp_obj_type(obj) == IMP_OT_DICT) {
+        /* 模块命名空间是普通字典：mod.fn(...) 就是按 key 取函数再调 */
+        if (!imp_dict_obj_get(obj, name, len, &fn)) return NULL;
+        if (!imp_v_is_ptr(fn) || imp_obj_type(fn) != IMP_OT_FUNC) return NULL;
+        return imp_v_as_func(fn);
+    }
+    if (imp_obj_type(obj) == IMP_OT_INST) cls = ((ImpInstO *)imp_v_as_ptr(obj))->cls;
+    else if (imp_obj_type(obj) == IMP_OT_CLASS) cls = obj;
+    else return NULL;
+    if (from_parent) {
+        if (!imp_v_is_ptr(cls)) return NULL;
+        cls = ((ImpClassO *)imp_v_as_ptr(cls))->parent;
+    }
+    if (!imp_class_lookup(cls, name, len, &fn)) return NULL;
+    if (!imp_v_is_ptr(fn) || imp_obj_type(fn) != IMP_OT_FUNC) return NULL;
+    return imp_v_as_func(fn);
+}
+
+/* 默认 __init__：必须是字节码函数而不是内置函数。
+ * 内置函数走 CALL 的另一条分支（弹掉 callee 与实参、只压回返回值），
+ * 而 new 之后紧跟的 CALL 依赖「self 占第 0 槽、返回值落在 callee 位」这套帧约定 */
+static ImpV g_default_init;
+
+static void make_default_init(void)
+{
+    ImpFunc *f = imp_func_new("__init__", 0);
+    if (!f) return;
+    f->arity = 1;
+    f->nlocals = 1;
+    imp_emit(&f->chunk, OP_NIL, 0);
+    imp_emit(&f->chunk, OP_RET, 0);
+    g_default_init = imp_func_value(f);
+    imp_gc_add_root(&g_default_init);
+}
+
+static void ensure_init(ImpV cls)
+{
+    ImpV tmp;
+    if (imp_class_lookup(cls, "__init__", 8, &tmp)) return;
+    if (!imp_v_is_ptr(g_default_init)) make_default_init();
+    imp_class_set_member(cls, "__init__", 8, g_default_init);
+}
+
+/* 异常处理器栈：每进一个 try 记一条（帧号、catch 起点、局部基址、栈深）。
+ * 抛出时从这里回退——跨帧也是这么退的，所以函数里的 raise 能被调用方的 catch 接住 */
+typedef struct {
+    uint32_t fi;
+    uint32_t ip;
+    ImpV    *base;
+    ImpV    *sp;
+} TryFrame;
+
+static TryFrame g_try[128];
+static int      g_ntry = 0;
+
+/* 重入支持：内置函数（map / filter）需要回头调 VM 函数，所以把「当前用到的栈顶」
+ * 记在全局，让下一次 vm_execute 从那里接着往下开帧，而不是覆盖外层的栈 */
+static ImpV *g_sp_top = NULL;
+static Frame *g_frame_top = NULL;
+
+static ImpV vm_execute(ImpFunc *entry, ImpV *args, int argc)
+{
+    ImpV *sp = g_sp_top ? g_sp_top : g_stack;
+    Frame *fr = g_frames;
+    uint32_t fi = g_frame_top ? (uint32_t)(g_frame_top - g_frames) : 0;
+    uint32_t fi_base = fi;
+    ImpV *saved_sp_top = g_sp_top;
+    Frame *saved_frame_top = g_frame_top;
+    int   saved_ntry = g_ntry;         /* 重入边界：异常不跨这条线跑到调用者手里 */
+    ImpV result = imp_v_nil();
+    uint8_t op;
+    const uint8_t *code;
+    ImpV *base;
+    uint32_t ip;
+    ImpFunc *fn;
+    int k;
+
+#ifdef USE_COMPUTED_GOTO
+    static void *tab[OP_COUNT];
+    static int inited = 0;
+#endif
+
+#define PUSH(x)  (*sp++ = (x))
+#define POP()    (*--sp)
+#define TOP()    (sp[-1])
+#define NEED(n)  do { if ((size_t)(sp - g_stack) + (size_t)(n) >= VM_STACK_VALUES) { set_err("值栈溢出"); goto vm_error; } } while (0)
+#ifdef USE_COMPUTED_GOTO
+#define DISPATCH() goto *tab[op]
+#else
+#define DISPATCH() goto dispatch
+#endif
+#define NEXT() do { \
+        if (g_gc_pending_flag) vm_safepoint(); \
+        if (g_watch) { \
+            if (g_break) { set_err("执行被中止（宿主请求）"); goto vm_error; } \
+            if (g_budget > 0 && --g_budget <= 0) { g_break = 1; set_err("执行预算用尽"); goto vm_error; } \
+            if (g_deadline_us && ((++g_tick & 4095) == 0) && imp_now_us() >= g_deadline_us) { \
+                g_break = 1; set_err("执行超时"); goto vm_error; } \
+        } \
+        op = code[ip++]; DISPATCH(); } while (0)
+#define BIN(expr) do { ImpV b = POP(); ImpV a = TOP(); TOP() = (expr); NEXT(); } while (0)
+
+/* ---- 整数特化快路径 ----
+ * 这几个宏直接掰位运算，不经过 imp_v_tag()/imp_v_int() 的函数调用：
+ * 解释器里 90% 的算术都是「两个小整数」，把它们从函数调用里救出来是最高性价比的一步。 */
+#define IMP_INT_TAGBITS (IMP_NAN_SPACE | ((ImpV)IMP_TAG_INT << IMP_TAG_SHIFT))
+#define VM_IS_INT(v)  (((v) & ~(ImpV)IMP_PAYLOAD) == IMP_INT_TAGBITS)
+#define VM_IVAL(v)    ((int32_t)(uint32_t)((v) & (ImpV)IMP_PAYLOAD))
+#define VM_MKINT(i)   (IMP_INT_TAGBITS | ((ImpV)(uint32_t)(i) & IMP_PAYLOAD))
+#define VM_INT_FIT(r) ((r) >= -2147483648LL && (r) <= 2147483647LL)
+
+/* 加减乘：命中整数就现场算，溢出才回落到通用函数（去升级大整数） */
+#define BIN_FAST(OP, expr) do {                                    \
+        ImpV b = POP();                                            \
+        ImpV a = TOP();                                            \
+        if (VM_IS_INT(a) && VM_IS_INT(b)) {                        \
+            int64_t r = (int64_t)VM_IVAL(a) OP (int64_t)VM_IVAL(b);\
+            if (VM_INT_FIT(r)) { TOP() = VM_MKINT((int32_t)r); NEXT(); } \
+        }                                                          \
+        TOP() = (expr);                                            \
+        NEXT();                                                    \
+    } while (0)
+
+/* 比较：整数直接比大小，别的类型才走 vm_cmp（字符串、列表、double 都在里面） */
+#define CMP_FAST(CMPOP, expr) do {                                 \
+        ImpV b = POP();                                            \
+        ImpV a = TOP();                                            \
+        if (VM_IS_INT(a) && VM_IS_INT(b)) {                        \
+            TOP() = imp_v_bool(VM_IVAL(a) CMPOP VM_IVAL(b));       \
+            NEXT();                                                \
+        }                                                          \
+        TOP() = (expr);                                            \
+        NEXT();                                                    \
+    } while (0)
+
+/* 指令边界上的回收点：此时 sp 才是可信的根上界 */
+#define vm_safepoint() do { \
+        /* 根区间上界就是当前 sp：sp 之上的格子是已经弹掉的死值，
+         * 里面的老指针会指向上一轮的对象，扫到它们等于把垃圾重新标活。*/ \
+        imp_gc_set_range(g_stack, sp); imp_gc_run_pending(); } while (0)
+
+    if (!g_stack || !g_frames || !entry) return imp_v_nil();
+    imp_vm_clear_error();
+    /* 运行期不直接回收，只在指令边界回收；入口函数本身不在值栈上，先当临时根压住 */
+    imp_gc_defer(1);
+    imp_gc_push_temp(imp_func_value(entry));
+    imp_gc_set_range(g_stack, g_stack);
+
+#ifdef USE_COMPUTED_GOTO
+    if (!inited) {
+        int i;
+        for (i = 0; i < OP_COUNT; i++) tab[i] = &&L_unknown;
+        tab[OP_NOP] = &&L_NOP;                  tab[OP_HALT] = &&L_HALT;
+        tab[OP_CONST] = &&L_CONST;              tab[OP_INT] = &&L_INT;
+        tab[OP_NIL] = &&L_NIL;                  tab[OP_TRUE] = &&L_TRUE;
+        tab[OP_FALSE] = &&L_FALSE;
+        tab[OP_LOAD_LOCAL] = &&L_LOAD_LOCAL;    tab[OP_STORE_LOCAL] = &&L_STORE_LOCAL;
+        tab[OP_LOAD_GLOBAL] = &&L_LOAD_GLOBAL;  tab[OP_STORE_GLOBAL] = &&L_STORE_GLOBAL;
+        tab[OP_POP] = &&L_POP;                  tab[OP_DUP] = &&L_DUP;
+        tab[OP_SWAP] = &&L_SWAP;
+        tab[OP_ADD] = &&L_ADD;                  tab[OP_SUB] = &&L_SUB;
+        tab[OP_MUL] = &&L_MUL;                  tab[OP_DIV] = &&L_DIV;
+        tab[OP_MOD] = &&L_MOD;                  tab[OP_FLOORDIV] = &&L_FLOORDIV;
+        tab[OP_POW] = &&L_POW;                  tab[OP_NEG] = &&L_NEG;
+        tab[OP_NOT] = &&L_NOT;
+        tab[OP_BAND] = &&L_BAND;                tab[OP_BOR] = &&L_BOR;
+        tab[OP_BXOR] = &&L_BXOR;                tab[OP_BNOT] = &&L_BNOT;
+        tab[OP_SHL] = &&L_SHL;                  tab[OP_SHR] = &&L_SHR;
+        tab[OP_EQ] = &&L_EQ;                    tab[OP_NE] = &&L_NE;
+        tab[OP_LT] = &&L_LT;                    tab[OP_LE] = &&L_LE;
+        tab[OP_GT] = &&L_GT;                    tab[OP_GE] = &&L_GE;
+        tab[OP_JUMP] = &&L_JUMP;                tab[OP_JUMP_IF_FALSE] = &&L_JIF;
+        tab[OP_JUMP_IF_FALSE_KEEP] = &&L_JIFK;   tab[OP_JUMP_IF_TRUE_KEEP] = &&L_JITK;
+        tab[OP_BUILD_LIST] = &&L_BUILD_LIST;    tab[OP_SUBSCR] = &&L_SUBSCR;
+        tab[OP_STORE_SUBSCR] = &&L_STORE_SUBSCR;
+        tab[OP_BUILD_DICT] = &&L_BUILD_DICT;    tab[OP_BUILD_SET] = &&L_BUILD_SET;
+        tab[OP_IN] = &&L_IN;
+        tab[OP_BUILD_CLASS] = &&L_BUILD_CLASS;      tab[OP_BUILD_CLASS_EXT] = &&L_BUILD_CLASS_EXT;
+        tab[OP_NEW] = &&L_NEW;
+        tab[OP_GET_ATTR] = &&L_GET_ATTR;            tab[OP_SET_ATTR] = &&L_SET_ATTR;
+        tab[OP_CALL_METHOD] = &&L_CALL_METHOD;      tab[OP_CALL_SUPER] = &&L_CALL_METHOD;
+        tab[OP_LEN] = &&L_LEN;                  tab[OP_CALL] = &&L_CALL;
+        tab[OP_RET] = &&L_RET;                  tab[OP_BUILD_FUNC] = &&L_BUILD_FUNC;
+        tab[OP_LOAD_UPVAL] = &&L_LOAD_UPVAL;    tab[OP_STORE_UPVAL] = &&L_STORE_UPVAL;
+        tab[OP_CLOSURE] = &&L_CLOSURE;
+        tab[OP_TRY] = &&L_TRY;                  tab[OP_END_TRY] = &&L_END_TRY;
+        tab[OP_THROW] = &&L_THROW;              tab[OP_INSTANCE_OF] = &&L_INSTANCE_OF;
+        tab[OP_WITH_ENTER] = &&L_WITH_ENTER;    tab[OP_WITH_EXIT] = &&L_WITH_EXIT;
+        inited = 1;
+    }
+#endif
+
+    /* 顶层帧：形参就位，其余槽位填 nil */
+    fr[fi].fn = entry;
+    fr[fi].ip = 0;
+    fr[fi].base = sp;
+    base = sp;
+    ip = 0;
+    fn = entry;
+    code = fn->chunk.code;
+    for (k = 0; k < argc; k++) PUSH(args[k]);
+    for (k = argc; k < fn->nlocals; k++) PUSH(imp_v_nil());
+    if (fi > g_stats.max_depth) g_stats.max_depth = fi;
+    if (!code || fn->chunk.len == 0) { set_err("函数 %s 没有字节码", fn->name ? fn->name : "?"); goto vm_error; }
+    op = code[ip++];
+    DISPATCH();
+
+#ifndef USE_COMPUTED_GOTO
+dispatch:
+    switch (op) {
+    case OP_NOP: goto L_NOP;                case OP_HALT: goto L_HALT;
+    case OP_CONST: goto L_CONST;            case OP_INT: goto L_INT;
+    case OP_NIL: goto L_NIL;                case OP_TRUE: goto L_TRUE;
+    case OP_FALSE: goto L_FALSE;
+    case OP_LOAD_LOCAL: goto L_LOAD_LOCAL;  case OP_STORE_LOCAL: goto L_STORE_LOCAL;
+    case OP_LOAD_GLOBAL: goto L_LOAD_GLOBAL; case OP_STORE_GLOBAL: goto L_STORE_GLOBAL;
+    case OP_POP: goto L_POP;                case OP_DUP: goto L_DUP;
+    case OP_SWAP: goto L_SWAP;
+    case OP_ADD: goto L_ADD;                case OP_SUB: goto L_SUB;
+    case OP_MUL: goto L_MUL;                case OP_DIV: goto L_DIV;
+    case OP_MOD: goto L_MOD;                case OP_FLOORDIV: goto L_FLOORDIV;
+    case OP_POW: goto L_POW;                case OP_NEG: goto L_NEG;
+    case OP_NOT: goto L_NOT;
+    case OP_BAND: goto L_BAND;              case OP_BOR: goto L_BOR;
+    case OP_BXOR: goto L_BXOR;              case OP_BNOT: goto L_BNOT;
+    case OP_SHL: goto L_SHL;                case OP_SHR: goto L_SHR;
+    case OP_EQ: goto L_EQ;                  case OP_NE: goto L_NE;
+    case OP_LT: goto L_LT;                  case OP_LE: goto L_LE;
+    case OP_GT: goto L_GT;                  case OP_GE: goto L_GE;
+    case OP_JUMP: goto L_JUMP;              case OP_JUMP_IF_FALSE: goto L_JIF;
+    case OP_JUMP_IF_FALSE_KEEP: goto L_JIFK; case OP_JUMP_IF_TRUE_KEEP: goto L_JITK;
+    case OP_BUILD_LIST: goto L_BUILD_LIST;  case OP_SUBSCR: goto L_SUBSCR;
+    case OP_STORE_SUBSCR: goto L_STORE_SUBSCR;
+    case OP_LEN: goto L_LEN;                case OP_CALL: goto L_CALL;
+    case OP_RET: goto L_RET;                case OP_BUILD_FUNC: goto L_BUILD_FUNC;
+    case OP_LOAD_UPVAL: goto L_LOAD_UPVAL;  case OP_STORE_UPVAL: goto L_STORE_UPVAL;
+    case OP_CLOSURE: goto L_CLOSURE;
+    case OP_TRY: goto L_TRY;                case OP_END_TRY: goto L_END_TRY;
+    case OP_THROW: goto L_THROW;            case OP_INSTANCE_OF: goto L_INSTANCE_OF;
+    default: goto L_unknown;
+    }
+#endif
+
+L_NOP:   NEXT();
+L_CONST: PUSH(fn->chunk.consts[rd32(code + ip)]); ip += 4; NEXT();
+L_INT:   PUSH(imp_v_int((int32_t)rd32(code + ip))); ip += 4; NEXT();
+L_NIL:   PUSH(imp_v_nil());  NEXT();
+L_TRUE:  PUSH(imp_v_bool(1)); NEXT();
+L_FALSE: PUSH(imp_v_bool(0)); NEXT();
+
+L_LOAD_LOCAL:  PUSH(base[rd16(code + ip)]); ip += 2; NEXT();
+L_STORE_LOCAL: base[rd16(code + ip)] = TOP(); sp--; ip += 2; NEXT();
+
+L_LOAD_UPVAL: {
+    uint16_t k = rd16(code + ip);
+    ip += 2;
+    PUSH((fn->upvals && k < fn->nupvals) ? fn->upvals[k] : imp_v_nil());
+    NEXT();
+}
+L_STORE_UPVAL: {
+    uint16_t k = rd16(code + ip);
+    ip += 2;
+    if (fn->upvals && k < fn->nupvals) fn->upvals[k] = TOP();
+    sp--;
+    NEXT();
+}
+
+/* 闭包：把模板函数的字节码拷一份（常量池共享同一批值），
+ * 再把「源槽位表」里指到的当前帧值拷进 upvals —— 按值捕获，
+ * 所以外层返回后闭包依然可用，也不需要 cycle collector 之外的东西 */
+L_CLOSURE: {
+    ImpV fv = fn->chunk.consts[rd32(code + ip)];
+    ImpV cv = fn->chunk.consts[rd32(code + ip + 4)];
+    ImpFunc *src = imp_v_as_func(fv);
+    ImpFunc *nf;
+    uint16_t ncaps = 0, i;
+    ip += 8;
+    if (!src) { set_err("闭包模板不是函数"); PUSH(imp_v_nil()); NEXT(); }
+    if (imp_v_is_ptr(cv) && imp_obj_type(cv) == IMP_OT_STR)
+        ncaps = (uint16_t)(imp_str_bytes(cv) / 2);
+    if (ncaps > 64) ncaps = 64;
+    nf = imp_func_new(src->name ? src->name : "lambda", src->arity);
+    if (!nf) { set_err("内存不足"); PUSH(imp_v_nil()); NEXT(); }
+    nf->nlocals = src->nlocals;
+    nf->bi = -1;
+    {
+        ImpChunk *sc = &src->chunk, *dc = &nf->chunk;
+        if (sc->len) {
+            dc->code = (uint8_t *)malloc(sc->len);
+            dc->lines = (uint32_t *)malloc((size_t)sc->len * sizeof(uint32_t));
+            if (!dc->code || !dc->lines) { set_err("内存不足"); PUSH(imp_v_nil()); NEXT(); }
+            memcpy(dc->code, sc->code, sc->len);
+            memcpy(dc->lines, sc->lines, (size_t)sc->len * sizeof(uint32_t));
+            dc->len = dc->cap = sc->len;
+        }
+        if (sc->nconst) {
+            dc->consts = (ImpV *)malloc((size_t)sc->nconst * sizeof(ImpV));
+            if (!dc->consts) { set_err("内存不足"); PUSH(imp_v_nil()); NEXT(); }
+            memcpy(dc->consts, sc->consts, (size_t)sc->nconst * sizeof(ImpV));
+            dc->nconst = dc->cconst = sc->nconst;
+        }
+    }
+    if (ncaps) {
+        const uint8_t *cb = (const uint8_t *)imp_str_data(cv);
+        nf->upvals = (ImpV *)malloc((size_t)ncaps * sizeof(ImpV));
+        nf->nupvals = ncaps;
+        for (i = 0; i < ncaps; i++) {
+            uint16_t srcslot = (uint16_t)(cb[i * 2] | (cb[i * 2 + 1] << 8));
+            if (srcslot < fn->nlocals) nf->upvals[i] = base[srcslot];
+            else {
+                uint16_t k = (uint16_t)(srcslot - fn->nlocals);
+                nf->upvals[i] = (fn->upvals && k < fn->nupvals) ? fn->upvals[k] : imp_v_nil();
+            }
+        }
+    }
+    PUSH(imp_func_value(nf));
+    NEXT();
+}
+
+L_LOAD_GLOBAL: {
+    ImpV name = fn->chunk.consts[rd32(code + ip)];
+    ImpV tbl = fn->mod;
+    ImpV out;
+    ip += 4;
+    if (!imp_v_is_nil(tbl) && imp_v_is_ptr(tbl) &&
+        imp_dict_obj_get(tbl, imp_str_data(name), imp_str_bytes(name), &out)) {
+        PUSH(out);
+        NEXT();
+    }
+    if (!imp_v_is_nil(tbl) && imp_v_is_ptr(tbl) &&
+        imp_obj_type(tbl) == IMP_OT_DICT) {
+        /* 模块自己的表里没有就是真的没有：别掉进主程序的同名变量，
+         * 否则模块里一个笔误就会悄悄读到用户脚本的变量。
+         * 内建（print/len/str…）在 import 时就已预填进模块表，这里不必兜底。 */
+        PUSH(imp_v_nil());
+        NEXT();
+    }
+    PUSH(imp_vm_get_global(imp_str_data(name), imp_str_bytes(name)));
+    NEXT();
+}
+
+L_STORE_GLOBAL: {
+    ImpV name = fn->chunk.consts[rd32(code + ip)];
+    ImpV tbl = fn->mod;
+    ip += 4;
+    if (!imp_v_is_nil(tbl) && imp_v_is_ptr(tbl) && imp_obj_type(tbl) == IMP_OT_DICT)
+        imp_dict_obj_set(tbl, imp_str_data(name), imp_str_bytes(name), TOP());
+    else
+        imp_vm_set_global(imp_str_data(name), imp_str_bytes(name), TOP());
+    sp--;
+    NEXT();
+}
+
+L_POP:  sp--; NEXT();
+L_DUP:  { ImpV t = TOP(); PUSH(t); NEXT(); }   /* 不能写 PUSH(TOP())：tcc 会先自增 sp 再取值 */
+L_SWAP: { ImpV t = TOP(); TOP() = sp[-2]; sp[-2] = t; } NEXT();
+
+L_ADD: BIN_FAST(+, vm_add(a, b));
+L_SUB: BIN_FAST(-, imp_v_sub(a, b));
+L_MUL: BIN_FAST(*, imp_v_mul(a, b));
+L_DIV: BIN(imp_v_div(a, b));
+L_MOD: BIN(imp_v_mod(a, b));
+L_FLOORDIV: BIN(imp_v_floordiv(a, b));
+L_POW: BIN(imp_v_pow(a, b));
+
+L_NEG: {
+    ImpV a = TOP();
+    TOP() = imp_v_is_int(a) ? imp_v_int(-imp_v_as_int(a)) : imp_v_neg(a);
+    NEXT();
+}
+
+L_NOT: TOP() = imp_v_bool(!imp_v_truthy(TOP())); NEXT();
+
+L_BAND: BIN(imp_v_int((int32_t)((uint32_t)imp_v_as_int(a) & (uint32_t)imp_v_as_int(b))));
+L_BOR:  BIN(imp_v_int((int32_t)((uint32_t)imp_v_as_int(a) | (uint32_t)imp_v_as_int(b))));
+L_BXOR: BIN(imp_v_int((int32_t)((uint32_t)imp_v_as_int(a) ^ (uint32_t)imp_v_as_int(b))));
+L_SHL:  BIN(imp_v_int((int32_t)((uint32_t)imp_v_as_int(a) << (uint32_t)imp_v_as_int(b))));
+L_SHR:  BIN(imp_v_int((int32_t)((uint32_t)imp_v_as_int(a) >> (uint32_t)imp_v_as_int(b))));
+L_BNOT: TOP() = imp_v_int(~imp_v_as_int(TOP())); NEXT();
+
+L_EQ: BIN(a == b ? imp_v_bool(1) : imp_v_bool(vm_eq(a, b)));   /* 同一份比特必然相等：整数和同对象直接命中 */
+L_NE: BIN(a == b ? imp_v_bool(0) : imp_v_bool(!vm_eq(a, b)));
+L_LT: CMP_FAST(<, ({ int ok; int c = vm_cmp(a, b, &ok); imp_v_bool(ok && c < 0); }));
+L_LE: CMP_FAST(<=, ({ int ok; int c = vm_cmp(a, b, &ok); imp_v_bool(ok && c <= 0); }));
+L_GT: CMP_FAST(>, ({ int ok; int c = vm_cmp(a, b, &ok); imp_v_bool(ok && c > 0); }));
+L_GE: CMP_FAST(>=, ({ int ok; int c = vm_cmp(a, b, &ok); imp_v_bool(ok && c >= 0); }));
+
+L_JUMP: ip = (uint32_t)((int64_t)ip + 4 + (int32_t)rd32(code + ip)); NEXT();
+
+L_JIF: {
+    ImpV v = POP();
+    if (!imp_v_truthy(v)) ip = (uint32_t)((int64_t)ip + 4 + (int32_t)rd32(code + ip));
+    else ip += 4;
+    NEXT();
+}
+
+L_JIFK: {
+    if (!imp_v_truthy(TOP())) ip = (uint32_t)((int64_t)ip + 4 + (int32_t)rd32(code + ip));
+    else { sp--; ip += 4; }
+    NEXT();
+}
+
+L_JITK: {
+    if (imp_v_truthy(TOP())) ip = (uint32_t)((int64_t)ip + 4 + (int32_t)rd32(code + ip));
+    else { sp--; ip += 4; }
+    NEXT();
+}
+
+L_BUILD_LIST: {
+    uint16_t n = rd16(code + ip);
+    ImpV l;
+    int j;
+    ip += 2;
+    NEED(1);
+    l = imp_list_obj_new(n);
+    for (j = 0; j < n; j++) imp_list_obj_push(l, sp[-(int)n + j]);
+    sp -= n;
+    PUSH(l);
+    NEXT();
+}
+
+L_SUBSCR: { ImpV key = POP(); ImpV obj = TOP(); TOP() = vm_subscr(obj, key); NEXT(); }
+
+L_STORE_SUBSCR: {
+    ImpV val = POP(), key = POP(), obj = POP();
+    vm_store_subscr(obj, key, val);
+    NEXT();
+}
+
+L_BUILD_CLASS: {
+    uint32_t ki = rd32(code + ip);
+    ImpV members = POP();
+    ImpV namev = fn->chunk.consts[ki];
+    ImpV c;
+    ip += 4;
+    c = imp_class_obj_new(namev, imp_v_nil());
+    PUSH(c);
+    if (imp_v_is_ptr(members) && imp_obj_type(members) == IMP_OT_DICT) {
+        ImpClassO *cc = (ImpClassO *)imp_v_as_ptr(c);
+        ImpDictO *src = (ImpDictO *)imp_v_as_ptr(members);
+        size_t cursor = 0, klen;
+        const char *k;
+        int64_t val;
+        while (imp_dict_iter(&src->d, &cursor, &k, &klen, &val))
+            imp_dict_obj_set(cc->members, k, klen, (ImpV)(uint64_t)val);
+    }
+    ensure_init(c);
+    NEXT();
+}
+
+L_BUILD_CLASS_EXT: {
+    uint32_t ki = rd32(code + ip);
+    ImpV members = POP();
+    ImpV parent = POP();
+    ImpV namev = fn->chunk.consts[ki];
+    ImpV c;
+    ip += 4;
+    c = imp_class_obj_new(namev, parent);
+    PUSH(c);
+    if (imp_v_is_ptr(members) && imp_obj_type(members) == IMP_OT_DICT) {
+        ImpClassO *cc = (ImpClassO *)imp_v_as_ptr(c);
+        ImpDictO *src = (ImpDictO *)imp_v_as_ptr(members);
+        size_t cursor = 0, klen;
+        const char *k;
+        int64_t val;
+        while (imp_dict_iter(&src->d, &cursor, &k, &klen, &val))
+            imp_dict_obj_set(cc->members, k, klen, (ImpV)(uint64_t)val);
+    }
+    ensure_init(c);
+    NEXT();
+}
+
+/* new：栈 [类, 实参...] → [实例(结果), 实例(self), 实参...]，再接 CALL nargs+1 与 POP */
+L_NEW: {
+    uint16_t nargs = rd16(code + ip);
+    ImpV cls, inst, defaults;
+    ip += 2;
+    cls = sp[-(int)nargs - 1];
+    if (!imp_v_is_ptr(cls) || imp_obj_type(cls) != IMP_OT_CLASS) {
+        set_err("new 后面不是类（%s）", imp_obj_type_name(cls));
+        sp -= (int)nargs + 1;
+        PUSH(imp_v_nil());
+        NEXT();
+    }
+    NEED(16);
+    defaults = collect_defaults(cls);
+    inst = imp_inst_obj_new(cls, defaults);
+    {
+        /* struct 语义：类里没有真正的 __init__ 时，new Point(3, 4) 按字段声明顺序
+         * 依次填进实例字段。有 __init__ 就完全交给它，这里一个字都不碰。 */
+        ImpFunc *initf = find_method(cls, "__init__", 8, 0);
+        int real_init = !(initf && imp_v_is_ptr(g_default_init) && initf == imp_v_as_func(g_default_init));
+        if (!real_init && nargs > 0 && imp_v_is_ptr(defaults) && imp_obj_type(defaults) == IMP_OT_DICT) {
+            ImpDictO *dd = (ImpDictO *)imp_v_as_ptr(defaults);
+            ImpInstO *ii = (ImpInstO *)imp_v_as_ptr(inst);
+            size_t cur = 0, kl;
+            const char *kk;
+            int64_t vv;
+            int used = 0;
+            while (used < (int)nargs && imp_dict_iter(&dd->d, &cur, &kk, &kl, &vv)) {
+                imp_dict_obj_set(ii->fields, kk, kl, sp[-(int)nargs + used]);
+                used++;
+            }
+        }
+    }
+    {
+        /* 布局：[类, 实参...] → [实例(结果), __init__ 函数, 实例(self), 实参...]
+         * 类名那格直接变成「结果位」（EPL 之后 POP 掉 __init__ 的返回值就露出它），
+         * 后面依次是 callee 与 self，实参整体上移两格。
+         * 顺序不能反：memmove 的目的段起点就是 self 位，先写会被实参盖掉 */
+        ImpFunc *cf = find_method(cls, "__init__", 8, 0);
+        ImpV *ob = sp - nargs;
+        if (nargs) memmove(ob + 2, ob, sizeof(ImpV) * nargs);
+        ob[-1] = inst;                                   /* 结果位 */
+        ob[0] = cf ? imp_func_value(cf) : imp_v_nil();   /* callee */
+        ob[1] = inst;                                    /* self */
+        sp += 2;
+    }
+    NEXT();
+}
+
+L_GET_ATTR: {
+    uint32_t ki = rd32(code + ip);
+    ImpV objv = POP();
+    ImpV namev = fn->chunk.consts[ki];
+    ImpV out;
+    int found = 0;
+    ip += 4;
+    if (imp_v_is_ptr(objv) && imp_obj_type(objv) == IMP_OT_INST) {
+        ImpInstO *in = (ImpInstO *)imp_v_as_ptr(objv);
+        found = imp_dict_obj_get(in->fields, imp_str_data(namev), imp_str_bytes(namev), &out);
+        if (!found) found = imp_class_lookup(in->cls, imp_str_data(namev), imp_str_bytes(namev), &out);
+    } else if (imp_v_is_ptr(objv) && imp_obj_type(objv) == IMP_OT_CLASS) {
+        ImpClassO *c = (ImpClassO *)imp_v_as_ptr(objv);
+        found = imp_dict_obj_get(c->members, imp_str_data(namev), imp_str_bytes(namev), &out);
+    } else if (imp_v_is_ptr(objv) && imp_obj_type(objv) == IMP_OT_DICT) {
+        /* 模块命名空间就是普通字典，mod.fn 直接按 key 取 */
+        found = imp_dict_obj_get(objv, imp_str_data(namev), imp_str_bytes(namev), &out);
+    }
+    PUSH(found ? out : imp_v_nil());
+    NEXT();
+}
+
+L_SET_ATTR: {
+    uint32_t ki = rd32(code + ip);
+    ImpV val = POP();
+    ImpV objv = POP();
+    ImpV namev = fn->chunk.consts[ki];
+    ip += 4;
+    if (imp_v_is_ptr(objv) && imp_obj_type(objv) == IMP_OT_INST) {
+        ImpInstO *in = (ImpInstO *)imp_v_as_ptr(objv);
+        imp_dict_obj_set(in->fields, imp_str_data(namev), imp_str_bytes(namev), val);
+    } else if (imp_v_is_ptr(objv) && imp_obj_type(objv) == IMP_OT_CLASS) {
+        imp_class_set_member(objv, imp_str_data(namev), imp_str_bytes(namev), val);
+    }
+    NEXT();
+}
+
+/* 方法调用的公共尾巴：self 已经在栈上（第 0 个实参），这里只负责开新帧 */
+L_CALL_METHOD: {
+    uint16_t ki = rd16(code + ip);
+    uint16_t nargs = rd16(code + ip + 2);
+    ImpV namev = fn->chunk.consts[ki];
+    ImpV objv = sp[-(int)nargs - 1];
+    ImpFunc *cf;
+    int from_parent = (op == OP_CALL_SUPER);
+    ip += 4;
+    cf = find_method(objv, imp_str_data(namev), imp_str_bytes(namev), from_parent);
+    if (g_stats_on) g_stats.calls++;
+    if (!cf && imp_v_is_ptr(objv) && imp_obj_type(objv) == IMP_OT_DICT) {
+        /* mod.名字(...)：模块字典不是实例，先按字典成员查。
+         * 命中类：就地造一个实例，把「对象」那格换成实例，再按普通方法调用
+         * 跑 __init__——帧布局与 obj.method(...) 完全一致，不递归、不动 sp。 */
+        ImpV mv;
+        if (imp_dict_obj_get(objv, imp_str_data(namev), imp_str_bytes(namev), &mv)) {
+            if (imp_v_is_ptr(mv) && imp_obj_type(mv) == IMP_OT_CLASS) {
+                /* mod.Cls(实参…)：造实例 → 跑 __init__ → 返回实例。
+                 * 全程三件东西必须待在值栈上：类、默认值表、实例（外加 __init__ 函数），
+                 * 否则递归调用里的 GC 会把它们当垃圾收走。 */
+                ImpV inst, dd;
+                ImpV *ob = sp - (int)nargs;
+                ImpFunc *icf;
+                NEED((int)nargs + 20);
+                ob = sp - (int)nargs;
+                ob[-1] = mv;                   /* 类占住 obj 槽 */
+                g_sp_top = sp;
+                dd = collect_defaults(mv);
+                PUSH(dd);                      /* 默认表上栈 */
+                inst = imp_inst_obj_new(mv, dd);
+                POP();
+                ob = sp - (int)nargs;
+                PUSH(inst);                    /* 实例上栈：既是保护，也是递归的起点 */
+                icf = find_method(mv, "__init__", 8, 0);
+                if (icf && icf->bi < 0) {
+                    ImpV *argv2 = (ImpV *)malloc(sizeof(ImpV) * (size_t)((int)nargs + 1));
+                    if (argv2) {
+                        int j;
+                        argv2[0] = inst;
+                        for (j = 0; j < (int)nargs; j++) argv2[j + 1] = ob[j];
+                        g_sp_top = sp;
+                        g_frame_top = fr + fi + 1;
+                        imp_vm_call_value(imp_func_value(icf), argv2, (int)nargs + 1);
+                        free(argv2);
+                    }
+                }
+                POP();
+                ob = sp - (int)nargs;
+                sp = ob - 1;
+                PUSH(inst);
+                NEXT();
+            } else if (imp_v_is_ptr(mv) && imp_obj_type(mv) == IMP_OT_FUNC) {
+                cf = imp_v_as_func(mv);
+            }
+        }
+    }
+    if (!cf) {
+        int mi = method_id(objv, imp_str_data(namev), imp_str_bytes(namev));
+        if (mi) {
+            ImpV r = method_call(mi, sp - (int)nargs - 1, (int)nargs + 1);
+            sp -= (int)nargs + 1;
+            PUSH(r);
+            NEXT();
+        }
+        set_err("对象没有方法 %s", imp_str_data(namev));
+        report_err(g_err);
+        sp -= (int)nargs + 1;
+        PUSH(imp_v_nil());
+        NEXT();
+    }
+    if (cf->bi >= 0) {
+        ImpV r;
+        g_sp_top = sp;                       /* 重入起点：map/filter 回调从这里开帧 */
+        g_frame_top = fr + fi + 1;
+        r = call_builtin(cf->bi, sp - nargs, (int)nargs);
+        sp -= (int)nargs + 1;
+        PUSH(r);
+        NEXT();
+    }
+    if (imp_v_is_ptr(objv) && imp_obj_type(objv) == IMP_OT_DICT) {
+        /* mod.fn(...)：模块命名空间不是实例，没有 self 可传。
+         * 直接把「对象」那一格换成函数，实参原地不动当普通调用跑 */
+        ImpV *ob = sp - nargs;
+        int j;
+        if (fi + 2 >= VM_MAX_FRAMES) { set_err("调用栈过深（%u 层）", fi); goto vm_error; }
+        ob[-1] = imp_func_value(cf);
+        fr[fi].ip = ip;
+        NEED(cf->nlocals - (int)nargs + 8);
+        for (j = nargs; j < cf->nlocals; j++) ob[j] = imp_v_nil();
+        sp = ob + cf->nlocals;
+        fi++;
+        fr[fi].fn = cf;
+        fr[fi].ip = 0;
+        fr[fi].base = ob;
+        base = ob;
+        fn = cf;
+        code = cf->chunk.code;
+        ip = 0;
+        if (fi > g_stats.max_depth) g_stats.max_depth = fi;
+        NEXT();
+    }
+    {   /* 栈 [对象, 实参...] → [方法函数, 对象(self), 实参...]。
+         * 跟普通 CALL 保持同一套帧约定：callee 在 base 前面一格，
+         * 于是返回值正好落在原来「对象」那一格里，谁也不用额外腾位置 */
+        ImpV *ob = sp - nargs;
+        ImpV *nb;
+        int j;
+        if (fi + 2 >= VM_MAX_FRAMES) { set_err("调用栈过深（%u 层）", fi); goto vm_error; }
+        NEED(16);
+        memmove(ob + 1, ob, sizeof(ImpV) * nargs);
+        ob[-1] = imp_func_value(cf);     /* callee 位 */
+        ob[0] = objv;                    /* self 位 */
+        sp += 1;
+        fr[fi].ip = ip;
+        NEED(cf->nlocals - nargs + 8);
+        nb = sp - nargs - 1;             /* 指向 self，就是 base（callee 在它前一格） */
+        for (j = nargs + 1; j < cf->nlocals; j++) nb[j] = imp_v_nil();
+        sp = nb + cf->nlocals;
+        fi++;
+        fr[fi].fn = cf;
+        fr[fi].ip = 0;
+        fr[fi].base = nb;
+        base = nb;
+        fn = cf;
+        code = cf->chunk.code;
+        ip = 0;
+        if (fi > g_stats.max_depth) g_stats.max_depth = fi;
+    }
+    NEXT();
+}
+
+/* with 协议的收尾：__exit__(nil,nil,nil) 优先，其次 close()。
+ * 两条指令都自己搭帧，前端只负责压对象、最后 POP 掉返回值。
+ * 返回值统一落在「对象」那一格里，所以前端看到的栈深度不变 */
+L_WITH_ENTER: {
+    ImpV objv = TOP();
+    ImpFunc *cf = find_method(objv, "__enter__", 9, 0);
+    if (!cf) { NEXT(); }                       /* 没有 __enter__：对象自己当上下文 */
+    if (cf->bi >= 0) {                         /* 内置函数没法当方法用，直接跳过 */
+        NEXT();
+    }
+    {
+        ImpV *ob = sp - 1;                     /* ob[-1] 就是对象那一格 */
+        int j;
+        if (fi + 2 >= VM_MAX_FRAMES) { set_err("调用栈过深（%u 层）", fi); goto vm_error; }
+        NEED(16);
+        ob[0] = objv;                          /* self 位（对象本来就在这儿，写一遍更省心） */
+        ob[-1] = imp_func_value(cf);           /* callee 位 */
+        sp += 1;
+        fr[fi].ip = ip;
+        {
+            ImpV *nb = sp - 0 - 1;             /* 指向 self */
+            for (j = 1; j < cf->nlocals; j++) nb[j] = imp_v_nil();
+            sp = nb + cf->nlocals;
+        }
+        /* 注意：这里绝对不能写 fr[fi].base（fi 还是调用者），否则 RET 复位就错位 */
+        fi++;
+        fr[fi].fn = cf;
+        fr[fi].ip = 0;
+        fr[fi].base = sp - cf->nlocals;
+        base = fr[fi].base;
+        fn = cf;
+        code = cf->chunk.code;
+        ip = 0;
+        if (fi > g_stats.max_depth) g_stats.max_depth = fi;
+    }
+    NEXT();
+}
+
+L_WITH_EXIT: {
+    ImpV objv = POP();
+    ImpFunc *cf = find_method(objv, "__exit__", 8, 0);
+    int nargs = 3;                             /* __exit__(self, nil, nil, nil) */
+    if (!cf) {
+        cf = find_method(objv, "close", 5, 0);
+        nargs = 0;                             /* close(self) */
+    }
+    if (!cf || cf->bi >= 0) {
+        PUSH(imp_v_nil());                     /* 什么都不用收尾 */
+        NEXT();
+    }
+    {
+        int j;
+        if (fi + 2 >= VM_MAX_FRAMES) { set_err("调用栈过深（%u 层）", fi); goto vm_error; }
+        NEED(16);
+        PUSH(imp_func_value(cf));              /* callee */
+        PUSH(objv);                            /* self */
+        for (j = 0; j < nargs; j++) PUSH(imp_v_nil());
+        fr[fi].ip = ip;
+        {
+            ImpV *nb = sp - nargs - 1;         /* 指向 self */
+            for (j = nargs + 1; j < cf->nlocals; j++) nb[j] = imp_v_nil();
+            sp = nb + cf->nlocals;
+            base = nb;                          /* 只给新帧用，调用者帧的 base 不能碰 */
+        }
+        fi++;
+        fr[fi].fn = cf;
+        fr[fi].ip = 0;
+        fr[fi].base = base;
+        fn = cf;
+        code = cf->chunk.code;
+        ip = 0;
+        if (fi > g_stats.max_depth) g_stats.max_depth = fi;
+    }
+    NEXT();
+}
+
+L_BUILD_DICT: {
+    uint16_t n = rd16(code + ip);
+    ImpV d;
+    int j;
+    ip += 2;
+    d = imp_dict_obj_new();
+    sp -= (int)n * 2;
+    for (j = 0; j < (int)n; j++) {
+        ImpV k = sp[j * 2], v = sp[j * 2 + 1];
+        if (imp_v_is_ptr(k) && imp_obj_of(imp_v_as_ptr(k))->type == IMP_OT_STR)
+            imp_dict_obj_set(d, imp_str_data(k), imp_str_bytes(k), v);
+    }
+    PUSH(d);                            /* sp 已经降过 2n，这里只补字典本身 */
+    NEXT();
+}
+
+L_BUILD_SET: {
+    uint16_t n = rd16(code + ip);
+    ImpV s;
+    int j;
+    ip += 2;
+    s = imp_set_obj_new((size_t)(n ? n * 2 : 8));
+    sp -= n;
+    for (j = 0; j < (int)n; j++) imp_set_obj_add(s, sp[j]);
+    sp += n;
+    PUSH(s);
+    NEXT();
+}
+
+L_IN: {
+    ImpV cont = POP();          /* 栈顶是容器（编译顺序：先元素后容器） */
+    ImpV item = POP();
+    PUSH(imp_v_bool(vm_contains(cont, item)));
+    NEXT();
+}
+
+L_LEN: TOP() = call_builtin(BI_LEN, &TOP(), 1); NEXT();
+
+L_BUILD_FUNC: PUSH(fn->chunk.consts[rd32(code + ip)]); ip += 4; NEXT();
+
+L_CALL: {
+    uint16_t nargs = rd16(code + ip);
+    ImpV callee;
+    ImpFunc *cf;
+    ip += 2;
+    callee = sp[-(int)nargs - 1];
+    if (imp_v_is_ptr(callee) && imp_obj_type(callee) == IMP_OT_CLASS) {
+        /* 类名直接当构造器：B(...) 等价于 new B(...)。
+         * 不能摆栈再落到普通调用路径——那条路的返回值是 __init__ 的返回值，
+         * 而构造表达式的值必须是实例本身。所以这里同步跑一遍 __init__，然后推实例。 */
+        ImpV cls2 = callee;
+        ImpV inst;
+        ImpFunc *icf;
+        ImpV *args = sp - (int)nargs;
+        NEED(16);
+        sp = args;
+        sp[-1] = imp_v_nil();                       /* 类名那格先清空，别让 GC 误留 */
+        inst = imp_inst_obj_new(cls2, collect_defaults(cls2));
+        args[-1] = inst;                            /* 实例挂到结果格，保证它是 GC 根 */
+        icf = find_method(cls2, "__init__", 8, 0);
+        if (icf) {
+            ImpV *argv = (ImpV *)malloc(sizeof(ImpV) * (size_t)(nargs + 1));
+            if (argv) {
+                argv[0] = inst;
+                if (nargs) memcpy(argv + 1, args, sizeof(ImpV) * (size_t)nargs);
+                g_sp_top = sp;
+                g_frame_top = fr + fi + 1;
+                imp_vm_call_value(imp_func_value(icf), argv, (int)nargs + 1);
+                free(argv);
+            }
+        }
+        sp = args;
+        PUSH(inst);
+        NEXT();
+    }
+    cf = imp_v_as_func(callee);
+    if (g_stats_on) g_stats.calls++;
+    if (!cf) {
+        set_err("调用了不可调用的值（%s）", imp_obj_type_name(callee));
+        sp -= (int)nargs + 1;
+        PUSH(imp_v_nil());
+        NEXT();
+    }
+    if (cf->bi >= 0) {
+        ImpV r;
+        g_sp_top = sp;
+        g_frame_top = fr + fi + 1;
+        r = call_builtin(cf->bi, sp - nargs, (int)nargs);
+        sp -= (int)nargs + 1;
+        PUSH(r);
+    } else {
+        ImpV *nb = sp - nargs;      /* 形参原位当局部变量，一次拷贝都没有 */
+        int j;
+        if (fi + 2 >= VM_MAX_FRAMES) { set_err("调用栈过深（%u 层）", fi); goto vm_error; }
+        fr[fi].ip = ip;
+        NEED(cf->nlocals - nargs + 8);
+        for (j = nargs; j < cf->nlocals; j++) nb[j] = imp_v_nil();
+        sp = nb + cf->nlocals;
+        fi++;
+        fr[fi].fn = cf;
+        fr[fi].ip = 0;
+        fr[fi].base = nb;
+        base = nb;
+        fn = cf;
+        code = cf->chunk.code;
+        ip = 0;
+        if (fi > g_stats.max_depth) g_stats.max_depth = fi;
+    }
+    NEXT();
+}
+
+L_TRY: {
+    uint32_t off = rd32(code + ip);
+    if (g_ntry < 128) {
+        g_try[g_ntry].fi = fi;
+        g_try[g_ntry].ip = (uint32_t)((int64_t)ip + 4 + (int32_t)off);
+        g_try[g_ntry].base = base;
+        g_try[g_ntry].sp = sp;
+        g_ntry++;
+    }
+    ip += 4;
+    NEXT();
+}
+
+L_END_TRY: if (g_ntry > saved_ntry) g_ntry--; ip += 0; NEXT();
+
+L_THROW: {
+    ImpV exc = POP();
+    if (g_ntry > saved_ntry) {
+        TryFrame *tf = &g_try[--g_ntry];
+        fi = tf->fi;
+        fn = fr[fi].fn;
+        code = fn->chunk.code;
+        base = tf->base;
+        sp = tf->sp;
+        ip = tf->ip;
+        PUSH(exc);
+        NEXT();
+    }
+    set_err("未捕获的异常");
+    goto vm_error;
+}
+
+L_INSTANCE_OF: {
+    ImpV cls = POP();
+    ImpV v = POP();
+    int r = 0;
+    if (imp_v_is_ptr(v) && imp_obj_type(v) == IMP_OT_INST &&
+        imp_v_is_ptr(cls) && imp_obj_type(cls) == IMP_OT_CLASS) {
+        ImpV c = ((ImpInstO *)imp_v_as_ptr(v))->cls;
+        int guard = 0;
+        while (imp_v_is_ptr(c) && imp_obj_type(c) == IMP_OT_CLASS && guard++ < 64) {
+            if (c == cls) { r = 1; break; }
+            c = ((ImpClassO *)imp_v_as_ptr(c))->parent;
+        }
+    }
+    PUSH(imp_v_bool(r));
+    NEXT();
+}
+
+L_RET: {
+    ImpV r = POP();
+    if (fi == fi_base) { result = r; sp = base; goto vm_done; }
+    /* 回收被调函数的槽位时，连「函数本身那一格」一起丢：
+     * 返回值正好落在函数原来占的位置上。少减这一格，表达式的左操作数就会被后来的
+     * 调用结果顶掉 —— f(7) + f(1) 会算成 1，是这套 VM 最容易写错的一处 */
+    sp = base - 1;
+    fi--;
+    fn = fr[fi].fn;
+    ip = fr[fi].ip;
+    base = fr[fi].base;
+    code = fn->chunk.code;
+    PUSH(r);
+    NEXT();
+}
+
+L_HALT:
+    if (fi == fi_base) goto vm_done;
+    NEXT();
+
+L_unknown:
+    set_err("非法指令 %u", (unsigned)op);
+    goto vm_error;
+
+vm_error:
+    report_err(g_err);
+    g_ntry = saved_ntry;
+    g_sp_top = saved_sp_top;
+    g_frame_top = saved_frame_top;
+    imp_gc_set_range(g_stack, saved_sp_top ? saved_sp_top : g_stack);
+    imp_gc_defer(0);
+    imp_gc_pop_temps(1);
+    return imp_v_nil();
+
+vm_done:
+    g_ntry = saved_ntry;
+    g_sp_top = saved_sp_top;
+    g_frame_top = saved_frame_top;
+    imp_gc_set_range(g_stack, saved_sp_top ? saved_sp_top : g_stack);
+    imp_gc_defer(0);
+    imp_gc_pop_temps(1);
+    return result;
+
+#undef PUSH
+#undef POP
+#undef TOP
+#undef NEED
+#undef DISPATCH
+#undef NEXT
+#undef BIN
+}
+
+ImpV imp_vm_run(ImpFunc *fn) { return vm_execute(fn, NULL, 0); }
+
+ImpV imp_vm_call_value(ImpV fnv, ImpV *args, int argc)
+{
+    ImpFunc *fan = imp_v_as_func(fnv);
+    if (!fan) return imp_v_nil();
+    if (fan->bi >= 0) return call_builtin(fan->bi, args, argc);
+    if (!g_stack) return imp_v_nil();
+    /* 从栈底重新起一次执行（C 侧调用不会和 VM 正在跑的帧重叠） */
+    return vm_execute(fan, args, argc);
+}
+
+/* ---------------- 生命周期 ---------------- */
+
+void imp_vm_init(void)
+{
+    int i;
+    if (g_stack) return;
+    g_stack = (ImpV *)malloc(sizeof(ImpV) * VM_STACK_VALUES);
+    g_frames = (Frame *)calloc(VM_MAX_FRAMES, sizeof(Frame));
+    memset(&g_stats, 0, sizeof(g_stats));
+    g_err[0] = 0;
+    imp_func_register();
+    g_globals = imp_dict_obj_new();
+    imp_gc_add_root(&g_globals);
+    for (i = 0; i < BI_COUNT; i++) {
+        ImpFunc *f = imp_func_new(g_bi_names[i], 0);
+        if (f) {
+            f->bi = (int16_t)i;
+            g_bi[i] = imp_func_value(f);
+            imp_gc_add_root(&g_bi[i]);
+        }
+    }
+}
+
+void imp_vm_shutdown(void)
+{
+    int i;
+    for (i = 0; i < BI_COUNT; i++) imp_gc_remove_root(&g_bi[i]);
+    if (g_globals) imp_gc_remove_root(&g_globals);
+    g_globals = 0;
+    free(g_stack);
+    g_stack = NULL;
+    free(g_frames);
+    g_frames = NULL;
+}

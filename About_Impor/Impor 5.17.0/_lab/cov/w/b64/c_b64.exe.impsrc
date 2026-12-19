@@ -1,0 +1,9 @@
+use b64
+print("LOADED")
+
+@@rt:392861
+@@dep:b64:3441:# std/b64 —— Base64 编解码（ASCII/字节值，逐位拼装，不建查找表）
+
+d: in bs
+        out = out + chr(b)
+    return out

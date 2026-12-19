@@ -1,0 +1,5 @@
+print("float", float("1.5"))
+print("int", int("42"))
+print("to_float?", to_float("1.5"))
+
+@@rt:386895

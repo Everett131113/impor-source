@@ -1,0 +1,12 @@
+print("AB".lower())
+print(1.0e3, " ", 2e3, " ", 1.5E-2)
+print(2 ** 10)
+print(2 ** 3 ** 2)
+print(2 * 3 ** 2, " ", 3 ** 2 * 2)
+var x = nil
+print(x)
+print(type(nil))
+print([1,2,3][1:3])
+print("abcdef"[1:4])
+print([5,4,3,2,1][::-1])
+@@rt:392728

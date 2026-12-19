@@ -1,0 +1,3 @@
+check mode: 1 cases, no python involved
+
+pass 1 / 1

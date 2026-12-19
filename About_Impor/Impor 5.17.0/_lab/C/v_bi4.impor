@@ -1,0 +1,3 @@
+var x = new RuntimeError("boom")
+print("msg=[" + x.msg + "]")
+print(str(x))

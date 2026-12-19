@@ -1,0 +1,9 @@
+class C5
+    def __init__(self, t: int)
+        self.n = t
+    def size(self)
+        return self.n
+var q = C5(3)
+print("C5 " + str(q.size()))
+
+@@rt:388464

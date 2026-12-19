@@ -1,0 +1,6 @@
+var a = args()
+print(len(a))
+var i = 0
+while i < len(a)
+    print(a[i])
+    set i = i + 1

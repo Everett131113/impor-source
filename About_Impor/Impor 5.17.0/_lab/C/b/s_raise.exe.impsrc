@@ -1,0 +1,5 @@
+print("before")
+raise RuntimeError("boom")
+print("after")
+
+@@rt:395947

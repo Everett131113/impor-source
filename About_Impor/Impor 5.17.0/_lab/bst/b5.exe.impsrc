@@ -1,0 +1,16 @@
+use bst
+var m = OrderedMap()
+m.put(50, 100)
+print("put50 root=" + str(m.root))
+m.put(30, 60)
+print("put30 root=" + str(m.root))
+m.put(70, 140)
+print("put70 root=" + str(m.root))
+m.put(20, 40)
+print("put20 root=" + str(m.root))
+
+@@rt:392730
+@@dep:bst:5616:# lib/std/bst.impor —— 二叉搜索树与 AVL 平衡树
+# 节点是字典 {k:())
+    r.append(m.between(20, 60))
+    return r

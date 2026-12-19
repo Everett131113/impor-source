@@ -1,0 +1,8 @@
+use stats
+print("LOADED")
+
+@@rt:391910
+@@dep:stats:8153:# std/stats —— 描述统计与相关性（全部按单趟或两趟线性扫描实现）
+
+def tot:    d.set("q3", quantile(xs, 0.75))
+    return d

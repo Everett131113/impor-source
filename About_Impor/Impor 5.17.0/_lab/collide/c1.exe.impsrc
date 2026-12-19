@@ -1,0 +1,5 @@
+class C1
+    var n: int
+print("ok")
+
+@@rt:388464

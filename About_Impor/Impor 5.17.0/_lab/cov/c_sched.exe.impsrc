@@ -1,0 +1,8 @@
+use sched
+var r = demo()
+print("RETLEN " + str(len(r)))
+
+@@rt:391910
+@@dep:sched:6092:# lib/std/sched.impor —— 任务调度
+# 依赖图（DAG）上的拓扑排序、优:ted_dispatch([["x", 1], ["y", 2]]))
+    return r

@@ -1,0 +1,13 @@
+use bst
+var xs = [50, 30, 70, 20, 40, 60, 80, 10, 25]
+var k = 4
+while k <= len(xs)
+    var m = OrderedMap()
+    var i = 0
+    while i < k
+        m.put(xs[i], xs[i] * 2)
+        i += 1
+    print("k=" + str(k) + " height=" + str(m.height()))
+    var r = m.between(20, 60)
+    print("   between=" + str(r))
+    k += 1

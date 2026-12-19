@@ -1,0 +1,6 @@
+use bst
+var m = OrderedMap()
+m.put(50, 100)
+m.put(30, 60)
+m.put(70, 140)
+print(m.between(20, 60))

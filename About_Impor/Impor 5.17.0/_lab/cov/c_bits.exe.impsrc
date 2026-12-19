@@ -1,0 +1,9 @@
+use bits
+print("LOADED")
+
+@@rt:391910
+@@dep:bits:5011:# std/bits —— 整数位运算工具（无符号语义靠 64 位掩码维持）
+
+def MASK: <= 0
+        return false
+    return n % a == 0

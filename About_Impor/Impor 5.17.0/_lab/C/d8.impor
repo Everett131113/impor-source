@@ -1,0 +1,7 @@
+def q(b = 700)
+    return b
+print(q())
+def r(a, b = "s", c = 1.5)
+    return str(a) + "|" + str(b) + "|" + str(c)
+print(r(1))
+print(r(1, "z"))

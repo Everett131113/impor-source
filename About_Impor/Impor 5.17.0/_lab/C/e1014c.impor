@@ -1,0 +1,8 @@
+interface S
+    def area()
+
+abstract class A implements S
+    def other()
+        return 1
+
+print(42)

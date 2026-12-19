@@ -1,0 +1,8 @@
+use encode
+var r = demo()
+print("RETLEN " + str(len(r)))
+
+@@rt:391910
+@@dep:encode:8686:# lib/std/encode.impor —— 文本编码与转义
+# hex / base32:append(morse_decode("... --- ..."))
+    return r

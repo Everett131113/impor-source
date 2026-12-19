@@ -1,0 +1,2 @@
+print(now_us())
+print(now_us())

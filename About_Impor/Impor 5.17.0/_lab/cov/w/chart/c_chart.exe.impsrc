@@ -1,0 +1,7 @@
+use chart
+print("LOADED")
+
+@@rt:392861
+@@dep:chart:12641:# 5.18.18：原来这里写着 `import strfmt`，然后 `strfmt.fixe:"  "
+        si += 1
+    return out + leg + "\n"

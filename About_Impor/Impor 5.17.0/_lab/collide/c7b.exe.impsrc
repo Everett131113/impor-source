@@ -1,0 +1,7 @@
+class C7
+    def zzz(self)
+        return 42
+var q = C7()
+print("C7 " + str(q.zzz()))
+
+@@rt:388464

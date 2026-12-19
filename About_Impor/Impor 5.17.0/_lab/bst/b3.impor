@@ -1,0 +1,9 @@
+use bstx
+var m = OrderedMap()
+var xs = [50, 30, 70, 20, 40, 60, 80, 10, 25]
+var i = 0
+while i < len(xs)
+    m.put(xs[i], xs[i] * 2)
+    i += 1
+print(m.keys())
+print(m.between(20, 60))

@@ -1,0 +1,4 @@
+exception MyErr
+
+print("before")
+raise MyErr("boom")

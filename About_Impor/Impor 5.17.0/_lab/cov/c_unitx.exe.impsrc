@@ -1,0 +1,6 @@
+use unitx
+print("LOADED")
+
+@@rt:391910
+@@dep:unitx:3766:# std/unitx —— 单位换算：长度、质量、面积、体积、速度、温度、角度、数据量
+# 全:)) + "天" + to_str(int((v % 86400) / 3600)) + "时"

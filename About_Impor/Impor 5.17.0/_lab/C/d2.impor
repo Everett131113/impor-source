@@ -1,0 +1,4 @@
+def g(name = "anon", n = 0, flag = true, k = nil)
+    return name + "/" + str(n) + "/" + str(flag) + "/" + str(k)
+print(g())
+print(g("x"))

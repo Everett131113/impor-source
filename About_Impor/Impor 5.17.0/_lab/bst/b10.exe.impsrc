@@ -1,0 +1,13 @@
+use bst
+var m = OrderedMap()
+var i = 0
+while i < 4
+    m.put([50, 30, 70, 20][i], [100, 60, 140, 40][i])
+    i += 1
+print(m.between(20, 60))
+
+@@rt:392730
+@@dep:bst:5616:# lib/std/bst.impor —— 二叉搜索树与 AVL 平衡树
+# 节点是字典 {k:())
+    r.append(m.between(20, 60))
+    return r

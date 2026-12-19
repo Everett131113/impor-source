@@ -1,0 +1,8 @@
+use textui
+print("LOADED")
+
+@@rt:391910
+@@dep:textui:5204:# std/textui —— 终端排版：折行、框线、表格、进度条、树形缩进、对齐到列
+
+def:  out = out + blocks[idx:idx + 1]
+    return out

@@ -1,0 +1,9 @@
+use vec
+print("LOADED")
+
+@@rt:391910
+@@dep:vec:4651:# std/vec —— 向量与基础线性代数运算（三维为主，二维跟着用同一套命名）
+
+def v:  if t2 >= 0.0
+        return t2
+    return -1.0

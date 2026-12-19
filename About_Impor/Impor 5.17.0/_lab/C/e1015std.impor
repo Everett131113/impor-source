@@ -1,0 +1,2 @@
+import std.math
+print(sqrt(16))

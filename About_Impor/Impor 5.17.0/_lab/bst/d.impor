@@ -1,0 +1,7 @@
+use bst
+var r = demo()
+print("RETLEN " + str(len(r)))
+var i = 0
+while i < len(r)
+    print(str(i) + ": " + str(r.get(i)))
+    i += 1

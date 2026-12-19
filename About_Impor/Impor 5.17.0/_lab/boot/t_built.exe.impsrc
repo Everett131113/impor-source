@@ -1,0 +1,5 @@
+print("ord", ord("A"))
+print("strbyte", strbyte("A", 0))
+print("u32hex?", 1)
+
+@@rt:386895

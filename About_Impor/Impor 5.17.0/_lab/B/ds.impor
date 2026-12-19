@@ -1,0 +1,17 @@
+var gfdflt = "|"
+def mi_dsame(name, idx)
+    var key = "|" + name + "#" + to_str(idx) + "#"
+    var kp = strfind(gfdflt, key)
+    if kp < 0
+        return ""
+    var st = kp + len(key)
+    var en = strfind(strcut(gfdflt, st, len(gfdflt)), "|")
+    if en < 0
+        return ""
+    return strcut(gfdflt, st, st + en)
+set gfdflt = gfdflt + "|f#1#v_int(3)"
+set gfdflt = gfdflt + "|f#2#v_int(10)"
+print("[", mi_dsame("f", 1), "]")
+print("[", mi_dsame("f", 2), "]")
+print("[", mi_dsame("f", 0), "]")
+print("[", mi_dsame("g", 1), "]")

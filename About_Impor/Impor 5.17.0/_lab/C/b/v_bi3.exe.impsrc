@@ -1,0 +1,8 @@
+exception MyErr
+
+var e = new MyErr("bad")
+print("msg=[" + e.msg + "]")
+var d = MyErr("bad2")
+print("msg2=[" + d.msg + "]")
+
+@@rt:395947

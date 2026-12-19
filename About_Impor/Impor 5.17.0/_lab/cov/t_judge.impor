@@ -1,0 +1,12 @@
+def read_cfg(key)
+    return 100
+
+def judge(t, v, a)
+    var temp = to_num(t)
+    var tmax = read_cfg("temp_max")
+    if temp >= tmax
+        return "TRIP"
+    return "OK"
+
+print(judge("120", "3", "25"))
+print(judge("70", "3", "25"))

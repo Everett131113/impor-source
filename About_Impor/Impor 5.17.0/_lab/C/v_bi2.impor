@@ -1,0 +1,5 @@
+exception MyErr
+
+var e = MyErr("bad")
+print(str(e))
+print(e.msg)

@@ -1,0 +1,5 @@
+print("num", num("1.5"))
+print("int", int("42"))
+print("str", str(42))
+
+@@rt:386895

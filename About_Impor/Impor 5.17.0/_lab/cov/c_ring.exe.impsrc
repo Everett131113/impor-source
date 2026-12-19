@@ -1,0 +1,8 @@
+use ring
+var r = demo()
+print("RETLEN " + str(len(r)))
+
+@@rt:391910
+@@dep:ring:4972:# lib/std/ring.impor —— 环形缓冲、双端队列、滑动窗口统计
+# 日志缓冲、:(moving_average([2, 4, 6, 8], 2))
+    return out

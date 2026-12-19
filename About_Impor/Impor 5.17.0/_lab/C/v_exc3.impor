@@ -1,0 +1,7 @@
+exception MyErr
+
+try
+    raise MyErr("bad")
+catch e
+    print("caught:" + str(e))
+print("done")

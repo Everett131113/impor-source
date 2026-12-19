@@ -1,0 +1,21 @@
+def rq(n, lo, hi) -> list
+    var out = []
+    if n == nil
+        return out
+    if n.get("k") > lo
+        var sub = rq(n.get("l"), lo, hi)
+        var i = 0
+        while i < len(sub)
+            out.append(sub.get(i))
+            i += 1
+    if n.get("k") >= lo and n.get("k") <= hi
+        out.append([n.get("k"), n.get("v")])
+    if n.get("k") < hi
+        sub = rq(n.get("r"), lo, hi)
+        i = 0
+        while i < len(sub)
+            out.append(sub.get(i))
+            i += 1
+    return out
+var root = {"k": 50, "v": 100, "l": {"k": 30, "v": 60, "l": {"k": 20, "v": 40, "l": nil, "r": nil}, "r": nil}, "r": {"k": 70, "v": 140, "l": nil, "r": nil}}
+print(rq(root, 20, 60))

@@ -1,0 +1,314 @@
+# std/iter —— 列表上的惰性风格工具（全部返回新列表，不改入参）
+
+def take(xs: list, n: int) -> list
+    var out = []
+    var i = 0
+    while i < n and i < len(xs)
+        out.append(xs.get(i))
+        i += 1
+    return out
+
+def drop(xs: list, n: int) -> list
+    var out = []
+    var i = n
+    if i < 0
+        i = 0
+    while i < len(xs)
+        out.append(xs.get(i))
+        i += 1
+    return out
+
+def take_last(xs: list, n: int) -> list
+    var k = len(xs) - n
+    if k < 0
+        k = 0
+    return drop(xs, k)
+
+def zip2(a: list, b: list) -> list
+    var out = []
+    var n = len(a)
+    if len(b) < n
+        n = len(b)
+    var i = 0
+    while i < n
+        out.append([a.get(i), b.get(i)])
+        i += 1
+    return out
+
+def zip3(a: list, b: list, c: list) -> list
+    var out = []
+    var n = len(a)
+    if len(b) < n
+        n = len(b)
+    if len(c) < n
+        n = len(c)
+    var i = 0
+    while i < n
+        out.append([a.get(i), b.get(i), c.get(i)])
+        i += 1
+    return out
+
+def unzip2(pairs: list) -> list
+    var a = []
+    var b = []
+    for p in pairs
+        a.append(p.get(0))
+        b.append(p.get(1))
+    return [a, b]
+
+def chunk(xs: list, size: int) -> list
+    var out = []
+    if size <= 0
+        return out
+    var i = 0
+    while i < len(xs)
+        out.append(xs[i:i + size])
+        i += size
+    return out
+
+def window(xs: list, size: int) -> list
+    var out = []
+    if size <= 0
+        return out
+    var i = 0
+    while i + size <= len(xs)
+        out.append(xs[i:i + size])
+        i += 1
+    return out
+
+def flatten(xs: list) -> list
+    var out = []
+    for x in xs
+        if type(x) == "list"
+            for y in x
+                out.append(y)
+        else
+            out.append(x)
+    return out
+
+def flatten_deep(xs: list) -> list
+    var out = []
+    for x in xs
+        if type(x) == "list"
+            for y in flatten_deep(x)
+                out.append(y)
+        else
+            out.append(x)
+    return out
+
+def scan(xs: list, fn, init) -> list
+    var out = []
+    var acc = init
+    for x in xs
+        acc = fn(acc, x)
+        out.append(acc)
+    return out
+
+def fold(xs: list, fn, init)
+    var acc = init
+    for x in xs
+        acc = fn(acc, x)
+    return acc
+
+def fold_right(xs: list, fn, init)
+    var acc = init
+    var i = len(xs) - 1
+    while i >= 0
+        acc = fn(xs.get(i), acc)
+        i -= 1
+    return acc
+
+def map_indexed(xs: list, fn) -> list
+    var out = []
+    var i = 0
+    while i < len(xs)
+        out.append(fn(i, xs.get(i)))
+        i += 1
+    return out
+
+def filter_map(xs: list, fn) -> list
+    var out = []
+    for x in xs
+        var v = fn(x)
+        if v != nil
+            out.append(v)
+    return out
+
+def any_of(xs: list, fn) -> bool
+    for x in xs
+        if fn(x)
+            return true
+    return false
+
+def all_of(xs: list, fn) -> bool
+    for x in xs
+        if not fn(x)
+            return false
+    return true
+
+def count_if(xs: list, fn) -> int
+    var c = 0
+    for x in xs
+        if fn(x)
+            c += 1
+    return c
+
+def find_first(xs: list, fn)
+    for x in xs
+        if fn(x)
+            return x
+    return nil
+
+def find_last(xs: list, fn)
+    var i = len(xs) - 1
+    while i >= 0
+        if fn(xs.get(i))
+            return xs.get(i)
+        i -= 1
+    return nil
+
+def find_index(xs: list, fn) -> int
+    var i = 0
+    while i < len(xs)
+        if fn(xs.get(i))
+            return i
+        i += 1
+    return -1
+
+def partition(xs: list, fn) -> list
+    var yes = []
+    var no = []
+    for x in xs
+        if fn(x)
+            yes.append(x)
+        else
+            no.append(x)
+    return [yes, no]
+
+def group_by(xs: list, fn) -> dict
+    var d = {}
+    for x in xs
+        var k = to_str(fn(x))
+        if not d.has(k)
+            d.set(k, [])
+        d.get(k).append(x)
+    return d
+
+def count_by(xs: list, fn) -> dict
+    var d = {}
+    for x in xs
+        var k = to_str(fn(x))
+        if d.has(k)
+            d.set(k, d.get(k) + 1)
+        else
+            d.set(k, 1)
+    return d
+
+def repeat_val(v, n: int) -> list
+    var out = []
+    var i = 0
+    while i < n
+        out.append(v)
+        i += 1
+    return out
+
+def times(n: int, fn) -> list
+    var out = []
+    var i = 0
+    while i < n
+        out.append(fn(i))
+        i += 1
+    return out
+
+def until(cond, fn, init) -> list
+    var out = []
+    var cur = init
+    while not cond(cur)
+        out.append(cur)
+        cur = fn(cur)
+    return out
+
+def iterate(fn, init, n: int) -> list
+    var out = []
+    var cur = init
+    var i = 0
+    while i < n
+        out.append(cur)
+        cur = fn(cur)
+        i += 1
+    return out
+
+def cycle(xs: list, n: int) -> list
+    var out = []
+    if len(xs) == 0
+        return out
+    var i = 0
+    while i < n
+        out.append(xs.get(i % len(xs)))
+        i += 1
+    return out
+
+def interleave(a: list, b: list) -> list
+    var out = []
+    var n = len(a)
+    if len(b) > n
+        n = len(b)
+    var i = 0
+    while i < n
+        if i < len(a)
+            out.append(a.get(i))
+        if i < len(b)
+            out.append(b.get(i))
+        i += 1
+    return out
+
+def union(a: list, b: list) -> list
+    var out = []
+    var seen = {}
+    for x in a
+        var k = to_str(x)
+        if not seen.has(k)
+            seen.set(k, 1)
+            out.append(x)
+    for x in b
+        k = to_str(x)
+        if not seen.has(k)
+            seen.set(k, 1)
+            out.append(x)
+    return out
+
+def intersect(a: list, b: list) -> list
+    var seen = {}
+    for x in b
+        seen.set(to_str(x), 1)
+    var out = []
+    for x in a
+        var k = to_str(x)
+        if seen.has(k)
+            out.append(x)
+    return out
+
+def difference(a: list, b: list) -> list
+    var seen = {}
+    for x in b
+        seen.set(to_str(x), 1)
+    var out = []
+    for x in a
+        if not seen.has(to_str(x))
+            out.append(x)
+    return out
+
+def index_map(xs: list) -> dict
+    var d = {}
+    var i = 0
+    while i < len(xs)
+        d.set(to_str(xs.get(i)), i)
+        i += 1
+    return d
+
+def compact(xs: list) -> list
+    var out = []
+    for x in xs
+        if x != nil and x != false and x != 0 and x != ""
+            out.append(x)
+    return out

@@ -1,0 +1,3 @@
+var x = 1
+def f(y)
+    return y + x

@@ -1,0 +1,18 @@
+def f(n)
+    var out = []
+    if n == 0
+        return out
+    var sub = f(n - 1)
+    var i = 0
+    while i < len(sub)
+        out.append(sub.get(i))
+        i += 1
+    out.append(n)
+    return out
+print(f(1))
+print(f(2))
+print(f(3))
+print(f(4))
+print(f(5))
+
+@@rt:392730

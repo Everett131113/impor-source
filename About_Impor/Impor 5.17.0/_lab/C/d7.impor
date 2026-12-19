@@ -1,0 +1,9 @@
+def f(a, b = 7)
+    return b
+print(f(1))
+print(f(1, 2))
+def h(a, b = 7, c = 9)
+    return a * 100 + b * 10 + c
+print(h(1))
+print(h(1, 2))
+print(h(1, 2, 3))

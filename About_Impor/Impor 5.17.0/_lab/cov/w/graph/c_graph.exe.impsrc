@@ -1,0 +1,8 @@
+use graph
+print("LOADED")
+
+@@rt:392861
+@@dep:graph:6584:# std/graph —— 邻接表图：BFS/DFS、连通分量、最短路、拓扑排序、并查集、最小:
+        if v > m
+            m = v
+    return m

@@ -1,0 +1,3 @@
+class A implements Nope
+    def hi()
+        return 1

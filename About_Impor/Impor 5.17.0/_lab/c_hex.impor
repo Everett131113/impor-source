@@ -1,0 +1,4 @@
+var x = 0x1234
+print("hex", x)
+var y = 0xFF
+print("ff", y)

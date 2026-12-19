@@ -1,0 +1,2 @@
+print(type(__dict__))
+print(len(__dict__))

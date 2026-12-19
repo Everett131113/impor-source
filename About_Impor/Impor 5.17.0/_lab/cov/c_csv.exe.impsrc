@@ -1,0 +1,8 @@
+use csv
+print("LOADED")
+
+@@rt:391910
+@@dep:csv:4135:# std/csv —— CSV 读写：支持双引号包裹、内嵌逗号与换行、"" 转义
+
+def p:(text: str) -> list
+    return parse(text, "\t")

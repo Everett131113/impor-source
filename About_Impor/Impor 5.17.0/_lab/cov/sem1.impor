@@ -1,0 +1,16 @@
+var d = {"k": 1}
+var e = d
+e["k"] = 99
+print(d)
+var a = [1, 2, 3]
+var b = a
+b[0] = 77
+print(a)
+var inner = {"n": 1}
+var wrap = {"in": inner}
+inner["n"] = 5
+print(wrap)
+var dd = {"x": [1]}
+var got = dd["x"]
+got.append(2)
+print(dd)

@@ -1,0 +1,7 @@
+def f(t)
+    if t >= 100
+        return "BIG"
+    return "SMALL"
+
+print(f(120))
+print(f(70))

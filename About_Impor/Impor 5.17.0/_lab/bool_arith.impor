@@ -1,0 +1,4 @@
+print(true == 1)
+var t = true
+print(t + 1)
+print(t < 2)

@@ -1,0 +1,6 @@
+def outer(base = 100)
+    def inner(extra = 5)
+        return base + extra
+    return inner()
+print(outer())
+print(outer(1))

@@ -1,0 +1,10 @@
+def outer(base)
+    def inner(step = 5)
+        return base + step
+    return inner()
+
+print(outer(1))
+print(outer(1) + 0)
+def f(n, k = 3)
+    return n * k
+print(f(2), f(2, 4))

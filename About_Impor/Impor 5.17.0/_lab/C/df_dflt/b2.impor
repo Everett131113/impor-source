@@ -1,0 +1,16 @@
+print(true == 1)
+print(false == 0)
+print(true == true)
+print(true == false)
+print(1 == 1)
+print(true != 1)
+var e = {}
+e[1] = "one"
+print(len(e))
+if true in e { print("bool-key-hit") } else { print("bool-key-miss") }
+if 1 in e { print("int-key-hit") } else { print("int-key-miss") }
+var a = [1, true, 1]
+print(count(a, true))
+print(index(a, true))
+print(count(a, 1))
+print(count(a, 1.0))

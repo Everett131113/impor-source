@@ -1,0 +1,11 @@
+use chart
+print("A")
+print(_ch_fixed(3.14159, 2))
+print("B")
+print(fmt_num(3.14159))
+print("C")
+
+@@rt:391910
+@@dep:chart:12641:# 5.18.18：原来这里写着 `import strfmt`，然后 `strfmt.fixe:"  "
+        si += 1
+    return out + leg + "\n"

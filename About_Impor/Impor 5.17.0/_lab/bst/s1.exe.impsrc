@@ -1,0 +1,14 @@
+var root = nil
+root = insert(root, 50, 100)
+print("50 ok")
+root = insert(root, 30, 60)
+print("30 ok")
+root = insert(root, 70, 140)
+print("70 ok")
+root = insert(root, 20, 40)
+print("20 ok")
+root = insert(root, 40, 80)
+print("40 ok")
+print(keys_of(root))
+
+@@rt:392730

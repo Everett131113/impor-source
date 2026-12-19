@@ -1,0 +1,5 @@
+class C6
+    var n: int
+    def zzz(self)
+        return self.n
+print("ok")

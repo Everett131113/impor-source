@@ -1,0 +1,11 @@
+for-global 5 5
+repeat-global 8
+trace 0 0 4 1
+trace 1 4 4 2
+trace 2 4 4 3
+trace 3 4 4 4
+trace 4 4 4 5
+trace 5 4 4 6
+deopt-for 6 4 4
+deopt-repeat 6 4 5
+only-call-for 12

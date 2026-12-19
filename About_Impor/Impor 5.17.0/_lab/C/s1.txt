@@ -1,0 +1,7 @@
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+运行错误：运行错误: 第0行: OutputLimit: 输出 132 字节，超过上限 100 [E1023]
+  为什么： 输出量超过上限：脚本在刷屏，日志/终端会被拖死。
+  修复： 先确认是否有不该在循环里的 print；或把 --max-out 调大。
+  文档： docs/errors.md#E1023

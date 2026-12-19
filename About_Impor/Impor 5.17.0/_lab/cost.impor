@@ -1,0 +1,26 @@
+var g = "C:/Windows/System32/winsqlite3.dll"
+var out = ffi_alloc(8)
+ffi_call(g, "sqlite3_open", [":memory:", out], "int", ["cstr","addr"], "cdecl")
+var h = ffi_read_i64(out)
+ffi_call(g, "sqlite3_exec", [h, "create table t(a int, b text)", 0, 0, 0], "int", ["addr","cstr","addr","addr","addr"], "cdecl")
+ffi_call(g, "sqlite3_exec", [h, "begin", 0, 0, 0], "int", ["addr","cstr","addr","addr","addr"], "cdecl")
+var t0 = clock()
+var i = 0
+while i < 3000
+    var s = "insert into t values(" + to_str(i) + ",'x')"
+    set i = i + 1
+if true
+print("A 纯字符串拼 3000 次:", clock() - t0)
+set t0 = clock()
+set i = 0
+while i < 3000
+    ffi_call(g, "sqlite3_exec", [h, "insert into t values(1,'x')", 0, 0, 0], "int", ["addr","cstr","addr","addr","addr"], "cdecl")
+    set i = i + 1
+print("B 常量 SQL 3000 次:", clock() - t0)
+set t0 = clock()
+set i = 0
+while i < 3000
+    var s2 = "insert into t values(" + to_str(i) + ",'x')"
+    ffi_call(g, "sqlite3_exec", [h, s2, 0, 0, 0], "int", ["addr","cstr","addr","addr","addr"], "cdecl")
+    set i = i + 1
+print("C 拼接+exec 3000 次:", clock() - t0)

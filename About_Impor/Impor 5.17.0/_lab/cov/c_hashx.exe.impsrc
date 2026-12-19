@@ -1,0 +1,6 @@
+use hashx
+print("LOADED")
+
+@@rt:391910
+@@dep:hashx:3490:# std/hashx —— 32 位校验和：FNV-1a、CRC32、Adler-32、DJB:) -> bool
+    return crc32_hex(line) == sum_hex

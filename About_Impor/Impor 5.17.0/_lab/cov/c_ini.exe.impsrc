@@ -1,0 +1,8 @@
+use ini
+print("LOADED")
+
+@@rt:391910
+@@dep:ini:3368:# std/ini —— INI 配置读写：段落、键值、注释、默认值、多行值（缩进续行）
+
+cl:str
+    return x.get_str(sec, key, to_str(dflt))

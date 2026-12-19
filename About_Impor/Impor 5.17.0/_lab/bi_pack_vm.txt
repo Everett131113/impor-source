@@ -1,0 +1,46 @@
+1 exedir=C:\Users\41482\Desktop\Impor_Master_Files\About_Impor\Impor 5.17.0\imporc_core\build
+2 filecat=line1
+line2
+TAIL
+3 filelines len=2 first=line1
+4 filelist len=700
+5 filemkdir=True
+6 filemv=True
+7 exists=True
+8 strcount=3
+9 strstart=True/False
+10 strend=True
+11 strfind=4
+12 strftime=1970-01-01
+13 strjoin=a-b-c
+14 strlines len=2
+15 strpad=[007]
+16 strreplace=a+b+c
+17 strsplit=3/2
+18 arrappend=1
+19 arrcount=2
+20 arrdup=1
+21 arrfill=5
+22 arrfind=1
+23 arrinsert=1
+24 arrpop=4 left4=0
+25 arrremove=0
+26 arrrev pos1=2
+27 arrsort pos1=0
+28 randi=True
+29 randint fixed=True
+30 randrange=True
+31 random=True
+32 gauss finite=True
+35 randstr len=8
+36 choice=True
+37 choices=3
+38 sample len=2
+39 shuffle keep=True
+40 clock=True
+41 cpu_count=True
+42 ctime=Fri Dec 18 20:44:24 2026
+43 monotonic=True
+44 now=Fri Dec 18 20:44:24 2026
+45 sleep ok=True
+46 time=True

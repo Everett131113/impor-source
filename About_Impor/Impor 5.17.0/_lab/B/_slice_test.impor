@@ -1,0 +1,13 @@
+var s = "abcdef"
+print(s[1:3])
+print(s[:2])
+print(s[4:])
+print(s[:])
+print(s[::-1])
+print([1, 2, 3, 4, 5][1:4])
+print([1, 2, 3, 4, 5][::-1])
+print(strcut("abcdef", 1, 3))
+print(strbyte("abc", 0), " ", strbyte("中文", 0))
+print(to_num("120"), " ", to_num("3.5"), " ", to_num(7))
+print(num("42"), " ", to_float("2.5"))
+print("中文测试"[1:3])

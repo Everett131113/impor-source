@@ -1,0 +1,30 @@
+var g = "C:/Windows/System32/winsqlite3.dll"
+var out = ffi_alloc(8)
+ffi_call(g, "sqlite3_open", [":memory:", out], "int", ["cstr","addr"], "cdecl")
+var h = ffi_read_i64(out)
+var t0 = clock()
+var i = 0
+while i < 3000
+    ffi_call(g, "sqlite3_complete", ["select 1;"], "int", ["cstr"], "cdecl")
+    set i = i + 1
+print("D complete 短串 3000 次:", clock() - t0)
+var big = "select 1 where 1=1 and 2=2 and 3=3 and 4=4 and 5=5 and 6=6 and 7=7 and 8=8 and 9=9 and 10=10 and 11=11 and 12=12;"
+set t0 = clock()
+set i = 0
+while i < 3000
+    ffi_call(g, "sqlite3_complete", [big], "int", ["cstr"], "cdecl")
+    set i = i + 1
+print("E complete 长串(" + to_str(len(big)) + ") 3000 次:", clock() - t0)
+set t0 = clock()
+set i = 0
+while i < 3000
+    ffi_call(g, "sqlite3_column_count", [h], "int", ["addr"], "cdecl")
+    set i = i + 1
+print("F column_count 3000 次:", clock() - t0)
+set t0 = clock()
+set i = 0
+while i < 3000
+    ffi_alloc(8)
+    set i = i + 1
+print("G ffi_alloc 3000 次:", clock() - t0)
+@@rt:408057
