@@ -82,23 +82,31 @@ try {
 
 ## 4. 内建函数白名单
 
-下面 62 个是**在原生实现里实测可用**的。名字写错不会自动纠正，直接 E1008「不存在」。
+下面 75 个是**在原生实现里逐个跑过**的（2026-12-19）。名字写错不会自动纠正，报 E1099「C 后端不认识这个内建函数」。
 
-**数值**：`abs div min max round floor ceil clamp sign sum_arr max_arr min_arr`
-**转换**：`type str to_str int to_num chr ord`
+**数值**：`abs div min max round floor ceil clamp sign sum_arr max_arr min_arr pow sqrt`
+**转换**：`type str to_str int to_num num chr ord`
 **容器**：`len list arrappend arrpop arrfind arrsort arrcount arrrev arrinsert arrremove arrdup`
 **字符串**：`strsplit strjoin strreplace strfind strcount strstart strend strlines trim upper lower strpad strcut`
-**迭代**：`range enumerate zip map filter any all`
-**文件**：`fileread filewrite filelines fileexists`
+**迭代**：`range enumerate map filter any all`
+**文件**：`fileread filewrite filelines fileexists filelist filemkdir filesize open`
+**环境与进程**：`getenv args system exit input`
+**测试**：`expect`
 **其他**：`print sleep now clock randi seed hash json_encode json_decode`
 
-**原生未实现**（名字存在但一调用就报「尚未在原生解释器中实现」）：
-`exit` `args` `input` `expect` `system` `filelist` `filemkdir` `filesize`
+签名要点（实测，写错会静默算错或 E1099）：
 
-**根本不存在**（E1008）：
-`pow` `sqrt` `float` `dict` `num` `is_num` `append` `open`
+- `pow(a, b)` / `sqrt(x)` **返回 float**：`pow(2, 3)` 是 `8.0`，不是 `8`；`num("3")` 返回 int `3`
+- `expect(actual, expected)` 是**相等断言**，不是 `(条件, 消息)`：不等才报 E1007，消息里写「期望 <expected>，实际 <actual>」。想断条件就写 `expect(x > 0, true)`
+- `getenv(name)` 变量不存在返回 **nil**（不是空串）；要默认值用 `getenv(name, "默认")`
+- `args()` 返回脚本参数列表（`args()[0]` 起，不含脚本名）；`exit(n)` 直接以 n 退出；`input("提示")` 读一行；`system(cmd)` 跑命令、子进程输出直通、返回退出码
+- `filesize(path)` 返回字节数；`filelist(dir)` 返回该目录下的名字列表；`filemkdir(path)` 建目录（已存在不报错）
+- `open(path)` 返回 File，用 `f.read()` 读全文；写文件更简单的是 `filewrite(path, 文本)`
+- 时间：`clock()` 是**进程启动以来的秒数**（浮点，实测 0.003 这类小值）；`now()` 返回**格式化字符串**（`Sat Dec 19 18:51:32 2026`），不是时间戳，别拿它做减法；`sleep(n)` 睡 **n 秒**（`sleep(120)` 是两分钟不是 120 毫秒）
 
-`list` 的三种用法（2026-12-14 两后端已对齐）：`list()` 空表、`list(n)` 得到 n 个 0、`list(a, b, c)` 依次装入；要复制一份现有列表用 `arrdup(xs)`。
+**根本不存在**（调用报 E1099）：`float` `dict` `is_num` `append` `push` `zip`——列表追加用 `arrappend(xs, v)`，两个列表配对遍历就老老实实按 `range(len(xs))` 取下标。
+
+`list` 的三种用法：`list()` 空表、`list(n)` 得到 n 个 0、`list(a, b, c)` 依次装入；复制一份现有列表用 `arrdup(xs)`。
 
 ## 4.5 JSON（两后端口径一致，2026-12-14 起）
 
