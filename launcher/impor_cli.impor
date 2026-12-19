@@ -2458,18 +2458,22 @@ if gcmd == "doctor"
         say("  运行库     : " + rt + "  " + to_str(filesize(rt)) + " 字节")
     else
         say("  运行库     : 缺失（应为 impor/c_runtime.c）")
+    # 顺序与 imporc 的 find_res("tcc\\win64\\tcc.exe", "impor") 对齐：先 win64，再退 32 位旧路径
     var tc = ""
+    var t0 = home_dir() + "/impor/tcc/win64/tcc.exe"
     var t1 = home_dir() + "/impor/tcc/win32/x86_64-windows-tcc.exe"
     var t2 = home_dir() + "/impor/tcc/win32/x86_64-win32-tcc.exe"
     var t3 = home_dir() + "/impor/tcc/win32/tcc.exe"
-    if fileexists(t1)
+    if fileexists(t0)
+        set tc = t0
+    if tc == "" and fileexists(t1)
         set tc = t1
     if tc == "" and fileexists(t2)
         set tc = t2
     if tc == "" and fileexists(t3)
         set tc = t3
     if tc == ""
-        say("  tcc        : 缺失（应为 impor/tcc/win32/）")
+        say("  tcc        : 缺失（应为 impor/tcc/win64/tcc.exe）")
     else
         say("  tcc        : " + tc)
     if fileexists(home_dir() + "/VERSION")
