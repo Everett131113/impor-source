@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "entries": {
+    "44dd25d470808bebaa9ef3cfcf62bd11c69a69c926f3e201e6c3857fd0276b98|cc=gcc.exe|opt=3": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\ImporWorkAI\\Impor 5.17.0\\_t_stack_b.exe",
+      "size": 132096,
+      "out_sha": "056bc21af18a509f2f986a9edcc7c9fa1c9b09376e30bea144c789e7e12d7060",
+      "time": "2026-12-13T13:37:01"
+    },
+    "728b0d2eee9166ad045ede2d4d5847889be8d593e9d7215e5e76e8acc34645d3|cc=gcc.exe|opt=3": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\ImporWorkAI\\Impor 5.17.0\\_t_stack_b.exe",
+      "size": 132608,
+      "out_sha": "8817ab8e6cfe03934b9479e2ec16da051ddfabfddf9d003a2a9597f444cde13a",
+      "time": "2026-12-13T13:38:30"
+    },
+    "4a5e8358cb7ca32b19b7cb3f612eaab1bcf4551f6c541678dccb2a5c146924ff|cc=gcc.exe|opt=3": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\ImporWorkAI\\Impor 5.17.0\\_t_def2.exe",
+      "size": 245760,
+      "out_sha": "c80480704e4f346fd1ef706fae1f0551ad13eea37f7d9ac8952b1fb57a88ca08",
+      "time": "2026-12-13T14:13:06"
+    },
+    "d31c688240d2664376e0ab46c3fc92269ce148a556f9c4474f7e98808935b32e|cc=gcc.exe|opt=3": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\ImporWorkAI\\Impor 5.17.0\\_t_amsg.exe",
+      "size": 250880,
+      "out_sha": "a1448b63383be6540602919cd242aeef8962a632450606fab063697830455ade",
+      "time": "2026-12-13T14:15:33"
+    },
+    "f81e883f87a7abb7b99aad1640ca592122680c602155012fe7b87a6120184507|cc=gcc.exe|opt=3": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\ImporWorkAI\\Impor 5.17.0\\_f_fast.exe",
+      "size": 119808,
+      "out_sha": "6f7637ef7421b009154546e58d957d31c0c12730ffed33645b5989882ca4d393",
+      "time": "2026-12-13T15:13:46"
+    },
+    "6204a8d0973a84d64708536c213118a008984caf08d56adbb77f3b31ef4cde4c|cc=gcc.exe|opt=3": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\ImporWorkAI\\Impor 5.17.0\\_v4_o1py.exe",
+      "size": 118784,
+      "out_sha": "ead1cf8e04749dc004660cc1c50e98b7a49f3c92371cf86e2f68f5e04d837439",
+      "time": "2026-12-13T15:29:15"
+    }
+  }
+}

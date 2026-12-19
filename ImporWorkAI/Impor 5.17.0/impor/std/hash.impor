@@ -1,0 +1,67 @@
+// std/hash.impor — 字符串哈希（纯 Impor，只用加乘取模，不依赖位运算）
+// 使用：import std.hash  →  std.hash.djb2("impor")
+//
+// 为什么不用 FNV/Murmur：Impor 没有 & | ^ << >> 这些位运算符（第 50 行
+// 实测：`&` 直接是语法错误），所以这里给三种纯算术哈希，分布够用、
+// 三条后端（解释器 / 转译 / 原生）结果完全一致。
+
+const M = 2147483647 // 2^31-1，质数，保证 h 落在正区间
+
+// 某字符的码点（ord 内建；原生后端由 rt_ord 提供）
+def _code(ch) {
+    return ord(ch)
+}
+
+// djb2：h = h*33 + c，最常用的一行哈希
+def djb2(s) {
+    var h = 5381
+    var i = 0
+    while i < len(s) {
+        h = (h * 33 + _code(s[i])) % M
+        i += 1
+    }
+    return h
+}
+
+// sdbm：h = h*65599 + c，短串分布比 djb2 稳一点
+def sdbm(s) {
+    var h = 0
+    var i = 0
+    while i < len(s) {
+        h = (h * 65599 + _code(s[i])) % M
+        i += 1
+    }
+    return h
+}
+
+// Adler-32 的算术版：先累加再取模（校验和风格，适合查重）
+def adler(s) {
+    var a = 1
+    var b = 0
+    var i = 0
+    while i < len(s) {
+        a = (a + _code(s[i])) % 65521
+        b = (b + a) % 65521
+        i += 1
+    }
+    return b * 65536 + a
+}
+
+// 取桶号（哈希表用）：bucket(key, 97) → 0..96
+def bucket(key, n) {
+    if n <= 0 {
+        return 0
+    }
+    return djb2(key) % n
+}
+
+// 两串是否同桶（碰撞检测演示用）
+def same_bucket(a, b, n) {
+    return bucket(a, n) == bucket(b, n)
+}
+
+export djb2
+export sdbm
+export adler
+export bucket
+export same_bucket

@@ -1,0 +1,21 @@
+// demo_export.impor — 训练 → 导出单文件模型 → 生成物可独立运行（无库依赖）
+import imporworkai as ai
+import iwa_export as ex
+
+ai.set_seed(11)
+
+var x = ai.tensor([[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]])
+var y = ai.tensor([[0.0], [1.0], [1.0], [0.0]])
+
+var model = ai.mlp([2, 8, 1], "tanh")
+var opt = ai.adam(model.params(), 0.1)
+var hist = ai.fit(model, opt, "bce", x, y, [], 40, 4, false, 20)
+print("训练后 loss " + to_str(hist["last"]))
+
+// 库内推理（作为对照基准）
+var probs = ai.predict_proba(model, x)
+print("库内概率 " + to_str(probs.to_rows()))
+
+// 导出为单文件模型
+ex.emit_mlp("model_xor.impor", [2, 8, 1], "tanh", model.params(), "XOR 2-8-1 tanh", [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]])
+print("已生成 model_xor.impor")

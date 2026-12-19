@@ -1,0 +1,229 @@
+// iwa_metrics.impor — ImporWorkAI 评估指标（纯 Impor）
+//
+// 使用：
+//   import iwa_metrics as M
+//   print(M.accuracy(nn.predict_classes(logits), labels))
+
+import iwa_core as ai
+import iwa_nn as nn
+
+// 分类准确率：pred 是预测下标列表，labels 是真值列表
+def accuracy(pred, labels)
+    var ok = 0
+    var i = 0
+    while i < len(labels)
+        if int(pred[i]) == int(labels[i])
+            ok = ok + 1
+        i += 1
+    if len(labels) == 0
+        return 0.0
+    return ok * 1.0 / len(labels)
+
+def count_correct(pred, labels)
+    var ok = 0
+    var i = 0
+    while i < len(labels)
+        if int(pred[i]) == int(labels[i])
+            ok = ok + 1
+        i += 1
+    return ok
+
+// 二分类概率准确率
+def binary_accuracy(probs, labels, thr)
+    var pred = nn.predict_binary(probs, thr)
+    return accuracy(pred, labels)
+
+// 混淆矩阵，返回 classes x classes 的二维数组：行=真实，列=预测
+def confusion(pred, labels, classes)
+    var m = []
+    var i = 0
+    while i < classes
+        arrappend(m, arrfill(classes, 0))
+        i += 1
+    var k = 0
+    while k < len(labels)
+        var t = int(labels[k])
+        var p = int(pred[k])
+        m[t][p] = m[t][p] + 1
+        k += 1
+    return m
+
+// 每类的 precision / recall / f1（宏平均也算好）
+def prf(pred, labels, classes)
+    var m = confusion(pred, labels, classes)
+    var precision = []
+    var recall = []
+    var f1 = []
+    var i = 0
+    while i < classes
+        var tp = m[i][i]
+        var fp = 0
+        var fn = 0
+        var j = 0
+        while j < classes
+            if j != i
+                fp = fp + m[j][i]
+                fn = fn + m[i][j]
+            j += 1
+        var p = 0.0
+        if tp + fp > 0
+            p = tp * 1.0 / (tp + fp)
+        var r = 0.0
+        if tp + fn > 0
+            r = tp * 1.0 / (tp + fn)
+        var f = 0.0
+        if p + r > 0.0
+            f = 2.0 * p * r / (p + r)
+        arrappend(precision, p)
+        arrappend(recall, r)
+        arrappend(f1, f)
+        i += 1
+    return {"precision": precision, "recall": recall, "f1": f1}
+
+def macro_f1(pred, labels, classes)
+    var d = prf(pred, labels, classes)
+    var s = 0.0
+    for v in d["f1"]
+        s = s + v
+    return s / classes
+
+// 回归指标
+def values(v)
+    if type_of(v) == "Tensor"
+        return v.data
+    return v
+
+def mse_value(pred, y)
+    var pa = values(pred)
+    var ya = values(y)
+    var n = len(pa)
+    var acc = 0.0
+    var i = 0
+    while i < n
+        var d = ai.num(pa[i]) - ai.num(ya[i])
+        acc = acc + d * d
+        i += 1
+    return acc / n
+
+def mae_value(pred, y)
+    var pa = values(pred)
+    var ya = values(y)
+    var n = len(pa)
+    var acc = 0.0
+    var i = 0
+    while i < n
+        acc = acc + ai.iwa_abs(ai.num(pa[i]) - ai.num(ya[i]))
+        i += 1
+    return acc / n
+
+// 决定系数 R^2
+def r2(pred, y)
+    var pa = values(pred)
+    var ya = values(y)
+    var n = len(ya)
+    var mean = 0.0
+    var i = 0
+    while i < n
+        mean = mean + ai.num(ya[i])
+        i += 1
+    mean = mean / n
+    var sse = 0.0
+    var sst = 0.0
+    i = 0
+    while i < n
+        var d = ai.num(pa[i]) - ai.num(ya[i])
+        sse = sse + d * d
+        var e = ai.num(ya[i]) - mean
+        sst = sst + e * e
+        i += 1
+    if sst == 0.0
+        return 0.0
+    return 1.0 - sse / sst
+
+// 张量版：二维预测 vs 二维真值
+def accuracy_tensor(pred, y, thr)
+    var p = nn.predict_binary(pred, thr)
+    var t = []
+    var i = 0
+    while i < len(y.data)
+        arrappend(t, y.data[i])
+        i += 1
+    return accuracy(p, t)
+
+// ==================== 扩展指标 ====================
+// Top-K 准确率：logits 的第 k 名里命中真实类就算对
+def topk_accuracy(logits, labels, k)
+    var n = logits.rows
+    var c = logits.cols
+    var ok = 0
+    var i = 0
+    while i < n
+        var t = int(labels[i])
+        var count = 0
+        var j = 0
+        while j < c
+            if logits.data[i * c + j] > logits.data[i * c + t]
+                count = count + 1
+            j += 1
+        if count < k
+            ok = ok + 1
+        i += 1
+    return ok * 1.0 / n
+
+// 二分类 AUC（Mann-Whitney，O(n^2)，样本不大时够用）
+def binary_auc(probs, labels)
+    var n = len(probs)
+    var pos = 0
+    var neg = 0
+    var v = 0.0
+    var i = 0
+    while i < n
+        var j = i + 1
+        while j < n
+            var li = int(labels[i])
+            var lj = int(labels[j])
+            if li != lj
+                if li > lj
+                    if probs[i] > probs[j]
+                        v = v + 1.0
+                    elif probs[i] < probs[j]
+                        v = v + 0.0
+                    else
+                        v = v + 0.5
+                else
+                    if probs[j] > probs[i]
+                        v = v + 1.0
+                    elif probs[j] < probs[i]
+                        v = v + 0.0
+                    else
+                        v = v + 0.5
+            j += 1
+        i += 1
+    i = 0
+    while i < n
+        if int(labels[i]) > 0
+            pos = pos + 1
+        else
+            neg = neg + 1
+        i += 1
+    if pos == 0 or neg == 0
+        return 0.5
+    return v / (pos * neg)
+
+// 每一类的准确率（该类样本中被判对的比例）
+def per_class_accuracy(pred, labels, classes)
+    var out = arrfill(classes, 0.0)
+    var cnt = arrfill(classes, 0)
+    var i = 0
+    while i < len(labels)
+        var t = int(labels[i])
+        cnt[t] = cnt[t] + 1
+        if int(pred[i]) == t
+            out[t] = out[t] + 1.0
+        i += 1
+    var j = 0
+    while j < classes
+        if cnt[j] > 0
+            out[j] = out[j] / cnt[j]
+        j += 1
+    return out

@@ -1,0 +1,8 @@
+import iwa_core as ai
+import iwai_format as fm
+var lines = strlines(fileread("t_m.iwm"))
+lines[2] = "tensor 4 2 2 1.0 2.0 3.0 9.0"
+filewrite("t_bad.iwm", strjoin(lines, "\n"))
+var r = fm.load_model("t_bad.iwm")
+print("篡改后 ok " + to_str(r["ok"]))
+print(r["error"])

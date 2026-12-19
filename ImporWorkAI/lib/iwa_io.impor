@@ -1,0 +1,120 @@
+// iwa_io.impor — ImporWorkAI 参数存取（纯 Impor，文本格式）
+// 文件格式（UTF-8 文本，逐行）：
+//   IWA1 <参数个数>
+//   shape <行> <列>
+//   data <按行展开的浮点值，空格分隔>
+//
+// 使用：
+//   import iwa_io as io
+//   io.save_params("model.iwa", model.params())
+
+import iwa_core as ai
+
+def save_params(path, params)
+    var lines = []
+    arrappend(lines, "IWA1 " + str(len(params)))
+    for p in params
+        arrappend(lines, "shape " + str(p.rows) + " " + str(p.cols))
+        var parts = []
+        var i = 0
+        while i < len(p.data)
+            arrappend(parts, str(p.data[i]))
+            i += 1
+        arrappend(lines, "data " + strjoin(parts, " "))
+    filewrite(path, strjoin(lines, "\n"))
+    return len(params)
+
+def load_params(path)
+    var text = fileread(path)
+    var lines = strlines(text)
+    var head = strsplit(trim(lines[0]), " ")
+    assert head[0] == "IWA1"
+    var count = int(head[1])
+    var out = []
+    var li = 1
+    var k = 0
+    var rows = 0
+    var cols = 0
+    var dl = []
+    var j = 0
+    while k < count
+        var sh = strsplit(trim(lines[li]), " ")
+        rows = int(sh[1])
+        cols = int(sh[2])
+        li = li + 1
+        dl = strsplit(trim(lines[li]), " ")
+        var flat = []
+        j = 1
+        while j < len(dl)
+            arrappend(flat, to_num(dl[j]))
+            j += 1
+        assert len(flat) == rows * cols
+        arrappend(out, ai.from_flat(flat, rows, cols))
+        li = li + 1
+        k = k + 1
+    return out
+
+// 把文件里的参数灌回现有张量（原地改数组内容），返回是否成功
+def load_into(path, params)
+    var loaded = load_params(path)
+    if len(loaded) != len(params)
+        return false
+    var i = 0
+    while i < len(params)
+        var dst = params[i].data
+        var src = loaded[i].data
+        var j = 0
+        while j < len(dst)
+            dst[j] = src[j]
+            j += 1
+        i += 1
+    return true
+
+// 参数摘要（字符串）：总张量数 / 总数值个数 / 各形状
+def summary(params)
+    var total = 0
+    var shapes = []
+    for p in params
+        total = total + len(p.data)
+        arrappend(shapes, str(p.shape()))
+    return "params=" + str(len(params)) + " values=" + str(total) + " shapes=" + strjoin(shapes, ",")
+
+// ==================== 扩展存取：JSON 格式（带结构描述） ====================
+// meta 是可选说明；空字符串表示不带说明。
+def save_json(path, params, meta)
+    var items = []
+    var i = 0
+    while i < len(params)
+        arrappend(items, {"shape": [params[i].rows, params[i].cols], "data": params[i].data})
+        i += 1
+    var doc = {"format": "IWA2", "meta": meta, "params": items}
+    filewrite(path, json_encode(doc))
+    return true
+
+def load_json(path)
+    var txt = fileread(path)
+    var doc = json_decode(txt)
+    var items = doc["params"]
+    var out = []
+    var i = 0
+    while i < len(items)
+        var sh = items[i]["shape"]
+        var r = int(sh[0])
+        var c = int(sh[1])
+        var d = items[i]["data"]
+        var flat = []
+        var j = 0
+        while j < len(d)
+            arrappend(flat, ai.num(d[j]))
+            j += 1
+        arrappend(out, ai.from_flat(flat, r, c))
+        i += 1
+    return out
+
+// 只读文件头里的 meta（不搬参数）
+def read_meta(path)
+    var doc = json_decode(fileread(path))
+    return doc["meta"]
+
+def exists(path)
+    return fileexists(path)

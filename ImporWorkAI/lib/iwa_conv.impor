@@ -1,0 +1,126 @@
+// iwa_conv.impor — 一维卷积与池化层（纯算子组合，梯度由 iwa_core 的 conv1d / maxpool1d 分支分发）
+//
+//   import iwa_conv as cv
+//   var c1 = cv.conv1d_layer(1, 4, 3, 1)   // cin=1, cout=4, kernel=3, stride=1
+//   var p1 = cv.maxpool(2, 2, 4)           // window=2, stride=2, channels=4
+//
+// 形状约定：一个样本 = 一行，序列按"时间 × 通道"连续排列，即 x 为 [m, L*cin]。
+
+import iwa_core as ai
+
+// ==================== 一维卷积 ====================
+class Conv1d
+    def __init__(cin, cout, k, stride)
+        var bound = 1.0 / ai.sqrt(k * cin)
+        var rows = []
+        var i = 0
+        while i < cout
+            var row = []
+            var j = 0
+            while j < k * cin
+                arrappend(row, ai.randf() * 2.0 * bound - bound)
+                j += 1
+            arrappend(rows, row)
+            i += 1
+        set self.w = ai.param(rows)
+        set self.b = ai.param([arrfill(cout, 0.0)])
+        set self.cin = cin
+        set self.cout = cout
+        set self.k = k
+        set self.stride = stride
+    def params()
+        return [self.w, self.b]
+    def forward(x)
+        return ai.conv1d(x, self.w, self.b, self.k, self.cin, self.cout, self.stride)
+    def show()
+        return "Conv1d(" + to_str(self.cin) + "->" + to_str(self.cout) + ", k=" + to_str(self.k) + ")"
+
+// ==================== 一维最大池化 ====================
+class MaxPool1d
+    def __init__(window, stride, channels)
+        set self.window = window
+        set self.stride = stride
+        set self.channels = channels
+    def params()
+        return []
+    def forward(x)
+        return ai.maxpool1d(x, self.window, self.stride, self.channels)
+    def show()
+        return "MaxPool1d(" + to_str(self.window) + "/" + to_str(self.stride) + ")"
+
+// ==================== 二维卷积（PyTorch Conv2d 语义） ====================
+// 输入 [m, cin*H*W]，权重 [cout, cin*kh*kw]，输出 [m, cout*Hout*Wout]
+// H/W 在构造时给定（Impor 的 Tensor 是二维展平，无法从列数反推 H、W）
+class Conv2d
+    def __init__(cin, cout, k, stride, pad, hh, ww)
+        var bound = 1.0 / ai.sqrt(k * k * cin)
+        var rows = []
+        var i = 0
+        while i < cout
+            var row = []
+            var j = 0
+            while j < k * k * cin
+                arrappend(row, ai.randf() * 2.0 * bound - bound)
+                j += 1
+            arrappend(rows, row)
+            i += 1
+        set self.w = ai.param(rows)
+        set self.b = ai.param([arrfill(cout, 0.0)])
+        set self.cin = cin
+        set self.cout = cout
+        set self.k = k
+        set self.stride = stride
+        set self.pad = pad
+        set self.h = hh
+        set self.wd = ww
+        set self.hout = int((hh + 2 * pad - k) / stride) + 1
+        set self.wout = int((ww + 2 * pad - k) / stride) + 1
+    def params()
+        return [self.w, self.b]
+    def forward(x)
+        return ai.conv2d(x, self.w, self.b, self.cin, self.cout, self.k, self.k, self.h, self.wd, self.stride, self.stride, self.pad, self.pad)
+    def show()
+        return "Conv2d(" + to_str(self.cin) + "->" + to_str(self.cout) + ", k=" + to_str(self.k) + ", " + to_str(self.h) + "x" + to_str(self.wd) + "->" + to_str(self.hout) + "x" + to_str(self.wout) + ")"
+
+// ==================== 二维最大池化 ====================
+class MaxPool2d
+    def __init__(k, stride, channels, hh, ww)
+        set self.k = k
+        set self.stride = stride
+        set self.channels = channels
+        set self.h = hh
+        set self.wd = ww
+        set self.hout = int((hh - k) / stride) + 1
+        set self.wout = int((ww - k) / stride) + 1
+    def params()
+        return []
+    def forward(x)
+        return ai.maxpool2d(x, self.k, self.stride, self.channels, self.h, self.wd)
+    def show()
+        return "MaxPool2d(" + to_str(self.k) + "/" + to_str(self.stride) + ", " + to_str(self.hout) + "x" + to_str(self.wout) + ")"
+
+// ==================== 展平：把 [m, L*C] 的每个样本压成一个向量（已是行向量，无需 reshape） ====================
+class Flatten
+    def params()
+        return []
+    def forward(x)
+        return x
+    def show()
+        return "Flatten"
+
+// ==================== 工厂 ====================
+def conv1d_layer(cin, cout, k, stride)
+    return new Conv1d(cin, cout, k, stride)
+
+def maxpool(window, stride, channels)
+    return new MaxPool1d(window, stride, channels)
+
+// 二维：kernel 与 stride 为方形，pad 四周对称；hh/ww 是输入高宽
+def conv2d_layer(cin, cout, k, stride, pad, hh, ww)
+    return new Conv2d(cin, cout, k, stride, pad, hh, ww)
+
+def maxpool2d(k, stride, channels, hh, ww)
+    return new MaxPool2d(k, stride, channels, hh, ww)
+
+def flatten()
+    return new Flatten()

@@ -1,0 +1,121 @@
+// iwa_rnn.impor — 循环层 RNN / LSTM（梯度由 iwa_core 的 rnn / lstm 分支分发）
+//
+//   import iwa_rnn as rn
+//   var r = rn.rnn_layer(2, 4)     // 输入 2 维、隐层 4 维、返回整条序列 [T, 4]
+//   var l = rn.lstm_last(2, 4)     // 同上，但只返回最后一步 [1, 4]，接分类头用
+//
+// 形状约定：一个序列 = T 行，每行一个时间步（x 为 [T, insz]），不做跨样本批处理。
+// 权重对齐 PyTorch：wih [hsz, insz]、whh [hsz, hsz]；LSTM 的 wih 是 [4*hsz, insz]，
+// 门序 i, f, g, o（和 nn.LSTM 一致）。
+
+import iwa_core as ai
+
+// 均匀初始化：[-1/sqrt(hsz), 1/sqrt(hsz)]
+def _rnn_uniform(rows, cols, bound)
+    var out = []
+    var i = 0
+    while i < rows
+        var row = []
+        var j = 0
+        while j < cols
+            arrappend(row, ai.randf() * 2.0 * bound - bound)
+            j += 1
+        arrappend(out, row)
+        i += 1
+    return ai.param(out)
+
+// ==================== 普通 RNN ====================
+class RNN
+    def __init__(insz, hsz, seq)
+        var bound = 1.0 / ai.sqrt(hsz * 1.0)
+        set self.wih = _rnn_uniform(hsz, insz, bound)
+        set self.whh = _rnn_uniform(hsz, hsz, bound)
+        set self.bih = ai.param([arrfill(hsz, 0.0)])
+        set self.bhh = ai.param([arrfill(hsz, 0.0)])
+        set self.insz = insz
+        set self.hsz = hsz
+        set self.seq = seq
+    def params()
+        return [self.wih, self.whh, self.bih, self.bhh]
+    def forward(x)
+        return ai.rnn(x, self.wih, self.whh, self.bih, self.bhh, self.hsz, self.seq)
+    def show()
+        return "RNN(" + to_str(self.insz) + "->" + to_str(self.hsz) + ")"
+
+// ==================== LSTM ====================
+class LSTM
+    def __init__(insz, hsz, seq)
+        var bound = 1.0 / ai.sqrt(hsz * 1.0)
+        set self.wih = _rnn_uniform(4 * hsz, insz, bound)
+        set self.whh = _rnn_uniform(4 * hsz, hsz, bound)
+        set self.bih = ai.param([arrfill(4 * hsz, 0.0)])
+        set self.bhh = ai.param([arrfill(4 * hsz, 0.0)])
+        set self.insz = insz
+        set self.hsz = hsz
+        set self.seq = seq
+    def params()
+        return [self.wih, self.whh, self.bih, self.bhh]
+    def forward(x)
+        return ai.lstm(x, self.wih, self.whh, self.bih, self.bhh, self.hsz, self.seq)
+    def show()
+        return "LSTM(" + to_str(self.insz) + "->" + to_str(self.hsz) + ")"
+
+// ==================== 工厂（new 只认简单类名，跨模块统一走工厂）====================
+def rnn_layer(insz, hsz)
+    return new RNN(insz, hsz, true)
+
+def rnn_last(insz, hsz)
+    return new RNN(insz, hsz, false)
+
+def lstm_layer(insz, hsz)
+    return new LSTM(insz, hsz, true)
+
+def lstm_last(insz, hsz)
+    return new LSTM(insz, hsz, false)
+// ==================== 批量版：B 条序列一次算 ====================
+// x 为 [B*T, insz]，第 b 条序列占第 b*T 到 b*T+T-1 行；last 版返回 [B, hsz]。
+class RNNBatch
+    def __init__(insz, hsz, tl, bs)
+        var bound = 1.0 / ai.sqrt(hsz * 1.0)
+        set self.wih = _rnn_uniform(hsz, insz, bound)
+        set self.whh = _rnn_uniform(hsz, hsz, bound)
+        set self.bih = ai.param([arrfill(hsz, 0.0)])
+        set self.bhh = ai.param([arrfill(hsz, 0.0)])
+        set self.insz = insz
+        set self.hsz = hsz
+        set self.tl = tl
+        set self.bs = bs
+    def params()
+        return [self.wih, self.whh, self.bih, self.bhh]
+    def forward(x)
+        return ai.rnn_b(x, self.wih, self.whh, self.bih, self.bhh, self.hsz, self.tl, self.bs, true)
+    def forward_last(x)
+        return ai.rnn_b(x, self.wih, self.whh, self.bih, self.bhh, self.hsz, self.tl, self.bs, false)
+    def show()
+        return "RNNBatch(" + to_str(self.insz) + "->" + to_str(self.hsz) + ", B=" + to_str(self.bs) + ", T=" + to_str(self.tl) + ")"
+
+class LSTMBatch
+    def __init__(insz, hsz, tl, bs)
+        var bound = 1.0 / ai.sqrt(hsz * 1.0)
+        set self.wih = _rnn_uniform(4 * hsz, insz, bound)
+        set self.whh = _rnn_uniform(4 * hsz, hsz, bound)
+        set self.bih = ai.param([arrfill(4 * hsz, 0.0)])
+        set self.bhh = ai.param([arrfill(4 * hsz, 0.0)])
+        set self.insz = insz
+        set self.hsz = hsz
+        set self.tl = tl
+        set self.bs = bs
+    def params()
+        return [self.wih, self.whh, self.bih, self.bhh]
+    def forward(x)
+        return ai.lstm_b(x, self.wih, self.whh, self.bih, self.bhh, self.hsz, self.tl, self.bs, true)
+    def forward_last(x)
+        return ai.lstm_b(x, self.wih, self.whh, self.bih, self.bhh, self.hsz, self.tl, self.bs, false)
+    def show()
+        return "LSTMBatch(" + to_str(self.insz) + "->" + to_str(self.hsz) + ", B=" + to_str(self.bs) + ", T=" + to_str(self.tl) + ")"
+
+def rnn_batch(insz, hsz, tl, bs)
+    return new RNNBatch(insz, hsz, tl, bs)
+
+def lstm_batch(insz, hsz, tl, bs)
+    return new LSTMBatch(insz, hsz, tl, bs)

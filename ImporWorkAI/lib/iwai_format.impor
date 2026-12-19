@@ -1,0 +1,100 @@
+// iwai_format.impor — IWM1 模型文件：纯文本、人类可读、带校验和
+//
+// 格式：
+//   IWM1
+//   {"task":"cls","rows":500,"spec":{...},"hyper":{...},...}     ← 头（JSON，一行）
+//   tensor <n> <rows> <cols> <v1> <v2> ...                        ← 权重，每张量一行
+//   ...
+//   CHECK <md5>                                                   ← 全文校验和（不含本行）
+//
+//   var r = fm.save_model("m.iwm", header, params)
+//   var m = fm.load_model("m.iwm")        // {"ok","error","header","params"}
+
+import iwa_core as ai
+
+def fmt_num(v)
+    var s = to_str(v)
+    if strfind(s, "e") >= 0
+        return s
+    if strfind(s, ".") >= 0
+        return s
+    return s + ".0"
+
+def tensor_line(p)
+    var cells = ["tensor", to_str(len(p.data)), to_str(p.rows), to_str(p.cols)]
+    for v in p.data
+        arrappend(cells, fmt_num(v))
+    return strjoin(cells, " ")
+
+def save_model(path, header, params)
+    var lines = []
+    arrappend(lines, "IWM1")
+    arrappend(lines, json_encode(header))
+    for p in params
+        arrappend(lines, tensor_line(p))
+    var content = strjoin(lines, "\n")
+    var check = hash(content)
+    filewrite(path, content + "\nCHECK " + check + "\n")
+    return path
+
+def load_model(path)
+    if fileexists(path) == false
+        return {"ok": false, "error": "模型文件不存在：" + path, "header": {}, "params": []}
+    var lines = strlines(fileread(path))
+    var n = len(lines)
+    if n < 4
+        return {"ok": false, "error": "文件过短，不是 IWM1：" + path, "header": {}, "params": []}
+    if trim(lines[0]) != "IWM1"
+        return {"ok": false, "error": "文件头不是 IWM1（可能是别的格式）：" + path, "header": {}, "params": []}
+    var checkline = trim(lines[n - 1])
+    if strfind(checkline, "CHECK ") != 0
+        return {"ok": false, "error": "缺少 CHECK 行，文件不完整", "header": {}, "params": []}
+    var stored = trim(strcut(checkline, 6, len(checkline)))
+    var head = []
+    var i = 0
+    while i < n - 1
+        arrappend(head, lines[i])
+        i += 1
+    var actual = hash(strjoin(head, "\n"))
+    if actual != stored
+        return {"ok": false, "error": "校验和不匹配：文件被修改过（期望 " + stored + "，实际 " + actual + "）", "header": {}, "params": []}
+    var header = json_decode(lines[1])
+    var params = []
+    var k = 2
+    while k < n - 1
+        var line = trim(lines[k])
+        if len(line) > 0
+            var toks = strsplit(line, " ")
+            var cnt = int(to_tok_num(toks[1]))
+            var rws = int(to_tok_num(toks[2]))
+            var cls2 = int(to_tok_num(toks[3]))
+            var flat = []
+            var t = 0
+            while t < cnt
+                arrappend(flat, to_num(toks[4 + t]) * 1.0)
+                t += 1
+            arrappend(params, ai.from_flat(flat, rws, cls2))
+        k += 1
+    return {"ok": true, "error": "", "header": header, "params": params}
+
+def to_tok_num(s)
+    return to_num(s) * 1.0
+
+// 把加载出来的普通张量重新变成可训练参数
+def as_params(items)
+    var out = []
+    for t in items
+        arrappend(out, ai.param(t.to_rows()))
+    return out
+
+def model_info(path)
+    var m = load_model(path)
+    if m["ok"] == false
+        return m["error"]
+    var h = m["header"]
+    var arr = []
+    arrappend(arr, "IWM1 " + path)
+    arrappend(arr, "任务 " + h["task"] + "  样本 " + to_str(h["rows"]) + "  展开特征 " + to_str(h["expanded"]))
+    arrappend(arr, "数据指纹 " + h["fingerprint"])
+    arrappend(arr, "参数量 " + to_str(h["param_count"]) + "  张量 " + to_str(len(m["params"])))
+    return strjoin(arr, "\n")

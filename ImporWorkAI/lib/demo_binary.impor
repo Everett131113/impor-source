@@ -1,0 +1,88 @@
+// demo_binary.impor — 二分类完整流程：造数据 → 标准化 → 切分 → 小批量训练 → 评估 → 存盘再加载
+import imporworkai as ai
+import iwa_data as data
+import iwa_metrics as metrics
+
+ai.set_seed(3)
+
+// ---------- 1. 造两类点（线性可分，方便肉眼验证） ----------
+var rows = []
+var labs = []
+var i = 0
+while i < 80
+    var c = 0
+    if i % 2 == 0
+        c = 1
+    var cx = -1.5
+    var cy = -1.5
+    if c == 1
+        cx = 1.5
+        cy = 1.5
+    arrappend(rows, [cx + ai.randf() * 2.0 - 1.0, cy + ai.randf() * 2.0 - 1.0])
+    arrappend(labs, c)
+    i += 1
+
+// ---------- 2. 标准化 + 8/2 切分 ----------
+var norm = data.standardize(rows)
+var xs = norm["x"]
+var sp = data.split(len(xs), 0.8)
+var tr = sp[0]
+var te = sp[1]
+print("训练 " + to_str(len(tr)) + " 条，测试 " + to_str(len(te)) + " 条")
+
+// ---------- 3. 建模 + 小批量训练 ----------
+var model = ai.mlp([2, 10, 1], "relu")
+var opt = ai.adam(model.params(), 0.03)
+
+var epoch = 0
+var epochs = 25
+while epoch < epochs
+    var bi = data.batches(len(tr), 8, true)
+    var last = 0.0
+    for b in bi
+        var idx = data.subset(tr, b)
+        var bxs = data.subset(xs, idx)
+        var bls = data.subset_labels(labs, idx)
+        var yrows = []
+        for lb in bls
+            arrappend(yrows, [1.0 * lb])
+        var xb = ai.tensor(bxs)
+        var yb = ai.tensor(yrows)
+        var logits = model.forward(xb)
+        var loss = ai.bce_logits(logits, yb)
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+    if epoch % 5 == 0
+        print("epoch " + to_str(epoch) + " 平均 loss " + to_str(loss.data[0]))
+    epoch += 1
+
+// ---------- 4. 测试集评估 ----------
+var txs = ai.tensor(data.subset(xs, te))
+var tls = data.subset_labels(labs, te)
+var tprobs = ai.sigmoid(model.forward(txs))
+var tpred = ai.nn.predict_binary(tprobs, 0.5)
+print("测试集准确率 " + to_str(metrics.accuracy(tpred, tls)))
+var trows = []
+for lb in tls
+    arrappend(trows, [1.0 * lb])
+print("混淆矩阵")
+print(metrics.confusion(tpred, tls, 2))
+
+// ---------- 5. 存盘 + 重新加载验证 ----------
+var path = "binary_model.iwa"
+ai.save_model(path, model.params())
+print("已保存 " + path)
+
+var fresh = ai.mlp([2, 10, 1], "relu")
+var okload = ai.load_into(path, fresh.params())
+var p1 = model.forward(txs)
+var p2 = fresh.forward(txs)
+var maxdiff = 0.0
+var j = 0
+while j < len(p1.data)
+    var d = ai.iwa_abs(p1.data[j] - p2.data[j])
+    if d > maxdiff
+        maxdiff = d
+    j += 1
+print("载入成功 " + to_str(okload) + "，前后最大输出差 " + to_str(maxdiff))

@@ -1,0 +1,146 @@
+// iwa_test_core.impor — 数值内核自测：标量函数精度 + 算子数值 + 梯度校验
+// 运行（在 lib 目录）：ImporPortable.exe run iwa_test_core.impor
+
+import iwa_core as ai
+
+var fails = 0
+var checks = 0
+
+def ok(name, cond)
+    if cond
+        print("[PASS]", name)
+    else
+        print("[FAIL]", name)
+        fails = fails + 1
+
+def near(name, got, want, tol)
+    var d = ai.iwa_abs(got - want)
+    if d <= tol
+        print("[PASS]", name, "=", got)
+    else
+        print("[FAIL]", name, "got", got, "want", want, "diff", d)
+        fails = fails + 1
+
+// ---------- 1. 标量数学 ----------
+near("exp(0)", ai.exp(0.0), 1.0, 0.0000001)
+near("exp(1)", ai.exp(1.0), 2.718281828, 0.0000001)
+near("exp(-2)", ai.exp(-2.0), 0.135335283, 0.0000001)
+near("exp(10)", ai.exp(10.0), 22026.46579, 0.001)
+near("log(2)", ai.log(2.0), 0.693147181, 0.0000001)
+near("log(10)", ai.log(10.0), 2.302585093, 0.0000001)
+near("log(0.5)", ai.log(0.5), -0.693147181, 0.0000001)
+near("sqrt(2)", ai.sqrt(2.0), 1.414213562, 0.0000001)
+near("sqrt(9)", ai.sqrt(9.0), 3.0, 0.0000001)
+near("tanh(1)", ai.tanh(1.0), 0.761594156, 0.0000001)
+near("tanh(-3)", ai.tanh(-3.0), -0.995054754, 0.0000001)
+near("powf(2,10)", ai.powf(2.0, 10.0), 1024.0, 0.0000001)
+near("powf(9,0.5)", ai.powf(9.0, 0.5), 3.0, 0.0000001)
+near("powf(2,-3)", ai.powf(2.0, -3.0), 0.125, 0.0000001)
+
+// ---------- 2. 张量构造与形状 ----------
+var x = ai.tensor([[1, 2], [3, 4]])
+ok("tensor 形状 2x2", x.shape()[0] == 2 and x.shape()[1] == 2)
+near("tensor 取元素", x.at(1, 0), 3.0, 0.0000001)
+var tr = x.transpose()
+near("transpose[0][1]", tr.at(0, 1), 3.0, 0.0000001)
+var z = ai.zeros([2, 3])
+ok("zeros 形状", z.rows == 2 and z.cols == 3)
+ok("ones 全 1", ai.ones([3, 2]).at(2, 1) == 1.0)
+
+// ---------- 3. 矩阵乘 ----------
+var A = ai.tensor([[1.0, 2.0], [3.0, 4.0]])
+var B = ai.tensor([[5.0, 6.0], [7.0, 8.0]])
+var C = ai.matmul(A, B)
+near("matmul[0][0]", C.at(0, 0), 19.0, 0.0000001)
+near("matmul[1][1]", C.at(1, 1), 50.0, 0.0000001)
+
+// ---------- 4. softmax 行和为 1 ----------
+var lg = ai.tensor([[1.0, 2.0, 3.0]])
+var sm = ai.softmax_t(lg)
+near("softmax 和", sm.at(0, 0) + sm.at(0, 1) + sm.at(0, 2), 1.0, 0.0000001)
+near("softmax 单调", sm.at(0, 2) > sm.at(0, 1), 1.0, 1.0)
+
+// ---------- 5. 梯度校验（中心差分） ----------
+def check_grad(name, fn, params, eps)
+    for p in params
+        p.zero_grad()
+    var loss = fn()
+    loss.backward()
+    var bad = 0
+    var pi = 0
+    for p in params
+        var i = 0
+        while i < len(p.data)
+            var orig = p.data[i]
+            p.data[i] = orig + eps
+            var lp = fn().data[0]
+            p.data[i] = orig - eps
+            var lm = fn().data[0]
+            p.data[i] = orig
+            var numeric = (lp - lm) / (2.0 * eps)
+            var analytic = p.grad[i]
+            if ai.iwa_abs(numeric - analytic) > 0.0001
+                print("  梯度不符", name, "参数", pi, "第", i, "项 数值", numeric, "解析", analytic)
+                bad = bad + 1
+            i += 1
+        pi = pi + 1
+    if bad == 0
+        print("[PASS] 梯度校验", name, "（", len(params), "个张量）")
+    else
+        print("[FAIL] 梯度校验", name, bad, "处不符")
+        fails = fails + 1
+
+// 5.1 线性 + tanh + sigmoid + bce
+var w1 = ai.param([[0.5, -0.3], [1.2, 0.8]])
+var b1 = ai.param([[0.1, -0.2]])
+var w2 = ai.param([[0.7], [-1.1]])
+var b2 = ai.param([[-0.05]])
+var xs = ai.tensor([[1.0, 2.0], [0.5, -1.0], [-1.0, 0.3]])
+var ys = ai.tensor([[1.0], [0.0], [1.0]])
+
+def net_loss()
+    var h = ai.tanh_t(ai.linear(xs, w1, b1))
+    var p = ai.sigmoid_t(ai.linear(h, w2, b2))
+    return ai.bce(p, ys)
+
+check_grad("MLP+bce", net_loss, [w1, b1, w2, b2], 0.00001)
+
+// 5.2 softmax 交叉熵
+var w3 = ai.param([[0.2, -0.4, 0.1], [0.3, 0.2, -0.5]])
+var b3 = ai.param([[0.01, 0.02, -0.03]])
+var xc = ai.tensor([[1.0, 0.5], [-0.2, 0.9], [0.4, -1.0]])
+var lab = [0, 2, 1]
+
+def ce_loss()
+    return ai.softmax_xent(ai.linear(xc, w3, b3), lab)
+
+check_grad("softmax_xent", ce_loss, [w3, b3], 0.00001)
+
+// 5.3 回归 mse
+var wr = ai.param([[0.9], [-0.4]])
+var br = ai.param([[0.2]])
+var xr = ai.tensor([[1.0, 2.0], [2.0, -1.0], [0.0, 3.0]])
+var yr = ai.tensor([[1.5], [0.2], [-0.7]])
+
+def reg_loss()
+    return ai.mse(ai.linear(xr, wr, br), yr)
+
+check_grad("linear+mse", reg_loss, [wr, br], 0.00001)
+
+// 5.4 deep：三层 + relu + softmax
+var d1 = ai.param([[0.1, 0.2, -0.3], [0.4, -0.5, 0.6]])
+var db1 = ai.param([[0.0, 0.1, -0.1]])
+var d2 = ai.param([[0.3, -0.2, 0.1], [0.5, 0.7, -0.3], [-0.4, 0.2, 0.6]])
+var db2 = ai.param([[0.02, -0.01, 0.0]])
+
+def deep_loss()
+    var h = ai.relu_t(ai.linear(xc, d1, db1))
+    return ai.softmax_xent(ai.linear(h, d2, db2), lab)
+
+check_grad("relu 两层", deep_loss, [d1, db1, d2, db2], 0.00001)
+
+print("")
+if fails == 0
+    print("全部通过")
+else
+    print("失败项：", fails)

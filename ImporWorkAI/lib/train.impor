@@ -1,0 +1,8 @@
+// train.impor — 一条命令的训练入口（纯 Impor，不依赖任何外部库）
+// 用法：
+//   run train.impor 数据.csv
+//   run train.impor 数据.csv --target label --epochs 200 --out mymodel
+import iwai_auto as au
+
+var r = au.run_cli(args())
+print("任务 " + r["task"] + "   参数 " + to_str(r["params"]) + "   指纹 " + r["fingerprint"])

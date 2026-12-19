@@ -1,0 +1,80 @@
+// demo_rnn_batch.impor — 同一个任务，改用批量 LSTM：20 条序列一次算完
+//
+// 对比 demo_rnn.impor（逐条跑，20 轮约 45 秒）：这里每轮只建一张图，
+// 20 条序列在同一个 lstm_b 节点里一起前向/反向。
+// 用法：在解释器根目录下  python -m impor run "..\lib\demo_rnn_batch.impor"
+
+import imporworkai as ai
+
+ai.set_seed(11)
+
+var T = 5
+var B = 20
+
+// ---------- 造数据（与 demo_rnn 同分布：10 条递增、10 条递减） ----------
+var flat = []
+var yv = []
+var k = 0
+while k < 10
+    var up = []
+    var dn = []
+    var j = 0
+    while j < T
+        var base = 0.1 * (j + 1)
+        var jit = ai.randf() * 0.04 - 0.02
+        arrappend(up, [base + jit])
+        arrappend(dn, [1.1 - base + jit])
+        j += 1
+    for row in up
+        arrappend(flat, row[0])
+    for row in dn
+        arrappend(flat, row[0])
+    arrappend(yv, 1.0)
+    arrappend(yv, 0.0)
+    k += 1
+
+var xb = ai.from_flat(flat, B * T, 1)
+var yb = ai.from_flat(yv, B, 1)
+print("样本 " + to_str(B) + " 条 x " + to_str(T) + " 步，拼成 " + to_str(xb.rows) + "x" + to_str(xb.cols))
+
+// ---------- 模型：批量 LSTM(last) + 线性头 ----------
+var rec = ai.lstm_batch(1, 4, T, B)
+print(rec.show())
+var head = ai.linear_layer(4, 1)
+var ps = []
+for p in rec.params()
+    arrappend(ps, p)
+for p in head.params()
+    arrappend(ps, p)
+print("参数张量 " + to_str(len(ps)) + " 个（整批共用一套）")
+var opt = ai.adam(ps, 0.05)
+
+// ---------- 训练：一轮 = 一次前向 + 一次反向 ----------
+var epochs = 20
+var ep = 0
+while ep < epochs
+    var z = head.forward(rec.forward_last(xb))
+    var loss = ai.bce_logits(z, yb)
+    opt.zero_grad()
+    loss.backward()
+    opt.step()
+    if ep % 5 == 0 or ep == epochs - 1
+        print("epoch " + to_str(ep) + " loss " + to_str(loss.data[0]))
+    ep += 1
+
+// ---------- 评估 ----------
+var pb = ai.sigmoid(head.forward(rec.forward_last(xb)))
+var ok = 0
+var i = 0
+while i < B
+    var pred = 0.0
+    if pb.data[i] > 0.5
+        pred = 1.0
+    if pred == yv[i]
+        ok = ok + 1
+    i += 1
+print("准确率 " + to_str(ok) + "/" + to_str(B) + " = " + to_str(ok * 1.0 / B))
+if ok == B
+    print("[PASS] 序列方向全部判对")
+else
+    print("[FAIL] 有判错的序列")

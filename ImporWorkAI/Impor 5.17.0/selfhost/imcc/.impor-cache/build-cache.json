@@ -1,0 +1,155 @@
+{
+  "version": 1,
+  "entries": {
+    "ad3226d2c87659d81b663b063b8a3ef0ce49714b72a3583228ca7a7b7cb15716|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\ImporWorkAI\\Impor 5.2.0\\build\\imcc.exe",
+      "size": 684032,
+      "out_sha": "24e29f3b037533bf879c88d4f3e3c591a006b7d079ff35f47c4c9c13c965c4e6",
+      "time": "2026-11-30T21:05:11"
+    },
+    "3634a2a2ad81fc8a2024f5366fb5d1041dd1d0e22540d5799137792a9d1a5121|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\ImporWorkAI\\Impor 5.2.0\\build\\imcc.exe",
+      "size": 684544,
+      "out_sha": "7cef59a7069d5d48747cb162ced7b134a9dddefb3e80c699a6dba7a1051937dc",
+      "time": "2026-11-30T21:05:47"
+    },
+    "dcae46d68a51f8ce9d52965072791e5515d8bd144d19f2c7e4993165ec6d0929|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\ImporWorkAI\\Impor 5.2.0\\build\\imcc.exe",
+      "size": 684544,
+      "out_sha": "bea9f7daf5a546fcf10117a679e75348a964b85f4f4a449bc1b26e3c6c2563b9",
+      "time": "2026-11-30T21:07:58"
+    },
+    "3fc369afebed6d5d65041786eb22801621684af392c02c25ca8b63c8db7069fa|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\ImporWorkAI\\Impor 5.2.0\\build\\tsys.exe",
+      "size": 159232,
+      "out_sha": "97a6d2c5be671cac2b5eb193d4f5729382d95fa1cffee1491835b970ac4b9155",
+      "time": "2026-11-30T21:09:16"
+    },
+    "5e25d98ce5a34a18dcf7b6f3bd9eada38347e6209bdfbcc7cfa7bc4f400d8f5a|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\ImporWorkAI\\Impor 5.2.0\\build\\imcc.exe",
+      "size": 683520,
+      "out_sha": "4015ff6d0b9d539b2d2c5b284103142ac8b3223cdcbdec701482f19b42a3c135",
+      "time": "2026-11-30T21:10:35"
+    },
+    "68e8a63b79bef53f0800166f03d8fc754d9af337eb30c3cff4b272f056782c3d|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\ImporWorkAI\\Impor 5.2.0\\build\\imcc.exe",
+      "size": 683520,
+      "out_sha": "04bace1a0c3ecd12c8cd163487ec31beb8087588c195edd428c71a622434c378",
+      "time": "2026-11-30T21:11:06"
+    },
+    "f1724f1fc84508dcc659febec01e78a72661ae29247159148af10cd32fd49c69|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\ImporWorkAI\\Impor 5.2.0\\build\\imcc.exe",
+      "size": 684032,
+      "out_sha": "31caf803c8ddaa68b0d7c98bac07df736c09aebf59869532c6a5ec47560c22d1",
+      "time": "2026-11-30T21:11:28"
+    },
+    "f684613dc7703eb44b89bc63e6aa8f9f1a80430eefdf65dba624bd05659ed7ab|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\ImporWorkAI\\Impor 5.2.0\\build\\imcc.exe",
+      "size": 684032,
+      "out_sha": "cb711ec78ce41335342e1dbe8181ca225a261a08ccb863ff684840d72e25be94",
+      "time": "2026-11-30T21:12:09"
+    },
+    "75a16c0544379a6ee277dd2b2e6d4ffa5ffdf436f999902e13dcba0ce178c0ad|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\ImporWorkAI\\Impor 5.2.0\\build\\imcc.exe",
+      "size": 684032,
+      "out_sha": "ecf79cce0c8d9dd3966e333680fdaf86b49828b3f0e4a6ee2be17ece8b99eda5",
+      "time": "2026-11-30T21:15:38"
+    },
+    "5884cb7424b7236a31e5db3a34180172830ea2945d74c9ab1731f9c7ab8ca462|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\ImporWorkAI\\Impor 5.2.0\\build\\imcc.exe",
+      "size": 684544,
+      "out_sha": "b3cc24d0559416f5c25facf0087e0403c691510aff17f1f85826a168084b313b",
+      "time": "2026-11-30T21:17:08"
+    },
+    "37589a89631dbd3e890535259d7e76ea9ad3d06cda26b8d4ffeed07d9bfdc819|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\ImporWorkAI\\Impor 5.2.0\\build\\imcc.exe",
+      "size": 684544,
+      "out_sha": "6d2a722279948192a4f9e262a4e745264cfe46963bdf4865557064cc8b6bdb2d",
+      "time": "2026-11-30T21:23:39"
+    },
+    "837680c194d358685affc88cb02685a45385a91f3f8139e84b66b3edf4deca8b|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\ImporWorkAI\\Impor 5.2.0\\build\\imcc.exe",
+      "size": 744960,
+      "out_sha": "eda1bdcea897d6d51bd8cfbd50073d5ec29089294b248b2a7bcc08db9b1c7221",
+      "time": "2026-11-30T21:39:33"
+    },
+    "e3d856f15c21d4c8be6c396808d3417069e97840fe11217ebd0427968eea2554|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\ImporWorkAI\\Impor 5.2.0\\build\\imcc.exe",
+      "size": 745984,
+      "out_sha": "4c5090a15c380b06efcdfaa5d8779e817fff9c3246eb9ef3950426812fb3d2cb",
+      "time": "2026-11-30T21:40:10"
+    },
+    "8f3c0d476948bc0b9b5a5813df8ec56c3bcd7ad60c4cba70f3b73892b84aecf5|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\ImporWorkAI\\Impor 5.2.0\\build\\imcc.exe",
+      "size": 747520,
+      "out_sha": "89eab6be415985e71499d72225ac62ff46c1b08610d025e26dcabcbd4ccd5d12",
+      "time": "2026-11-30T21:40:42"
+    },
+    "314693264c1231a77a2371417326f244d6042be29df40e289329bd67483521fb|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\ImporWorkAI\\Impor 5.2.0\\build\\imcc.exe",
+      "size": 748544,
+      "out_sha": "f3bb43f85fe0667e1a381fbbb96c973733029317029c29d9e30674700ed58687",
+      "time": "2026-11-30T21:41:16"
+    },
+    "645566148b292287dc091203a5dc8b2f9d708b41d5743648cb1c818642faef9b|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\ImporWorkAI\\Impor 5.2.0\\build\\imcc.exe",
+      "size": 750080,
+      "out_sha": "360217314cab45323e90a8494858a3a1490fce9691a82e37d27ca27885a88e55",
+      "time": "2026-11-30T21:41:42"
+    },
+    "04c0c6141fb7e62950aacae2693619ab5a875ff8c44cd462992f01aabbb7cc61|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\ImporWorkAI\\Impor 5.2.0\\build\\imcc.exe",
+      "size": 750080,
+      "out_sha": "7a5a8e7d33789712543d70dd3fec6900fdb02304bfcd0317c829972f858b2f34",
+      "time": "2026-11-30T21:42:47"
+    },
+    "967818fce3e1454f3c7590cbe9e1e1e71b3c668d579400950298fa1743f2c70b|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\ImporWorkAI\\Impor 5.2.0\\build\\imcc.exe",
+      "size": 766464,
+      "out_sha": "9bbc8afcbe53d997e0d46ba3555bed7756659cee2128d37ea683a2ba9513d51f",
+      "time": "2026-11-30T21:52:24"
+    },
+    "305eebde9fd301bb6acd6bd199482bae818a3aebd229a3be69375f9642cb76f9|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\ImporWorkAI\\Impor 5.2.0\\build\\imcc.exe",
+      "size": 766464,
+      "out_sha": "db852623e937b70f74eb46f3d107a86b26d61edfe00fcaa58ffb8daae4b4db95",
+      "time": "2026-11-30T21:54:04"
+    },
+    "f5671cd37e5f669a63d12fd333525fcc9ce054cacd7e0bdcf3a6720e8ca70122|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\ImporWorkAI\\Impor 5.2.0\\build\\imcc.exe",
+      "size": 927232,
+      "out_sha": "827fe3a45cff5cf03cd92d071d48f9a785d99719e1d8daf13e7445b0570fdd9e",
+      "time": "2026-12-01T20:55:54"
+    },
+    "637e94e4440ee4ef119d7dc6a904e6efe53b12aeb191f96926f654f0309119ee|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\ImporWorkAI\\Impor 5.2.0\\build\\imcc.exe",
+      "size": 927232,
+      "out_sha": "b840070d30d2c8e523a33a61962f1974e28da4cbeca9cfad5aba9aac16526b8a",
+      "time": "2026-12-01T20:56:31"
+    },
+    "35cfbbcd5c81afc3973d8994cb36dffbe7b2e0d3b6883f911608c865998dd3e4|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\ImporWorkAI\\Impor 5.2.0\\build\\imcc.exe",
+      "size": 927232,
+      "out_sha": "a4f738779a3db3ef82e01e46c72daebb442436e3d7653839bd65b20278a577b8",
+      "time": "2026-12-01T20:56:47"
+    },
+    "acef7938941268ad60154904806b371ba5bf2e4cde88fc190f7482a9acf08219|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\ImporWorkAI\\Impor 5.2.0\\build\\imcc.exe",
+      "size": 927232,
+      "out_sha": "96d9e4e97db15d1bae7814a9d52aa436498c7165bf55a1ef0d6240e9e0a029ff",
+      "time": "2026-12-01T20:58:30"
+    },
+    "485f1bb213c1c00211be67686ecd5e4aa2d6e4004ad3cd4672ae103f97cad913|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\ImporWorkAI\\Impor 5.2.0\\build\\imcc.exe",
+      "size": 945152,
+      "out_sha": "413f2ec3daba28429055aef77784a4a8334889d12db7f5b70b0e4370727719b7",
+      "time": "2026-12-01T21:05:20"
+    },
+    "8a01ba87be2acad75fe6cecf18d069e2baf1badb5d9b0f7c6d46fa6e8c85e5f6|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\ImporWorkAI\\Impor 5.2.0\\build\\imcc.exe",
+      "size": 944640,
+      "out_sha": "b20a66be5b59c93414ec2f353ebe870d9f1cd8fd4da82fba1302a337e2572e07",
+      "time": "2026-12-01T21:07:45"
+    }
+  }
+}

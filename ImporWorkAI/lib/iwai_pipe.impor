@@ -1,0 +1,290 @@
+// iwai_pipe.impor — 表格数据管道：CSV 读取、列类型推断、编码、标准化、边界检查、数据指纹
+// 纯 Impor 实现，不依赖任何内建之外的库。
+//
+//   import iwai_pipe as pipe
+//   var rows = pipe.read_csv_text("data.csv", 1)
+//   var schema = pipe.infer_schema(names, rows, 4)
+//   var spec = pipe.fit_spec(schema, rows, 4)
+//   var xy = pipe.transform_rows(rows, spec, 4)
+
+import iwa_core as ai
+
+// 数值上限（④：边界写死，超限直接拒绝）
+def max_rows()
+    return 2000
+
+def max_features()
+    return 50
+
+def max_params()
+    return 50000
+
+// ---------- 文本与 CSV ----------
+
+def read_csv_text(path, skip)
+    var text = fileread(path)
+    var lines = strlines(text)
+    var rows = []
+    var i = skip
+    while i < len(lines)
+        var line = trim(lines[i])
+        if len(line) > 0
+            var cells = strsplit(line, ",")
+            var row = []
+            for c in cells
+                arrappend(row, trim(c))
+            arrappend(rows, row)
+        i += 1
+    return rows
+
+def header_names(path)
+    var lines = strlines(fileread(path))
+    var names = []
+    if len(lines) > 0
+        var cells = strsplit(trim(lines[0]), ",")
+        var i = 0
+        while i < len(cells)
+            arrappend(names, trim(cells[i]))
+            i += 1
+    return names
+
+// 判断一个字符串是否可当数值（只允许数字、正负号、小数点、e/E）
+def is_num_str(s)
+    var t = trim(s)
+    if len(t) == 0
+        return false
+    var digits = 0
+    var i = 0
+    while i < len(t)
+        var ch = strcut(t, i, i + 1)
+        if strfind("0123456789", ch) >= 0
+            digits = digits + 1
+        else
+            if strfind("+-.eE", ch) < 0
+                return false
+        i += 1
+    if digits == 0
+        return false
+    return true
+
+// 每列类型：整列（非空）都能当数值 → num，否则 cat
+def infer_kinds(rows, ncols, target_col)
+    var kinds = []
+    var j = 0
+    while j < ncols
+        var nonempty = 0
+        var numeric = 0
+        var i = 0
+        while i < len(rows)
+            if j < len(rows[i])
+                var v = rows[i][j]
+                if len(trim(v)) > 0
+                    nonempty = nonempty + 1
+                    if is_num_str(v)
+                        numeric = numeric + 1
+                i += 1
+        var kind = "cat"
+        if nonempty > 0
+            if numeric == nonempty
+                kind = "num"
+        if j == target_col
+            kind = "target"
+        arrappend(kinds, kind)
+        j += 1
+    return kinds
+
+def infer_schema(names, rows, target_col)
+    var ncols = 0
+    if len(rows) > 0
+        ncols = len(rows[0])
+    var kinds = infer_kinds(rows, ncols, target_col)
+    return {"names": names, "kinds": kinds, "ncols": ncols}
+
+def col_name(names, j)
+    if j < len(names)
+        var n = trim(names[j])
+        if len(n) > 0
+            return n
+    return "col" + to_str(j)
+
+// 统计唯一值（按出现顺序）
+def unique_keys(values)
+    var seen = []
+    for v in values
+        if arrfind(seen, v) < 0
+            arrappend(seen, v)
+    return seen
+
+// 分类标签的规范写法：整数就写整数，避免 1 与 1.0 被当成两类
+def label_key(s)
+    var t = trim(s)
+    if is_num_str(t)
+        var f = to_num(t) * 1.0
+        var iv = int(f)
+        if iv * 1.0 == f
+            return to_str(iv)
+        return to_str(f)
+    return t
+
+// ---------- 数据指纹 ----------
+
+def fingerprint(rows, target_col)
+    var acc = len(rows) * 1.0
+    var ncols = 0
+    if len(rows) > 0
+        ncols = len(rows[0])
+    var i = 0
+    while i < len(rows)
+        var r = rows[i]
+        var j = 0
+        while j < len(r)
+            if is_num_str(r[j])
+                acc = acc + (to_num(r[j]) * 1.0) * ((j + 1) * 1.0) + i * 0.001
+            else
+                acc = acc + len(r[j]) * 0.01
+            j += 1
+        i += 1
+    var tag = to_str(len(rows)) + "x" + to_str(ncols) + "|" + to_str(acc)
+    return strcut(hash(tag), 0, 16)
+
+// ---------- 训练用的 spec ----------
+
+// 返回 {"cols":[...], "expanded":n, "task":"klass"/"reg", "classes":[...]}
+def fit_spec(schema, rows, target_col)
+    var kinds = schema["kinds"]
+    var names = schema["names"]
+    var tvals = []
+    var i = 0
+    while i < len(rows)
+        if target_col < len(rows[i])
+            var tv = trim(rows[i][target_col])
+            if len(tv) > 0
+                arrappend(tvals, tv)
+        i += 1
+    var task = "reg"
+    var tkind = "num"
+    var nonnum = 0
+    for v in tvals
+        if is_num_str(v) == false
+            nonnum = nonnum + 1
+    if nonnum > 0
+        tkind = "cat"
+        task = "klass"
+    var classes = []
+    if tkind == "cat"
+        var keys = unique_keys(tvals)
+        classes = keys
+    else
+        var fl = []
+        for v in tvals
+            arrappend(fl, to_num(v) * 1.0)
+        var uq = unique_keys(fl)
+        if len(uq) <= 12
+            task = "klass"
+            var sortedv = arrsort(uq)
+            for v in sortedv
+                arrappend(classes, label_key(to_str(v)))
+    // 各列统计
+    var cols = []
+    var expanded = 0
+    var j = 0
+    while j < len(kinds)
+        if j != target_col
+            var kind = kinds[j]
+            var item = {"name": col_name(names, j), "idx": j, "kind": kind}
+            if kind == "num"
+                var sum = 0.0
+                var cnt = 0
+                var sq = 0.0
+                var k = 0
+                while k < len(rows)
+                    if j < len(rows[k])
+                        var s = rows[k][j]
+                        if is_num_str(s)
+                            var f = to_num(s) * 1.0
+                            sum = sum + f
+                            sq = sq + f * f
+                            cnt = cnt + 1
+                    k += 1
+                var mean = 0.0
+                var std = 1.0
+                if cnt > 0
+                    mean = sum / cnt
+                    var var2 = sq / cnt - mean * mean
+                    if var2 > 0.0
+                        std = ai.sqrt(var2)
+                    if std < 0.000001
+                        std = 1.0
+                item["fill"] = mean
+                item["mean"] = mean
+                item["std"] = std
+                expanded = expanded + 1
+            else
+                var vals = []
+                var k2 = 0
+                while k2 < len(rows)
+                    if j < len(rows[k2])
+                        var sv = trim(rows[k2][j])
+                        if len(sv) > 0
+                            arrappend(vals, sv)
+                    k2 += 1
+                var vocab = unique_keys(vals)
+                item["vocab"] = vocab
+                expanded = expanded + len(vocab)
+            arrappend(cols, item)
+        j += 1
+    return {"cols": cols, "expanded": expanded, "task": task, "tkind": tkind, "classes": classes, "target": target_col}
+
+// ---------- 编码 + 标准化 ----------
+
+def transform_row(row, spec)
+    var out = []
+    var cols = spec["cols"]
+    for c in cols
+        var idx = c["idx"]
+        var raw = ""
+        if idx < len(row)
+            raw = row[idx]
+        if c["kind"] == "num"
+            var v = c["fill"]
+            if is_num_str(raw)
+                v = to_num(raw) * 1.0
+            var z = (v - c["mean"]) / c["std"]
+            arrappend(out, z)
+        else
+            var vocab = c["vocab"]
+            var pos = arrfind(vocab, trim(raw))
+            var k = 0
+            while k < len(vocab)
+                if k == pos
+                    arrappend(out, 1.0)
+                else
+                    arrappend(out, 0.0)
+                k += 1
+    return out
+
+def transform_rows(rows, spec, target_col)
+    var x = []
+    var y = []
+    var klass = spec["classes"]
+    for r in rows
+        var tv = ""
+        if target_col < len(r)
+            tv = trim(r[target_col])
+        if len(tv) > 0
+            arrappend(x, transform_row(r, spec))
+            if spec["task"] == "klass"
+                arrappend(y, arrfind(klass, label_key(tv)) * 1.0)
+            else
+                arrappend(y, to_num(tv) * 1.0)
+    return {"x": x, "y": y}
+
+// 边界检查：返回 {"ok","error"}
+def check_limits(nrows, nfeat, nparams)
+    if nrows > max_rows()
+        return {"ok": false, "error": "样本数 " + to_str(nrows) + " 超过上限 " + to_str(max_rows()) + "（本库定位是小模型，请先采样或换工具）"}
+    if nfeat > max_features()
+        return {"ok": false, "error": "展开后特征 " + to_str(nfeat) + " 维超过上限 " + to_str(max_features()) + "（类别列 one-hot 会放大维度）"}
+    if nparams > max_params()
+        return {"ok": false, "error": "参数量 " + to_str(nparams) + " 超过上限 " + to_str(max_params()) + "（请减少隐藏层宽度）"}
+    return {"ok": true, "error": ""}

@@ -1,0 +1,3 @@
+var q1 = chr(34)
+print(q1 + "abc" + q1)
+print("x\"y")

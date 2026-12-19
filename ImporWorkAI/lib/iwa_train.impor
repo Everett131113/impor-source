@@ -1,0 +1,158 @@
+// iwa_train.impor — 训练循环封装：fit / evaluate / 早停 / 最优存档
+//
+//   import iwa_train as tr
+//   var hist = tr.fit(model, opt, "xent", xs, labels, 50, 8, true, 10)
+//   tr.EarlyStopping / tr.Checkpoint 交给 fit 时可省心
+
+import iwa_core as ai
+import iwa_nn as nn
+import iwa_loss as ls
+
+// 按行号取一个子批量（行是原始行号列表），避免 to_rows 开销
+def slice_rows(x, idx)
+    var n = len(idx)
+    var c = x.cols
+    var flat = arrfill(n * c, 0.0)
+    var i = 0
+    while i < n
+        var src = idx[i] * c
+        var dst = i * c
+        var j = 0
+        while j < c
+            flat[dst + j] = x.data[src + j]
+            j += 1
+        i += 1
+    return ai.from_flat(flat, n, c)
+
+// 按行号取标签
+def slice_labels(labels, idx)
+    var out = []
+    for i in idx
+        arrappend(out, labels[i])
+    return out
+
+// 取一批（从 [0,n) 里按 bs 切；do_shuffle 打乱）
+def make_batches(n, bs, do_shuffle)
+    var idx = range(n)
+    if do_shuffle
+        idx = shuffle(idx)
+    var out = []
+    if bs <= 0
+        arrappend(out, idx)
+        return out
+    var i = 0
+    while i < n
+        var b = []
+        var j = i
+        while j < i + bs and j < n
+            arrappend(b, idx[j])
+            j += 1
+        arrappend(out, b)
+        i = i + bs
+    return out
+
+// 计算一批的损失
+// kind: "mse" / "bce" / "xent" / "huber" / "smooth"
+def batch_loss(kind, out, target, labels, smooth, delta)
+    if kind == "mse"
+        return ls.mse(out, target)
+    if kind == "bce"
+        return ls.bce_logits(out, target)
+    if kind == "xent"
+        return ls.cross_entropy(out, labels)
+    if kind == "smooth"
+        return ls.cross_entropy_smooth(out, labels, smooth)
+    return ls.huber(out, target, delta)
+
+// 训练：xs 输入张量；target 目标张量（回归/二分类）；labels 类别标签列表（多分类）
+// 返回 {"loss": 每轮平均损失列表, "epochs": 实际轮数, "best": 最优损失}
+def fit(model, opt, kind, xs, target, labels, epochs, bs, do_shuffle, verbose)
+    var hist = []
+    var last = 0.0
+    var best = 1000000000.0
+    var ep = 0
+    while ep < epochs
+        var batches = make_batches(xs.rows, bs, do_shuffle)
+        var total = 0.0
+        var nb = 0
+        for b in batches
+            var xb = slice_rows(xs, b)
+            var out = model.forward(xb)
+            var loss = 0
+            if kind == "xent" or kind == "smooth"
+                var lb = slice_labels(labels, b)
+                loss = batch_loss(kind, out, 0, lb, 0.1, 0.5)
+            else
+                var tb = slice_rows(target, b)
+                loss = batch_loss(kind, out, tb, [], 0.1, 0.5)
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+            total = total + loss.data[0]
+            nb += 1
+        last = total / nb
+        arrappend(hist, last)
+        if last < best
+            best = last
+        if verbose > 0
+            if ep % verbose == 0
+                print("epoch " + to_str(ep) + " loss " + to_str(last))
+        ep += 1
+    return {"loss": hist, "epochs": epochs, "best": best, "last": last}
+
+// 评估：返回损失（推理模式，不建图）
+def evaluate(model, kind, xs, target, labels, smooth, delta)
+    ai.set_grad_mode(false)
+    var out = model.forward(xs)
+    var l = 0
+    if kind == "xent" or kind == "smooth"
+        l = batch_loss(kind, out, 0, labels, smooth, delta)
+    else
+        l = batch_loss(kind, out, target, [], smooth, delta)
+    ai.set_grad_mode(true)
+    return l.data[0]
+
+// 推理：返回整个输出张量（不建图）
+def predict_raw(model, xs)
+    ai.set_grad_mode(false)
+    var out = model.forward(xs)
+    ai.set_grad_mode(true)
+    return out
+
+// 二分类概率
+def predict_proba(model, xs)
+    return ai.sigmoid(predict_raw(model, xs))
+
+// 早停：连续 patience 轮没有改善就停
+class EarlyStopping
+    def __init__(patience, min_delta)
+        set self.patience = patience
+        set self.min_delta = min_delta
+        set self.best = 1000000000.0
+        set self.bad = 0
+        set self.stop = false
+    def step(val)
+        if val < self.best - self.min_delta
+            set self.best = val
+            set self.bad = 0
+        else
+            set self.bad = self.bad + 1
+            if self.bad >= self.patience
+                set self.stop = true
+        return self.stop
+
+// 最优存档：损失降低时把参数写到 path
+class Checkpoint
+    def __init__(path, io)
+        set self.path = path
+        set self.io = io
+        set self.best = 1000000000.0
+        set self.saved = 0
+    def step(val, params)
+        if val < self.best
+            set self.best = val
+            self.io.save_params(self.path, params)
+            set self.saved = self.saved + 1
+
+def early_stopping(patience, min_delta)
+    return new EarlyStopping(patience, min_delta)

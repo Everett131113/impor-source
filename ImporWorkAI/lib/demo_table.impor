@@ -1,0 +1,48 @@
+// demo_table.impor — 生成一份"真实一点"的表格数据，用来跑 train.impor 全流程
+// 列：age, city, income, score, label
+//   income 有约 8% 缺失；city 是类别；label 由规则决定但有噪声
+
+seed(20261130)
+var lines = []
+arrappend(lines, "age,city,income,score,label")
+
+var cities = ["nanchang", "beijing", "shenzhen"]
+var i = 0
+while i < 400
+    var age = int(18.0 + randi(0, 42))
+    var ci = int(randi(0, 3))
+    if ci > 2
+        ci = 2
+    var city = cities[ci]
+    var base = 3000.0 + age * 120.0
+    if city == "beijing"
+        base = base + 2500.0
+    if city == "shenzhen"
+        base = base + 1800.0
+    var income = base + randi(0, 2000) * 1.0
+    var score = 40.0 + randi(0, 55) * 1.0
+    // 规则：高收入或高分数 → yes
+    var yes = 0
+    if income > 8000.0
+        yes = 1
+    if score > 72.0
+        yes = 1
+    // 10% 噪声
+    if randi(0, 10) == 0
+        if yes == 1
+            yes = 0
+        else
+            yes = 1
+    var label = "no"
+    if yes == 1
+        label = "yes"
+    var inc_s = to_str(int(income * 1.0))
+    // 8% 缺失
+    if randi(0, 100) < 8
+        inc_s = ""
+    var line = to_str(age) + "," + city + "," + inc_s + "," + to_str(int(score * 1.0)) + "," + label
+    arrappend(lines, line)
+    i += 1
+
+filewrite("demo_table.csv", strjoin(lines, "\n") + "\n")
+print("已生成 demo_table.csv：" + to_str(len(lines) - 1) + " 行")

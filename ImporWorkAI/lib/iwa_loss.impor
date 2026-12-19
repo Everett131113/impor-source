@@ -1,0 +1,42 @@
+// iwa_loss.impor — 损失函数集合（都返回标量张量，可直接 backward）
+//
+//   import iwa_loss as loss
+//   var l = loss.huber(p, y, 0.5)
+//   var l2 = loss.focal_binary(logits, y, 2.0)
+
+import iwa_core as ai
+
+// 均方误差
+def mse(p, y)
+    return ai.mse(p, y)
+
+// 二元交叉熵（输入概率）
+def bce(p, y)
+    return ai.bce(p, y)
+
+// 二元交叉熵（输入 logits，推荐）
+def bce_logits(z, y)
+    return ai.bce_logits(z, y)
+
+// 带正类权重（类别不平衡）
+def bce_weighted(z, y, pos_w)
+    return ai.bce_logits_w(z, y, pos_w)
+
+// Huber（抗离群）
+def huber(p, y, delta)
+    return ai.huber(p, y, delta)
+
+// 多分类交叉熵（输入 logits + 整型标签）
+def cross_entropy(logits, labels)
+    return ai.softmax_xent(logits, labels)
+
+// 带标签平滑的多分类交叉熵
+def cross_entropy_smooth(logits, labels, smooth)
+    return ai.softmax_xent_smooth(logits, labels, smooth)
+
+// Hinge（标签取 +1 / -1）
+def hinge(z, y)
+    var m = ai.mul(y, z)
+    var t = ai.add_scalar(ai.scale(m, -1.0), 1.0)
+    return ai.mean(ai.relu_t(t))
+

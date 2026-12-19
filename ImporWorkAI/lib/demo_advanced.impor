@@ -1,0 +1,77 @@
+// demo_advanced.impor — 进阶层实战：Linear + BatchNorm + Tanh + Linear，余弦退火训练
+import imporworkai as ai
+import iwa_layer as L
+import iwa_metrics as metrics
+
+ai.set_seed(7)
+
+// ---------- 造一个两簇二分类数据 ----------
+var xrows = []
+var labels = []
+var i = 0
+while i < 80
+    if i % 2 == 0
+        var a = ai.randf() * 1.2 - 0.6
+        var b = ai.randf() * 1.2 + 1.0
+        arrappend(xrows, [a, b])
+        arrappend(labels, 0)
+    else
+        var c = ai.randf() * 1.2 + 1.0
+        var d = ai.randf() * 1.2 - 0.6
+        arrappend(xrows, [c, d])
+        arrappend(labels, 1)
+    i += 1
+var xs = ai.tensor(xrows)
+
+// ---------- 模型：加批归一化的两层网络 ----------
+var layers = [ai.nn.linear_layer(2, 8), L.batchnorm(8), ai.nn.tanh_layer(), ai.nn.linear_layer(8, 2)]
+var model = ai.nn.sequential(layers)
+var opt = ai.adam(model.params(), 0.1)
+
+var t0 = clock()
+var epoch = 0
+while epoch < 60
+    var lr = ai.cosine_value(epoch, 0.1, 60, 5, 0.005)
+    ai.optim.set_lr(opt, lr)
+    var logits = model.forward(xs)
+    var loss = ai.nn.cross_entropy(logits, labels)
+    opt.zero_grad()
+    loss.backward()
+    opt.step()
+    if epoch % 15 == 0
+        print("epoch " + to_str(epoch) + "  lr " + to_str(lr) + "  loss " + to_str(loss.data[0]))
+    epoch += 1
+var t1 = clock()
+
+// ---------- 评估（推理模式，不建图） ----------
+ai.set_grad_mode(false)
+var logits2 = model.forward(xs)
+ai.set_grad_mode(true)
+var pred = ai.nn.predict_classes(logits2)
+var acc = metrics.accuracy(pred, labels)
+print("训练耗时 " + to_str(t1 - t0) + " s")
+print("训练集准确率 " + to_str(acc))
+print("混淆矩阵 " + to_str(metrics.confusion(pred, labels, 2)))
+
+// ---------- 归一化层与注意力层形状自检 ----------
+var bn = L.batchnorm(4)
+var bn_out = bn.forward(ai.tensor([[1.0, 2.0, 3.0, 4.0], [2.0, 3.0, 4.0, 5.0], [0.0, 1.0, 2.0, 3.0]]))
+var bmean = to_num(ai.sum_all(bn_out)) / (to_num(bn_out.rows) * to_num(bn_out.cols))
+print("BatchNorm 输出均值（应≈0） " + to_str(bmean))
+
+var ln = L.layernorm(4)
+var ln_out = ln.forward(ai.tensor([[1.0, 2.0, 3.0, 4.0], [0.0, 5.0, 1.0, 2.0]]))
+print("LayerNorm 第0行 " + to_str(ln_out.to_rows()[0]))
+
+var att = L.attention(8)
+var seq = ai.tensor([[0.5, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7], [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8], [0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2]])
+var ctx = att.forward(seq)
+print("注意力输出形状 " + to_str(ctx.rows) + " x " + to_str(ctx.cols))
+
+var emb = L.embedding(10, 4)
+var eout = emb.forward([3, 1, 7])
+print("词嵌入输出形状 " + to_str(eout.rows) + " x " + to_str(eout.cols))
+
+var pe = L.positional(4, 16)
+var pout = pe.forward(ai.tensor([[0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0]]))
+print("位置编码第1行 " + to_str(pout.to_rows()[1]))

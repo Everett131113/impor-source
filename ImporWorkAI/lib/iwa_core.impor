@@ -1,0 +1,2973 @@
+// iwa_core.impor — ImporWorkAI 数值内核（纯 Impor 实现）
+// 张量存储 + 自动求导 + 超越函数 + 随机数。
+// 不依赖 imporai.dll，也不依赖 Python / C 代码；只用 Impor 内建与语法。
+//
+// 使用：
+//   import iwa_core as ai
+//   var x = ai.tensor([[1.0, 2.0]])
+//   var w = ai.param([[1.0], [2.0]])
+//   var p = ai.linear(x, w, b)
+//
+// 张量一律是二维 [rows, cols]，data 为按行展开的 float 数组。
+// 反向传播不用闭包（Impor 的函数闭包在同名函数多次调用时会共用帧槽），
+// 每个结果张量记录 op / a / b / extra，由 dispatch_node 统一分发。
+
+const IWA_LN2 = 0.6931471805599453
+const IWA_PI = 3.1415926535897931
+
+// ==================== 标量数学（Impor 没有 exp/log/sqrt，这里造） ====================
+
+def iwa_abs(x)
+    if x < 0.0
+        return -x
+    return x
+
+// 牛顿迭代开方：先把 x 规约到 [0.25, 4)，5 次迭代即可收敛到 1e-15 量级
+// （旧版固定跑 26 次，是 Adam 里最贵的一步）
+def sqrt(x)
+    if x <= 0.0
+        return 0.0
+    var s = 1.0
+    var y = x
+    while y > 4.0
+        y = y * 0.25
+        s = s * 2.0
+    while y < 0.25
+        y = y * 4.0
+        s = s * 0.5
+    var g = (y + 1.0) * 0.5
+    var i = 0
+    while i < 5
+        g = (g + y / g) * 0.5
+        i += 1
+    return g * s
+
+// 范围规约 + 泰勒级数：exp(x) = 2^k * exp(r)，r 在 [-0.3466, 0.3466]
+// 项数按 |r| 自适应（r 很小时 5 项就到 1e-14），2^k 用平方求幂而不是 k 次连乘
+def exp(x)
+    if x > 709.0
+        return 1.0e308
+    if x < -709.0
+        return 0.0
+    var k = floor(x / IWA_LN2 + 0.5)
+    var r = x - k * IWA_LN2
+    var ar = iwa_abs(r)
+    var nmax = 13
+    if ar < 0.02
+        nmax = 5
+    else
+        if ar < 0.1
+            nmax = 8
+    var term = 1.0
+    var sum = 1.0
+    var n = 1
+    while n <= nmax
+        term = term * r / n
+        sum = sum + term
+        n += 1
+    var e = int(iwa_abs(k))
+    var p = 1.0
+    var base = 2.0
+    while e > 0
+        if e % 2 == 1
+            p = p * base
+        base = base * base
+        e = int(e / 2)
+    if k < 0.0
+        return sum / p
+    return sum * p
+
+// log(x) = 2 * atanh((y-1)/(y+1)) + k*ln2，先把 x 规约到 [0.7071, 1.4142]
+// 这样 |t| <= 0.1716，级数项数按 |t| 自适应（旧版固定 41 项、区间也更宽）
+def log(x)
+    assert x > 0.0
+    var k = 0
+    var y = x
+    while y > 1.4142135623730951
+        y = y * 0.5
+        k += 1
+    while y < 0.7071067811865476
+        y = y * 2.0
+        k -= 1
+    var t = (y - 1.0) / (y + 1.0)
+    var t2 = t * t
+    var at = iwa_abs(t)
+    var nmax = 23
+    if at < 0.02
+        nmax = 9
+    else
+        if at < 0.06
+            nmax = 15
+    var term = t
+    var sum = 0.0
+    var n = 1
+    while n <= nmax
+        sum = sum + term / n
+        term = term * t2
+        n += 2
+    return 2.0 * sum + k * IWA_LN2
+
+// tanh(x) = (e^2x - 1) / (e^2x + 1)
+def tanh(x)
+    if x > 20.0
+        return 1.0
+    if x < -20.0
+        return -1.0
+    var e = exp(2.0 * x)
+    return (e - 1.0) / (e + 1.0)
+
+// 幂：整数指数走快速幂，其余走 exp(y*log x)
+def powf(x, y)
+    var yi = int(y)
+    if yi * 1.0 == y
+        var base = x
+        var n = yi
+        var neg = false
+        if n < 0
+            neg = true
+            n = -n
+        var acc = 1.0
+        while n > 0
+            if n % 2 == 1
+                acc = acc * base
+            base = base * base
+            n = n / 2
+            n = int(n)
+        if neg
+            return 1.0 / acc
+        return acc
+    assert x > 0.0
+    return exp(y * log(x))
+
+// 数值转 float（Impor 不做隐式转换，int 要显式乘 1.0）
+def num(v)
+    var t = type_of(v)
+    if t == "int"
+        return v * 1.0
+    if t == "float"
+        return v
+    return to_num(str(v))
+
+// ==================== 随机数 ====================
+
+def set_seed(n)
+    seed(n)
+
+// [0, 1) 均匀分布
+def randf()
+    return randi(0, 999999) / 1000000.0
+
+// 标准正态：12 个均匀分布求和减 6（中心极限，免 cos/sin）
+def randn1()
+    var s = 0.0
+    var i = 0
+    while i < 12
+        s = s + randf()
+        i += 1
+    return s - 6.0
+
+// ==================== 张量 ====================
+
+class Tensor
+    def __init__(flat, rows, cols, req)
+        set self.data = flat
+        set self.rows = rows
+        set self.cols = cols
+        if req
+            set self.grad = arrfill(rows * cols, 0.0)
+        else
+            set self.grad = []
+        set self.req = req
+        set self.prev = []
+        set self.op = ""
+        set self.a = 0
+        set self.b = 0
+        set self.extra = []
+        set self.seen = false
+
+    def size()
+        return self.rows * self.cols
+
+    def flat()
+        return self.data
+
+    def shape()
+        return [self.rows, self.cols]
+
+    def to_rows()
+        var out = []
+        var r = 0
+        while r < self.rows
+            var row = []
+            var c = 0
+            while c < self.cols
+                arrappend(row, self.data[r * self.cols + c])
+                c += 1
+            arrappend(out, row)
+            r += 1
+        return out
+
+    def at(i, j)
+        return self.data[i * self.cols + j]
+
+    def zero_grad()
+        set self.grad = arrfill(self.rows * self.cols, 0.0)
+
+    def accum(g)
+        if len(self.grad) == 0
+            set self.grad = arrfill(self.rows * self.cols, 0.0)
+        var i = 0
+        var n = len(g)
+        var gr = self.grad
+        while i < n
+            gr[i] = gr[i] + g[i]
+            i += 1
+
+    def backward()
+        run_backward(self)
+        return self
+
+    def show()
+        return "Tensor" + str(self.shape()) + str(self.to_rows())
+
+    // ---------- 方法写法，内部都走模块级算子 ----------
+    def add(y)
+        return add(self, y)
+
+    def sub(y)
+        return sub(self, y)
+
+    def mul(y)
+        return mul(self, y)
+
+    def scale(s)
+        return scale(self, s)
+
+    def matmul(y)
+        return matmul(self, y)
+
+    def transpose()
+        return transpose(self)
+
+    def relu()
+        return relu_t(self)
+
+    def tanh()
+        return tanh_t(self)
+
+    def sigmoid()
+        return sigmoid_t(self)
+
+    def log()
+        return log_t(self)
+
+    def exp()
+        return exp_t(self)
+
+    def sum()
+        return sum_all(self)
+
+    def mean()
+        return mean(self)
+
+    def argmax_rows()
+        var out = []
+        var i = 0
+        while i < self.rows
+            var best = 0
+            var j = 1
+            while j < self.cols
+                if self.data[i * self.cols + j] > self.data[i * self.cols + best]
+                    best = j
+                j += 1
+            arrappend(out, best)
+            i += 1
+        return out
+
+    def max_rows()
+        var out = []
+        var i = 0
+        while i < self.rows
+            var best = self.data[i * self.cols]
+            var j = 1
+            while j < self.cols
+                if self.data[i * self.cols + j] > best
+                    best = self.data[i * self.cols + j]
+                j += 1
+            arrappend(out, best)
+            i += 1
+        return out
+
+    def sum_rows()
+        var out = []
+        var i = 0
+        while i < self.rows
+            var s = 0.0
+            var j = 0
+            while j < self.cols
+                s = s + self.data[i * self.cols + j]
+                j += 1
+            arrappend(out, s)
+            i += 1
+        return out
+
+
+// ==================== 构造 ====================
+
+// 反向开关：false 时算子里不建图（推理专用，省时间也省内存）
+var GRAD_ON = true
+
+def set_grad_mode(on)
+    GRAD_ON = on
+    return on
+
+def grad_mode()
+    return GRAD_ON
+
+def wrap_out(out, prev, op, a, b, extra)
+    if GRAD_ON == false
+        return out
+    var rg = false
+    for p in prev
+        if p.req
+            rg = true
+    set out.req = rg
+    set out.prev = prev
+    set out.op = op
+    set out.a = a
+    set out.b = b
+    set out.extra = extra
+    return out
+
+def tensor(rows)
+    var r = len(rows)
+    var c = 0
+    if r > 0
+        c = len(rows[0])
+    var flat = []
+    var i = 0
+    while i < r
+        var row = rows[i]
+        var j = 0
+        while j < c
+            arrappend(flat, num(row[j]))
+            j += 1
+        i += 1
+    return new Tensor(flat, r, c, false)
+
+def param(rows)
+    var t = tensor(rows)
+    set t.req = true
+    // 4.5 / 5.17.3：可训练参数的梯度一开始就是全 0，而不是空数组——
+    // 这样 param(...).grad 立刻可读、可累加，不必先 zero_grad() 才敢碰。
+    set t.grad = arrfill(t.rows * t.cols, 0.0)
+    return t
+
+def from_flat(flat, rows, cols)
+    return new Tensor(arrdup(flat), rows, cols, false)
+
+// 5.17.3：形状既可以写成 [行, 列]，也可以直接写 (行, 列)。
+// 传错时给一句能看懂的话，而不是 "列表下标越界 / E1099"。
+def shape_rc(shape, cols, who)
+    if cols >= 0
+        assert type(shape) == "int" and type(cols) == "int", who + " 的尺寸必须是整数，例如 " + who + "(3, 4)"
+        return [shape, cols]
+    assert type(shape) == "list" and len(shape) == 2, who + " 的形状要写成 [行, 列] 或直接 " + who + "(行, 列)，例如 " + who + "([3, 4])；收到的是：" + to_str(shape)
+    return [shape[0], shape[1]]
+
+def zeros(shape, cols = -1)
+    var rc = shape_rc(shape, cols, "zeros")
+    return new Tensor(arrfill(rc[0] * rc[1], 0.0), rc[0], rc[1], false)
+
+def ones(shape, cols = -1)
+    var rc = shape_rc(shape, cols, "ones")
+    return new Tensor(arrfill(rc[0] * rc[1], 1.0), rc[0], rc[1], false)
+
+def uniform(shape, lo, hi, cols = -1)
+    var rc = shape_rc(shape, cols, "uniform")
+    var r = rc[0]
+    var c = rc[1]
+    var flat = []
+    var i = 0
+    while i < r * c
+        arrappend(flat, lo + (hi - lo) * randf())
+        i += 1
+    return new Tensor(flat, r, c, false)
+
+def randn(shape)
+    var r = shape[0]
+    var c = shape[1]
+    var flat = []
+    var i = 0
+    while i < r * c
+        arrappend(flat, randn1())
+        i += 1
+    return new Tensor(flat, r, c, false)
+
+// 与 imporai 同名：array(data) 一维 -> 1 x n
+def array(values)
+    var flat = []
+    for v in values
+        arrappend(flat, num(v))
+    return new Tensor(flat, 1, len(values), false)
+
+
+// ==================== 反向传播 ====================
+
+def run_backward(t)
+    // 后序 DFS：父节点先入列，再把节点自己入列；反着遍历就是从输出往输入走
+    // （不能简单用前序 + 正向，共享子图会被提前处理，梯度丢一半）
+    var st_n = [t]
+    var st_i = [0]
+    var order = []
+    while len(st_n) > 0
+        var top = len(st_n) - 1
+        var node = st_n[top]
+        set node.seen = true
+        var idx = st_i[top]
+        if idx < len(node.prev)
+            st_i[top] = idx + 1
+            var p = node.prev[idx]
+            if p.seen == false
+                arrappend(st_n, p)
+                arrappend(st_i, 0)
+        else
+            arrappend(order, node)
+            arrpop(st_n)
+            arrpop(st_i)
+    set t.grad = arrfill(t.rows * t.cols, 1.0)
+    var i = len(order) - 1
+    while i >= 0
+        var q = order[i]
+        if q.op != ""
+            dispatch_node(q, q.grad)
+        set q.seen = false
+        i -= 1
+    return t
+
+// 反向分发：按算子名走对应的梯度公式
+// 反向公式：一个算子一个函数，签名统一 (t, g)；t 是产生该输出的节点，g 是它的上游梯度
+
+def bw_add(t, g)
+    var a = t.a
+    var b = t.b
+    var n = t.rows * t.cols
+    if a.req
+        a.accum(g)
+    if b.req
+        b.accum(g)
+    return 0
+
+
+def bw_sub(t, g)
+    var a = t.a
+    var b = t.b
+    var n = t.rows * t.cols
+    if a.req
+        a.accum(g)
+    if b.req
+        var ng = arrfill(n, 0.0)
+        var i = 0
+        while i < n
+            ng[i] = -g[i]
+            i += 1
+        b.accum(ng)
+    return 0
+
+
+def bw_mul(t, g)
+    var a = t.a
+    var b = t.b
+    var n = t.rows * t.cols
+    var am = a.data
+    var bm = b.data
+    if a.req
+        var ga = arrfill(n, 0.0)
+        var i2 = 0
+        while i2 < n
+            ga[i2] = g[i2] * bm[i2]
+            i2 += 1
+        a.accum(ga)
+    if b.req
+        var gb = arrfill(n, 0.0)
+        var i3 = 0
+        while i3 < n
+            gb[i3] = g[i3] * am[i3]
+            i3 += 1
+        b.accum(gb)
+    return 0
+
+
+def bw_scale(t, g)
+    var a = t.a
+    var b = t.b
+    var n = t.rows * t.cols
+    if a.req
+        var s = t.extra[0]
+        var gs = arrfill(n, 0.0)
+        var i4 = 0
+        while i4 < n
+            gs[i4] = g[i4] * s
+            i4 += 1
+        a.accum(gs)
+    return 0
+
+
+def bw_add_scalar(t, g)
+    var a = t.a
+    var b = t.b
+    var n = t.rows * t.cols
+    if a.req
+        a.accum(g)
+    return 0
+
+
+def bw_add_row(t, g)
+    var a = t.a
+    var b = t.b
+    var n = t.rows * t.cols
+    if a.req
+        a.accum(g)
+    if b.req
+        var br = b.rows
+        var bc = b.cols
+        var gb2 = arrfill(br * bc, 0.0)
+        if br == 1
+            var r1 = 0
+            while r1 < a.rows
+                var c1 = 0
+                while c1 < a.cols
+                    gb2[c1] = gb2[c1] + g[r1 * a.cols + c1]
+                    c1 += 1
+                r1 += 1
+        else
+            var r2 = 0
+            while r2 < a.rows
+                var c2 = 0
+                while c2 < a.cols
+                    gb2[r2] = gb2[r2] + g[r2 * a.cols + c2]
+                    c2 += 1
+                r2 += 1
+        b.accum(gb2)
+    return 0
+
+
+def bw_bce(t, g)
+    var a = t.a
+    var b = t.b
+    var n = t.rows * t.cols
+    // 融合二元交叉熵：out 是标量，梯度 dL/dp = (p-y)/(p*(1-p)*n)
+    if a.req
+        var nb = a.rows * a.cols
+        var gb5 = arrfill(nb, 0.0)
+        var i5 = 0
+        var eps5 = 0.0000001
+        while i5 < nb
+            var pv = a.data[i5]
+            if pv < eps5
+                pv = eps5
+            if pv > 1.0 - eps5
+                pv = 1.0 - eps5
+            gb5[i5] = g[0] * (pv - b.data[i5]) / (pv * (1.0 - pv)) / nb
+            i5 += 1
+        a.accum(gb5)
+    return 0
+
+
+def bw_bce_logits(t, g)
+    var a = t.a
+    var b = t.b
+    var n = t.rows * t.cols
+    // 带 logits 的二元交叉熵：dL/dz = (sigmoid(z)-y)/n
+    if a.req
+        var nl = a.rows * a.cols
+        var gl = arrfill(nl, 0.0)
+        var j5 = 0
+        while j5 < nl
+            var zi = a.data[j5]
+            if zi > 40.0
+                zi = 40.0
+            if zi < -40.0
+                zi = -40.0
+            gl[j5] = g[0] * (1.0 / (1.0 + exp(-zi)) - b.data[j5]) / nl
+            j5 += 1
+        a.accum(gl)
+    return 0
+
+
+def bw_linear(t, g)
+    var a = t.a
+    var b = t.b
+    var n = t.rows * t.cols
+    var lx = a
+    var lw = b
+    var lm = lx.rows
+    var lk = lx.cols
+    var ln = lw.cols
+    var lxd = lx.data
+    var lwd = lw.data
+    if lx.req
+        var lgx = arrfill(lm * lk, 0.0)
+        var li = 0
+        while li < lm
+            var li2 = li * lk
+            var lg2 = li * ln
+            var lj = 0
+            while lj < ln
+                var lgj = g[lg2 + lj]
+                var lp = 0
+                var lwq = lj
+                while lp < lk
+                    lgx[li2 + lp] = lgx[li2 + lp] + lgj * lwd[lwq]
+                    lwq = lwq + ln
+                    lp += 1
+                lj += 1
+            li += 1
+        lx.accum(lgx)
+    if lw.req
+        var lgw = arrfill(lk * ln, 0.0)
+        var lp2 = 0
+        while lp2 < lk
+            var lp2o = lp2 * ln
+            var li3 = 0
+            while li3 < lm
+                var lxv = lxd[li3 * lk + lp2]
+                var lg3 = li3 * ln
+                var lj3 = 0
+                while lj3 < ln
+                    lgw[lp2o + lj3] = lgw[lp2o + lj3] + lxv * g[lg3 + lj3]
+                    lj3 += 1
+                li3 += 1
+            lp2 += 1
+        lw.accum(lgw)
+    var lbias = t.extra[0]
+    if lbias != 0
+        if lbias.req
+            var lgb = arrfill(ln, 0.0)
+            var li4 = 0
+            while li4 < lm
+                var lg4 = li4 * ln
+                var lj4 = 0
+                while lj4 < ln
+                    lgb[lj4] = lgb[lj4] + g[lg4 + lj4]
+                    lj4 += 1
+                li4 += 1
+            lbias.accum(lgb)
+    return 0
+
+
+def bw_mse(t, g)
+    var a = t.a
+    var b = t.b
+    var n = t.rows * t.cols
+    var mn = a.rows * a.cols
+    var msc = g[0] * 2.0 / mn
+    if a.req
+        var gmp = arrfill(mn, 0.0)
+        var mi = 0
+        while mi < mn
+            gmp[mi] = msc * (a.data[mi] - b.data[mi])
+            mi += 1
+        a.accum(gmp)
+    if b.req
+        var gmy = arrfill(mn, 0.0)
+        var mi2 = 0
+        while mi2 < mn
+            gmy[mi2] = -msc * (a.data[mi2] - b.data[mi2])
+            mi2 += 1
+        b.accum(gmy)
+    return 0
+
+
+def bw_bce_w(t, g)
+    var a = t.a
+    var b = t.b
+    var n = t.rows * t.cols
+    var wn = a.rows * a.cols
+    var wpw = t.extra[0]
+    if a.req
+        var gw = arrfill(wn, 0.0)
+        var wi = 0
+        while wi < wn
+            var wz = a.data[wi]
+            if wz > 40.0
+                wz = 40.0
+            if wz < -40.0
+                wz = -40.0
+            var wp = 1.0 / (1.0 + exp(-wz))
+            var wy = b.data[wi]
+            gw[wi] = g[0] * (wp * (1.0 + (wpw - 1.0) * wy) - wpw * wy) / wn
+            wi += 1
+        a.accum(gw)
+    return 0
+
+
+def bw_xent_smooth(t, g)
+    var a = t.a
+    var b = t.b
+    var n = t.rows * t.cols
+    var xn = t.extra[2]
+    var xc = t.extra[3]
+    var xlab = t.extra[0]
+    var xs = t.extra[1]
+    if a.req
+        var gx = arrfill(xn * xc, 0.0)
+        var xi = 0
+        while xi < xn
+            var xmx = a.data[xi * xc]
+            var xj = 1
+            while xj < xc
+                if a.data[xi * xc + xj] > xmx
+                    xmx = a.data[xi * xc + xj]
+                xj += 1
+            var xs2 = 0.0
+            xj = 0
+            while xj < xc
+                xs2 = xs2 + exp(a.data[xi * xc + xj] - xmx)
+                xj += 1
+            var xt = int(xlab[xi])
+            xj = 0
+            while xj < xc
+                var xp = exp(a.data[xi * xc + xj] - xmx) / xs2
+                var tgt = xs / xc
+                if xj == xt
+                    tgt = (1.0 - xs) + xs / xc
+                gx[xi * xc + xj] = g[0] * (xp - tgt) / xn
+                xj += 1
+            xi += 1
+        a.accum(gx)
+    return 0
+
+
+def bw_batchnorm(t, g)
+    var a = t.a
+    var b = t.b
+    var n = t.rows * t.cols
+    var bx = a
+    var bgam = b
+    var bxhat = t.extra[0]
+    var binv = t.extra[1]
+    var bm = t.extra[2]
+    var bbta = t.extra[3]
+    var bc = bx.cols
+    if bgam.req
+        var bgg = arrfill(bc, 0.0)
+        var bj = 0
+        while bj < bc
+            var bs = 0.0
+            var bi = 0
+            while bi < bm
+                bs = bs + g[bi * bc + bj] * bxhat[bi * bc + bj]
+                bi += 1
+            bgg[bj] = bs
+            bj += 1
+        bgam.accum(bgg)
+    if bbta.req
+        var bgb = arrfill(bc, 0.0)
+        var bj2 = 0
+        while bj2 < bc
+            var bs2 = 0.0
+            var bi2 = 0
+            while bi2 < bm
+                bs2 = bs2 + g[bi2 * bc + bj2]
+                bi2 += 1
+            bgb[bj2] = bs2
+            bj2 += 1
+        bbta.accum(bgb)
+    if bx.req
+        var bgx = arrfill(bm * bc, 0.0)
+        var bjd = bgam.data
+        if t.extra[4] == false
+            // 推理模式：mean/var 视作常数，dx = invstd * gamma * dy
+            var be1 = 0
+            while be1 < bm
+                var be2 = 0
+                while be2 < bc
+                    bgx[be1 * bc + be2] = binv[be2] * bjd[be2] * g[be1 * bc + be2]
+                    be2 += 1
+                be1 += 1
+            bx.accum(bgx)
+            return 0
+        var bj3 = 0
+        while bj3 < bc
+            var bs1 = 0.0
+            var bs3 = 0.0
+            var bi3 = 0
+            while bi3 < bm
+                var bdx = g[bi3 * bc + bj3] * bjd[bj3]
+                bs1 = bs1 + bdx
+                bs3 = bs3 + bdx * bxhat[bi3 * bc + bj3]
+                bi3 += 1
+            var biv = binv[bj3]
+            var bi4 = 0
+            while bi4 < bm
+                var bdx2 = g[bi4 * bc + bj3] * bjd[bj3]
+                bgx[bi4 * bc + bj3] = biv / bm * (bm * bdx2 - bs1 - bxhat[bi4 * bc + bj3] * bs3)
+                bi4 += 1
+            bj3 += 1
+        bx.accum(bgx)
+    return 0
+
+
+def bw_layernorm(t, g)
+    var a = t.a
+    var b = t.b
+    var n = t.rows * t.cols
+    var lx2 = a
+    var lgam = b
+    var lxhat = t.extra[0]
+    var linv = t.extra[1]
+    var lc = t.extra[2]
+    var lbeta = t.extra[3]
+    var lrows = lx2.rows
+    if lgam.req
+        var lgg = arrfill(lc, 0.0)
+        var lj = 0
+        while lj < lc
+            var ls = 0.0
+            var li = 0
+            while li < lrows
+                ls = ls + g[li * lc + lj] * lxhat[li * lc + lj]
+                li += 1
+            lgg[lj] = ls
+            lj += 1
+        lgam.accum(lgg)
+    if lbeta.req
+        var lgb = arrfill(lc, 0.0)
+        var lj2 = 0
+        while lj2 < lc
+            var ls2 = 0.0
+            var li2 = 0
+            while li2 < lrows
+                ls2 = ls2 + g[li2 * lc + lj2]
+                li2 += 1
+            lgb[lj2] = ls2
+            lj2 += 1
+        lbeta.accum(lgb)
+    if lx2.req
+        var lgx = arrfill(lrows * lc, 0.0)
+        var lgd = lgam.data
+        var li3 = 0
+        while li3 < lrows
+            var ls1 = 0.0
+            var ls3 = 0.0
+            var lj3 = 0
+            while lj3 < lc
+                var ldx = g[li3 * lc + lj3] * lgd[lj3]
+                ls1 = ls1 + ldx
+                ls3 = ls3 + ldx * lxhat[li3 * lc + lj3]
+                lj3 += 1
+            var liv = linv[li3]
+            var lj4 = 0
+            while lj4 < lc
+                var ldx2 = g[li3 * lc + lj4] * lgd[lj4]
+                lgx[li3 * lc + lj4] = liv / lc * (lc * ldx2 - ls1 - lxhat[li3 * lc + lj4] * ls3)
+                lj4 += 1
+            li3 += 1
+        lx2.accum(lgx)
+    return 0
+
+
+def bw_embedding(t, g)
+    var a = t.a
+    var b = t.b
+    var n = t.rows * t.cols
+    var ew = a
+    var eids = t.extra[0]
+    if ew.req
+        var edim = ew.cols
+        var en = len(eids)
+        var gew = arrfill(ew.rows * edim, 0.0)
+        var ei = 0
+        while ei < en
+            var erow = int(eids[ei]) * edim
+            var ej = 0
+            while ej < edim
+                gew[erow + ej] = gew[erow + ej] + g[ei * edim + ej]
+                ej += 1
+            ei += 1
+        ew.accum(gew)
+    return 0
+
+
+def bw_huber(t, g)
+    var a = t.a
+    var b = t.b
+    var n = t.rows * t.cols
+    var hn = a.rows * a.cols
+    var hd = t.extra[0]
+    if a.req
+        var gh = arrfill(hn, 0.0)
+        var hi = 0
+        while hi < hn
+            var hr = a.data[hi] - b.data[hi]
+            if hr > hd
+                gh[hi] = hd * g[0] / hn
+            else
+                if hr < -hd
+                    gh[hi] = -hd * g[0] / hn
+                else
+                    gh[hi] = hr * g[0] / hn
+            hi += 1
+        a.accum(gh)
+    if b.req
+        var ghy = arrfill(hn, 0.0)
+        var hi2 = 0
+        while hi2 < hn
+            var hr2 = a.data[hi2] - b.data[hi2]
+            if hr2 > hd
+                ghy[hi2] = -hd * g[0] / hn
+            else
+                if hr2 < -hd
+                    ghy[hi2] = hd * g[0] / hn
+                else
+                    ghy[hi2] = -hr2 * g[0] / hn
+            hi2 += 1
+        b.accum(ghy)
+    return 0
+
+
+def bw_matmul(t, g)
+    var a = t.a
+    var b = t.b
+    var n = t.rows * t.cols
+    var m = a.rows
+    var k = a.cols
+    var nn = b.cols
+    if a.req
+        var gx = arrfill(m * k, 0.0)
+        var r3 = 0
+        while r3 < m
+            var p3 = 0
+            while p3 < k
+                var acc3 = 0.0
+                var j3 = 0
+                while j3 < nn
+                    acc3 = acc3 + g[r3 * nn + j3] * b.data[p3 * nn + j3]
+                    j3 += 1
+                gx[r3 * k + p3] = acc3
+                p3 += 1
+            r3 += 1
+        a.accum(gx)
+    if b.req
+        var gy = arrfill(k * nn, 0.0)
+        var p4 = 0
+        while p4 < k
+            var j4 = 0
+            while j4 < nn
+                var acc4 = 0.0
+                var r4 = 0
+                while r4 < m
+                    acc4 = acc4 + a.data[r4 * k + p4] * g[r4 * nn + j4]
+                    r4 += 1
+                gy[p4 * nn + j4] = acc4
+                j4 += 1
+            p4 += 1
+        b.accum(gy)
+    return 0
+
+
+def bw_transpose(t, g)
+    var a = t.a
+    var b = t.b
+    var n = t.rows * t.cols
+    if a.req
+        // a 是 [r, c]，g 是 [c, r]
+        var gx2 = arrfill(a.rows * a.cols, 0.0)
+        var c3 = 0
+        while c3 < a.cols
+            var r5 = 0
+            while r5 < a.rows
+                gx2[r5 * a.cols + c3] = g[c3 * a.rows + r5]
+                r5 += 1
+            c3 += 1
+        a.accum(gx2)
+    return 0
+
+
+def bw_sum(t, g)
+    var a = t.a
+    var b = t.b
+    var n = t.rows * t.cols
+    if a.req
+        var an2 = a.rows * a.cols
+        a.accum(arrfill(an2, g[0]))
+    return 0
+
+
+def bw_relu(t, g)
+    var a = t.a
+    var b = t.b
+    var n = t.rows * t.cols
+    if a.req
+        var gm = arrfill(n, 0.0)
+        var i5 = 0
+        while i5 < n
+            if a.data[i5] > 0.0
+                gm[i5] = g[i5]
+            i5 += 1
+        a.accum(gm)
+    return 0
+
+
+def bw_tanh(t, g)
+    var a = t.a
+    var b = t.b
+    var n = t.rows * t.cols
+    if a.req
+        var gt = arrfill(n, 0.0)
+        var i6 = 0
+        while i6 < n
+            var y = t.data[i6]
+            gt[i6] = g[i6] * (1.0 - y * y)
+            i6 += 1
+        a.accum(gt)
+    return 0
+
+
+def bw_sigmoid(t, g)
+    var a = t.a
+    var b = t.b
+    var n = t.rows * t.cols
+    if a.req
+        var gs2 = arrfill(n, 0.0)
+        var i7 = 0
+        while i7 < n
+            var y2 = t.data[i7]
+            gs2[i7] = g[i7] * y2 * (1.0 - y2)
+            i7 += 1
+        a.accum(gs2)
+    return 0
+
+
+def bw_log(t, g)
+    var a = t.a
+    var b = t.b
+    var n = t.rows * t.cols
+    if a.req
+        var gl = arrfill(n, 0.0)
+        var i8 = 0
+        while i8 < n
+            gl[i8] = g[i8] / a.data[i8]
+            i8 += 1
+        a.accum(gl)
+    return 0
+
+
+def bw_exp(t, g)
+    var a = t.a
+    var b = t.b
+    var n = t.rows * t.cols
+    if a.req
+        var ge = arrfill(n, 0.0)
+        var i9 = 0
+        while i9 < n
+            ge[i9] = g[i9] * t.data[i9]
+            i9 += 1
+        a.accum(ge)
+    return 0
+
+
+def bw_softmax(t, g)
+    var a = t.a
+    var b = t.b
+    var n = t.rows * t.cols
+    if a.req
+        var c4 = a.cols
+        var gsoft = arrfill(n, 0.0)
+        var r6 = 0
+        while r6 < a.rows
+            var dot = 0.0
+            var j5 = 0
+            while j5 < c4
+                dot = dot + g[r6 * c4 + j5] * t.data[r6 * c4 + j5]
+                j5 += 1
+            j5 = 0
+            while j5 < c4
+                var y3 = t.data[r6 * c4 + j5]
+                gsoft[r6 * c4 + j5] = y3 * (g[r6 * c4 + j5] - dot)
+                j5 += 1
+            r6 += 1
+        a.accum(gsoft)
+    return 0
+
+
+def bw_softmax_xent(t, g)
+    var a = t.a
+    var b = t.b
+    var n = t.rows * t.cols
+    if a.req
+        var probs = t.extra[0]
+        var labels = t.extra[1]
+        var nn2 = t.extra[2]
+        var cc = t.extra[3]
+        var gce = arrfill(nn2 * cc, 0.0)
+        var r7 = 0
+        while r7 < nn2
+            var t7 = int(labels[r7])
+            var j7 = 0
+            while j7 < cc
+                var d = probs[r7 * cc + j7]
+                if j7 == t7
+                    d = d - 1.0
+                gce[r7 * cc + j7] = d * g[0] / nn2
+                j7 += 1
+            r7 += 1
+        a.accum(gce)
+    return 0
+
+
+    // 一维卷积：x [m, L*cin]，w [cout, K*cin]，b [1, cout]，输出 [m, Lout*cout]
+def bw_conv1d(t, g)
+    var a = t.a
+    var b = t.b
+    var n = t.rows * t.cols
+    var cx = a
+    var cw = b
+    var ck = t.extra[0]
+    var ccin = t.extra[1]
+    var ccout = t.extra[2]
+    var cst = t.extra[3]
+    var cl = t.extra[4]
+    var clut = t.extra[5]
+    var cbt = t.extra[6]
+    var cm = cx.rows
+    if cbt.req
+        var cdb = arrfill(ccout, 0.0)
+        var m1 = 0
+        while m1 < cm
+            var t1 = 0
+            while t1 < clut
+                var c1 = 0
+                while c1 < ccout
+                    cdb[c1] = cdb[c1] + g[m1 * clut * ccout + t1 * ccout + c1]
+                    c1 += 1
+                t1 += 1
+            m1 += 1
+        cbt.accum(cdb)
+    if cw.req
+        var cdw = arrfill(ccout * ck * ccin, 0.0)
+        var c2 = 0
+        while c2 < ccout
+            var k2 = 0
+            while k2 < ck
+                var ci2 = 0
+                while ci2 < ccin
+                    var sumw = 0.0
+                    var m2 = 0
+                    while m2 < cm
+                        var t2 = 0
+                        while t2 < clut
+                            sumw = sumw + g[m2 * clut * ccout + t2 * ccout + c2] * cx.data[m2 * cl * ccin + (t2 * cst + k2) * ccin + ci2]
+                            t2 += 1
+                        m2 += 1
+                    cdw[c2 * ck * ccin + k2 * ccin + ci2] = sumw
+                    ci2 += 1
+                k2 += 1
+            c2 += 1
+        cw.accum(cdw)
+    if cx.req
+        var cdx = arrfill(cm * cl * ccin, 0.0)
+        var m3 = 0
+        while m3 < cm
+            var t3 = 0
+            while t3 < clut
+                var c3 = 0
+                while c3 < ccout
+                    var gy = g[m3 * clut * ccout + t3 * ccout + c3]
+                    var k3 = 0
+                    while k3 < ck
+                        var ci3 = 0
+                        while ci3 < ccin
+                            cdx[m3 * cl * ccin + (t3 * cst + k3) * ccin + ci3] = cdx[m3 * cl * ccin + (t3 * cst + k3) * ccin + ci3] + gy * cw.data[c3 * ck * ccin + k3 * ccin + ci3]
+                            ci3 += 1
+                        k3 += 1
+                    c3 += 1
+                t3 += 1
+            m3 += 1
+        cx.accum(cdx)
+    return 0
+
+
+    // 一维最大池化：x [m, L*C]，输出 [m, Lout*C]，反向按 argmax 回传
+def bw_maxpool1d(t, g)
+    var a = t.a
+    var b = t.b
+    var n = t.rows * t.cols
+    var px = a
+    var pp = t.extra[0]
+    var pst = t.extra[1]
+    var pl = t.extra[2]
+    var pc = t.extra[3]
+    var plut = t.extra[4]
+    var parg = t.extra[5]
+    var pm = px.rows
+    if px.req
+        var pdx = arrfill(pm * pl * pc, 0.0)
+        var mm = 0
+        while mm < pm
+            var tt = 0
+            while tt < plut
+                var cc1 = 0
+                while cc1 < pc
+                    var win = int(parg[mm * plut * pc + tt * pc + cc1])
+                    pdx[mm * pl * pc + (tt * pst + win) * pc + cc1] = pdx[mm * pl * pc + (tt * pst + win) * pc + cc1] + g[mm * plut * pc + tt * pc + cc1]
+                    cc1 += 1
+                tt += 1
+            mm += 1
+        px.accum(pdx)
+    return 0
+
+
+    // 二维卷积：x [m, cin*H*W]，w [cout, cin*kh*kw]，b [1, cout]，输出 [m, cout*Hout*Wout]
+    // 布局对齐 PyTorch NCHW 展平：行内下标 = ((c*H)+h)*W+w
+def bw_conv2d(t, g)
+    var a = t.a
+    var b = t.b
+    var n = t.rows * t.cols
+    var c2x = a
+    var c2w = b
+    var c2cin = t.extra[0]
+    var c2cout = t.extra[1]
+    var c2kh = t.extra[2]
+    var c2kw = t.extra[3]
+    var c2hh = t.extra[4]
+    var c2ww = t.extra[5]
+    var c2sh = t.extra[6]
+    var c2sw = t.extra[7]
+    var c2ph = t.extra[8]
+    var c2pw = t.extra[9]
+    var c2ho = t.extra[10]
+    var c2wo = t.extra[11]
+    var c2bt = t.extra[12]
+    var c2m = c2x.rows
+    if c2bt.req
+        var c2db = arrfill(c2cout, 0.0)
+        var c2m1 = 0
+        while c2m1 < c2m
+            var c2c1 = 0
+            while c2c1 < c2cout
+                var c2h1 = 0
+                while c2h1 < c2ho
+                    var c2w1 = 0
+                    while c2w1 < c2wo
+                        c2db[c2c1] = c2db[c2c1] + g[((c2m1 * c2cout + c2c1) * c2ho + c2h1) * c2wo + c2w1]
+                        c2w1 += 1
+                    c2h1 += 1
+                c2c1 += 1
+            c2m1 += 1
+        c2bt.accum(c2db)
+    if c2w.req
+        var c2dw = arrfill(c2cout * c2cin * c2kh * c2kw, 0.0)
+        var c2m2 = 0
+        while c2m2 < c2m
+            var c2o2 = 0
+            while c2o2 < c2cout
+                var c2h2 = 0
+                while c2h2 < c2ho
+                    var c2w2 = 0
+                    while c2w2 < c2wo
+                        var c2gy = g[((c2m2 * c2cout + c2o2) * c2ho + c2h2) * c2wo + c2w2]
+                        var c2ci2 = 0
+                        while c2ci2 < c2cin
+                            var c2ki2 = 0
+                            while c2ki2 < c2kh
+                                var c2hi2 = c2h2 * c2sh - c2ph + c2ki2
+                                if c2hi2 >= 0 and c2hi2 < c2hh
+                                    var c2kj2 = 0
+                                    while c2kj2 < c2kw
+                                        var c2wi2 = c2w2 * c2sw - c2pw + c2kj2
+                                        if c2wi2 >= 0 and c2wi2 < c2ww
+                                            c2dw[(c2o2 * c2cin + c2ci2) * c2kh * c2kw + c2ki2 * c2kw + c2kj2] = c2dw[(c2o2 * c2cin + c2ci2) * c2kh * c2kw + c2ki2 * c2kw + c2kj2] + c2gy * c2x.data[((c2m2 * c2cin + c2ci2) * c2hh + c2hi2) * c2ww + c2wi2]
+                                        c2kj2 += 1
+                                c2ki2 += 1
+                            c2ci2 += 1
+                        c2w2 += 1
+                    c2h2 += 1
+                c2o2 += 1
+            c2m2 += 1
+        c2w.accum(c2dw)
+    if c2x.req
+        var c2dx = arrfill(c2m * c2cin * c2hh * c2ww, 0.0)
+        var c2m3 = 0
+        while c2m3 < c2m
+            var c2o3 = 0
+            while c2o3 < c2cout
+                var c2h3 = 0
+                while c2h3 < c2ho
+                    var c2w3 = 0
+                    while c2w3 < c2wo
+                        var c2gy3 = g[((c2m3 * c2cout + c2o3) * c2ho + c2h3) * c2wo + c2w3]
+                        var c2ci3 = 0
+                        while c2ci3 < c2cin
+                            var c2ki3 = 0
+                            while c2ki3 < c2kh
+                                var c2hi3 = c2h3 * c2sh - c2ph + c2ki3
+                                if c2hi3 >= 0 and c2hi3 < c2hh
+                                    var c2kj3 = 0
+                                    while c2kj3 < c2kw
+                                        var c2wi3 = c2w3 * c2sw - c2pw + c2kj3
+                                        if c2wi3 >= 0 and c2wi3 < c2ww
+                                            var c2di = ((c2m3 * c2cin + c2ci3) * c2hh + c2hi3) * c2ww + c2wi3
+                                            c2dx[c2di] = c2dx[c2di] + c2gy3 * c2w.data[(c2o3 * c2cin + c2ci3) * c2kh * c2kw + c2ki3 * c2kw + c2kj3]
+                                        c2kj3 += 1
+                                c2ki3 += 1
+                            c2ci3 += 1
+                        c2w3 += 1
+                    c2h3 += 1
+                c2o3 += 1
+            c2m3 += 1
+        c2x.accum(c2dx)
+    return 0
+
+
+    // 二维最大池化：x [m, C*H*W]，输出 [m, C*Hout*Wout]，反向按 argmax 回传
+def bw_maxpool2d(t, g)
+    var a = t.a
+    var b = t.b
+    var n = t.rows * t.cols
+    var p2x = a
+    var p2k = t.extra[0]
+    var p2st = t.extra[1]
+    var p2c = t.extra[2]
+    var p2hh = t.extra[3]
+    var p2ww = t.extra[4]
+    var p2ho = t.extra[5]
+    var p2wo = t.extra[6]
+    var p2arg = t.extra[7]
+    var p2m = p2x.rows
+    if p2x.req
+        var p2dx = arrfill(p2m * p2c * p2hh * p2ww, 0.0)
+        var p2m1 = 0
+        while p2m1 < p2m
+            var p2c1 = 0
+            while p2c1 < p2c
+                var p2h1 = 0
+                while p2h1 < p2ho
+                    var p2w1 = 0
+                    while p2w1 < p2wo
+                        var p2ai = int(p2arg[((p2m1 * p2c + p2c1) * p2ho + p2h1) * p2wo + p2w1])
+                        var p2ki = int(p2ai / p2k)
+                        var p2kj = p2ai - p2ki * p2k
+                        var p2hi = p2h1 * p2st + p2ki
+                        var p2wi = p2w1 * p2st + p2kj
+                        var p2di = ((p2m1 * p2c + p2c1) * p2hh + p2hi) * p2ww + p2wi
+                        p2dx[p2di] = p2dx[p2di] + g[((p2m1 * p2c + p2c1) * p2ho + p2h1) * p2wo + p2w1]
+                        p2w1 += 1
+                    p2h1 += 1
+                p2c1 += 1
+            p2m1 += 1
+        p2x.accum(p2dx)
+    return 0
+
+
+    // 多头自注意力：q/k/v [T, dim]，输出 [T, dim]（每个头独立 softmax，无 mask）
+def bw_mha(t, g)
+    var a = t.a
+    var b = t.b
+    var n = t.rows * t.cols
+    var mq = a
+    var mk = b
+    var mv = t.extra[0]
+    var mheads = t.extra[1]
+    var mdh = t.extra[2]
+    var matt = t.extra[3]
+    var msc = t.extra[4]
+    var mt = mq.rows
+    var mdim = mq.cols
+    var mdq = arrfill(mt * mdim, 0.0)
+    var mdk = arrfill(mt * mdim, 0.0)
+    var mdv = arrfill(mt * mdim, 0.0)
+    var mh = 0
+    while mh < mheads
+        var mo = mh * mdh
+        var mi = 0
+        while mi < mt
+            var mda = arrfill(mt, 0.0)
+            var msum = 0.0
+            var mj = 0
+            while mj < mt
+                var macc = 0.0
+                var md = 0
+                while md < mdh
+                    macc = macc + g[mi * mdim + mo + md] * mv.data[mj * mdim + mo + md]
+                    md += 1
+                mda[mj] = macc
+                msum = msum + matt[(mh * mt + mi) * mt + mj] * macc
+                mj += 1
+            mj = 0
+            while mj < mt
+                var mds = matt[(mh * mt + mi) * mt + mj] * (mda[mj] - msum) * msc
+                var md2 = 0
+                while md2 < mdh
+                    mdq[mi * mdim + mo + md2] = mdq[mi * mdim + mo + md2] + mds * mk.data[mj * mdim + mo + md2]
+                    mdk[mj * mdim + mo + md2] = mdk[mj * mdim + mo + md2] + mds * mq.data[mi * mdim + mo + md2]
+                    mdv[mj * mdim + mo + md2] = mdv[mj * mdim + mo + md2] + matt[(mh * mt + mi) * mt + mj] * g[mi * mdim + mo + md2]
+                    md2 += 1
+                mj += 1
+            mi += 1
+        mh += 1
+    if mq.req
+        mq.accum(mdq)
+    if mk.req
+        mk.accum(mdk)
+    if mv.req
+        mv.accum(mdv)
+    return 0
+
+
+def bw_mha_b(t, g)
+    var a = t.a
+    var b = t.b
+    var mq = a
+    var mk = b
+    var mv = t.extra[0]
+    var mheads = t.extra[1]
+    var mdh = t.extra[2]
+    var matt = t.extra[3]
+    var msc = t.extra[4]
+    var mtl = t.extra[5]
+    var mbs = t.extra[6]
+    var mdim = mq.cols
+    var mdq = arrfill(mtl * mbs * mdim, 0.0)
+    var mdk = arrfill(mtl * mbs * mdim, 0.0)
+    var mdv = arrfill(mtl * mbs * mdim, 0.0)
+    var mb = 0
+    while mb < mbs
+        var mr0 = mb * mtl
+        var mh = 0
+        while mh < mheads
+            var mo = mh * mdh
+            var mab = (mb * mheads + mh) * mtl * mtl
+            var mi = 0
+            while mi < mtl
+                var mrowi = mr0 + mi
+                var mda = arrfill(mtl, 0.0)
+                var msum = 0.0
+                var mj = 0
+                while mj < mtl
+                    var macc = 0.0
+                    var md = 0
+                    while md < mdh
+                        macc = macc + g[mrowi * mdim + mo + md] * mv.data[(mr0 + mj) * mdim + mo + md]
+                        md += 1
+                    mda[mj] = macc
+                    msum = msum + matt[mab + mi * mtl + mj] * macc
+                    mj += 1
+                mj = 0
+                while mj < mtl
+                    var mds = matt[mab + mi * mtl + mj] * (mda[mj] - msum) * msc
+                    var mrowj = mr0 + mj
+                    var md2 = 0
+                    while md2 < mdh
+                        mdq[mrowi * mdim + mo + md2] = mdq[mrowi * mdim + mo + md2] + mds * mk.data[mrowj * mdim + mo + md2]
+                        mdk[mrowj * mdim + mo + md2] = mdk[mrowj * mdim + mo + md2] + mds * mq.data[mrowi * mdim + mo + md2]
+                        mdv[mrowj * mdim + mo + md2] = mdv[mrowj * mdim + mo + md2] + matt[mab + mi * mtl + mj] * g[mrowi * mdim + mo + md2]
+                        md2 += 1
+                    mj += 1
+                mi += 1
+            mh += 1
+        mb += 1
+    if mq.req
+        mq.accum(mdq)
+    if mk.req
+        mk.accum(mdk)
+    if mv.req
+        mv.accum(mdv)
+    return 0
+
+
+def bw_rnn(t, g)
+    var a = t.a
+    var b = t.b
+    var n = t.rows * t.cols
+    var rnx = a
+    var rnwih = b
+    var rnwhh = t.extra[0]
+    var rnbih = t.extra[1]
+    var rnbhh = t.extra[2]
+    var rnhsz = t.extra[3]
+    var rninsz = t.extra[4]
+    var rnhs = t.extra[6]
+    var rnseq = t.extra[7]
+    var rntl = rnx.rows
+    var rnxd = rnx.data
+    var rnwid = rnwih.data
+    var rnwhd = rnwhh.data
+    var rndx = arrfill(rntl * rninsz, 0.0)
+    var rndwih = arrfill(rnhsz * rninsz, 0.0)
+    var rndwhh = arrfill(rnhsz * rnhsz, 0.0)
+    var rndb = arrfill(rnhsz, 0.0)
+    var rndh = arrfill(rnhsz, 0.0)
+    var rnstep = rntl - 1
+    while rnstep >= 0
+        var rndpre = arrfill(rnhsz, 0.0)
+        var rni = 0
+        while rni < rnhsz
+            var rnhv = rnhs[rnstep * rnhsz + rni]
+            var rng = 0.0
+            if rnseq
+                rng = g[rnstep * rnhsz + rni]
+            else
+                if rnstep == rntl - 1
+                    rng = g[rni]
+            rndpre[rni] = (rng + rndh[rni]) * (1.0 - rnhv * rnhv)
+            rni += 1
+        rni = 0
+        while rni < rnhsz
+            var rndv = rndpre[rni]
+            var rnj = 0
+            while rnj < rninsz
+                rndwih[rni * rninsz + rnj] = rndwih[rni * rninsz + rnj] + rndv * rnxd[rnstep * rninsz + rnj]
+                rnj += 1
+            rnj = 0
+            while rnj < rnhsz
+                var rnhpv = 0.0
+                if rnstep > 0
+                    rnhpv = rnhs[(rnstep - 1) * rnhsz + rnj]
+                rndwhh[rni * rnhsz + rnj] = rndwhh[rni * rnhsz + rnj] + rndv * rnhpv
+                rnj += 1
+            rndb[rni] = rndb[rni] + rndv
+            rni += 1
+        var rnz = 0
+        while rnz < rnhsz
+            rndh[rnz] = 0.0
+            rnz += 1
+        rni = 0
+        while rni < rnhsz
+            var rndv2 = rndpre[rni]
+            var rnj2 = 0
+            while rnj2 < rninsz
+                rndx[rnstep * rninsz + rnj2] = rndx[rnstep * rninsz + rnj2] + rndv2 * rnwid[rni * rninsz + rnj2]
+                rnj2 += 1
+            rnj2 = 0
+            while rnj2 < rnhsz
+                rndh[rnj2] = rndh[rnj2] + rndv2 * rnwhd[rni * rnhsz + rnj2]
+                rnj2 += 1
+            rni += 1
+        rnstep -= 1
+    if rnx.req
+        rnx.accum(rndx)
+    if rnwih.req
+        rnwih.accum(rndwih)
+    if rnwhh.req
+        rnwhh.accum(rndwhh)
+    if rnbih.req
+        rnbih.accum(rndb)
+    if rnbhh.req
+        rnbhh.accum(rndb)
+    return 0
+
+
+def bw_lstm(t, g)
+    var a = t.a
+    var b = t.b
+    var n = t.rows * t.cols
+    var lsx = a
+    var lswih = b
+    var lswhh = t.extra[0]
+    var lsbih = t.extra[1]
+    var lsbhh = t.extra[2]
+    var lshsz = t.extra[3]
+    var lsinsz = t.extra[4]
+    var lsgates = t.extra[5]
+    var lscs = t.extra[6]
+    var lstcs = t.extra[7]
+    var lshs = t.extra[8]
+    var lsseq = t.extra[9]
+    var lstl = lsx.rows
+    var lsg4 = 4 * lshsz
+    var lsxd = lsx.data
+    var lswid = lswih.data
+    var lswhd = lswhh.data
+    var lsdx = arrfill(lstl * lsinsz, 0.0)
+    var lsdwih = arrfill(lsg4 * lsinsz, 0.0)
+    var lsdwhh = arrfill(lsg4 * lshsz, 0.0)
+    var lsdb = arrfill(lsg4, 0.0)
+    var lsdh = arrfill(lshsz, 0.0)
+    var lsdc = arrfill(lshsz, 0.0)
+    var lsstep = lstl - 1
+    while lsstep >= 0
+        var lsdpre = arrfill(lsg4, 0.0)
+        var lsi = 0
+        while lsi < lshsz
+            var lsii = lsgates[lsstep * lsg4 + lsi]
+            var lsff = lsgates[lsstep * lsg4 + lshsz + lsi]
+            var lsgg = lsgates[lsstep * lsg4 + 2 * lshsz + lsi]
+            var lsoo = lsgates[lsstep * lsg4 + 3 * lshsz + lsi]
+            var lstc = lstcs[lsstep * lshsz + lsi]
+            var lscprev = 0.0
+            if lsstep > 0
+                lscprev = lscs[(lsstep - 1) * lshsz + lsi]
+            var lshg = 0.0
+            if lsseq
+                lshg = g[lsstep * lshsz + lsi]
+            else
+                if lsstep == lstl - 1
+                    lshg = g[lsi]
+            var lsdo = (lshg + lsdh[lsi]) * lstc
+            var lsdcv = lsdc[lsi] + (lshg + lsdh[lsi]) * lsoo * (1.0 - lstc * lstc)
+            lsdpre[lsi] = lsdcv * lsgg * lsii * (1.0 - lsii)
+            lsdpre[lshsz + lsi] = lsdcv * lscprev * lsff * (1.0 - lsff)
+            lsdpre[2 * lshsz + lsi] = lsdcv * lsii * (1.0 - lsgg * lsgg)
+            lsdpre[3 * lshsz + lsi] = lsdo * lsoo * (1.0 - lsoo)
+            lsdc[lsi] = lsdcv * lsff
+            lsi += 1
+        var lsrow = 0
+        while lsrow < lsg4
+            var lsdv = lsdpre[lsrow]
+            var lsj = 0
+            while lsj < lsinsz
+                lsdwih[lsrow * lsinsz + lsj] = lsdwih[lsrow * lsinsz + lsj] + lsdv * lsxd[lsstep * lsinsz + lsj]
+                lsj += 1
+            lsj = 0
+            while lsj < lshsz
+                var lshpv = 0.0
+                if lsstep > 0
+                    lshpv = lshs[(lsstep - 1) * lshsz + lsj]
+                lsdwhh[lsrow * lshsz + lsj] = lsdwhh[lsrow * lshsz + lsj] + lsdv * lshpv
+                lsj += 1
+            lsdb[lsrow] = lsdb[lsrow] + lsdv
+            lsrow += 1
+        var lsj2 = 0
+        while lsj2 < lsinsz
+            var lsacc = 0.0
+            var lsrow2 = 0
+            while lsrow2 < lsg4
+                lsacc = lsacc + lsdpre[lsrow2] * lswid[lsrow2 * lsinsz + lsj2]
+                lsrow2 += 1
+            lsdx[lsstep * lsinsz + lsj2] = lsdx[lsstep * lsinsz + lsj2] + lsacc
+            lsj2 += 1
+        var lsk = 0
+        while lsk < lshsz
+            lsdh[lsk] = 0.0
+            lsk += 1
+        lsk = 0
+        while lsk < lshsz
+            var lsacc2 = 0.0
+            var lsrow3 = 0
+            while lsrow3 < lsg4
+                lsacc2 = lsacc2 + lsdpre[lsrow3] * lswhd[lsrow3 * lshsz + lsk]
+                lsrow3 += 1
+            lsdh[lsk] = lsacc2
+            lsk += 1
+        lsstep -= 1
+    if lsx.req
+        lsx.accum(lsdx)
+    if lswih.req
+        lswih.accum(lsdwih)
+    if lswhh.req
+        lswhh.accum(lsdwhh)
+    if lsbih.req
+        lsbih.accum(lsdb)
+    if lsbhh.req
+        lsbhh.accum(lsdb)
+    return 0
+
+    return 0
+
+// ---------- 批量循环层反向（B 条序列，BPTT 沿 T 倒序）----------
+def bw_rnn_b(t, g)
+    var x = t.a
+    var wih = t.b
+    var whh = t.extra[0]
+    var bih = t.extra[1]
+    var bhh = t.extra[2]
+    var hsz = t.extra[3]
+    var insz = t.extra[4]
+    var tl = t.extra[5]
+    var bs = t.extra[6]
+    var pres = t.extra[7]
+    var hs = t.extra[8]
+    var seq = t.extra[9]
+    var xd = x.data
+    var wid = wih.data
+    var whd = whh.data
+    var dx = arrfill(bs * tl * insz, 0.0)
+    var dwih = arrfill(hsz * insz, 0.0)
+    var dwhh = arrfill(hsz * hsz, 0.0)
+    var dbih = arrfill(hsz, 0.0)
+    var dbhh = arrfill(hsz, 0.0)
+    var dh = arrfill(bs * hsz, 0.0)
+    var tstep = tl - 1
+    while tstep >= 0
+        if seq or tstep == tl - 1
+            var bg = 0
+            while bg < bs
+                var gi = bg * hsz
+                // last 模式下 g 是 [B, hsz]，没有时间维
+                var go = (bg * tl + tstep) * hsz
+                if seq == false
+                    go = bg * hsz
+                var kk = 0
+                while kk < hsz
+                    dh[gi + kk] = dh[gi + kk] + g[go + kk]
+                    kk += 1
+                bg += 1
+        var dnext = arrfill(bs * hsz, 0.0)
+        var bq = 0
+        while bq < bs
+            var pi = bq * hsz
+            var hrow = (bq * tl + tstep) * hsz
+            var xrow = (bq * tl + tstep) * insz
+            var hprevrow = (bq * tl + tstep - 1) * hsz
+            var i = 0
+            while i < hsz
+                var hv = hs[hrow + i]
+                var dai = dh[pi + i] * (1.0 - hv * hv)
+                var j = 0
+                while j < insz
+                    dx[xrow + j] = dx[xrow + j] + wid[i * insz + j] * dai
+                    dwih[i * insz + j] = dwih[i * insz + j] + dai * xd[xrow + j]
+                    j += 1
+                if tstep > 0
+                    j = 0
+                    while j < hsz
+                        dwhh[i * hsz + j] = dwhh[i * hsz + j] + dai * hs[hprevrow + j]
+                        j += 1
+                dbih[i] = dbih[i] + dai
+                dbhh[i] = dbhh[i] + dai
+                j = 0
+                while j < hsz
+                    dnext[pi + j] = dnext[pi + j] + dai * whd[i * hsz + j]
+                    j += 1
+                i += 1
+            bq += 1
+        dh = dnext
+        tstep -= 1
+    if x.req
+        x.accum(dx)
+    if wih.req
+        wih.accum(dwih)
+    if whh.req
+        whh.accum(dwhh)
+    if bih.req
+        bih.accum(dbih)
+    if bhh.req
+        bhh.accum(dbhh)
+    return 0
+
+def bw_lstm_b(t, g)
+    var x = t.a
+    var wih = t.b
+    var whh = t.extra[0]
+    var bih = t.extra[1]
+    var bhh = t.extra[2]
+    var hsz = t.extra[3]
+    var insz = t.extra[4]
+    var tl = t.extra[5]
+    var bs = t.extra[6]
+    var gates = t.extra[7]
+    var cs = t.extra[8]
+    var tcs = t.extra[9]
+    var hs = t.extra[10]
+    var seq = t.extra[11]
+    var g4 = 4 * hsz
+    var xd = x.data
+    var wid = wih.data
+    var whd = whh.data
+    var dx = arrfill(bs * tl * insz, 0.0)
+    var dwih = arrfill(g4 * insz, 0.0)
+    var dwhh = arrfill(g4 * hsz, 0.0)
+    var dbih = arrfill(g4, 0.0)
+    var dbhh = arrfill(g4, 0.0)
+    var dh = arrfill(bs * hsz, 0.0)
+    var dc = arrfill(bs * hsz, 0.0)
+    var tstep = tl - 1
+    while tstep >= 0
+        if seq or tstep == tl - 1
+            var bg = 0
+            while bg < bs
+                var gi = bg * hsz
+                // last 模式下 g 是 [B, hsz]，没有时间维
+                var go = (bg * tl + tstep) * hsz
+                if seq == false
+                    go = bg * hsz
+                var kk = 0
+                while kk < hsz
+                    dh[gi + kk] = dh[gi + kk] + g[go + kk]
+                    kk += 1
+                bg += 1
+        var dnext = arrfill(bs * hsz, 0.0)
+        var dcnext = arrfill(bs * hsz, 0.0)
+        var bq = 0
+        while bq < bs
+            var pi = bq * hsz
+            var hrow = (bq * tl + tstep) * hsz
+            var xrow = (bq * tl + tstep) * insz
+            var grow = (bq * tl + tstep) * g4
+            var hprevrow = (bq * tl + tstep - 1) * hsz
+            var cprevrow = (bq * tl + tstep - 1) * hsz
+            var i = 0
+            while i < hsz
+                var ii = gates[grow + i]
+                var ff = gates[grow + hsz + i]
+                var gg = gates[grow + 2 * hsz + i]
+                var oo = gates[grow + 3 * hsz + i]
+                var tc = tcs[hrow + i]
+                var cvprev = 0.0
+                if tstep > 0
+                    cvprev = cs[cprevrow + i]
+                var dhv = dh[pi + i]
+                var dcv = dc[pi + i] + dhv * oo * (1.0 - tc * tc)
+                var dai = dcv * gg * ii * (1.0 - ii)
+                var daf = dcv * cvprev * ff * (1.0 - ff)
+                var dag = dcv * ii * (1.0 - gg * gg)
+                var dao = dhv * tc * oo * (1.0 - oo)
+                var j = 0
+                while j < insz
+                    var xj = xd[xrow + j]
+                    var r0 = i * insz + j
+                    var r1 = (hsz + i) * insz + j
+                    var r2 = (2 * hsz + i) * insz + j
+                    var r3 = (3 * hsz + i) * insz + j
+                    dx[xrow + j] = dx[xrow + j] + wid[r0] * dai + wid[r1] * daf + wid[r2] * dag + wid[r3] * dao
+                    dwih[r0] = dwih[r0] + dai * xj
+                    dwih[r1] = dwih[r1] + daf * xj
+                    dwih[r2] = dwih[r2] + dag * xj
+                    dwih[r3] = dwih[r3] + dao * xj
+                    j += 1
+                dbih[i] = dbih[i] + dai
+                dbih[hsz + i] = dbih[hsz + i] + daf
+                dbih[2 * hsz + i] = dbih[2 * hsz + i] + dag
+                dbih[3 * hsz + i] = dbih[3 * hsz + i] + dao
+                dbhh[i] = dbhh[i] + dai
+                dbhh[hsz + i] = dbhh[hsz + i] + daf
+                dbhh[2 * hsz + i] = dbhh[2 * hsz + i] + dag
+                dbhh[3 * hsz + i] = dbhh[3 * hsz + i] + dao
+                if tstep > 0
+                    j = 0
+                    while j < hsz
+                        var hpp = hs[hprevrow + j]
+                        dwhh[i * hsz + j] = dwhh[i * hsz + j] + dai * hpp
+                        dwhh[(hsz + i) * hsz + j] = dwhh[(hsz + i) * hsz + j] + daf * hpp
+                        dwhh[(2 * hsz + i) * hsz + j] = dwhh[(2 * hsz + i) * hsz + j] + dag * hpp
+                        dwhh[(3 * hsz + i) * hsz + j] = dwhh[(3 * hsz + i) * hsz + j] + dao * hpp
+                        j += 1
+                j = 0
+                while j < hsz
+                    dnext[pi + j] = dnext[pi + j] + dai * whd[i * hsz + j] + daf * whd[(hsz + i) * hsz + j] + dag * whd[(2 * hsz + i) * hsz + j] + dao * whd[(3 * hsz + i) * hsz + j]
+                    j += 1
+                dcnext[pi + i] = dcv * ff
+                i += 1
+            bq += 1
+        dh = dnext
+        dc = dcnext
+        tstep -= 1
+    if x.req
+        x.accum(dx)
+    if wih.req
+        wih.accum(dwih)
+    if whh.req
+        whh.accum(dwhh)
+    if bih.req
+        bih.accum(dbih)
+    if bhh.req
+        bhh.accum(dbhh)
+    return 0
+
+// ==================== 反向注册表 ====================
+// 加算子两步：写一个 bw_xxx(t, g)，再在表里登记一行。漏登记会在跑的时候直接报出算子名。
+// 两个平行数组：名字和函数同下标，避免每次查表都复制一行数组。
+// 顺序按实际使用频率排（常用算子放前面，平均比较次数更少）。
+var bw_ops = [
+    "linear", "add", "mul", "tanh", "matmul",
+    "mse", "scale", "sigmoid", "relu", "add_row",
+    "sub", "add_scalar", "transpose", "sum", "softmax",
+    "bce_logits", "bce", "embedding", "layernorm", "batchnorm",
+    "log", "exp", "huber", "xent_smooth", "bce_w",
+    "softmax_xent", "conv1d", "maxpool1d", "conv2d", "maxpool2d",
+    "mha", "rnn", "lstm",
+    "rnn_b", "lstm_b", "mha_b"
+]
+var bw_fns = [
+    bw_linear, bw_add, bw_mul, bw_tanh, bw_matmul,
+    bw_mse, bw_scale, bw_sigmoid, bw_relu, bw_add_row,
+    bw_sub, bw_add_scalar, bw_transpose, bw_sum, bw_softmax,
+    bw_bce_logits, bw_bce, bw_embedding, bw_layernorm, bw_batchnorm,
+    bw_log, bw_exp, bw_huber, bw_xent_smooth, bw_bce_w,
+    bw_softmax_xent, bw_conv1d, bw_maxpool1d, bw_conv2d, bw_maxpool2d,
+    bw_mha, bw_rnn, bw_lstm,
+    bw_rnn_b, bw_lstm_b, bw_mha_b
+]
+var bw_count = 36
+
+def bw_index(op)
+    var i = 0
+    while i < bw_count
+        if bw_ops[i] == op
+            return i
+        i += 1
+    return -1
+
+def bw_registered(op)
+    return bw_index(op) >= 0
+
+def bw_names()
+    var out = []
+    var i = 0
+    while i < bw_count
+        arrappend(out, bw_ops[i])
+        i += 1
+    return out
+
+// 反向分发：按算子名查表（不再是一串 if 比较）
+def dispatch_node(t, g)
+    var op = t.op
+    var i = 0
+    while i < bw_count
+        if bw_ops[i] == op
+            bw_fns[i](t, g)
+            return 0
+        i += 1
+    print("[core] 反向未注册的算子：" + op)
+    assert false
+    return 0
+
+
+// ==================== 逐元素算子 ====================
+
+def add(x, y)
+    assert x.rows == y.rows
+    assert x.cols == y.cols
+    var n = x.rows * x.cols
+    var flat = []
+    var i = 0
+    while i < n
+        arrappend(flat, x.data[i] + y.data[i])
+        i += 1
+    var out = new Tensor(flat, x.rows, x.cols, false)
+    wrap_out(out, [x, y], "add", x, y, [])
+    return out
+
+def sub(x, y)
+    assert x.rows == y.rows
+    assert x.cols == y.cols
+    var n = x.rows * x.cols
+    var flat = []
+    var i = 0
+    while i < n
+        arrappend(flat, x.data[i] - y.data[i])
+        i += 1
+    var out = new Tensor(flat, x.rows, x.cols, false)
+    wrap_out(out, [x, y], "sub", x, y, [])
+    return out
+
+def mul(x, y)
+    assert x.rows == y.rows
+    assert x.cols == y.cols
+    var n = x.rows * x.cols
+    var flat = []
+    var i = 0
+    while i < n
+        arrappend(flat, x.data[i] * y.data[i])
+        i += 1
+    var out = new Tensor(flat, x.rows, x.cols, false)
+    wrap_out(out, [x, y], "mul", x, y, [])
+    return out
+
+def scale(x, s)
+    var n = x.rows * x.cols
+    var flat = []
+    var i = 0
+    while i < n
+        arrappend(flat, x.data[i] * s)
+        i += 1
+    var out = new Tensor(flat, x.rows, x.cols, false)
+    wrap_out(out, [x], "scale", x, 0, [s])
+    return out
+
+def add_scalar(x, s)
+    var n = x.rows * x.cols
+    var flat = []
+    var i = 0
+    while i < n
+        arrappend(flat, x.data[i] + s)
+        i += 1
+    var out = new Tensor(flat, x.rows, x.cols, false)
+    wrap_out(out, [x], "add_scalar", x, 0, [])
+    return out
+
+def neg(x)
+    return scale(x, -1.0)
+
+
+// ==================== 形状算子 ====================
+
+// 广播加：b 形状 [1, c] 按行广播，或 [r, 1] 按列广播
+def add_row(x, b)
+    var flat = arrfill(x.rows * x.cols, 0.0)
+    var br = b.rows
+    var i = 0
+    while i < x.rows
+        var j = 0
+        while j < x.cols
+            var v = 0.0
+            if br == 1
+                v = b.data[j]
+            else
+                v = b.data[i]
+            flat[i * x.cols + j] = x.data[i * x.cols + j] + v
+            j += 1
+        i += 1
+    var out = new Tensor(flat, x.rows, x.cols, false)
+    wrap_out(out, [x, b], "add_row", x, b, [])
+    return out
+
+def matmul(x, y)
+    assert x.cols == y.rows
+    var m = x.rows
+    var k = x.cols
+    var n = y.cols
+    var flat = arrfill(m * n, 0.0)
+    var xd = x.data
+    var yd = y.data
+    var i = 0
+    while i < m
+        var xi = i * k
+        var oi = i * n
+        var j = 0
+        while j < n
+            var acc = 0.0
+            var p = 0
+            var wp = j
+            while p < k
+                acc = acc + xd[xi + p] * yd[wp]
+                wp = wp + n
+                p += 1
+            flat[oi + j] = acc
+            j += 1
+        i += 1
+    var out = new Tensor(flat, m, n, false)
+    wrap_out(out, [x, y], "matmul", x, y, [])
+    return out
+
+def transpose(x)
+    var flat = arrfill(x.rows * x.cols, 0.0)
+    var i = 0
+    while i < x.rows
+        var j = 0
+        while j < x.cols
+            flat[j * x.rows + i] = x.data[i * x.cols + j]
+            j += 1
+        i += 1
+    var out = new Tensor(flat, x.cols, x.rows, false)
+    wrap_out(out, [x], "transpose", x, 0, [])
+    return out
+
+def sum_all(x)
+    var acc = 0.0
+    var i = 0
+    var n = x.rows * x.cols
+    while i < n
+        acc = acc + x.data[i]
+        i += 1
+    var out = new Tensor([acc], 1, 1, false)
+    wrap_out(out, [x], "sum", x, 0, [])
+    return out
+
+def mean(x)
+    return scale(sum_all(x), 1.0 / (x.rows * x.cols))
+
+
+// ==================== 激活与逐元素非线性 ====================
+
+def relu_t(x)
+    var n = x.rows * x.cols
+    var flat = []
+    var i = 0
+    while i < n
+        if x.data[i] > 0.0
+            arrappend(flat, x.data[i])
+        else
+            arrappend(flat, 0.0)
+        i += 1
+    var out = new Tensor(flat, x.rows, x.cols, false)
+    wrap_out(out, [x], "relu", x, 0, [])
+    return out
+
+def tanh_t(x)
+    var n = x.rows * x.cols
+    var flat = []
+    var i = 0
+    while i < n
+        arrappend(flat, tanh(x.data[i]))
+        i += 1
+    var out = new Tensor(flat, x.rows, x.cols, false)
+    wrap_out(out, [x], "tanh", x, 0, [])
+    return out
+
+def sigmoid_t(x)
+    var n = x.rows * x.cols
+    var flat = []
+    var i = 0
+    while i < n
+        var v = x.data[i]
+        if v > 40.0
+            arrappend(flat, 1.0)
+        else
+            if v < -40.0
+                arrappend(flat, 0.0)
+            else
+                arrappend(flat, 1.0 / (1.0 + exp(-v)))
+        i += 1
+    var out = new Tensor(flat, x.rows, x.cols, false)
+    wrap_out(out, [x], "sigmoid", x, 0, [])
+    return out
+
+def log_t(x)
+    var n = x.rows * x.cols
+    var flat = []
+    var i = 0
+    while i < n
+        arrappend(flat, log(x.data[i]))
+        i += 1
+    var out = new Tensor(flat, x.rows, x.cols, false)
+    wrap_out(out, [x], "log", x, 0, [])
+    return out
+
+def exp_t(x)
+    var n = x.rows * x.cols
+    var flat = []
+    var i = 0
+    while i < n
+        arrappend(flat, exp(x.data[i]))
+        i += 1
+    var out = new Tensor(flat, x.rows, x.cols, false)
+    wrap_out(out, [x], "exp", x, 0, [])
+    return out
+
+
+// ==================== 线性层 / softmax ====================
+
+// 线性层：y = x @ w + b，融合成一个算子（少一个中间张量、少一次全量遍历）
+def linear(x, w, b)
+    assert x.cols == w.rows
+    var m = x.rows
+    var k = x.cols
+    var n = w.cols
+    var flat = arrfill(m * n, 0.0)
+    var xd = x.data
+    var wd = w.data
+    var hasb = false
+    var bd = []
+    var br = 0
+    if b != 0
+        hasb = true
+        bd = b.data
+        br = b.rows
+    var i = 0
+    while i < m
+        var xi = i * k
+        var oi = i * n
+        var j = 0
+        while j < n
+            var acc = 0.0
+            var p = 0
+            var wp = j
+            while p < k
+                acc = acc + xd[xi + p] * wd[wp]
+                wp = wp + n
+                p += 1
+            if hasb
+                if br == 1
+                    acc = acc + bd[j]
+                else
+                    acc = acc + bd[i]
+            flat[oi + j] = acc
+            j += 1
+        i += 1
+    var out = new Tensor(flat, m, n, false)
+    if hasb
+        wrap_out(out, [x, w, b], "linear", x, w, [b])
+    else
+        wrap_out(out, [x, w], "linear", x, w, [0])
+    return out
+
+// 行 softmax（可求导），数值稳定：先减每行最大值
+def softmax_t(x)
+    var n = x.rows
+    var c = x.cols
+    var flat = arrfill(n * c, 0.0)
+    var i = 0
+    while i < n
+        var mx = x.data[i * c]
+        var j = 1
+        while j < c
+            if x.data[i * c + j] > mx
+                mx = x.data[i * c + j]
+            j += 1
+        var s = 0.0
+        j = 0
+        while j < c
+            flat[i * c + j] = exp(x.data[i * c + j] - mx)
+            s = s + flat[i * c + j]
+            j += 1
+        j = 0
+        while j < c
+            flat[i * c + j] = flat[i * c + j] / s
+            j += 1
+        i += 1
+    var out = new Tensor(flat, n, c, false)
+    wrap_out(out, [x], "softmax", x, 0, [])
+    return out
+
+// 融合算子：logits [n, c]，labels 为长度 n 的类别下标 ->
+// mean(-log softmax(logits)[label])，反向 = (softmax - onehot)/n
+def softmax_xent(logits, labels)
+    var n = logits.rows
+    var c = logits.cols
+    assert len(labels) == n
+    var probs = arrfill(n * c, 0.0)
+    var loss = 0.0
+    var i = 0
+    while i < n
+        var mx = logits.data[i * c]
+        var j = 1
+        while j < c
+            if logits.data[i * c + j] > mx
+                mx = logits.data[i * c + j]
+            j += 1
+        var s = 0.0
+        j = 0
+        while j < c
+            probs[i * c + j] = exp(logits.data[i * c + j] - mx)
+            s = s + probs[i * c + j]
+            j += 1
+        j = 0
+        while j < c
+            probs[i * c + j] = probs[i * c + j] / s
+            j += 1
+        var t = int(labels[i])
+        assert t >= 0 and t < c
+        var p = probs[i * c + t]
+        if p < 0.0000000001
+            p = 0.0000000001
+        loss = loss - log(p)
+        i += 1
+    var out = new Tensor([loss / n], 1, 1, false)
+    wrap_out(out, [logits], "softmax_xent", logits, 0, [probs, labels, n, c])
+    return out
+
+// 二元交叉熵：p、y 同形，逐元素后取均值（单算子融合，数值稳定）
+def bce(p, y)
+    var eps = 0.0000001
+    var n = p.rows * p.cols
+    var loss = 0.0
+    var i = 0
+    while i < n
+        var pi = p.data[i]
+        var yi = y.data[i]
+        if pi < eps
+            pi = eps
+        if pi > 1.0 - eps
+            pi = 1.0 - eps
+        loss = loss - (yi * log(pi) + (1.0 - yi) * log(1.0 - pi))
+        i += 1
+    var out = new Tensor([loss / n], 1, 1, false)
+    wrap_out(out, [p, y], "bce", p, y, [])
+    return out
+
+// log(1+e^{-z})，数值稳定
+def softplus_neg(z)
+    if z > 40.0
+        return 0.0
+    if z < -40.0
+        return -z
+    return log(1.0 + exp(-z))
+
+// 带正类权重的二元交叉熵（处理类别不平衡）：loss = mean(pos_w*y*softplus(-z) + (1-y)*softplus(z))
+def bce_logits_w(z, y, pos_w)
+    assert z.rows == y.rows
+    assert z.cols == y.cols
+    var n = z.rows * z.cols
+    var loss = 0.0
+    var i = 0
+    while i < n
+        var zi = z.data[i]
+        var yi = y.data[i]
+        var spn = softplus_neg(zi)
+        var sp = zi + spn
+        loss = loss + (1.0 - yi) * sp + pos_w * yi * spn
+        i += 1
+    var out = new Tensor([loss / n], 1, 1, false)
+    wrap_out(out, [z, y], "bce_w", z, y, [pos_w])
+    return out
+
+// 带标签平滑的多分类交叉熵
+def softmax_xent_smooth(logits, labels, smooth)
+    assert logits.rows == len(labels)
+    var n = logits.rows
+    var c = logits.cols
+    var loss = 0.0
+    var i = 0
+    while i < n
+        var mx = logits.data[i * c]
+        var j = 1
+        while j < c
+            if logits.data[i * c + j] > mx
+                mx = logits.data[i * c + j]
+            j += 1
+        var s = 0.0
+        j = 0
+        while j < c
+            s = s + exp(logits.data[i * c + j] - mx)
+            j += 1
+        var t = int(labels[i])
+        var lse = mx + log(s)
+        var acc = 0.0
+        j = 0
+        while j < c
+            var lgj = logits.data[i * c + j] - lse
+            if lgj < -30.0
+                lgj = -30.0
+            if j == t
+                acc = acc + (1.0 - smooth) * lgj
+            acc = acc + smooth / c * lgj
+            j += 1
+        loss = loss - acc
+        i += 1
+    var out = new Tensor([loss / n], 1, 1, false)
+    wrap_out(out, [logits], "xent_smooth", logits, 0, [labels, smooth, n, c])
+    return out
+
+// 带 logits 的二元交叉熵：直接吃未过 sigmoid 的输出，数值稳定（推荐）
+def bce_logits(z, y)
+    var n = z.rows * z.cols
+    var loss = 0.0
+    var i = 0
+    while i < n
+        var zi = z.data[i]
+        var sp = 0.0
+        if zi > 0.0
+            sp = zi + log(1.0 + exp(-zi))
+        else
+            sp = log(1.0 + exp(zi))
+        loss = loss + sp - y.data[i] * zi
+        i += 1
+    var out = new Tensor([loss / n], 1, 1, false)
+    wrap_out(out, [z, y], "bce_logits", z, y, [])
+    return out
+
+// 均方误差
+// 均方误差：融合成一个标量算子
+def mse(p, y)
+    assert p.rows == y.rows
+    assert p.cols == y.cols
+    var n = p.rows * p.cols
+    var acc = 0.0
+    var pd = p.data
+    var yd = y.data
+    var i = 0
+    while i < n
+        var d = pd[i] - yd[i]
+        acc = acc + d * d
+        i += 1
+    var out = new Tensor([acc / n], 1, 1, false)
+    wrap_out(out, [p, y], "mse", p, y, [])
+    return out
+
+// Huber 损失：|r| <= delta 时走平方，外面走线性（抗离群点）
+def huber(p, y, delta)
+    assert p.rows == y.rows
+    assert p.cols == y.cols
+    var n = p.rows * p.cols
+    var acc = 0.0
+    var pd = p.data
+    var yd = y.data
+    var i = 0
+    while i < n
+        var r = pd[i] - yd[i]
+        if r > delta
+            acc = acc + delta * (r - 0.5 * delta)
+        elif r < -delta
+            acc = acc + delta * (-r - 0.5 * delta)
+        else
+            acc = acc + 0.5 * r * r
+        i += 1
+    var out = new Tensor([acc / n], 1, 1, false)
+    wrap_out(out, [p, y], "huber", p, y, [delta])
+    return out
+
+// 平均绝对误差（不可求导，做指标用）
+def mae(p, y)
+    var n = p.rows * p.cols
+    var acc = 0.0
+    var i = 0
+    while i < n
+        acc = acc + iwa_abs(p.data[i] - y.data[i])
+        i += 1
+    return acc / n
+
+
+// ==================== 兼容 imporai 的别名 ====================
+
+// ==================== 一维卷积 / 池化 ====================
+
+// x [m, L*cin] → y [m, Lout*cout]
+def conv1d(x, w, b, k, cin, cout, stride)
+    assert x.cols % cin == 0
+    var m = x.rows
+    var l = int(x.cols / cin)
+    var lout = int((l - k) / stride + 1)
+    assert lout > 0
+    var flat = arrfill(m * lout * cout, 0.0)
+    var xd = x.data
+    var wd = w.data
+    var bd = b.data
+    var mi = 0
+    while mi < m
+        var ti = 0
+        while ti < lout
+            var ci = 0
+            while ci < cout
+                var s = bd[ci]
+                var ki = 0
+                while ki < k
+                    var cj = 0
+                    while cj < cin
+                        s = s + wd[ci * k * cin + ki * cin + cj] * xd[mi * l * cin + (ti * stride + ki) * cin + cj]
+                        cj += 1
+                    ki += 1
+                flat[mi * lout * cout + ti * cout + ci] = s
+                ci += 1
+            ti += 1
+        mi += 1
+    var out = from_flat(flat, m, lout * cout)
+    wrap_out(out, [x, w, b], "conv1d", x, w, [k, cin, cout, stride, l, lout, b])
+    return out
+
+// x [m, L*C] → y [m, Lout*C]，按时间窗取最大
+def maxpool1d(x, p, stride, c)
+    assert x.cols % c == 0
+    var m = x.rows
+    var l = int(x.cols / c)
+    var lout = int((l - p) / stride + 1)
+    assert lout > 0
+    var flat = arrfill(m * lout * c, 0.0)
+    var arg = arrfill(m * lout * c, 0.0)
+    var xd = x.data
+    var mi = 0
+    while mi < m
+        var ti = 0
+        while ti < lout
+            var ci = 0
+            while ci < c
+                var best = xd[mi * l * c + (ti * stride) * c + ci]
+                var bi = 0
+                var ji = 1
+                while ji < p
+                    var v = xd[mi * l * c + (ti * stride + ji) * c + ci]
+                    if v > best
+                        best = v
+                        bi = ji
+                    ji += 1
+                flat[mi * lout * c + ti * c + ci] = best
+                arg[mi * lout * c + ti * c + ci] = bi * 1.0
+                ci += 1
+            ti += 1
+        mi += 1
+    var out = from_flat(flat, m, lout * c)
+    wrap_out(out, [x], "maxpool1d", x, 0, [p, stride, l, c, lout, arg])
+    return out
+
+// ==================== 二维卷积 / 池化 / 多头注意力 ====================
+
+// x [m, cin*H*W] → y [m, cout*Hout*Wout]
+// 权重 w [cout, cin*kh*kw]（PyTorch 的 [out, in, kh, kw] 展平），偏置 b [1, cout]
+// Hout = floor((H + 2*ph - kh)/sh) + 1，Wout 同理；四周零填充
+def conv2d(x, w, b, cin, cout, kh, kw, hh, ww, sh, sw, ph, pw)
+    assert x.cols == cin * hh * ww
+    assert w.rows == cout
+    assert w.cols == cin * kh * kw
+    assert b.cols == cout
+    var m = x.rows
+    var hout = int((hh + 2 * ph - kh) / sh) + 1
+    var wout = int((ww + 2 * pw - kw) / sw) + 1
+    assert hout > 0 and wout > 0
+    var flat = arrfill(m * cout * hout * wout, 0.0)
+    var xd = x.data
+    var wd = w.data
+    var bd = b.data
+    var mi = 0
+    while mi < m
+        var xbase = mi * cin * hh * ww
+        var obase = mi * cout * hout * wout
+        var oi = 0
+        while oi < cout
+            var wbase = oi * cin * kh * kw
+            var ho = 0
+            while ho < hout
+                var hstart = ho * sh - ph
+                var wo = 0
+                while wo < wout
+                    var wstart = wo * sw - pw
+                    var acc = bd[oi]
+                    var ci = 0
+                    while ci < cin
+                        var ki = 0
+                        while ki < kh
+                            var hi = hstart + ki
+                            if hi >= 0 and hi < hh
+                                var kj = 0
+                                while kj < kw
+                                    var wi = wstart + kj
+                                    if wi >= 0 and wi < ww
+                                        acc = acc + wd[wbase + (ci * kh + ki) * kw + kj] * xd[xbase + (ci * hh + hi) * ww + wi]
+                                    kj += 1
+                            ki += 1
+                        ci += 1
+                    flat[obase + (oi * hout + ho) * wout + wo] = acc
+                    wo += 1
+                ho += 1
+            oi += 1
+        mi += 1
+    var out = from_flat(flat, m, cout * hout * wout)
+    wrap_out(out, [x, w, b], "conv2d", x, w, [cin, cout, kh, kw, hh, ww, sh, sw, ph, pw, hout, wout, b])
+    return out
+
+// x [m, C*H*W] → y [m, C*Hout*Wout]，按窗口取最大
+def maxpool2d(x, k, stride, c, hh, ww)
+    assert x.cols == c * hh * ww
+    var m = x.rows
+    var hout = int((hh - k) / stride) + 1
+    var wout = int((ww - k) / stride) + 1
+    assert hout > 0 and wout > 0
+    var flat = arrfill(m * c * hout * wout, 0.0)
+    var arg = arrfill(m * c * hout * wout, 0.0)
+    var xd = x.data
+    var mi = 0
+    while mi < m
+        var xbase = mi * c * hh * ww
+        var obase = mi * c * hout * wout
+        var ci = 0
+        while ci < c
+            var cbase = xbase + ci * hh * ww
+            var ho = 0
+            while ho < hout
+                var wo = 0
+                while wo < wout
+                    var best = xd[cbase + (ho * stride) * ww + wo * stride]
+                    var bki = 0
+                    var bkj = 0
+                    var ki = 0
+                    while ki < k
+                        var kj = 0
+                        while kj < k
+                            var v = xd[cbase + (ho * stride + ki) * ww + wo * stride + kj]
+                            if v > best
+                                best = v
+                                bki = ki
+                                bkj = kj
+                            kj += 1
+                        ki += 1
+                    var pos = obase + (ci * hout + ho) * wout + wo
+                    flat[pos] = best
+                    arg[pos] = (bki * k + bkj) * 1.0
+                    wo += 1
+                ho += 1
+            ci += 1
+        mi += 1
+    var out = from_flat(flat, m, c * hout * wout)
+    wrap_out(out, [x], "maxpool2d", x, 0, [k, stride, c, hh, ww, hout, wout, arg])
+    return out
+
+// 多头自注意力（单算子融合）：q/k/v [T, dim]，dim 必须被 heads 整除
+// 每头独立缩放点积 + 行 softmax，最后按头拼回 [T, dim]；无 mask
+def multihead_attention(q, k, v, heads)
+    var tlen = q.rows
+    var dim = q.cols
+    assert k.rows == tlen and v.rows == tlen
+    assert k.cols == dim and v.cols == dim
+    var dh = int(dim / heads)
+    assert dh * heads == dim
+    var sc = 1.0 / sqrt(dh)
+    var attn = arrfill(heads * tlen * tlen, 0.0)
+    var flat = arrfill(tlen * dim, 0.0)
+    var qd = q.data
+    var kd = k.data
+    var vd = v.data
+    var hh2 = 0
+    while hh2 < heads
+        var o = hh2 * dh
+        var abase = hh2 * tlen * tlen
+        var i = 0
+        while i < tlen
+            var best = -1.0e308
+            var j = 0
+            while j < tlen
+                var s = 0.0
+                var d = 0
+                while d < dh
+                    s = s + qd[i * dim + o + d] * kd[j * dim + o + d]
+                    d += 1
+                s = s * sc
+                attn[abase + i * tlen + j] = s
+                if s > best
+                    best = s
+                j += 1
+            var sum = 0.0
+            j = 0
+            while j < tlen
+                var e = exp(attn[abase + i * tlen + j] - best)
+                attn[abase + i * tlen + j] = e
+                sum = sum + e
+                j += 1
+            j = 0
+            while j < tlen
+                attn[abase + i * tlen + j] = attn[abase + i * tlen + j] / sum
+                j += 1
+            d = 0
+            while d < dh
+                var acc = 0.0
+                j = 0
+                while j < tlen
+                    acc = acc + attn[abase + i * tlen + j] * vd[j * dim + o + d]
+                    j += 1
+                flat[i * dim + o + d] = acc
+                d += 1
+            i += 1
+        hh2 += 1
+    var out = from_flat(flat, tlen, dim)
+    wrap_out(out, [q, k, v], "mha", q, k, [v, heads, dh, attn, sc])
+    return out
+
+// 批量多头自注意力：B 条序列各占 T 行（第 b 条在第 b*T..b*T+T-1 行），注意力只在条内做。
+def multihead_attention_b(q, k, v, heads, tl, bs)
+    var dim = q.cols
+    assert q.rows == tl * bs
+    assert k.rows == tl * bs and v.rows == tl * bs
+    assert k.cols == dim and v.cols == dim
+    var dh = int(dim / heads)
+    assert dh * heads == dim
+    var sc = 1.0 / sqrt(dh)
+    var attn = arrfill(bs * heads * tl * tl, 0.0)
+    var flat = arrfill(tl * bs * dim, 0.0)
+    var qd = q.data
+    var kd = k.data
+    var vd = v.data
+    var bb = 0
+    while bb < bs
+        var r0 = bb * tl
+        var hb = 0
+        while hb < heads
+            var o = hb * dh
+            var ab = (bb * heads + hb) * tl * tl
+            var ti = 0
+            while ti < tl
+                var best = -1.0e308
+                var tj = 0
+                while tj < tl
+                    var s = 0.0
+                    var dd = 0
+                    while dd < dh
+                        s = s + qd[(r0 + ti) * dim + o + dd] * kd[(r0 + tj) * dim + o + dd]
+                        dd += 1
+                    s = s * sc
+                    attn[ab + ti * tl + tj] = s
+                    if s > best
+                        best = s
+                    tj += 1
+                var sum = 0.0
+                tj = 0
+                while tj < tl
+                    var e = exp(attn[ab + ti * tl + tj] - best)
+                    attn[ab + ti * tl + tj] = e
+                    sum = sum + e
+                    tj += 1
+                tj = 0
+                while tj < tl
+                    attn[ab + ti * tl + tj] = attn[ab + ti * tl + tj] / sum
+                    tj += 1
+                dd = 0
+                while dd < dh
+                    var acc = 0.0
+                    tj = 0
+                    while tj < tl
+                        acc = acc + attn[ab + ti * tl + tj] * vd[(r0 + tj) * dim + o + dd]
+                        tj += 1
+                    flat[(r0 + ti) * dim + o + dd] = acc
+                    dd += 1
+                ti += 1
+            hb += 1
+        bb += 1
+    var out = from_flat(flat, tl * bs, dim)
+    wrap_out(out, [q, k, v], "mha_b", q, k, [v, heads, dh, attn, sc, tl, bs])
+    return out
+
+// ==================== 循环层：RNN / LSTM ====================
+// 形状约定：一个序列 = T 行，每行一个时间步（x 为 [T, insz]），输出 [T, hsz]；
+// seq 为假时只返回最后一步 [1, hsz]（分类头用，省一次额外切片算子）。
+// 权重对齐 PyTorch：wih [hsz, insz]、whh [hsz, hsz]；LSTM 的 wih 是 [4*hsz, insz]，
+// 门序 i, f, g, o（和 nn.LSTM 一致）。
+
+def rnn(x, wih, whh, bih, bhh, hsz, seq)
+    var tl = x.rows
+    var insz = x.cols
+    assert wih.rows == hsz and wih.cols == insz
+    assert whh.rows == hsz and whh.cols == hsz
+    assert bih.cols == hsz and bhh.cols == hsz
+    var hs = arrfill(tl * hsz, 0.0)
+    var pres = arrfill(tl * hsz, 0.0)
+    var xd = x.data
+    var wid = wih.data
+    var whd = whh.data
+    var bid = bih.data
+    var bhd = bhh.data
+    var hprev = arrfill(hsz, 0.0)
+    var t = 0
+    while t < tl
+        // 必须先算完整步的 h 再交接：同一步里后面的单元要读上一步的 h，不能被覆盖
+        var hnew = arrfill(hsz, 0.0)
+        var i = 0
+        while i < hsz
+            var acc = bid[i] + bhd[i]
+            var j = 0
+            while j < insz
+                acc = acc + wid[i * insz + j] * xd[t * insz + j]
+                j += 1
+            j = 0
+            while j < hsz
+                acc = acc + whd[i * hsz + j] * hprev[j]
+                j += 1
+            pres[t * hsz + i] = acc
+            var hv = tanh(acc)
+            hs[t * hsz + i] = hv
+            hnew[i] = hv
+            i += 1
+        i = 0
+        while i < hsz
+            hprev[i] = hnew[i]
+            i += 1
+        t += 1
+    var out = from_flat(hs, tl, hsz)
+    if seq == false
+        var last = arrfill(hsz, 0.0)
+        var k = 0
+        while k < hsz
+            last[k] = hs[(tl - 1) * hsz + k]
+            k += 1
+        out = from_flat(last, 1, hsz)
+    return wrap_out(out, [x, wih, whh, bih, bhh], "rnn", x, wih, [whh, bih, bhh, hsz, insz, pres, hs, seq])
+
+def lstm(x, wih, whh, bih, bhh, hsz, seq)
+    var tl = x.rows
+    var insz = x.cols
+    var g4 = 4 * hsz
+    assert wih.rows == g4 and wih.cols == insz
+    assert whh.rows == g4 and whh.cols == hsz
+    assert bih.cols == g4 and bhh.cols == g4
+    var hs = arrfill(tl * hsz, 0.0)
+    var cs = arrfill(tl * hsz, 0.0)
+    var tcs = arrfill(tl * hsz, 0.0)
+    var gates = arrfill(tl * g4, 0.0)
+    var xd = x.data
+    var wid = wih.data
+    var whd = whh.data
+    var bid = bih.data
+    var bhd = bhh.data
+    var hprev = arrfill(hsz, 0.0)
+    var cprev = arrfill(hsz, 0.0)
+    var t = 0
+    while t < tl
+        // 同样要整步算完再交接 h / c
+        var hnew = arrfill(hsz, 0.0)
+        var cnew = arrfill(hsz, 0.0)
+        var i = 0
+        while i < hsz
+            // 四个门的预激活：wih 的行号 = gate*hsz + i
+            var ap = arrfill(4, 0.0)
+            var gt = 0
+            while gt < 4
+                var row = gt * hsz + i
+                var acc = bid[row] + bhd[row]
+                var j = 0
+                while j < insz
+                    acc = acc + wid[row * insz + j] * xd[t * insz + j]
+                    j += 1
+                j = 0
+                while j < hsz
+                    acc = acc + whd[row * hsz + j] * hprev[j]
+                    j += 1
+                ap[gt] = acc
+                gt += 1
+            var ii = 1.0 / (1.0 + exp(-ap[0]))
+            var ff = 1.0 / (1.0 + exp(-ap[1]))
+            var gg = tanh(ap[2])
+            var oo = 1.0 / (1.0 + exp(-ap[3]))
+            gates[t * g4 + i] = ii
+            gates[t * g4 + hsz + i] = ff
+            gates[t * g4 + 2 * hsz + i] = gg
+            gates[t * g4 + 3 * hsz + i] = oo
+            var cv = ff * cprev[i] + ii * gg
+            cs[t * hsz + i] = cv
+            var tc = tanh(cv)
+            tcs[t * hsz + i] = tc
+            hs[t * hsz + i] = oo * tc
+            hnew[i] = oo * tc
+            cnew[i] = cv
+            i += 1
+        i = 0
+        while i < hsz
+            hprev[i] = hnew[i]
+            cprev[i] = cnew[i]
+            i += 1
+        t += 1
+    var out = from_flat(hs, tl, hsz)
+    if seq == false
+        var last = arrfill(hsz, 0.0)
+        var k = 0
+        while k < hsz
+            last[k] = hs[(tl - 1) * hsz + k]
+            k += 1
+        out = from_flat(last, 1, hsz)
+    return wrap_out(out, [x, wih, whh, bih, bhh], "lstm", x, wih, [whh, bih, bhh, hsz, insz, gates, cs, tcs, hs, seq])
+
+def sigmoid(x)
+    return sigmoid_t(x)
+
+def relu(x)
+    return relu_t(x)
+
+// ==================== 批量循环层：B 条序列一次算 ====================
+// 布局：x 为 [B*T, insz]，第 (b, t) 步在第 b*T+t 行（每条序列的 T 行走在一起）；
+// 输出 seq 模式 [B*T, hsz]，last 模式 [B, hsz]；隐状态在内部按 [B, hsz] 展平。
+// 和 rnn / lstm 的关系：B = 1 时两者结果逐位相同（测试里对着比过）。
+
+def rnn_b(x, wih, whh, bih, bhh, hsz, tl, bs, seq)
+    var insz = x.cols
+    assert x.rows == bs * tl
+    assert wih.rows == hsz and wih.cols == insz
+    assert whh.rows == hsz and whh.cols == hsz
+    assert bih.cols == hsz and bhh.cols == hsz
+    var xd = x.data
+    var wid = wih.data
+    var whd = whh.data
+    var bid = bih.data
+    var bhd = bhh.data
+    var pres = arrfill(bs * tl * hsz, 0.0)
+    var hs = arrfill(bs * tl * hsz, 0.0)
+    var hprev = arrfill(bs * hsz, 0.0)
+    var tstep = 0
+    while tstep < tl
+        var hnew = arrfill(bs * hsz, 0.0)
+        var bq = 0
+        while bq < bs
+            var xrow = (bq * tl + tstep) * insz
+            var hrow = (bq * tl + tstep) * hsz
+            var pi = bq * hsz
+            var i = 0
+            while i < hsz
+                var acc = bid[i] + bhd[i]
+                var j = 0
+                while j < insz
+                    acc = acc + wid[i * insz + j] * xd[xrow + j]
+                    j += 1
+                j = 0
+                while j < hsz
+                    acc = acc + whd[i * hsz + j] * hprev[pi + j]
+                    j += 1
+                pres[hrow + i] = acc
+                var hv = tanh(acc)
+                hs[hrow + i] = hv
+                hnew[pi + i] = hv
+                i += 1
+            bq += 1
+        var q = 0
+        while q < bs * hsz
+            hprev[q] = hnew[q]
+            q += 1
+        tstep += 1
+    var out = from_flat(hs, bs * tl, hsz)
+    if seq == false
+        var last = arrfill(bs * hsz, 0.0)
+        var b2 = 0
+        while b2 < bs
+            var k = 0
+            while k < hsz
+                last[b2 * hsz + k] = hs[(b2 * tl + tl - 1) * hsz + k]
+                k += 1
+            b2 += 1
+        out = from_flat(last, bs, hsz)
+    return wrap_out(out, [x, wih, whh, bih, bhh], "rnn_b", x, wih, [whh, bih, bhh, hsz, insz, tl, bs, pres, hs, seq])
+
+def lstm_b(x, wih, whh, bih, bhh, hsz, tl, bs, seq)
+    var insz = x.cols
+    var g4 = 4 * hsz
+    assert x.rows == bs * tl
+    assert wih.rows == g4 and wih.cols == insz
+    assert whh.rows == g4 and whh.cols == hsz
+    assert bih.cols == g4 and bhh.cols == g4
+    var xd = x.data
+    var wid = wih.data
+    var whd = whh.data
+    var bid = bih.data
+    var bhd = bhh.data
+    var gates = arrfill(bs * tl * g4, 0.0)
+    var cs = arrfill(bs * tl * hsz, 0.0)
+    var tcs = arrfill(bs * tl * hsz, 0.0)
+    var hs = arrfill(bs * tl * hsz, 0.0)
+    var hprev = arrfill(bs * hsz, 0.0)
+    var cprev = arrfill(bs * hsz, 0.0)
+    var tstep = 0
+    while tstep < tl
+        var hnew = arrfill(bs * hsz, 0.0)
+        var cnew = arrfill(bs * hsz, 0.0)
+        var bq = 0
+        while bq < bs
+            var xrow = (bq * tl + tstep) * insz
+            var hrow = (bq * tl + tstep) * hsz
+            var grow = (bq * tl + tstep) * g4
+            var pi = bq * hsz
+            var i = 0
+            while i < hsz
+                var ap = arrfill(4, 0.0)
+                var gt = 0
+                while gt < 4
+                    var rw = gt * hsz + i
+                    var acc = bid[rw] + bhd[rw]
+                    var j = 0
+                    while j < insz
+                        acc = acc + wid[rw * insz + j] * xd[xrow + j]
+                        j += 1
+                    j = 0
+                    while j < hsz
+                        acc = acc + whd[rw * hsz + j] * hprev[pi + j]
+                        j += 1
+                    ap[gt] = acc
+                    gt += 1
+                var ii = 1.0 / (1.0 + exp(-ap[0]))
+                var ff = 1.0 / (1.0 + exp(-ap[1]))
+                var gg = tanh(ap[2])
+                var oo = 1.0 / (1.0 + exp(-ap[3]))
+                gates[grow + i] = ii
+                gates[grow + hsz + i] = ff
+                gates[grow + 2 * hsz + i] = gg
+                gates[grow + 3 * hsz + i] = oo
+                var cv = ff * cprev[pi + i] + ii * gg
+                cs[hrow + i] = cv
+                var tc = tanh(cv)
+                tcs[hrow + i] = tc
+                hs[hrow + i] = oo * tc
+                hnew[pi + i] = oo * tc
+                cnew[pi + i] = cv
+                i += 1
+            bq += 1
+        var q = 0
+        while q < bs * hsz
+            hprev[q] = hnew[q]
+            cprev[q] = cnew[q]
+            q += 1
+        tstep += 1
+    var out = from_flat(hs, bs * tl, hsz)
+    if seq == false
+        var last = arrfill(bs * hsz, 0.0)
+        var b2 = 0
+        while b2 < bs
+            var k = 0
+            while k < hsz
+                last[b2 * hsz + k] = hs[(b2 * tl + tl - 1) * hsz + k]
+                k += 1
+            b2 += 1
+        out = from_flat(last, bs, hsz)
+    return wrap_out(out, [x, wih, whh, bih, bhh], "lstm_b", x, wih, [whh, bih, bhh, hsz, insz, tl, bs, gates, cs, tcs, hs, seq])

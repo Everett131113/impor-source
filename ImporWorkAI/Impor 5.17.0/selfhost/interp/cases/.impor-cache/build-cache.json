@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "entries": {
+    "94cb8b1e457fba8ca87fa0e9b502affd3f4c52c94ba25b6af7374f5db9bcb83a|cc=tcc.exe|opt=2": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\t_rt.exe",
+      "size": 152064,
+      "out_sha": "0b46ab07d09cfbd28b46519f4f34a3c67cc16bf4a46201881cf6cc4c3fce8c6d",
+      "time": "2026-11-29T19:46:15"
+    },
+    "4c82165ae97bee358cd82e1921018246a7b8ad66534aabbadafef3a7059b505f|cc=gcc.exe|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\sm_gcc.exe",
+      "size": 256512,
+      "out_sha": "7eb34ee9675a2f607a9994b5b9f2ae96e1b9fc8962a64cdb5f788f4b093fb211",
+      "time": "2026-11-30T21:38:37"
+    }
+  }
+}

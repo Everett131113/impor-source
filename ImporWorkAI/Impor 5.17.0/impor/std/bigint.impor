@@ -1,0 +1,207 @@
+// std/bigint.impor — 任意精度整数（十进制字符串表示，纯 Impor）
+// 使用：import std.bigint  →  std.bigint.mul("999999999999", "999999999999")
+//
+// 为什么是字符串：Impor 的整数是 64 位，乘两次就溢出；这里用十进制串做
+// 竖式加减乘，位数只受内存限制。只处理非负整数（负数请自己管符号位）。
+// 每个函数都返回新串，不改入参。
+
+const DIGITS = "0123456789"
+
+// 某一位字符的数值（0..9）；非法字符按 0 处理
+def _dv(ch) {
+    var k = strfind(DIGITS, ch)
+    if k < 0 {
+        return 0
+    }
+    return k
+}
+
+// 把值 0..9 变回字符
+def _ch(d) {
+    return strcut(DIGITS, d, d + 1)
+}
+
+// 去掉前导零，"000" → "0"
+def trim_zero(a) {
+    var i = 0
+    var n = len(a)
+    while i < n - 1 and a[i] == "0" {
+        i += 1
+    }
+    return strcut(a, i, n)
+}
+
+def is_zero(a) {
+    return trim_zero(a) == "0"
+}
+
+// 比较：a<b 返回 -1，相等 0，a>b 1
+def cmp(a, b) {
+    var x = trim_zero(a)
+    var y = trim_zero(b)
+    if len(x) < len(y) {
+        return - 1
+    }
+    if len(x) > len(y) {
+        return 1
+    }
+    var i = 0
+    while i < len(x) {
+        var dx = _dv(x[i])
+        var dy = _dv(y[i])
+        if dx < dy {
+            return - 1
+        }
+        if dx > dy {
+            return 1
+        }
+        i += 1
+    }
+    return 0
+}
+
+// 加法
+def add(a, b) {
+    var x = trim_zero(a)
+    var y = trim_zero(b)
+    var i = len(x) - 1
+    var j = len(y) - 1
+    var carry = 0
+    var digits = []
+    while i >= 0 or j >= 0 or carry > 0 {
+        var d = carry
+        if i >= 0 {
+            d += _dv(x[i])
+            i -= 1
+        }
+        if j >= 0 {
+            d += _dv(y[j])
+            j -= 1
+        }
+        carry = div(d, 10)
+        arrappend(digits, _ch(d % 10))
+    }
+    var out = ""
+    var k = len(digits) - 1
+    while k >= 0 {
+        out += digits[k]
+        k -= 1
+    }
+    return trim_zero(out)
+}
+
+// 减法：要求 a >= b（cmp 判断），否则返回 "0"
+def sub(a, b) {
+    if cmp(a, b) < 0 {
+        return "0"
+    }
+    var x = trim_zero(a)
+    var y = trim_zero(b)
+    var i = len(x) - 1
+    var j = len(y) - 1
+    var borrow = 0
+    var digits = []
+    while i >= 0 {
+        var d = _dv(x[i]) - borrow
+        if j >= 0 {
+            d -= _dv(y[j])
+            j -= 1
+        }
+        if d < 0 {
+            d += 10
+            borrow = 1
+        } else {
+            borrow = 0
+        }
+        arrappend(digits, _ch(d))
+        i -= 1
+    }
+    var out = ""
+    var k = len(digits) - 1
+    while k >= 0 {
+        out += digits[k]
+        k -= 1
+    }
+    return trim_zero(out)
+}
+
+// 乘法（竖式，O(n*m)）
+def mul(a, b) {
+    var x = trim_zero(a)
+    var y = trim_zero(b)
+    if x == "0" or y == "0" {
+        return "0"
+    }
+    var acc = []
+    var i = 0
+    while i < len(x) + len(y) {
+        arrappend(acc, 0)
+        i += 1
+    }
+    var p = len(x) - 1
+    while p >= 0 {
+        var q = len(y) - 1
+        while q >= 0 {
+            var pos = p + q + 1
+            var cur = acc[pos] + _dv(x[p]) * _dv(y[q])
+            acc[pos] = cur % 10
+            acc[pos - 1] += div(cur, 10)
+            q -= 1
+        }
+        p -= 1
+    }
+    var out = ""
+    i = 0
+    while i < len(acc) {
+        out += _ch(acc[i])
+        i += 1
+    }
+    return trim_zero(out)
+}
+
+// 幂：base^exp（exp 是普通整数）
+def pow(base, exp) {
+    var r = "1"
+    var b = trim_zero(base)
+    var e = exp
+    while e > 0 {
+        if e % 2 == 1 {
+            r = mul(r, b)
+        }
+        b = mul(b, b)
+        e = div(e, 2)
+    }
+    return r
+}
+
+// 阶乘：只有字符串乘法，所以 100! 也行
+def fact(n) {
+    var r = "1"
+    var i = 2
+    while i <= n {
+        r = mul(r, str(i))
+        i += 1
+    }
+    return r
+}
+
+// 普通整数 → 字符串（超过 64 位就别用这个）
+def from_int(v) {
+    return str(v)
+}
+
+// 位数
+def digits_len(a) {
+    return len(trim_zero(a))
+}
+
+export add
+export sub
+export mul
+export pow
+export fact
+export cmp
+export is_zero
+export trim_zero
+export from_int
+export digits_len

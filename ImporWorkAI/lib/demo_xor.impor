@@ -1,0 +1,32 @@
+// demo_xor.impor — 纯 Impor 训练一个 MLP 学 XOR
+import imporworkai as ai
+
+ai.set_seed(7)
+
+var x = ai.tensor([[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]])
+var y = ai.tensor([[0.0], [1.0], [1.0], [0.0]])
+
+var model = ai.mlp([2, 8, 1], "tanh")
+var opt = ai.adam(model.params(), 0.05)
+
+model.show()
+print(model.count_params())
+
+var epoch = 0
+var epochs = 600
+while epoch < epochs
+    var logits = model.forward(x)
+    var loss = ai.bce_logits(logits, y)
+    opt.zero_grad()
+    loss.backward()
+    opt.step()
+    if epoch % 100 == 0
+        print("epoch " + to_str(epoch) + " loss " + to_str(loss.at(0, 0)))
+    epoch += 1
+
+var probs = model.forward(x)
+print(ai.sigmoid(probs).flat())
+var pred = ai.nn.predict_binary(ai.sigmoid(probs), 0.5)
+print(pred)
+print(y.flat())
+print(ai.metrics.accuracy(pred, y.flat()))

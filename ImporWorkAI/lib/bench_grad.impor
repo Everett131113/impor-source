@@ -1,0 +1,41 @@
+// bench_grad.impor — 推理模式（不建图）与训练模式的耗时对比
+import imporworkai as ai
+
+ai.set_seed(3)
+var rows = []
+var i = 0
+while i < 64
+    var r = []
+    var j = 0
+    while j < 16
+        arrappend(r, ai.randf() * 2.0 - 1.0)
+        j += 1
+    arrappend(rows, r)
+    i += 1
+var x = ai.tensor(rows)
+var net = ai.mlp([16, 32, 16, 4], "tanh")
+
+// 训练模式（建图）
+var t0 = clock()
+var k = 0
+while k < 30
+    var o1 = net.forward(x)
+    var acc = ai.sum_all(o1)
+    k += 1
+var t1 = clock()
+var with_grad = t1 - t0
+
+// 推理模式（不建图）
+ai.set_grad_mode(false)
+var t2 = clock()
+var k2 = 0
+while k2 < 30
+    var o2 = net.forward(x)
+    k2 += 1
+ai.set_grad_mode(true)
+var t3 = clock()
+var no_grad = t3 - t2
+
+print("MLP 16-32-16-4 bs64 前向 x30  训练模式 = " + to_str(with_grad) + " s")
+print("MLP 16-32-16-4 bs64 前向 x30  推理模式 = " + to_str(no_grad) + " s")
+print("推理模式提速 = " + to_str(round(with_grad / no_grad * 100.0) / 100.0) + " 倍")

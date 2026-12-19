@@ -1,0 +1,105 @@
+// bench.impor — 性能基准（纯 Impor），每段用 clock() 计时
+import imporworkai as ai
+
+ai.set_seed(1)
+
+// ---------- 1. matmul 吞吐 ----------
+var a = ai.randn([64, 16])
+var b = ai.randn([16, 16])
+var t0 = clock()
+var t = 0
+var c = a
+while t < 100
+    c = ai.matmul(a, b)
+    t += 1
+print("matmul 64x16x16 x100 = " + to_str(clock() - t0) + " s")
+
+// ---------- 2. 单层 linear 前向+反传 ----------
+var w = ai.param(ai.randn([16, 16]).to_rows())
+var bb = ai.param(ai.zeros([1, 16]).to_rows())
+var xin = ai.randn([64, 16])
+t0 = clock()
+t = 0
+var y = xin
+while t < 100
+    w.zero_grad()
+    y = ai.linear(xin, w, bb)
+    y.backward()
+    t += 1
+print("linear 64x16->16 fwd+bwd x100 = " + to_str(clock() - t0) + " s")
+
+// ---------- 3. 三层 MLP 训练一步 ----------
+var m = ai.mlp([16, 32, 16, 4], "relu")
+var big = ai.randn([64, 16])
+var ys = ai.tensor(ai.randn([64, 4]).to_rows())
+var opt = ai.adam(m.params(), 0.01)
+t0 = clock()
+t = 0
+var out = big
+while t < 50
+    out = m.forward(big)
+    var loss = ai.mse(out, ys)
+    opt.zero_grad()
+    loss.backward()
+    opt.step()
+    t += 1
+print("mlp 16-32-16-4 bs64 训练一步 x50 = " + to_str(clock() - t0) + " s")
+
+// ---------- 4. bce_logits 前向+反传 ----------
+var zz = ai.randn([64, 1])
+var yy = ai.ones([64, 1])
+t0 = clock()
+t = 0
+var l = 0.0
+while t < 200
+    var z2 = ai.scale(zz, 1.0 + 0.001 * t)
+    var l2 = ai.bce_logits(z2, yy)
+    l2.backward()
+    l = l2.data[0]
+    t += 1
+print("bce_logits 64x1 fwd+bwd x200 = " + to_str(clock() - t0) + " s")
+
+// ---------- 5. 激活 alone ----------
+var big2 = ai.randn([256, 32])
+t0 = clock()
+t = 0
+var r = big2
+while t < 200
+    r = ai.relu(big2)
+    r.backward()
+    t += 1
+print("relu 256x32 fwd+bwd x200 = " + to_str(clock() - t0) + " s")
+
+// ---------- 6. softmax_xent 前向+反传 ----------
+var lg = ai.randn([32, 10])
+var lab = []
+var k = 0
+while k < 32
+    arrappend(lab, k % 10)
+    k += 1
+t0 = clock()
+t = 0
+var sl = 0.0
+while t < 200
+    var s2 = ai.softmax_xent(lg, lab)
+    s2.backward()
+    sl = s2.data[0]
+    t += 1
+print("softmax_xent 32x10 fwd+bwd x200 = " + to_str(clock() - t0) + " s")
+
+// ---------- 7. 推理模式（不建图）前向 ----------
+ai.set_grad_mode(false)
+t0 = clock()
+t = 0
+var fo = m.forward(big)
+while t < 200
+    fo = m.forward(big)
+    t += 1
+print("no_grad mlp 前向 x200 = " + to_str(clock() - t0) + " s")
+ai.set_grad_mode(true)
+t0 = clock()
+t = 0
+while t < 200
+    fo = m.forward(big)
+    t += 1
+print("with_grad mlp 前向 x200 = " + to_str(clock() - t0) + " s")

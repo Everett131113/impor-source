@@ -1,0 +1,30 @@
+import iwai_pipe as pipe
+
+var lines = []
+arrappend(lines, "age,city,income,score,label")
+var cities = ["南昌", "北京", "上海"]
+var i = 0
+while i < 20
+    var income = to_str(20.0 + i * 3.0)
+    if i % 7 == 3
+        income = ""
+    var lab = "yes"
+    if i % 2 == 0
+        lab = "no"
+    arrappend(lines, to_str(20 + i) + "," + cities[i % 3] + "," + income + "," + to_str(i * 0.5) + "," + lab)
+    i += 1
+filewrite("t_pipe.csv", strjoin(lines, "\n"))
+
+var names = pipe.header_names("t_pipe.csv")
+var rows = pipe.read_csv_text("t_pipe.csv", 1)
+print("行数 " + to_str(len(rows)) + "  列名 " + to_str(names))
+var sc = pipe.infer_schema(names, rows, 4)
+print("种类 " + to_str(sc["kinds"]))
+var spec = pipe.fit_spec(sc, rows, 4)
+print("task " + spec["task"] + "  expanded " + to_str(spec["expanded"]) + "  classes " + to_str(spec["classes"]))
+var xy = pipe.transform_rows(rows, spec, 4)
+print("x 维度 " + to_str(len(xy["x"])) + "x" + to_str(len(xy["x"][0])))
+print("首行 " + to_str(xy["x"][0]))
+print("y " + to_str(xy["y"]))
+print("指纹 " + pipe.fingerprint(rows, 4))
+print("边界 " + to_str(pipe.check_limits(len(rows), spec["expanded"], 1000)))

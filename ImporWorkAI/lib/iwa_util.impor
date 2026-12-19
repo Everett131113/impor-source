@@ -1,0 +1,65 @@
+// iwa_util.impor — 通用工具：梯度校验、参数统计、模型摘要
+//
+//   import iwa_util as util
+//   var r = util.grad_check("我的层", loss_fn, layer.params())
+//   print(util.summary(model))
+
+import iwa_core as ai
+
+// 参数总数
+def param_count(params)
+    var n = 0
+    for p in params
+        n = n + len(p.data)
+    return n
+
+// 中心差分校验：返回 {"name","checked","bad","worst"}
+def grad_check(name, fn, params, eps)
+    for p in params
+        p.zero_grad()
+    var loss = fn()
+    loss.backward()
+    var checked = 0
+    var bad = 0
+    var worst = 0.0
+    for p in params
+        var i = 0
+        while i < len(p.data)
+            var orig = p.data[i]
+            p.data[i] = orig + eps
+            var lp = fn().data[0]
+            p.data[i] = orig - eps
+            var lm = fn().data[0]
+            p.data[i] = orig
+            var numeric = (lp - lm) / (2.0 * eps)
+            var analytic = p.grad[i]
+            var d = numeric - analytic
+            if d < 0.0
+                d = -d
+            if d > worst
+                worst = d
+            if d > 0.001
+                bad = bad + 1
+            checked = checked + 1
+            i += 1
+    return {"name": name, "checked": checked, "bad": bad, "worst": worst}
+
+// 校验并打印一行结论
+def grad_check_report(name, fn, params, eps)
+    var r = grad_check(name, fn, params, eps)
+    if r["bad"] > 0
+        print("[FAIL] " + r["name"] + "  校验 " + to_str(r["checked"]) + " 个分量，最大误差 " + to_str(r["worst"]) + "，不符 " + to_str(r["bad"]) + " 处")
+    else
+        print("[PASS] " + r["name"] + "  校验 " + to_str(r["checked"]) + " 个分量，最大误差 " + to_str(r["worst"]))
+    return r
+
+// 模型摘要：总参数 + 每个张量形状
+def summary(model)
+    var params = model.params()
+    var arr = []
+    arrappend(arr, "参数量 " + to_str(param_count(params)) + "  （张量 " + to_str(len(params)) + " 个）")
+    var i = 0
+    while i < len(params)
+        arrappend(arr, "  [" + to_str(i) + "] " + to_str(params[i].shape()))
+        i += 1
+    return strjoin(arr, "\n")

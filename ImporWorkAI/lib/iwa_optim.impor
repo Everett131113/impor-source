@@ -1,0 +1,351 @@
+// iwa_optim.impor — ImporWorkAI 优化器（纯 Impor）
+// 依赖 iwa_core。参数更新直接写 Tensor.data，不建图。
+//
+// 使用：
+//   import iwa_optim as optim
+//   var opt = new optim.Adam(model.params(), 0.01)
+
+import iwa_core as ai
+import iwa_math as mt
+
+// 梯度裁剪（按全局 L2 范数）
+def clip_grad_norm(params, max_norm)
+    var total = 0.0
+    for p in params
+        var i = 0
+        while i < len(p.grad)
+            total = total + p.grad[i] * p.grad[i]
+            i += 1
+    var norm = ai.sqrt(total)
+    if norm <= max_norm or norm == 0.0
+        return norm
+    var k = max_norm / norm
+    for p in params
+        var i2 = 0
+        while i2 < len(p.grad)
+            p.grad[i2] = p.grad[i2] * k
+            i2 += 1
+    return norm
+
+// ==================== SGD ====================
+class SGD
+    def __init__(params, lr)
+        set self.params = params
+        set self.lr = lr
+    def zero_grad()
+        for p in self.params
+            p.zero_grad()
+    def step()
+        for p in self.params
+            var i = 0
+            while i < len(p.data)
+                p.data[i] = p.data[i] - self.lr * p.grad[i]
+                i += 1
+
+// ==================== 动量 ====================
+class Momentum
+    def __init__(params, lr, momentum)
+        set self.params = params
+        set self.lr = lr
+        set self.mo = momentum
+        set self.v = []
+        for p in params
+            arrappend(self.v, arrfill(len(p.data), 0.0))
+    def zero_grad()
+        for p in self.params
+            p.zero_grad()
+    def step()
+        var k = 0
+        for p in self.params
+            var vel = self.v[k]
+            var i = 0
+            while i < len(p.data)
+                vel[i] = self.mo * vel[i] + p.grad[i]
+                p.data[i] = p.data[i] - self.lr * vel[i]
+                i += 1
+            k += 1
+
+// ==================== Adam ====================
+class Adam
+    def __init__(params, lr)
+        set self.params = params
+        set self.lr = lr
+        set self.b1 = 0.9
+        set self.b2 = 0.999
+        set self.eps = 0.00000001
+        set self.t = 0
+        set self.m = []
+        set self.v = []
+        for p in params
+            arrappend(self.m, arrfill(len(p.data), 0.0))
+            arrappend(self.v, arrfill(len(p.data), 0.0))
+    def zero_grad()
+        for p in self.params
+            p.zero_grad()
+    def step()
+        set self.t = self.t + 1
+        var b1 = self.b1
+        var b2 = self.b2
+        var eps = self.eps
+        var c1 = 1.0 - ai.powf(b1, self.t * 1.0)
+        var c2 = 1.0 - ai.powf(b2, self.t * 1.0)
+        // 把 1/(1-b2^t) 折叠进步长：lr/(1-b1^t) * sqrt(1-b2^t)，内层只剩一次除法
+        var sc2 = ai.sqrt(c2)
+        var a = self.lr * sc2 / c1
+        var eb = eps * sc2
+        var k = 0
+        for p in self.params
+            var mm = self.m[k]
+            var vv = self.v[k]
+            var i = 0
+            while i < len(p.data)
+                var g = p.grad[i]
+                mm[i] = b1 * mm[i] + (1.0 - b1) * g
+                vv[i] = b2 * vv[i] + (1.0 - b2) * g * g
+                p.data[i] = p.data[i] - a * mm[i] / (ai.sqrt(vv[i]) + eb)
+                i += 1
+            k += 1
+
+// ==================== RMSProp ====================
+class RMSProp
+    def __init__(params, lr, beta)
+        set self.params = params
+        set self.lr = lr
+        set self.beta = beta
+        set self.eps = 0.00000001
+        set self.v = []
+        for p in params
+            arrappend(self.v, arrfill(len(p.data), 0.0))
+    def zero_grad()
+        for p in self.params
+            p.zero_grad()
+    def step()
+        var k = 0
+        for p in self.params
+            var vv = self.v[k]
+            var i = 0
+            while i < len(p.data)
+                var g = p.grad[i]
+                vv[i] = self.beta * vv[i] + (1.0 - self.beta) * g * g
+                p.data[i] = p.data[i] - self.lr * g / (ai.sqrt(vv[i]) + self.eps)
+                i += 1
+            k += 1
+
+// ==================== 学习率调度 ====================
+class StepLR
+    def __init__(opt, step_size, gamma)
+        set self.opt = opt
+        set self.step_size = step_size
+        set self.gamma = gamma
+        set self.epoch = 0
+    def step()
+        set self.epoch = self.epoch + 1
+        if self.epoch % self.step_size == 0
+            scale_lr(self.opt, self.gamma)
+
+// 按倍率缩放学习率
+def scale_lr(opt, k)
+    set opt.lr = opt.lr * k
+    return opt
+
+// 手动设学习率
+def set_lr(opt, lr)
+    set opt.lr = lr
+    return opt
+
+// ==================== 工厂函数（Impor 的 new 只认简单类名，跨模块用函数造实例） ====================
+
+def sgd(params, lr)
+    return new SGD(params, lr)
+
+def momentum(params, lr, mo)
+    return new Momentum(params, lr, mo)
+
+def adam(params, lr)
+    return new Adam(params, lr)
+
+def rmsprop(params, lr, beta)
+    return new RMSProp(params, lr, beta)
+
+def steplr(opt, step_size, gamma)
+    return new StepLR(opt, step_size, gamma)
+
+// ==================== AdamW：解耦权重衰减 ====================
+class AdamW
+    def __init__(params, lr)
+        set self.params = params
+        set self.lr = lr
+        set self.wd = 0.01
+        set self.b1 = 0.9
+        set self.b2 = 0.999
+        set self.eps = 0.00000001
+        set self.t = 0
+        set self.m = []
+        set self.v = []
+        for p in params
+            arrappend(self.m, arrfill(len(p.data), 0.0))
+            arrappend(self.v, arrfill(len(p.data), 0.0))
+    def zero_grad()
+        for p in self.params
+            p.zero_grad()
+    def step()
+        set self.t = self.t + 1
+        var c1 = 1.0 - ai.powf(self.b1, self.t * 1.0)
+        var c2 = 1.0 - ai.powf(self.b2, self.t * 1.0)
+        var k = 0
+        for p in self.params
+            var mm = self.m[k]
+            var vv = self.v[k]
+            var i = 0
+            while i < len(p.data)
+                var g = p.grad[i]
+                mm[i] = self.b1 * mm[i] + (1.0 - self.b1) * g
+                vv[i] = self.b2 * vv[i] + (1.0 - self.b2) * g * g
+                var mh = mm[i] / c1
+                var vh = vv[i] / c2
+                var upd = self.lr * mh / (ai.sqrt(vh) + self.eps)
+                p.data[i] = p.data[i] - upd - self.lr * self.wd * p.data[i]
+                i += 1
+            k += 1
+
+// ==================== Adagrad：按历史梯度平方累积调步长 ====================
+class Adagrad
+    def __init__(params, lr)
+        set self.params = params
+        set self.lr = lr
+        set self.eps = 0.00000001
+        set self.s = []
+        for p in params
+            arrappend(self.s, arrfill(len(p.data), 0.0))
+    def zero_grad()
+        for p in self.params
+            p.zero_grad()
+    def step()
+        var k = 0
+        for p in self.params
+            var ss = self.s[k]
+            var i = 0
+            while i < len(p.data)
+                var g = p.grad[i]
+                ss[i] = ss[i] + g * g
+                p.data[i] = p.data[i] - self.lr * g / (ai.sqrt(ss[i]) + self.eps)
+                i += 1
+            k += 1
+
+// ==================== NAdam：Nesterov 动量版 Adam ====================
+class NAdam
+    def __init__(params, lr)
+        set self.params = params
+        set self.lr = lr
+        set self.b1 = 0.9
+        set self.b2 = 0.999
+        set self.eps = 0.00000001
+        set self.t = 0
+        set self.m = []
+        set self.v = []
+        for p in params
+            arrappend(self.m, arrfill(len(p.data), 0.0))
+            arrappend(self.v, arrfill(len(p.data), 0.0))
+    def zero_grad()
+        for p in self.params
+            p.zero_grad()
+    def step()
+        set self.t = self.t + 1
+        var c1 = 1.0 - ai.powf(self.b1, self.t * 1.0)
+        var c2 = 1.0 - ai.powf(self.b2, self.t * 1.0)
+        var c1n = 1.0 - ai.powf(self.b1, (self.t + 1) * 1.0)
+        var k = 0
+        for p in self.params
+            var mm = self.m[k]
+            var vv = self.v[k]
+            var i = 0
+            while i < len(p.data)
+                var g = p.grad[i]
+                mm[i] = self.b1 * mm[i] + (1.0 - self.b1) * g
+                vv[i] = self.b2 * vv[i] + (1.0 - self.b2) * g * g
+                var mh = mm[i] / c1
+                var mhn = mm[i] / c1n
+                var nh = self.b1 * mhn + (1.0 - self.b1) * g / c1
+                var vh = vv[i] / c2
+                p.data[i] = p.data[i] - self.lr * nh / (ai.sqrt(vh) + self.eps)
+                i += 1
+            k += 1
+
+// ==================== 余弦退火 / 指数衰减 / 平台衰减 ====================
+// 余弦退火（可带线性预热）：返回第 epoch 轮应该用的学习率
+def cosine_value(epoch, base_lr, total, warmup, min_lr)
+    if warmup > 0
+        if epoch < warmup
+            return base_lr * (epoch + 1) / warmup
+    var p = (epoch - warmup) * 1.0 / (total - warmup)
+    if p > 1.0
+        p = 1.0
+    if p < 0.0
+        p = 0.0
+    return min_lr + 0.5 * (base_lr - min_lr) * (1.0 + mt.cos(mt.pi() * p))
+
+class CosineLR
+    def __init__(opt, base_lr, total, warmup, min_lr)
+        set self.opt = opt
+        set self.base_lr = base_lr
+        set self.total = total
+        set self.warmup = warmup
+        set self.min_lr = min_lr
+        set self.epoch = 0
+    def step()
+        set self.lr = cosine_value(self.epoch, self.base_lr, self.total, self.warmup, self.min_lr)
+        set_lr(self.opt, self.lr)
+        set self.epoch = self.epoch + 1
+        return self.lr
+
+class ExponentialLR
+    def __init__(opt, gamma)
+        set self.opt = opt
+        set self.gamma = gamma
+        set self.epoch = 0
+    def step()
+        scale_lr(self.opt, self.gamma)
+        set self.epoch = self.epoch + 1
+        return self.opt.lr
+
+// 平台衰减：指标不再下降时把 lr 打折
+class PlateauLR
+    def __init__(opt, factor, patience, min_lr)
+        set self.opt = opt
+        set self.factor = factor
+        set self.patience = patience
+        set self.min_lr = min_lr
+        set self.best = 1000000000.0
+        set self.bad = 0
+    def step(metric)
+        if metric < self.best - 0.000001
+            set self.best = metric
+            set self.bad = 0
+        else
+            set self.bad = self.bad + 1
+            if self.bad >= self.patience
+                var nl = self.opt.lr * self.factor
+                if nl < self.min_lr
+                    nl = self.min_lr
+                set_lr(self.opt, nl)
+                set self.bad = 0
+        return self.opt.lr
+
+def adamw(params, lr)
+    return new AdamW(params, lr)
+
+def adagrad(params, lr)
+    return new Adagrad(params, lr)
+
+def nadam(params, lr)
+    return new NAdam(params, lr)
+
+def cosine_lr(opt, base_lr, total, warmup, min_lr)
+    return new CosineLR(opt, base_lr, total, warmup, min_lr)
+
+def exponential_lr(opt, gamma)
+    return new ExponentialLR(opt, gamma)
+
+// 平台衰减（指标不再下降时按 factor 降 lr）
+def plateau(opt, factor, patience, min_lr)
+    return new PlateauLR(opt, factor, patience, min_lr)

@@ -1,0 +1,10 @@
+// m.impor
+def add(a, b) {
+    return a + b
+}
+def unused_bad() {
+    var s = "x"
+    return s.upper()
+}
+var G = 10
+export add, G

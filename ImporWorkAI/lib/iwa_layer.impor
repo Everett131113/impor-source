@@ -1,0 +1,325 @@
+// iwa_layer.impor — 进阶层：批归一化、层归一化、词嵌入、自注意力、位置编码
+// 全部用 iwa_core 的算子搭出来，梯度由 iwa_core 的 dispatch_node 统一分发。
+//
+//   import iwa_layer as L
+//   var bn = L.batchnorm(16)
+//   var at = L.attention(16)
+
+import iwa_core as ai
+import iwa_nn as nn
+import iwa_math as mt
+
+// 全 1 参数（[1, n]）
+def ones_param(n)
+    var row = arrfill(n, 1.0)
+    return ai.param([row])
+
+def zeros_param(n)
+    var row = arrfill(n, 0.0)
+    return ai.param([row])
+
+// ==================== 批归一化（按列，1D 特征） ====================
+class BatchNorm1d
+    def __init__(features)
+        set self.g = ones_param(features)
+        set self.b = zeros_param(features)
+        set self.run_mean = arrfill(features, 0.0)
+        set self.run_var = arrfill(features, 1.0)
+        set self.features = features
+        set self.train = true
+        set self.eps = 0.00001
+        set self.momentum = 0.9
+    def params()
+        return [self.g, self.b]
+    def to_eval()
+        set self.train = false
+    def to_train()
+        set self.train = true
+    def forward(x)
+        var m = x.rows
+        var c = x.cols
+        var mean = arrfill(c, 0.0)
+        var vr = arrfill(c, 1.0)
+        var rm = self.run_mean
+        var rv = self.run_var
+        var j0 = 0
+        if self.train
+            while j0 < c
+                var s = 0.0
+                var i0 = 0
+                while i0 < m
+                    s = s + x.data[i0 * c + j0]
+                    i0 += 1
+                mean[j0] = s / m
+                j0 += 1
+            j0 = 0
+            while j0 < c
+                var acc = 0.0
+                var i1 = 0
+                while i1 < m
+                    var d = x.data[i1 * c + j0] - mean[j0]
+                    acc = acc + d * d
+                    i1 += 1
+                vr[j0] = acc / m
+                rm[j0] = self.momentum * rm[j0] + (1.0 - self.momentum) * mean[j0]
+                rv[j0] = self.momentum * rv[j0] + (1.0 - self.momentum) * vr[j0]
+                j0 += 1
+        else
+            while j0 < c
+                mean[j0] = rm[j0]
+                vr[j0] = rv[j0]
+                j0 += 1
+        var invstd = arrfill(c, 0.0)
+        var j1 = 0
+        while j1 < c
+            invstd[j1] = 1.0 / ai.sqrt(vr[j1] + self.eps)
+            j1 += 1
+        var xhat = arrfill(m * c, 0.0)
+        var yv = arrfill(m * c, 0.0)
+        var gd = self.g.data
+        var bd = self.b.data
+        var i2 = 0
+        while i2 < m
+            var j2 = 0
+            while j2 < c
+                var xh = (x.data[i2 * c + j2] - mean[j2]) * invstd[j2]
+                xhat[i2 * c + j2] = xh
+                yv[i2 * c + j2] = xh * gd[j2] + bd[j2]
+                j2 += 1
+            i2 += 1
+        var out = ai.from_flat(yv, m, c)
+        ai.wrap_out(out, [x, self.g, self.b], "batchnorm", x, self.g, [xhat, invstd, m, self.b, self.train])
+        return out
+    def show()
+        return "BatchNorm1d(" + str(self.features) + ")"
+
+// ==================== 层归一化（按行） ====================
+class LayerNorm1d
+    def __init__(features)
+        set self.g = ones_param(features)
+        set self.b = zeros_param(features)
+        set self.features = features
+        set self.eps = 0.00001
+    def params()
+        return [self.g, self.b]
+    def forward(x)
+        var m = x.rows
+        var c = x.cols
+        var xhat = arrfill(m * c, 0.0)
+        var inv = arrfill(m, 0.0)
+        var yv = arrfill(m * c, 0.0)
+        var gd = self.g.data
+        var bd = self.b.data
+        var i = 0
+        while i < m
+            var s = 0.0
+            var j = 0
+            while j < c
+                s = s + x.data[i * c + j]
+                j += 1
+            var mu = s / c
+            var acc = 0.0
+            j = 0
+            while j < c
+                var d = x.data[i * c + j] - mu
+                acc = acc + d * d
+                j += 1
+            var iv = 1.0 / ai.sqrt(acc / c + self.eps)
+            inv[i] = iv
+            j = 0
+            while j < c
+                var xh = (x.data[i * c + j] - mu) * iv
+                xhat[i * c + j] = xh
+                yv[i * c + j] = xh * gd[j] + bd[j]
+                j += 1
+            i += 1
+        var out = ai.from_flat(yv, m, c)
+        ai.wrap_out(out, [x, self.g, self.b], "layernorm", x, self.g, [xhat, inv, c, self.b])
+        return out
+    def show()
+        return "LayerNorm1d(" + str(self.features) + ")"
+
+// ==================== 词嵌入 ====================
+class Embedding
+    def __init__(vocab, dim)
+        var bound = 0.05
+        var rows = []
+        var i = 0
+        while i < vocab
+            var row = []
+            var j = 0
+            while j < dim
+                arrappend(row, ai.randf() * 2.0 * bound - bound)
+                j += 1
+            arrappend(rows, row)
+            i += 1
+        set self.w = ai.param(rows)
+        set self.vocab = vocab
+        set self.dim = dim
+    def params()
+        return [self.w]
+    def forward(ids)
+        var n = len(ids)
+        var wd = self.w.data
+        var flat = arrfill(n * self.dim, 0.0)
+        var i = 0
+        while i < n
+            var id = int(ids[i])
+            var src = id * self.dim
+            var j = 0
+            while j < self.dim
+                flat[i * self.dim + j] = wd[src + j]
+                j += 1
+            i += 1
+        var out = ai.from_flat(flat, n, self.dim)
+        ai.wrap_out(out, [self.w], "embedding", self.w, 0, [ids])
+        return out
+    def show()
+        return "Embedding(" + str(self.vocab) + "->" + str(self.dim) + ")"
+
+// ==================== 单头自注意力 ====================
+class SelfAttention
+    def __init__(dim)
+        set self.dim = dim
+        set self.wq = nn.xavier(dim, dim)
+        set self.wk = nn.xavier(dim, dim)
+        set self.wv = nn.xavier(dim, dim)
+        set self.wo = nn.xavier(dim, dim)
+        set self.bq = nn.zero_param(dim)
+        set self.bk = nn.zero_param(dim)
+        set self.bv = nn.zero_param(dim)
+        set self.bo = nn.zero_param(dim)
+        set self.scale = 1.0 / ai.sqrt(dim)
+    def params()
+        return [self.wq, self.wk, self.wv, self.wo, self.bq, self.bk, self.bv, self.bo]
+    def forward(x)
+        var q = ai.linear(x, self.wq, self.bq)
+        var k = ai.linear(x, self.wk, self.bk)
+        var v = ai.linear(x, self.wv, self.bv)
+        var kt = ai.transpose(k)
+        var scores = ai.scale(ai.matmul(q, kt), self.scale)
+        var attn = ai.softmax_t(scores)
+        var ctx = ai.matmul(attn, v)
+        return ai.linear(ctx, self.wo, self.bo)
+    def show()
+        return "SelfAttention(" + str(self.dim) + ")"
+
+// ==================== 多头自注意力 ====================
+// 输入 [T, dim]（T = token 数），dim 必须能被 heads 整除；无 mask
+class MultiHeadAttention
+    def __init__(dim, heads)
+        assert heads > 0 and dim % heads == 0
+        set self.dim = dim
+        set self.heads = heads
+        set self.dh = int(dim / heads)
+        set self.wq = nn.xavier(dim, dim)
+        set self.wk = nn.xavier(dim, dim)
+        set self.wv = nn.xavier(dim, dim)
+        set self.wo = nn.xavier(dim, dim)
+        set self.bq = nn.zero_param(dim)
+        set self.bk = nn.zero_param(dim)
+        set self.bv = nn.zero_param(dim)
+        set self.bo = nn.zero_param(dim)
+    def params()
+        return [self.wq, self.wk, self.wv, self.wo, self.bq, self.bk, self.bv, self.bo]
+    def forward(x)
+        var q = ai.linear(x, self.wq, self.bq)
+        var k = ai.linear(x, self.wk, self.bk)
+        var v = ai.linear(x, self.wv, self.bv)
+        var ctx = ai.multihead_attention(q, k, v, self.heads)
+        return ai.linear(ctx, self.wo, self.bo)
+    def show()
+        return "MultiHeadAttention(" + str(self.dim) + "," + str(self.heads) + "头)"
+
+// ==================== 多头自注意力（批量版） ====================
+// 输入 [B*T, dim]，第 b 条序列占第 b*T..b*T+T-1 行；注意力只在条内做，条与条之间不串。
+// 权重与 MHA 完全同构，所以同一套权重既能跑单条也能跑批量。
+class MultiHeadAttentionBatch
+    def __init__(dim, heads, tl, bs)
+        assert heads > 0 and dim % heads == 0
+        assert tl > 0 and bs > 0
+        set self.dim = dim
+        set self.heads = heads
+        set self.dh = int(dim / heads)
+        set self.tl = tl
+        set self.bs = bs
+        set self.wq = nn.xavier(dim, dim)
+        set self.wk = nn.xavier(dim, dim)
+        set self.wv = nn.xavier(dim, dim)
+        set self.wo = nn.xavier(dim, dim)
+        set self.bq = nn.zero_param(dim)
+        set self.bk = nn.zero_param(dim)
+        set self.bv = nn.zero_param(dim)
+        set self.bo = nn.zero_param(dim)
+    def params()
+        return [self.wq, self.wk, self.wv, self.wo, self.bq, self.bk, self.bv, self.bo]
+    def forward(x)
+        assert x.rows == self.tl * self.bs
+        var q = ai.linear(x, self.wq, self.bq)
+        var k = ai.linear(x, self.wk, self.bk)
+        var v = ai.linear(x, self.wv, self.bv)
+        var ctx = ai.multihead_attention_b(q, k, v, self.heads, self.tl, self.bs)
+        return ai.linear(ctx, self.wo, self.bo)
+    def show()
+        return "MultiHeadAttentionBatch(" + str(self.dim) + "," + str(self.heads) + "头,B=" + str(self.bs) + ",T=" + str(self.tl) + ")"
+
+// ==================== 位置编码（sin/cos，无参数） ====================
+class PositionalEncoding
+    def __init__(dim, max_len)
+        var flat = arrfill(max_len * dim, 0.0)
+        var i = 0
+        while i < max_len
+            var j = 0
+            while j < dim
+                var pair = j / 2
+                var freq = 1.0 / ai.powf(10000.0, pair * 2.0 / dim)
+                var arg = i * freq
+                if j % 2 == 0
+                    flat[i * dim + j] = mt.sin(arg)
+                else
+                    flat[i * dim + j] = mt.cos(arg)
+                j += 1
+            i += 1
+        set self.table = flat
+        set self.dim = dim
+        set self.max_len = max_len
+    def params()
+        return []
+    def forward(x)
+        var n = x.rows
+        if n > self.max_len
+            n = self.max_len
+        var flat = arrfill(n * self.dim, 0.0)
+        var i = 0
+        while i < n
+            var j = 0
+            while j < self.dim
+                flat[i * self.dim + j] = self.table[i * self.dim + j]
+                j += 1
+            i += 1
+        var pe = ai.from_flat(flat, n, self.dim)
+        return ai.add(x, pe)
+    def show()
+        return "PositionalEncoding(" + str(self.dim) + "," + str(self.max_len) + ")"
+
+// ==================== 工厂（new 不支持限定名） ====================
+def batchnorm(features)
+    return new BatchNorm1d(features)
+
+def layernorm(features)
+    return new LayerNorm1d(features)
+
+def embedding(vocab, dim)
+    return new Embedding(vocab, dim)
+
+def attention(dim)
+    return new SelfAttention(dim)
+
+def multihead(dim, heads)
+    return new MultiHeadAttention(dim, heads)
+
+def multihead_batch(dim, heads, tl, bs)
+    return new MultiHeadAttentionBatch(dim, heads, tl, bs)
+
+def positional(dim, max_len)
+    return new PositionalEncoding(dim, max_len)

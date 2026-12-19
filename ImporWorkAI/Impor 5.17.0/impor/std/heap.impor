@@ -1,0 +1,165 @@
+// std/heap.impor — 二叉堆 / 优先队列（纯 Impor，原地操作，O(log n)）
+// 使用：import std.heap  →  std.heap.push(h, 3)
+//
+// 约定：h 是普通数组，直接当堆用；函数会就地改它，不再额外封装对象。
+// 默认是最小堆（小的先出）；要最大堆就传比较函数：before(a, b) 为真表示 a 该往上浮。
+
+// 上浮：从 i 往上，直到父节点不比它更优先
+def _sift_up(h, i, before) {
+    while i > 0 {
+        var p = div(i - 1, 2)
+        if before(h[i], h[p]) {
+            var t = h[p]
+            h[p] = h[i]
+            h[i] = t
+            i = p
+        } else {
+            break
+        }
+    }
+}
+
+// 下沉：从 i 往下，把更优先的孩子换上来
+def _sift_down(h, i, before) {
+    var n = len(h)
+    while true {
+        var l = 2 * i + 1
+        var r = l + 1
+        var m = i
+        if l < n and before(h[l], h[m]) {
+            m = l
+        }
+        if r < n and before(h[r], h[m]) {
+            m = r
+        }
+        if m == i {
+            break
+        }
+        var t = h[m]
+        h[m] = h[i]
+        h[i] = t
+        i = m
+    }
+}
+
+def _lt(a, b) {
+    return a < b
+}
+
+def _gt(a, b) {
+    return a > b
+}
+
+// 入堆
+def push(h, v) {
+    arrappend(h, v)
+    _sift_up(h, len(h) - 1, _lt)
+    return h
+}
+
+// 用自定义比较入堆（最大堆：before = _gt）
+def push_by(h, v, before) {
+    arrappend(h, v)
+    _sift_up(h, len(h) - 1, before)
+    return h
+}
+
+// 看堆顶，不弹出
+def peek(h) {
+    if len(h) == 0 {
+        return none
+    }
+    return h[0]
+}
+
+// 弹出堆顶；空堆返回 none
+def pop(h) {
+    var n = len(h)
+    if n == 0 {
+        return none
+    }
+    var top = h[0]
+    if n == 1 {
+        arrpop(h)
+        return top
+    }
+    h[0] = h[n - 1]
+    arrpop(h)
+    _sift_down(h, 0, _lt)
+    return top
+}
+
+def pop_by(h, before) {
+    var n = len(h)
+    if n == 0 {
+        return none
+    }
+    var top = h[0]
+    if n == 1 {
+        arrpop(h)
+        return top
+    }
+    h[0] = h[n - 1]
+    arrpop(h)
+    _sift_down(h, 0, before)
+    return top
+}
+
+def size(h) {
+    return len(h)
+}
+
+def is_empty(h) {
+    return len(h) == 0
+}
+
+// 由普通数组建堆（O(n)），不改入参
+def heapify(lst) {
+    var h = arrdup(lst)
+    var i = div(len(h), 2) - 1
+    while i >= 0 {
+        _sift_down(h, i, _lt)
+        i -= 1
+    }
+    return h
+}
+
+// 堆排序：返回升序新数组，不改入参
+def heap_sort(lst) {
+    var h = heapify(lst)
+    var out = []
+    while len(h) > 0 {
+        arrappend(out, pop(h))
+    }
+    return out
+}
+
+// 前 k 小：n log k，比全排序便宜
+// 做法：维护一个只装 k 个元素的「最大堆」，堆顶是这批里最大的，
+// 新元素比堆顶小就顶掉它；最后把堆里剩下的 k 个升序输出。
+def top_k(lst, k) {
+    if k <= 0 {
+        return []
+    }
+    var h = []
+    var i = 0
+    while i < len(lst) {
+        push_by(h, lst[i], _gt)
+        if len(h) > k {
+            pop_by(h, _gt)
+        }
+        i += 1
+    }
+    return heap_sort(h)
+}
+
+export push
+export push_by
+export peek
+export pop
+export pop_by
+export size
+export is_empty
+export heapify
+export heap_sort
+export top_k

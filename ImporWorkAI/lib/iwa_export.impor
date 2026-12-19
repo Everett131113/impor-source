@@ -1,0 +1,216 @@
+// iwa_export.impor — 单文件模型导出：把训练好的权重"编译"成一份可直接运行的 .impor 文本
+//
+//   import iwa_export as ex
+//   ex.emit_mlp("model.impor", [2, 8, 1], "tanh", model.params(), "XOR", [[0.0, 0.0], [1.0, 1.0]])
+//
+// 生成的文件不 import 任何库，也不依赖 iwa_core，权重以纯文本内联，解释器即运行时。
+
+import iwa_core as ai
+
+def fmt_num(v)
+    var s = to_str(v)
+    if strfind(s, "e") >= 0
+        return s
+    if strfind(s, ".") >= 0
+        return s
+    return s + ".0"
+
+def rows_lit(rows)
+    var out = "["
+    var i = 0
+    while i < len(rows)
+        if i > 0
+            out = out + ", "
+        out = out + "["
+        var row = rows[i]
+        var j = 0
+        while j < len(row)
+            if j > 0
+                out = out + ", "
+            out = out + fmt_num(row[j])
+            j += 1
+        out = out + "]"
+        i += 1
+    return out + "]"
+
+def vec_lit(row)
+    var out = "["
+    var j = 0
+    while j < len(row)
+        if j > 0
+            out = out + ", "
+        out = out + fmt_num(row[j])
+        j += 1
+    return out + "]"
+
+def abs_sum(params)
+    var total = 0.0
+    for p in params
+        for v in p.data
+            if v < 0.0
+                total = total - v
+            else
+                total = total + v
+    return total
+
+// 激活函数的内联实现（与 iwa_core 同算法，保证数值一致）
+def act_code(act)
+    if act == "tanh"
+        return [
+            "def isqrt(x)",
+            "    if x <= 0.0",
+            "        return 0.0",
+            "    var g = x",
+            "    if g > 1.0",
+            "        g = g / 2.0",
+            "    var i = 0",
+            "    while i < 26",
+            "        g = (g + x / g) / 2.0",
+            "        i += 1",
+            "    return g",
+            "",
+            "def iexp(x)",
+            "    if x > 709.0",
+            "        return 1.0e308",
+            "    if x < -709.0",
+            "        return 0.0",
+            "    var ln2 = 0.6931471805599453",
+            "    var k = floor(x / ln2 + 0.5)",
+            "    var r = x - k * ln2",
+            "    var term = 1.0",
+            "    var s = 1.0",
+            "    var n = 1",
+            "    while n <= 15",
+            "        term = term * r / n",
+            "        s = s + term",
+            "        n += 1",
+            "    var m = int(k)",
+            "    if m < 0",
+            "        m = -m",
+            "    var p = 1.0",
+            "    var i2 = 0",
+            "    while i2 < m",
+            "        p = p * 2.0",
+            "        i2 += 1",
+            "    if k < 0.0",
+            "        return s / p",
+            "    return s * p",
+            "",
+            "def iact(x)",
+            "    if x > 20.0",
+            "        return 1.0",
+            "    if x < -20.0",
+            "        return -1.0",
+            "    var e = iexp(2.0 * x)",
+            "    return (e - 1.0) / (e + 1.0)",
+            ""
+        ]
+    if act == "sigmoid"
+        return [
+            "def iexp(x)",
+            "    if x > 709.0",
+            "        return 1.0e308",
+            "    if x < -709.0",
+            "        return 0.0",
+            "    var ln2 = 0.6931471805599453",
+            "    var k = floor(x / ln2 + 0.5)",
+            "    var r = x - k * ln2",
+            "    var term = 1.0",
+            "    var s = 1.0",
+            "    var n = 1",
+            "    while n <= 15",
+            "        term = term * r / n",
+            "        s = s + term",
+            "        n += 1",
+            "    var m = int(k)",
+            "    if m < 0",
+            "        m = -m",
+            "    var p = 1.0",
+            "    var i2 = 0",
+            "    while i2 < m",
+            "        p = p * 2.0",
+            "        i2 += 1",
+            "    if k < 0.0",
+            "        return s / p",
+            "    return s * p",
+            "",
+            "def iact(x)",
+            "    if x > 40.0",
+            "        return 1.0",
+            "    if x < -40.0",
+            "        return 0.0",
+            "    return 1.0 / (1.0 + iexp(-x))",
+            ""
+        ]
+    if act == "relu"
+        return [
+            "def iact(x)",
+            "    if x > 0.0",
+            "        return x",
+            "    return 0.0",
+            ""
+        ]
+    return [
+        "def iact(x)",
+        "    return x",
+        ""
+    ]
+
+def emit_mlp(path, sizes, act, params, meta, samples)
+    var lines = []
+    arrappend(lines, "// ============================================================")
+    arrappend(lines, "// ImporWorkAI 单文件模型：权重以纯文本内联，无任何 import、无依赖库")
+    arrappend(lines, "// " + meta)
+    arrappend(lines, "// 结构 " + to_str(sizes) + "   隐藏激活 " + act)
+    var np = 0
+    for p in params
+        np = np + len(p.data)
+    arrappend(lines, "// 参数量 " + to_str(np) + "   权重绝对值之和 " + fmt_num(abs_sum(params)))
+    arrappend(lines, "// ============================================================")
+    arrappend(lines, "")
+    for l in act_code(act)
+        arrappend(lines, l)
+    // 权重
+    var li = 0
+    while li < len(sizes) - 1
+        var w = params[li * 2]
+        var b = params[li * 2 + 1]
+        arrappend(lines, "// layer " + to_str(li) + ": " + to_str(sizes[li]) + " -> " + to_str(sizes[li + 1]))
+        arrappend(lines, "var W" + to_str(li) + " = " + rows_lit(w.to_rows()))
+        arrappend(lines, "var B" + to_str(li) + " = " + vec_lit(b.data))
+        li += 1
+    arrappend(lines, "")
+    // 前向
+    arrappend(lines, "def fwd(x)")
+    arrappend(lines, "    var h = x")
+    li = 0
+    while li < len(sizes) - 1
+        var fin = sizes[li]
+        var fout = sizes[li + 1]
+        arrappend(lines, "    var o" + to_str(li) + " = []")
+        arrappend(lines, "    var i" + to_str(li) + " = 0")
+        arrappend(lines, "    while i" + to_str(li) + " < " + to_str(fout))
+        arrappend(lines, "        var s" + to_str(li) + " = B" + to_str(li) + "[i" + to_str(li) + "]")
+        arrappend(lines, "        var j" + to_str(li) + " = 0")
+        arrappend(lines, "        while j" + to_str(li) + " < " + to_str(fin))
+        arrappend(lines, "            s" + to_str(li) + " = s" + to_str(li) + " + W" + to_str(li) + "[j" + to_str(li) + "][i" + to_str(li) + "] * h[j" + to_str(li) + "]")
+        arrappend(lines, "            j" + to_str(li) + " += 1")
+        if li == len(sizes) - 2
+            arrappend(lines, "        arrappend(o" + to_str(li) + ", s" + to_str(li) + ")")
+        else
+            arrappend(lines, "        arrappend(o" + to_str(li) + ", iact(s" + to_str(li) + "))")
+        arrappend(lines, "        i" + to_str(li) + " += 1")
+        arrappend(lines, "    h = o" + to_str(li))
+        li += 1
+    arrappend(lines, "    return h")
+    arrappend(lines, "")
+    // 样例推理
+    for r in samples
+        arrappend(lines, "print(\"fwd(" + vec_lit(r) + ") = \" + to_str(fwd(" + vec_lit(r) + ")))")
+    var text = strjoin(lines, "\n")
+    filewrite(path, text)
+    return path
+
+// 齐次：从统一入口的模型对象直接导出
+def emit_from_model(path, model, meta, samples)
+    return emit_mlp(path, model.sizes, model.act, model.params(), meta, samples)

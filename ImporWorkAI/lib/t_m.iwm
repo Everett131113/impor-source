@@ -1,0 +1,5 @@
+IWM1
+{"task":"cls","rows":10,"expanded":2,"fingerprint":"abc123","param_count":7,"hyper":{"lr":0.01}}
+tensor 4 2 2 1.0 2.0 3.0 4.0
+tensor 3 1 3 0.5 0.5 0.5
+CHECK dc18d308567e76ebf224e6deba749e4b

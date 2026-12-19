@@ -1,0 +1,3 @@
+var a = args()
+print(to_str(len(a)))
+print(to_str(a))

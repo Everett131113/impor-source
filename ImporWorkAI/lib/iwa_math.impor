@@ -1,0 +1,78 @@
+// iwa_math.impor — 扩展标量数学（全部自己造，不依赖内建 sin/cos）
+// 用途：位置编码、余弦退火学习率、atanh/log1p 等数值工具。
+//
+//   import iwa_math as m
+//   m.sin(1.0)  m.cos(1.0)  m.pi()  m.log1p(x)
+
+import iwa_core as ai
+
+var IWA_PI = 3.141592653589793
+var IWA_TWO_PI = 6.283185307179586
+var IWA_HALF_PI = 1.5707963267948966
+
+def pi()
+    return IWA_PI
+
+def two_pi()
+    return IWA_TWO_PI
+
+// 正弦：把角度规约到 [-pi, pi]，再 12 项泰勒
+def sin(x)
+    var k = floor(x / IWA_TWO_PI + 0.5)
+    var r = x - k * IWA_TWO_PI
+    var t = r
+    var s = r
+    var n = 1
+    while n < 12
+        t = -t * r * r / ((2.0 * n) * (2.0 * n + 1.0))
+        s = s + t
+        n += 1
+    return s
+
+// 余弦：同样的规约 + 12 项泰勒
+def cos(x)
+    var k = floor(x / IWA_TWO_PI + 0.5)
+    var r = x - k * IWA_TWO_PI
+    var t = 1.0
+    var s = 1.0
+    var n = 1
+    while n < 12
+        t = -t * r * r / ((2.0 * n - 1.0) * (2.0 * n))
+        s = s + t
+        n += 1
+    return s
+
+// tan = sin/cos（cos 接近 0 时截断，避免除出天文数字）
+def tan(x)
+    var c = cos(x)
+    if c < 0.0000001 and c > -0.0000001
+        var s0 = sin(x)
+        if s0 > 0.0
+            return 100000000.0
+        return -100000000.0
+    return sin(x) / c
+
+// 反双曲正切：0.5*ln((1+x)/(1-x))，|x|>=1 时饱和
+def atanh(x)
+    if x >= 1.0
+        return 20.0
+    if x <= -1.0
+        return -20.0
+    return 0.5 * (ai.log((1.0 + x) / (1.0 - x)))
+
+// 小量更精确的 log(1+x)
+def log1p(x)
+    if x > -0.0001 and x < 0.0001
+        return x - x * x / 2.0 + x * x * x / 3.0
+    return ai.log(1.0 + x)
+
+// exp(x)-1，小量用级数
+def expm1(x)
+    if x > -0.0001 and x < 0.0001
+        return x + x * x / 2.0 + x * x * x / 6.0
+    return ai.exp(x) - 1.0
+
+// ---------------------------------------------------------------
+// 这里依赖 iwa_core 的 log/exp，为了避免循环 import，
+// 由 iwa_core 侧提供 iwa_log / iwa_exp 两个别名函数（见 iwa_core 末尾）。
+// ---------------------------------------------------------------

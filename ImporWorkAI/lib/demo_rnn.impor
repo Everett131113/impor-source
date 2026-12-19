@@ -1,0 +1,78 @@
+// demo_rnn.impor — LSTM 判断序列是升序还是降序
+//
+// 数据：20 条长度 5 的一维序列（10 条递增、10 条递减，带 ±0.02 抖动）
+// 模型：LSTM(last) 4 维隐状态 -> 线性 -> 二元交叉熵
+// 用法：在解释器根目录下  python -m impor run "..\lib\demo_rnn.impor"
+
+import imporworkai as ai
+
+ai.set_seed(11)
+
+// ---------- 造数据 ----------
+var xs = []
+var ys = []
+var k = 0
+while k < 10
+    var up = []
+    var dn = []
+    var j = 0
+    while j < 5
+        var base = 0.1 * (j + 1)
+        var jit = ai.randf() * 0.04 - 0.02
+        arrappend(up, [base + jit])
+        arrappend(dn, [1.1 - base + jit])
+        j += 1
+    arrappend(xs, ai.tensor(up))
+    arrappend(xs, ai.tensor(dn))
+    arrappend(ys, 1.0)
+    arrappend(ys, 0.0)
+    k += 1
+
+print("样本 " + to_str(len(xs)) + " 条，每条 5 步")
+
+// ---------- 模型 ----------
+var rec = ai.lstm_last(1, 4)
+print(rec.show())
+var head = ai.linear_layer(4, 1)
+var ps = []
+for p in rec.params()
+    arrappend(ps, p)
+for p in head.params()
+    arrappend(ps, p)
+print("参数张量 " + to_str(len(ps)) + " 个")
+var opt = ai.adam(ps, 0.03)
+
+// ---------- 训练 ----------
+var epochs = 20
+var ep = 0
+while ep < epochs
+    var acc = 0.0
+    var i = 0
+    while i < len(xs)
+        var z = head.forward(rec.forward(xs[i]))
+        var loss = ai.bce_logits(z, ai.tensor([[ys[i]]]))
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+        acc = acc + loss.data[0]
+        i += 1
+    if ep % 10 == 0 or ep == epochs - 1
+        print("epoch " + to_str(ep) + " 平均 loss " + to_str(acc / (len(xs) * 1.0)))
+    ep += 1
+
+// ---------- 评估 ----------
+var ok = 0
+var i2 = 0
+while i2 < len(xs)
+    var p2 = ai.sigmoid(head.forward(rec.forward(xs[i2]))).data[0]
+    var pred = 0.0
+    if p2 > 0.5
+        pred = 1.0
+    if pred == ys[i2]
+        ok = ok + 1
+    i2 += 1
+print("准确率 " + to_str(ok) + "/" + to_str(len(xs)) + " = " + to_str(ok * 1.0 / len(xs)))
+if ok == len(xs)
+    print("[PASS] 序列方向全部判对")
+else
+    print("[FAIL] 有判错的序列")

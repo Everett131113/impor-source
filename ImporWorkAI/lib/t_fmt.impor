@@ -1,0 +1,16 @@
+import iwa_core as ai
+import iwai_format as fm
+var p1 = ai.param([[1.0, 2.0], [3.0, 4.0]])
+var p2 = ai.param([arrfill(3, 0.5)])
+var h = {"task": "cls", "rows": 10, "expanded": 2, "fingerprint": "abc123", "param_count": 7, "hyper": {"lr": 0.01}}
+fm.save_model("t_m.iwm", h, [p1, p2])
+print(fm.model_info("t_m.iwm"))
+var m = fm.load_model("t_m.iwm")
+print("ok " + to_str(m["ok"]) + " 张量 " + to_str(len(m["params"])))
+print(to_str(m["params"][0].to_rows()))
+print(to_str(m["params"][1].to_rows()))
+var text = fileread("t_m.iwm")
+var bad = text.Replace("3.0 4.0", "3.0 9.0")
+filewrite("t_bad.iwm", bad)
+var r = fm.load_model("t_bad.iwm")
+print("篡改后 ok " + to_str(r["ok"]) + "  " + r["error"])

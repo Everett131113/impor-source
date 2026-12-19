@@ -1,0 +1,530 @@
+// iwai_auto.impor — 一条命令训练：CSV → 建模 → 训练 → 模型 + 报告 + 独立推理脚本
+//
+//   run train.impor data.csv --target label --epochs 200 --out mymodel
+
+import iwa_core as ai
+import iwa_nn as nn
+import iwa_optim as optim
+import iwa_metrics as metrics
+import iwa_train as tr
+import iwai_pipe as pipe
+import iwai_format as fm
+
+// ==================== 命令行解析 ====================
+
+def get_flag(a, name, dflt)
+    var i = 0
+    while i < len(a)
+        if a[i] == name
+            if i + 1 < len(a)
+                return a[i + 1]
+        i += 1
+    return dflt
+
+def positional_csv(a)
+    var i = 0
+    while i < len(a)
+        var s = a[i]
+        if strfind(s, "--") == 0
+            i = i + 2
+        else
+            return s
+        i += 1
+    return ""
+
+def num_or(s, dflt)
+    if pipe.is_num_str(s)
+        return to_num(s) * 1.0
+    return dflt
+
+def out_stem(csv, given)
+    if len(given) > 0
+        return given
+    var sl = strsplit(csv, "/")
+    var base = sl[len(sl) - 1]
+    var dot = strfind(base, ".")
+    if dot >= 0
+        base = strcut(base, 0, dot)
+    return base
+
+def target_index(names, target)
+    if pipe.is_num_str(target)
+        return int(to_num(target) * 1.0)
+    var i = 0
+    while i < len(names)
+        if trim(names[i]) == trim(target)
+            return i
+        i += 1
+    return -1
+
+// ==================== 切分 ====================
+
+def stratified_indices(labels, kcnt, seedv)
+    seed(seedv)
+    var buckets = []
+    var i = 0
+    while i < kcnt
+        arrappend(buckets, [])
+        i += 1
+    var j = 0
+    while j < len(labels)
+        var k = int(labels[j])
+        if k < 0
+            k = 0
+        if k >= kcnt
+            k = kcnt - 1
+        arrappend(buckets[k], j)
+        j += 1
+    var trn = []
+    var val = []
+    var b = 0
+    while b < kcnt
+        var ids = shuffle(buckets[b])
+        var cut = int(len(ids) * 0.8)
+        if cut < 1
+            cut = 1
+        var t = 0
+        while t < len(ids)
+            if t < cut
+                arrappend(trn, ids[t])
+            else
+                arrappend(val, ids[t])
+            t += 1
+        b += 1
+    return [trn, val]
+
+def plain_split(n, seedv)
+    seed(seedv)
+    var ids = shuffle(range(n))
+    var cut = int(n * 0.8)
+    if cut < 1
+        cut = 1
+    var trn = []
+    var val = []
+    var i = 0
+    while i < len(ids)
+        if i < cut
+            arrappend(trn, ids[i])
+        else
+            arrappend(val, ids[i])
+        i += 1
+    return [trn, val]
+
+def col_rows(vals)
+    var out = []
+    for v in vals
+        arrappend(out, [v])
+    return out
+
+// ==================== 训练主流程 ====================
+
+def train_from_csv(csv, target, epochs, hidden, lr, bs, out_name, seedv)
+    if fileexists(csv) == false
+        return {"ok": false, "error": "找不到数据文件：" + csv}
+    var names = pipe.header_names(csv)
+    var ti = target_index(names, target)
+    if ti < 0
+        return {"ok": false, "error": "找不到目标列 “" + target + "”，可用列：" + to_str(names)}
+    var rows = pipe.read_csv_text(csv, 1)
+    var clean = []
+    var i = 0
+    while i < len(rows)
+        if ti < len(rows[i])
+            if len(trim(rows[i][ti])) > 0
+                arrappend(clean, rows[i])
+        i += 1
+    if len(clean) < 10
+        return {"ok": false, "error": "有效样本只有 " + to_str(len(clean)) + " 行，至少需要 10 行"}
+    var schema = pipe.infer_schema(names, clean, ti)
+    var spec = pipe.fit_spec(schema, clean, ti)
+    var xall = pipe.transform_rows(clean, spec, ti)
+    var task = spec["task"]
+    var kcnt = len(spec["classes"])
+    if task == "klass"
+        if kcnt < 2
+            return {"ok": false, "error": "目标列只有一个取值，没法做分类"}
+        if kcnt > 12
+            return {"ok": false, "error": "目标列有 " + to_str(kcnt) + " 个取值，超过 12，请先合并类别或改用回归"}
+    var outdim = 1
+    if task == "klass"
+        outdim = kcnt
+    var hd = int(hidden * 1.0)
+    if hd <= 0
+        hd = spec["expanded"] * 2
+        if hd < 8
+            hd = 8
+        if hd > 32
+            hd = 32
+    var nparams = spec["expanded"] * hd + hd + hd * outdim + outdim
+    var lim = pipe.check_limits(len(clean), spec["expanded"], nparams)
+    if lim["ok"] == false
+        return {"ok": false, "error": lim["error"]}
+    var fp = pipe.fingerprint(clean, ti)
+    var sp = []
+    if task == "klass"
+        sp = stratified_indices(xall["y"], kcnt, seedv)
+    else
+        sp = plain_split(len(clean), seedv)
+    var tr_idx = sp[0]
+    var va_idx = sp[1]
+    // ---- 数据张量 ----
+    var xt = ai.tensor(xall["x"])
+    var yt = ai.tensor(col_rows(xall["y"]))
+    var xv = tr.slice_rows(xt, va_idx)
+    var yv = tr.slice_rows(yt, va_idx)
+    var vlab = []
+    for q in va_idx
+        arrappend(vlab, xall["y"][q])
+    // ---- 模型 ----
+    seed(seedv)
+    var model = nn.mlp([spec["expanded"], hd, outdim], "tanh")
+    var opt = optim.adam(model.params(), lr)
+    // ---- 训练循环（带早停） ----
+    var curve = []
+    var best = 1000000000.0
+    var best_ep = 0
+    var bad = 0
+    var patience = 20
+    var ep = 0
+    var t0 = clock()
+    while ep < epochs
+        var loss_sum = 0.0
+        var nb = 0
+        var pos = 0
+        var order = tr_idx
+        if bs > 0
+            seed(seedv * 7919 + ep)
+            order = shuffle(tr_idx)
+        while pos < len(order)
+            var bsz = bs
+            if bsz <= 0
+                bsz = len(order)
+            var stop = pos + bsz
+            if stop > len(order)
+                stop = len(order)
+            var bidx = []
+            var q2 = pos
+            while q2 < stop
+                arrappend(bidx, order[q2])
+                q2 += 1
+            var xb = tr.slice_rows(xt, bidx)
+            var logits = model.forward(xb)
+            var loss = 0
+            if task == "klass"
+                var lab = []
+                for q3 in bidx
+                    arrappend(lab, xall["y"][q3])
+                loss = nn.cross_entropy(logits, lab)
+            else
+                var yb = tr.slice_rows(yt, bidx)
+                loss = ai.mse(logits, yb)
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+            loss_sum = loss_sum + loss.data[0]
+            nb = nb + 1
+            pos = stop
+        var tr_loss = loss_sum / nb
+        ai.set_grad_mode(false)
+        var vlog = model.forward(xv)
+        var vloss = 0
+        if task == "klass"
+            vloss = nn.cross_entropy(vlog, vlab)
+        else
+            vloss = ai.mse(vlog, yv)
+        ai.set_grad_mode(true)
+        var vl = vloss.data[0]
+        if ep % 10 == 0
+            arrappend(curve, to_str(ep) + "  " + to_str(tr_loss) + "  " + to_str(vl))
+            print("epoch " + to_str(ep) + "   train " + to_str(tr_loss) + "   val " + to_str(vl))
+        if vl < best
+            best = vl
+            best_ep = ep
+            bad = 0
+        else
+            bad = bad + 1
+            if bad >= patience
+                ep = epochs
+        ep = ep + 1
+    var dt = clock() - t0
+    // ---- 评估 ----
+    ai.set_grad_mode(false)
+    var vout = model.forward(xv)
+    ai.set_grad_mode(true)
+    var acc = 0.0
+    var cm = []
+    var mv = 0.0
+    var ma = 0.0
+    var r2 = 0.0
+    if task == "klass"
+        var pred = nn.predict_classes(vout)
+        acc = metrics.accuracy(pred, vlab)
+        cm = metrics.confusion(pred, vlab, kcnt)
+    else
+        mv = metrics.mse_value(vout, yv)
+        ma = metrics.mae_value(vout, yv)
+        r2 = metrics.r2(vout, yv)
+    // ---- 存模型 ----
+    var header = {"format": "IWM1", "task": task, "rows": len(clean), "expanded": spec["expanded"], "classes": spec["classes"], "spec": spec, "seed": seedv, "fingerprint": fp, "param_count": nparams, "sizes": [spec["expanded"], hd, outdim], "hyper": {"lr": lr, "bs": bs, "epochs": epochs, "hidden": hd}, "best_epoch": best_ep, "val_loss": best}
+    var mpath = out_name + ".iwm"
+    fm.save_model(mpath, header, model.params())
+    // ---- 报告 ----
+    var rl = []
+    arrappend(rl, "# 训练报告：" + out_name)
+    arrappend(rl, "")
+    arrappend(rl, "- 数据文件：`" + csv + "`")
+    arrappend(rl, "- 有效样本：" + to_str(len(clean)) + "（训练 " + to_str(len(tr_idx)) + " / 验证 " + to_str(len(va_idx)) + "）")
+    arrappend(rl, "- 数据指纹：" + fp)
+    arrappend(rl, "- 任务：" + task + "   展开特征 " + to_str(spec["expanded"]) + " 维   隐藏层 " + to_str(hd) + "   参数量 " + to_str(nparams))
+    arrappend(rl, "- 超参：lr=" + to_str(lr) + "  bs=" + to_str(bs) + "  epochs=" + to_str(epochs) + "  seed=" + to_str(seedv))
+    arrappend(rl, "- 训练耗时：" + to_str(dt) + " s   最佳 epoch " + to_str(best_ep) + "   验证损失 " + to_str(best))
+    arrappend(rl, "")
+    arrappend(rl, "## 验证指标")
+    if task == "klass"
+        arrappend(rl, "- 准确率：" + to_str(acc))
+        arrappend(rl, "- 混淆矩阵：" + to_str(cm))
+        var kk = 0
+        while kk < kcnt
+            var tp = cm[kk][kk]
+            var rows_sum = 0
+            var col_sum = 0
+            var z = 0
+            while z < kcnt
+                rows_sum = rows_sum + cm[kk][z]
+                col_sum = col_sum + cm[z][kk]
+                z += 1
+            var pr = 0.0
+            var rc = 0.0
+            var f1 = 0.0
+            if col_sum > 0
+                pr = tp * 1.0 / col_sum
+            if rows_sum > 0
+                rc = tp * 1.0 / rows_sum
+            if pr + rc > 0.0
+                f1 = 2.0 * pr * rc / (pr + rc)
+            arrappend(rl, "- 类 “" + to_str(spec["classes"][kk]) + "”  precision " + to_str(pr) + "  recall " + to_str(rc) + "  f1 " + to_str(f1))
+            kk += 1
+    else
+        arrappend(rl, "- MSE：" + to_str(mv))
+        arrappend(rl, "- MAE：" + to_str(ma))
+        arrappend(rl, "- R²：" + to_str(r2))
+    arrappend(rl, "")
+    arrappend(rl, "## 训练曲线（epoch / train_loss / val_loss）")
+    for c in curve
+        arrappend(rl, "- " + c)
+    arrappend(rl, "")
+    arrappend(rl, "## 边界与失效条件")
+    arrappend(rl, "- 本库边界：≤ " + to_str(pipe.max_rows()) + " 样本、≤ " + to_str(pipe.max_features()) + " 维展开特征、≤ " + to_str(pipe.max_params()) + " 参数")
+    arrappend(rl, "- 越界数据不会给出可信结论，请先缩小问题")
+    arrappend(rl, "- 类别列出现训练时未见的取值：该列全 0，预测会退化")
+    var rpath = out_name + ".report.md"
+    filewrite(rpath, strjoin(rl, "\n") + "\n")
+    var ppath = emit_predict(out_name, spec, header, model.params(), clean, va_idx)
+    return {"ok": true, "error": "", "model": mpath, "report": rpath, "predict": ppath, "accuracy": acc, "mse": mv, "r2": r2, "task": task, "params": nparams, "classes": spec["classes"], "fingerprint": fp, "seconds": dt}
+
+// ==================== 生成独立推理脚本 ====================
+
+def json_q(s)
+    return json_encode(s)
+
+def spec_lit(spec)
+    var items = []
+    for c in spec["cols"]
+        if c["kind"] == "num"
+            arrappend(items, "[\"num\", " + to_str(c["idx"]) + ", " + fm.fmt_num(c["fill"]) + ", " + fm.fmt_num(c["mean"]) + ", " + fm.fmt_num(c["std"]) + "]")
+        else
+            var vs = []
+            for v in c["vocab"]
+                arrappend(vs, json_q(v))
+            arrappend(items, "[\"cat\", " + to_str(c["idx"]) + ", [" + strjoin(vs, ", ") + "]]")
+    return "[" + strjoin(items, ", ") + "]"
+
+def rows_lit(rows)
+    var out = []
+    for r in rows
+        var cells = []
+        for v in r
+            arrappend(cells, json_q(v))
+        arrappend(out, "[" + strjoin(cells, ", ") + "]")
+    return "[" + strjoin(out, ", ") + "]"
+
+def weight_lit(p)
+    var out = []
+    for r in p.to_rows()
+        var cells = []
+        for v in r
+            arrappend(cells, fm.fmt_num(v))
+        arrappend(out, "[" + strjoin(cells, ", ") + "]")
+    return "[" + strjoin(out, ", ") + "]"
+
+def emit_predict(out_name, spec, header, params, clean, va_idx)
+    var sizes = header["sizes"]
+    var task = header["task"]
+    var ls = []
+    arrappend(ls, "// 自动生成：独立推理脚本，不 import 任何库，权重与预处理参数全部内联")
+    arrappend(ls, "// 模型 " + out_name + ".iwm   数据指纹 " + header["fingerprint"])
+    arrappend(ls, "// 用法：run " + out_name + ".predict.impor            → 跑内置样例")
+    arrappend(ls, "//       run " + out_name + ".predict.impor 1.5,北京,900   → 传入一行原始字段")
+    arrappend(ls, "")
+    arrappend(ls, "var COLS = " + spec_lit(spec))
+    var li = 0
+    while li < len(sizes) - 1
+        arrappend(ls, "var W" + to_str(li) + " = " + weight_lit(params[li * 2]))
+        arrappend(ls, "var B" + to_str(li) + " = " + weight_lit(params[li * 2 + 1]))
+        li += 1
+    arrappend(ls, "")
+    arrappend(ls, "def iexp(x)")
+    arrappend(ls, "    if x > 709.0")
+    arrappend(ls, "        return 1.0e308")
+    arrappend(ls, "    if x < -709.0")
+    arrappend(ls, "        return 0.0")
+    arrappend(ls, "    var ln2 = 0.6931471805599453")
+    arrappend(ls, "    var k = floor(x / ln2 + 0.5)")
+    arrappend(ls, "    var r = x - k * ln2")
+    arrappend(ls, "    var term = 1.0")
+    arrappend(ls, "    var s = 1.0")
+    arrappend(ls, "    var n = 1")
+    arrappend(ls, "    while n <= 15")
+    arrappend(ls, "        term = term * r / n")
+    arrappend(ls, "        s = s + term")
+    arrappend(ls, "        n += 1")
+    arrappend(ls, "    var m = int(k)")
+    arrappend(ls, "    if m < 0")
+    arrappend(ls, "        m = -m")
+    arrappend(ls, "    var p = 1.0")
+    arrappend(ls, "    var i2 = 0")
+    arrappend(ls, "    while i2 < m")
+    arrappend(ls, "        p = p * 2.0")
+    arrappend(ls, "        i2 += 1")
+    arrappend(ls, "    if k < 0.0")
+    arrappend(ls, "        return s / p")
+    arrappend(ls, "    return s * p")
+    arrappend(ls, "")
+    arrappend(ls, "def iact(x)")
+    arrappend(ls, "    if x > 20.0")
+    arrappend(ls, "        return 1.0")
+    arrappend(ls, "    if x < -20.0")
+    arrappend(ls, "        return -1.0")
+    arrappend(ls, "    var e2 = iexp(2.0 * x)")
+    arrappend(ls, "    return (e2 - 1.0) / (e2 + 1.0)")
+    arrappend(ls, "")
+    arrappend(ls, "def enc(row)")
+    arrappend(ls, "    var out = []")
+    arrappend(ls, "    for c in COLS")
+    arrappend(ls, "        if c[0] == \"num\"")
+    arrappend(ls, "            var sv = \"\"")
+    arrappend(ls, "            if c[1] < len(row)")
+    arrappend(ls, "                sv = trim(row[c[1]])")
+    arrappend(ls, "            var v = c[2]")
+    arrappend(ls, "            if len(sv) > 0")
+    arrappend(ls, "                v = to_num(sv) * 1.0")
+    arrappend(ls, "            arrappend(out, (v - c[3]) / c[4])")
+    arrappend(ls, "        else")
+    arrappend(ls, "            var vc = c[2]")
+    arrappend(ls, "            var pos = -1")
+    arrappend(ls, "            if c[1] < len(row)")
+    arrappend(ls, "                pos = arrfind(vc, trim(row[c[1]]))")
+    arrappend(ls, "            var kk = 0")
+    arrappend(ls, "            while kk < len(vc)")
+    arrappend(ls, "                if kk == pos")
+    arrappend(ls, "                    arrappend(out, 1.0)")
+    arrappend(ls, "                else")
+    arrappend(ls, "                    arrappend(out, 0.0)")
+    arrappend(ls, "                kk += 1")
+    arrappend(ls, "    return out")
+    arrappend(ls, "")
+    arrappend(ls, "def fwd(h)")
+    li = 0
+    while li < len(sizes) - 1
+        var fin = sizes[li]
+        var fout = sizes[li + 1]
+        var tail = "iact(s" + to_str(li) + ")"
+        if li == len(sizes) - 2
+            tail = "s" + to_str(li)
+        arrappend(ls, "    var o" + to_str(li) + " = []")
+        arrappend(ls, "    var i" + to_str(li) + " = 0")
+        arrappend(ls, "    while i" + to_str(li) + " < " + to_str(fout))
+        arrappend(ls, "        var s" + to_str(li) + " = B" + to_str(li) + "[0][i" + to_str(li) + "]")
+        arrappend(ls, "        var j" + to_str(li) + " = 0")
+        arrappend(ls, "        while j" + to_str(li) + " < " + to_str(fin))
+        arrappend(ls, "            s" + to_str(li) + " = s" + to_str(li) + " + W" + to_str(li) + "[j" + to_str(li) + "][i" + to_str(li) + "] * h[j" + to_str(li) + "]")
+        arrappend(ls, "            j" + to_str(li) + " += 1")
+        arrappend(ls, "        arrappend(o" + to_str(li) + ", " + tail + ")")
+        arrappend(ls, "        i" + to_str(li) + " += 1")
+        arrappend(ls, "    h = o" + to_str(li))
+        li += 1
+    arrappend(ls, "    return h")
+    arrappend(ls, "")
+    if task == "klass"
+        var cl = []
+        for c in header["classes"]
+            arrappend(cl, json_q(to_str(c)))
+        arrappend(ls, "var CLASSES = [" + strjoin(cl, ", ") + "]")
+        arrappend(ls, "def decide(row)")
+        arrappend(ls, "    var z = fwd(enc(row))")
+        arrappend(ls, "    var best = -1000000000.0")
+        arrappend(ls, "    var bi = 0")
+        arrappend(ls, "    var k3 = 0")
+        arrappend(ls, "    while k3 < len(z)")
+        arrappend(ls, "        if z[k3] > best")
+        arrappend(ls, "            best = z[k3]")
+        arrappend(ls, "            bi = k3")
+        arrappend(ls, "        k3 += 1")
+        arrappend(ls, "    return CLASSES[bi]")
+    else
+        arrappend(ls, "def decide(row)")
+        arrappend(ls, "    var z = fwd(enc(row))")
+        arrappend(ls, "    return to_str(z[0])")
+    arrappend(ls, "")
+    var samples = []
+    var si = 0
+    while si < len(va_idx)
+        if si < 3
+            arrappend(samples, clean[va_idx[si]])
+        si += 1
+    arrappend(ls, "var SAMPLES = " + rows_lit(samples))
+    arrappend(ls, "")
+    arrappend(ls, "var argv = args()")
+    arrappend(ls, "if len(argv) == 0")
+    arrappend(ls, "    var si2 = 0")
+    arrappend(ls, "    while si2 < len(SAMPLES)")
+    arrappend(ls, "        print(decide(SAMPLES[si2]) + \"   ← \" + strjoin(SAMPLES[si2], \",\"))")
+    arrappend(ls, "        si2 += 1")
+    arrappend(ls, "else")
+    arrappend(ls, "    for a in argv")
+    arrappend(ls, "        var cells = strsplit(a, \",\")")
+    arrappend(ls, "        var row = []")
+    arrappend(ls, "        for c2 in cells")
+    arrappend(ls, "            arrappend(row, trim(c2))")
+    arrappend(ls, "        print(decide(row))")
+    var path = out_name + ".predict.impor"
+    filewrite(path, strjoin(ls, "\n") + "\n")
+    return path
+
+// ==================== 命令行入口 ====================
+
+def run_cli(a)
+    var csv = positional_csv(a)
+    if len(csv) == 0
+        print("用法：run train.impor 数据.csv [--target 列名] [--epochs 200] [--hidden 0] [--lr 0.01] [--bs 32] [--out 名字] [--seed 1]")
+        return {"ok": false, "error": "缺少数据文件参数"}
+    var target = get_flag(a, "--target", "")
+    if len(target) == 0
+        var names = pipe.header_names(csv)
+        if len(names) > 0
+            target = names[len(names) - 1]
+    var epochs = int(num_or(get_flag(a, "--epochs", "200"), 200.0))
+    var hidden = int(num_or(get_flag(a, "--hidden", "0"), 0.0))
+    var lr = num_or(get_flag(a, "--lr", "0.01"), 0.01)
+    var bs = int(num_or(get_flag(a, "--bs", "32"), 32.0))
+    var seedv = int(num_or(get_flag(a, "--seed", "1"), 1.0))
+    var stem = out_stem(csv, get_flag(a, "--out", ""))
+    print("数据 " + csv + "    目标列 " + target)
+    var r = train_from_csv(csv, target, epochs, hidden, lr, bs, stem, seedv)
+    if r["ok"] == false
+        print("错误：" + r["error"])
+        return r
+    print("完成：模型 " + r["model"])
+    print("      报告 " + r["report"])
+    print("      推理 " + r["predict"] + "（可独立运行）")
+    return r

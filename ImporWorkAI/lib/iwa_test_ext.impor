@@ -1,0 +1,756 @@
+// iwa_test_ext.impor — 扩展能力自测（新层梯度 / 新损失 / 新优化器 / 训练器 / 指标 / 存取）
+import imporworkai as ai
+import iwa_core as core
+import iwa_data as data
+import iwa_metrics as metrics
+import iwa_io as io
+import iwa_conv as cv
+import iwa_util as util
+
+var fails = 0
+var total = 0
+
+def check(name, ok)
+    total = total + 1
+    if ok
+        print("[PASS] " + name)
+    else
+        print("[FAIL] " + name)
+        fails = fails + 1
+
+def check_grad(name, fn, params, eps)
+    for p in params
+        p.zero_grad()
+    var loss = fn()
+    loss.backward()
+    var bad = 0
+    for p in params
+        var i = 0
+        while i < len(p.data)
+            var orig = p.data[i]
+            p.data[i] = orig + eps
+            var lp = fn().data[0]
+            p.data[i] = orig - eps
+            var lm = fn().data[0]
+            p.data[i] = orig
+            var numeric = (lp - lm) / (2.0 * eps)
+            var analytic = p.grad[i]
+            if core.iwa_abs(numeric - analytic) > 0.0001
+                bad = bad + 1
+            i += 1
+    if bad == 0
+        print("[PASS] 梯度 " + name)
+        total = total + 1
+    else
+        print("[FAIL] 梯度 " + name + " 不符 " + to_str(bad) + " 处")
+        total = total + 1
+        fails = fails + 1
+
+// ==================== 1. 批归一化梯度 ====================
+var bn = ai.batchnorm(3)
+var bx = ai.param([[1.0, 2.0, 3.0], [2.0, 1.0, 0.5], [0.0, 3.0, 1.0], [2.5, 2.0, 1.5]])
+var bxt = ai.tensor([[0.1, 0.2, 0.3], [0.4, 0.5, 0.6], [0.7, 0.8, 0.9], [0.2, 0.3, 0.4]])
+
+def bn_loss()
+    var o = bn.forward(bx)
+    return ai.mse(o, bxt)
+
+check_grad("BatchNorm1d 训练态（x,gamma,beta）", bn_loss, [bx, bn.g, bn.b], 0.00001)
+bn.to_eval()
+check_grad("BatchNorm1d 推理态（x,gamma,beta）", bn_loss, [bx, bn.g, bn.b], 0.00001)
+bn.to_train()
+
+// ==================== 2. 层归一化梯度 ====================
+var ln = ai.layernorm(4)
+var lx = ai.param([[1.0, 2.0, 3.0, 0.5], [2.0, 1.0, 0.0, -1.0], [0.5, 0.5, 0.5, 2.0]])
+var lyt = ai.tensor([[0.2, 0.3, 0.4, 0.5], [0.1, 0.1, 0.2, 0.2], [0.3, 0.3, 0.3, 0.3]])
+
+def ln_loss()
+    var o = ln.forward(lx)
+    return ai.mse(o, lyt)
+
+check_grad("LayerNorm1d（x,gamma,beta）", ln_loss, [lx, ln.g, ln.b], 0.00001)
+
+// ==================== 3. 词嵌入梯度 ====================
+var emb = ai.embedding(6, 3)
+var ids = [1, 3, 4]
+var et = ai.tensor([[0.1, 0.2, 0.3], [0.4, 0.5, 0.6], [0.7, 0.8, 0.9]])
+
+def emb_loss()
+    var o = emb.forward(ids)
+    return ai.mse(o, et)
+
+check_grad("Embedding（查表+散列回传）", emb_loss, [emb.w], 0.00001)
+
+// ==================== 4. 自注意力梯度 ====================
+var at = ai.attention(2)
+var ax = ai.param([[1.0, 0.5], [0.2, 1.5], [0.7, 0.3]])
+var ayt = ai.tensor([[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]])
+
+def at_loss()
+    var o = at.forward(ax)
+    return ai.mse(o, ayt)
+
+check_grad("SelfAttention（8 个张量）", at_loss, at.params(), 0.00001)
+
+// ==================== 5. 新损失梯度 ====================
+var hp = ai.param([[1.0, 2.0]])
+var hy = ai.tensor([[0.5, 2.6]])
+
+def hub_loss()
+    return ai.huber(hp, hy, 0.5)
+
+check_grad("Huber", hub_loss, [hp], 0.00001)
+
+var wp = ai.param([[0.5, -0.3]])
+var wy = ai.tensor([[1.0, 0.0]])
+
+def wbce_loss()
+    return ai.bce_weighted(wp, wy, 3.0)
+
+check_grad("加权 BCE", wbce_loss, [wp], 0.00001)
+
+var sl = ai.param([[0.4, -0.2, 0.1], [0.1, 0.5, -0.4]])
+var slab = [1, 2]
+
+def sm_loss()
+    return ai.xent_smooth(sl, slab, 0.2)
+
+check_grad("标签平滑交叉熵", sm_loss, [sl], 0.00001)
+
+// ==================== 6. 新优化器 ====================
+def quad2(kind, lr, steps)
+    var target = ai.tensor([[0.5, 1.0]])
+    var w = ai.param([[2.0, -1.0]])
+    var ps = [w]
+    var opt = ai.adamw(ps, lr)
+    if kind == "adagrad"
+        opt = ai.adagrad(ps, lr)
+    if kind == "nadam"
+        opt = ai.nadam(ps, lr)
+    var s = 0
+    while s < steps
+        var d = ai.sub(w, target)
+        var loss = core.sum_all(ai.mul(d, d))
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+        s += 1
+    var err = core.iwa_abs(w.data[0] - 0.5)
+    if err < core.iwa_abs(w.data[1] - 1.0)
+        err = core.iwa_abs(w.data[1] - 1.0)
+    return err
+
+check("AdamW 收敛二次函数", quad2("adamw", 0.05, 300) < 0.005)
+check("Adagrad 收敛二次函数", quad2("adagrad", 0.3, 300) < 0.001)
+check("NAdam 收敛二次函数", quad2("nadam", 0.05, 200) < 0.001)
+
+// ==================== 7. 学习率调度 ====================
+var sched_opt = ai.sgd([ai.param([[1.0]])], 0.1)
+var sch = ai.cosine_lr(sched_opt, 0.1, 10, 2, 0.001)
+check("CosineLR 预热第 1 步 = 0.05", core.iwa_abs(sch.step() - 0.05) < 0.000001)
+var e0 = 0
+while e0 < 10
+    sch.step()
+    e0 += 1
+check("CosineLR 末段回到 min_lr", core.iwa_abs(sched_opt.lr - 0.001) < 0.000001)
+
+var exp_opt = ai.sgd([ai.param([[1.0]])], 0.1)
+var exsch = ai.exponential_lr(exp_opt, 0.5)
+exsch.step()
+exsch.step()
+check("ExponentialLR 两次减半 = 0.025", core.iwa_abs(exp_opt.lr - 0.025) < 0.000001)
+
+// ==================== 8. 训练器 fit ====================
+ai.set_seed(9)
+var xor_x = ai.tensor([[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]])
+var xor_y = ai.tensor([[0.0], [1.0], [1.0], [0.0]])
+var mfit = ai.mlp([2, 8, 1], "tanh")
+var ofit = ai.adam(mfit.params(), 0.05)
+var hist = ai.fit(mfit, ofit, "bce", xor_x, xor_y, [], 200, 4, true, 50)
+check("fit 损失下降", hist["last"] < hist["loss"][0])
+var probs2 = ai.predict_proba(mfit, xor_x)
+var pred2 = ai.nn.predict_binary(probs2, 0.5)
+check("fit 后 XOR 全对", metrics.accuracy(pred2, xor_y.flat()) >= 0.999)
+
+// ==================== 9. 指标扩展 ====================
+var auc_p = [0.9, 0.8, 0.2, 0.1]
+var auc_l = [1, 1, 0, 0]
+check("AUC = 1.0", core.iwa_abs(metrics.binary_auc(auc_p, auc_l) - 1.0) < 0.000001)
+var tlog = ai.tensor([[0.1, 0.5, 0.4], [0.6, 0.2, 0.1]])
+check("Top-2 准确率 = 1.0", core.iwa_abs(metrics.topk_accuracy(tlog, [1, 0], 2) - 1.0) < 0.000001)
+check("per_class_accuracy", len(metrics.per_class_accuracy([0, 1, 1], [0, 1, 2], 3)) == 3)
+
+// ==================== 10. 数据扩展 ====================
+var mm = data.minmax_scale([[1.0, 5.0], [3.0, 9.0]])
+check("minmax 归一化下界 = 0", core.iwa_abs(mm["x"][0][0]) < 0.000001)
+check("minmax 归一化上界 = 1", core.iwa_abs(mm["x"][1][1] - 1.0) < 0.000001)
+var kf = data.kfold(6, 3)
+check("kfold 3 折", len(kf) == 3 and len(kf[0][1]) == 2)
+var rs = data.random_split(10, 0.7)
+check("random_split 7/3", len(rs[0]) == 7 and len(rs[1]) == 3)
+
+// ==================== 11. JSON 存取 ====================
+var jp = ai.mlp([2, 3, 1], "tanh")
+var okj = io.save_json("ext_model.json", jp.params(), "demo")
+var jloaded = io.load_json("ext_model.json")
+check("JSON 存盘成功", okj)
+check("JSON 参数个数一致", len(jloaded) == len(jp.params()))
+check("JSON 数值一致", core.iwa_abs(jloaded[0].data[0] - jp.params()[0].data[0]) < 0.000001)
+check("JSON meta 可读", io.read_meta("ext_model.json") == "demo")
+
+// ==================== 12. 位置编码 ====================
+var pe = ai.positional(4, 8)
+var px = ai.tensor([[1.0, 1.0, 1.0, 1.0]])
+var pout = pe.forward(px)
+check("位置编码第0行 sin 部分 = 0", core.iwa_abs(pout.data[0] - 1.0) < 0.000001)
+check("位置编码 cos 部分 = 1", core.iwa_abs(pout.data[1] - 2.0) < 0.000001)
+
+// ==================== 13. 推理模式 ====================
+ai.set_grad_mode(false)
+var zz = mfit.forward(xor_x)
+check("推理模式不建图", zz.req == false)
+ai.set_grad_mode(true)
+var zz2 = mfit.forward(xor_x)
+check("训练模式建图", zz2.req == true)
+check("两种模式数值一致", core.iwa_abs(zz.data[0] - zz2.data[0]) < 0.0000001)
+
+// ==================== 14. 一维卷积梯度 ====================
+var cn = cv.conv1d_layer(1, 2, 3, 1)
+var cxp = ai.param([[1.0, 2.0, 3.0, 4.0, 5.0], [0.5, 1.5, 2.5, 3.5, 4.5]])
+var ctar = ai.tensor([[0.1, 0.2, 0.3, 0.4, 0.5, 0.6], [0.6, 0.5, 0.4, 0.3, 0.2, 0.1]])
+
+def conv_loss()
+    var o = cn.forward(cxp)
+    return ai.mse(o, ctar)
+
+check_grad("Conv1d（x,w,b）", conv_loss, [cxp, cn.w, cn.b], 0.00001)
+
+// ==================== 15. 最大池化梯度 ====================
+var mp1 = cv.maxpool(2, 2, 2)
+var mxp = ai.param([[1.0, 9.0, 2.0, 8.0, 3.0, 7.0]])
+var mtar = ai.tensor([[0.5, 0.5]])
+
+def pool_loss()
+    var o = mp1.forward(mxp)
+    return ai.mse(o, mtar)
+
+check_grad("MaxPool1d（按 argmax 回传）", pool_loss, [mxp], 0.00001)
+
+// ==================== 16. 诊断工具 ====================
+var ures = util.grad_check("Conv1d 复检", conv_loss, [cxp, cn.w, cn.b], 0.00001)
+check("grad_check 结论 0 处不符", ures["bad"] == 0)
+check("param_count 正确（2-8-1 = 33）", ai.param_count(mfit.params()) == 33)
+var usum = ai.summary(mfit)
+check("summary 非空", len(usum) > 10)
+
+// ==================== 17. CSV 往返 ====================
+data.write_csv("t_ext.csv", [[1.5, 2.0, 0.0], [3.0, 4.5, 1.0], [0.5, 0.25, 0.0]])
+var cr = data.read_csv("t_ext.csv", 0)
+check("CSV 行数一致", len(cr) == 3)
+check("CSV 数值一致", core.iwa_abs(cr[1][1] - 4.5) < 0.000001)
+var cxy = data.read_csv_xy("t_ext.csv", 0, 2)
+check("CSV 拆特征/标签", len(cxy["x"][0]) == 2 and cxy["y"][1] == 1.0)
+
+// ==================== 18. 平台衰减 ====================
+var popt = ai.sgd([ai.param([[1.0]])], 0.1)
+var psch = ai.plateau(popt, 0.5, 2, 0.001)
+psch.step(1.0)
+psch.step(1.0)
+psch.step(1.0)
+check("PlateauLR 未改善两次后减半", core.iwa_abs(popt.lr - 0.05) < 0.000001)
+
+// ==================== 19. 二维卷积 Conv2d ====================
+// 约定：一个样本一行，NCHW 展平，行内下标 ((c*H)+h)*W+w
+var c2 = cv.conv2d_layer(1, 2, 3, 1, 1, 4, 4)
+var c2x = ai.param([[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0]])
+var c2o = c2.forward(c2x)
+check("Conv2d 输出 1x(2*4*4)", c2o.rows == 1 and c2o.cols == 32)
+var c2tar = ai.tensor([[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6,
+                       0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7]])
+
+def conv2d_loss()
+    return ai.mse(c2.forward(c2x), c2tar)
+
+check_grad("Conv2d（x,w,b）", conv2d_loss, [c2x, c2.w, c2.b], 0.00001)
+
+// 恒等核：1 通道 3x3 中心为 1、其余 0、无填充，应还原输入
+var c2id = cv.conv2d_layer(1, 1, 3, 1, 0, 5, 5)
+var c2k = 0
+while c2k < len(c2id.w.data)
+    c2id.w.data[c2k] = 0.0
+    c2k += 1
+c2id.w.data[4] = 1.0
+var c2ix = ai.tensor([[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0,
+                       16.0, 17.0, 18.0, 19.0, 20.0, 21.0, 22.0, 23.0, 24.0, 25.0]])
+var c2io = c2id.forward(c2ix)
+check("Conv2d 恒等核还原输入", c2io.rows == 1 and c2io.cols == 9 and core.iwa_abs(c2io.data[0] - 7.0) < 0.000001 and core.iwa_abs(c2io.data[4] - 13.0) < 0.000001 and core.iwa_abs(c2io.data[8] - 19.0) < 0.000001)
+
+// 2 通道输入 + 1 通道输出，验证通道求和
+var c2m = cv.conv2d_layer(2, 1, 1, 1, 0, 2, 2)
+c2m.w.data[0] = 1.0
+c2m.w.data[1] = 1.0
+var c2mx = ai.tensor([[1.0, 2.0, 3.0, 4.0, 10.0, 20.0, 30.0, 40.0]])
+var c2mo = c2m.forward(c2mx)
+check("Conv2d 多通道按通道求和", core.iwa_abs(c2mo.data[0] - 11.0) < 0.000001)
+
+// ==================== 20. 二维池化 MaxPool2d ====================
+var p2 = cv.maxpool2d(2, 2, 2, 4, 4)
+var p2x = ai.param([[1.0, 9.0, 2.0, 8.0, 3.0, 7.0, 4.0, 6.0, 5.0, 5.5, 6.5, 7.5, 8.5, 9.5, 1.5, 2.5,
+                     10.0, 20.0, 30.0, 40.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0]])
+var p2o = p2.forward(p2x)
+check("MaxPool2d 输出 1x8", p2o.rows == 1 and p2o.cols == 8)
+check("MaxPool2d 取窗内最大值", p2o.data[0] == 9.0 and p2o.data[1] == 8.0 and p2o.data[4] == 20.0 and p2o.data[5] == 40.0)
+var p2tar = ai.tensor([[0.5, 0.5, 0.5, 0.5, 1.0, 1.0, 1.0, 1.0]])
+
+def pool2d_loss()
+    return ai.mse(p2.forward(p2x), p2tar)
+
+check_grad("MaxPool2d（按 argmax 回传）", pool2d_loss, [p2x], 0.00001)
+
+// ==================== 21. 多头自注意力 ====================
+var mha = ai.multihead(4, 2)
+check("MHA 构造参数就位", mha.dim == 4 and mha.heads == 2 and mha.dh == 2)
+check("MHA 参数张量 8 个", len(mha.params()) == 8)
+var mhax = ai.param([[0.5, -0.2, 1.0, 0.3], [0.1, 0.4, -0.7, 0.9], [0.2, 0.6, 0.3, -0.5]])
+var mhao = mha.forward(mhax)
+check("MHA 输出 3x4", mhao.rows == 3 and mhao.cols == 4)
+var mhatar = ai.tensor([[0.1, 0.2, 0.3, 0.4], [0.4, 0.3, 0.2, 0.1], [0.0, 0.5, 0.2, 0.3]])
+
+def mha_loss()
+    return ai.mse(mha.forward(mhax), mhatar)
+
+check_grad("MultiHeadAttention（x,wq,bq）", mha_loss, [mhax, mha.wq, mha.bq], 0.00001)
+
+// 单头且投影为恒等时，输出应当就是「自己对自己做注意力」的加权和
+var mha1 = ai.multihead(2, 1)
+var mh1x = ai.tensor([[1.0, 0.0], [0.0, 1.0]])
+var mh1o = mha1.forward(mh1x)
+check("MHA 单头前向可跑", mh1o.rows == 2 and mh1o.cols == 2)
+
+// 一步训练应让 loss 下降
+var mhaopt = ai.adam(mha.params(), 0.01)
+var mhal0 = mha_loss().data[0]
+mhaopt.zero_grad()
+mha_loss().backward()
+mhaopt.step()
+var mhal1 = mha_loss().data[0]
+check("MHA 一步训练 loss 下降", mhal1 < mhal0)
+
+// ==================== 22. 循环层 RNN ====================
+// 序列 = T 行，每行一个时间步；wih [hsz,insz]、whh [hsz,hsz]（对齐 PyTorch）
+var rseq = ai.rnn_layer(2, 3)
+check("RNN 参数张量 4 个", len(rseq.params()) == 4)
+var rsin = ai.param([[0.5, -0.3], [0.2, 0.7], [-0.4, 0.1]])
+var rso = rseq.forward(rsin)
+check("RNN 整序列输出 3x3", rso.rows == 3 and rso.cols == 3)
+var rlast = ai.rnn_last(2, 3)
+var rlo = rlast.forward(rsin)
+check("RNN last 输出 1x3", rlo.rows == 1 and rlo.cols == 3)
+
+// 语义：权重全零、只有 bih 给 1 -> 每步 h = tanh(1)
+var rzx = ai.tensor([[0.0, 0.0], [0.0, 0.0]])
+var rzw = ai.tensor([[0.0, 0.0], [0.0, 0.0], [0.0, 0.0]])
+var rzwh = ai.tensor([[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
+var rzb = ai.tensor([[1.0, 1.0, 1.0]])
+var rzb0 = ai.tensor([[0.0, 0.0, 0.0]])
+var rzo = core.rnn(rzx, rzw, rzwh, rzb, rzb0, 3, true)
+var rwant = ai.tanh(1.0)
+check("RNN 常数偏置每步 h=tanh(1)", core.iwa_abs(rzo.data[0] - rwant) < 1e-12 and core.iwa_abs(rzo.data[3] - rwant) < 1e-12)
+
+var rtar = ai.tensor([[0.1, 0.2, 0.3], [0.3, 0.1, 0.2], [0.0, 0.4, 0.1]])
+
+def rnn_seq_loss()
+    return ai.mse(rseq.forward(rsin), rtar)
+
+check_grad("RNN 整序列（x,wih,whh,bih,bhh）", rnn_seq_loss, [rsin, rseq.wih, rseq.whh, rseq.bih, rseq.bhh], 0.00001)
+check("RNN last 与序列末行一致", core.iwa_abs(core.rnn(rsin, rseq.wih, rseq.whh, rseq.bih, rseq.bhh, 3, false).data[0] - rseq.forward(rsin).data[6]) < 1e-15)
+
+var rlopt = ai.adam(rlast.params(), 0.05)
+var rll0 = ai.mse(rlast.forward(rsin), ai.tensor([[0.2, 0.2, 0.2]])).data[0]
+rlopt.zero_grad()
+ai.mse(rlast.forward(rsin), ai.tensor([[0.2, 0.2, 0.2]])).backward()
+rlopt.step()
+var rll1 = ai.mse(rlast.forward(rsin), ai.tensor([[0.2, 0.2, 0.2]])).data[0]
+check("RNN 一步训练 loss 下降", rll1 < rll0)
+
+// ==================== 23. 循环层 LSTM ====================
+// 门序 i, f, g, o（与 nn.LSTM 一致），wih 为 [4*hsz, insz]
+var lseq = ai.lstm_layer(2, 3)
+check("LSTM 参数张量 4 个", len(lseq.params()) == 4)
+check("LSTM wih 为 12x2", lseq.wih.rows == 12 and lseq.wih.cols == 2)
+var lso = lseq.forward(rsin)
+check("LSTM 整序列输出 3x3", lso.rows == 3 and lso.cols == 3)
+var llast = ai.lstm_last(2, 3)
+check("LSTM last 输出 1x3", llast.forward(rsin).rows == 1 and llast.forward(rsin).cols == 3)
+
+// 语义：全零权重 + 全零偏置 -> i=f=o=0.5、g=0 -> c=0、h=0
+var lg4 = 12
+var lz0 = ai.from_flat(arrfill(lg4 * 2, 0.0), lg4, 2)
+var lz1 = ai.from_flat(arrfill(lg4 * 3, 0.0), lg4, 3)
+var lz2 = ai.from_flat(arrfill(lg4, 0.0), 1, lg4)
+var lzo = core.lstm(rzx, lz0, lz1, lz2, lz2, 3, true)
+var lzsum = 0.0
+var lzi = 0
+while lzi < 6
+    lzsum = lzsum + core.iwa_abs(lzo.data[lzi])
+    lzi += 1
+check("LSTM 全零输入输出为 0", lzsum < 1e-15)
+
+def lstm_seq_loss()
+    return ai.mse(lseq.forward(rsin), rtar)
+
+check_grad("LSTM 整序列（x,wih,whh,bih,bhh）", lstm_seq_loss, [rsin, lseq.wih, lseq.whh, lseq.bih, lseq.bhh], 0.00001)
+check("LSTM last 与序列末行一致", core.iwa_abs(core.lstm(rsin, lseq.wih, lseq.whh, lseq.bih, lseq.bhh, 3, false).data[0] - lseq.forward(rsin).data[6]) < 1e-15)
+
+var llopt = ai.adam(llast.params(), 0.05)
+var lltar = ai.tensor([[0.2, 0.2, 0.2]])
+var lll0 = ai.mse(llast.forward(rsin), lltar).data[0]
+llopt.zero_grad()
+ai.mse(llast.forward(rsin), lltar).backward()
+llopt.step()
+var lll1 = ai.mse(llast.forward(rsin), lltar).data[0]
+check("LSTM 一步训练 loss 下降", lll1 < lll0)
+
+// ==================== 24. 反向注册表 ====================
+// 反向分发是表驱动的：bw_ops（名字）与 bw_fns（函数）同下标，bw_count 是条目数。
+// 这一节专治「加了算子忘登记」和「两张表错位」。
+var bn = core.bw_names()
+check("注册表条目数一致", len(bn) == core.bw_count and len(core.bw_ops) == core.bw_count and len(core.bw_fns) == core.bw_count)
+
+var dup = 0
+var di = 0
+while di < len(bn)
+    var dj = di + 1
+    while dj < len(bn)
+        if bn[di] == bn[dj]
+            dup = dup + 1
+        dj += 1
+    di += 1
+check("注册表无重名", dup == 0)
+
+var idxbad = 0
+var ii = 0
+while ii < len(bn)
+    if core.bw_index(bn[ii]) != ii
+        idxbad = idxbad + 1
+    if core.bw_registered(bn[ii]) == false
+        idxbad = idxbad + 1
+    ii += 1
+check("名字与下标对得上", idxbad == 0)
+check("未注册算子返回 false", core.bw_registered("no_such_op_xyz") == false)
+
+// 收集图里出现过的算子名，逐个要求已登记
+def ops_of(root)
+    var out = []
+    var stk = [root]
+    var si = 0
+    while si < len(stk)
+        var nd = stk[si]
+        if nd.op != ""
+            arrappend(out, nd.op)
+        for p in nd.prev
+            arrappend(stk, p)
+        si += 1
+    return out
+
+var g1 = core.mse(core.matmul(core.add(core.scale(p2x, 2.0), core.add_row(core.ones([1, 32]), core.zeros([1, 32]))), core.ones([32, 1])), ai.tensor([[0.5]]))
+var g2 = core.mse(core.transpose(core.tanh_t(core.relu_t(core.sigmoid_t(core.log_t(core.exp_t(ai.tensor([[0.1, 0.2]]))))))), ai.tensor([[0.1], [0.2]]))
+var g3 = ai.mse(p2.forward(p2x), p2tar)
+var g4 = ai.mse(mha.forward(mhax), mhatar)
+var g5 = ai.mse(core.rnn(rsin, rseq.wih, rseq.whh, rseq.bih, rseq.bhh, 3, true), rtar)
+var g6 = ai.mse(core.lstm(rsin, lseq.wih, lseq.whh, lseq.bih, lseq.bhh, 3, true), rtar)
+
+var allops = []
+for gg in [g1, g2, g3, g4, g5, g6]
+    for o in ops_of(gg)
+        arrappend(allops, o)
+
+var missing = 0
+for o in allops
+    if core.bw_registered(o) == false
+        missing = missing + 1
+        print("   未登记：" + o)
+check("图上 " + to_str(len(allops)) + " 个节点的算子全部已登记", missing == 0)
+
+check("关键算子都在表里", core.bw_registered("linear") and core.bw_registered("lstm") and core.bw_registered("conv2d") and core.bw_registered("mha") and core.bw_registered("maxpool2d"))
+
+// ==================== 25. 批量循环 ====================
+// x 为 [B*T, insz]，第 (b,t) 步落在第 b*T+t 行；隐状态按 [B, hsz] 展平。
+// seq=true 输出 [B*T, hsz]；seq=false 只输出各条最后一步，[B, hsz]。
+var bhsz = 3
+var binsz = 2
+var btl = 3
+var bbz = 3
+
+var bwih = ai.param([[0.3, -0.2], [0.1, 0.4], [-0.5, 0.2]])
+var bwhh = ai.param([[0.2, 0.1, -0.3], [-0.4, 0.5, 0.1], [0.3, -0.2, 0.6]])
+var bbih = ai.param([[0.1, -0.1, 0.05]])
+var bbhh = ai.param([[-0.02, 0.03, 0.0]])
+var bx = ai.param([[0.5, -0.3], [0.2, 0.7], [-0.4, 0.1],
+                   [0.9, 0.1], [-0.2, -0.5], [0.3, 0.3],
+                   [-0.7, 0.4], [0.0, 0.2], [0.6, -0.1]])
+
+def bslice(src, bno)
+    var rows = []
+    var st = bno * btl * binsz
+    var r = 0
+    while r < btl
+        var line = []
+        var c = 0
+        while c < binsz
+            arrappend(line, src.data[st + r * binsz + c])
+            c += 1
+        arrappend(rows, line)
+        r += 1
+    return ai.tensor(rows)
+
+var btar = ai.tensor([[0.1, 0.2, 0.3], [0.3, 0.1, 0.2], [0.0, 0.4, 0.1],
+                      [-0.1, 0.2, 0.0], [0.2, -0.2, 0.1], [0.1, 0.1, -0.1],
+                      [0.3, 0.0, -0.2], [0.0, 0.1, 0.2], [-0.2, 0.3, 0.1]])
+var btarl = ai.tensor([[0.1, 0.2, 0.3], [0.3, 0.1, 0.2], [0.0, 0.4, 0.1]])
+
+// ---- RNN 批量 ----
+var rb3 = core.rnn_b(bx, bwih, bwhh, bbih, bbhh, bhsz, btl, bbz, true)
+check("rnn_b 整序列输出 9x3", rb3.rows == 9 and rb3.cols == 3)
+var rbd = 0.0
+var bb = 0
+while bb < bbz
+    var rone = core.rnn(bslice(bx, bb), bwih, bwhh, bbih, bbhh, bhsz, true)
+    var q = 0
+    while q < btl * bhsz
+        rbd = rbd + core.iwa_abs(rone.data[q] - rb3.data[bb * btl * bhsz + q])
+        q += 1
+    bb += 1
+check("rnn_b 与逐条 rnn 逐位相同（差 " + to_str(rbd) + "）", rbd < 1e-15)
+
+var rbl = core.rnn_b(bx, bwih, bwhh, bbih, bbhh, bhsz, btl, bbz, false)
+check("rnn_b last 输出 3x3", rbl.rows == 3 and rbl.cols == 3)
+var rbl2 = 0.0
+var bb2 = 0
+while bb2 < bbz
+    var q2 = 0
+    while q2 < bhsz
+        rbl2 = rbl2 + core.iwa_abs(rbl.data[bb2 * bhsz + q2] - rb3.data[bb2 * btl * bhsz + (btl - 1) * bhsz + q2])
+        q2 += 1
+    bb2 += 1
+check("rnn_b last 等于各条末行（差 " + to_str(rbl2) + "）", rbl2 < 1e-15)
+
+// 独立性：只改第 0 条的输入，后两条输出必须一动不动
+var bmut = []
+for v in bx.data
+    arrappend(bmut, v)
+var mb = 0
+while mb < btl * binsz
+    bmut[mb] = bmut[mb] + 0.5
+    mb += 1
+var rbq = core.rnn_b(ai.from_flat(bmut, bbz * btl, binsz), bwih, bwhh, bbih, bbhh, bhsz, btl, bbz, true)
+var rbiso = 0.0
+var ii = btl * bhsz
+while ii < bbz * btl * bhsz
+    rbiso = rbiso + core.iwa_abs(rbq.data[ii] - rb3.data[ii])
+    ii += 1
+check("rnn_b 各条互不串味（差 " + to_str(rbiso) + "）", rbiso < 1e-15)
+
+def rb_loss()
+    return ai.mse(core.rnn_b(bx, bwih, bwhh, bbih, bbhh, bhsz, btl, bbz, true), btar)
+
+check_grad("rnn_b 整序列（x,wih,whh,bih,bhh）", rb_loss, [bx, bwih, bwhh, bbih, bbhh], 0.00001)
+
+def rbl_loss()
+    return ai.mse(core.rnn_b(bx, bwih, bwhh, bbih, bbhh, bhsz, btl, bbz, false), btarl)
+
+check_grad("rnn_b last 模式（x,bih）", rbl_loss, [bx, bbih], 0.00001)
+
+// ---- LSTM 批量 ----
+var lbg = 12
+var lbwih = ai.param([[0.2, -0.1], [0.1, 0.3], [-0.2, 0.2], [0.05, -0.15],
+                      [0.3, 0.1], [-0.1, 0.2], [0.2, -0.3], [0.0, 0.1],
+                      [-0.2, 0.3], [0.1, -0.1], [0.4, 0.2], [-0.3, 0.0]])
+var lbwhh = ai.param([[0.1, -0.2, 0.3], [0.2, 0.1, -0.1], [-0.3, 0.2, 0.1], [0.0, 0.1, -0.2],
+                      [0.3, 0.0, -0.1], [-0.1, 0.3, 0.2], [0.2, -0.2, 0.1], [0.1, 0.0, 0.3],
+                      [0.0, 0.2, -0.3], [0.2, -0.1, 0.1], [-0.1, 0.1, 0.2], [0.3, 0.2, 0.0]])
+var lbbih = ai.param([[0.1, 0.0, -0.1, 0.2, 0.1, 0.0, -0.2, 0.1, 0.0, 0.2, 0.1, -0.1]])
+var lbbhh = ai.param([[0.0, 0.1, 0.0, -0.1, 0.0, 0.1, 0.1, 0.0, -0.1, 0.0, 0.1, 0.0]])
+
+var lb3 = core.lstm_b(bx, lbwih, lbwhh, lbbih, lbbhh, bhsz, btl, bbz, true)
+check("lstm_b 整序列输出 9x3", lb3.rows == 9 and lb3.cols == 3)
+var lbd = 0.0
+var lb_i = 0
+while lb_i < bbz
+    var lone = core.lstm(bslice(bx, lb_i), lbwih, lbwhh, lbbih, lbbhh, bhsz, true)
+    var lk = 0
+    while lk < btl * bhsz
+        lbd = lbd + core.iwa_abs(lone.data[lk] - lb3.data[lb_i * btl * bhsz + lk])
+        lk += 1
+    lb_i += 1
+check("lstm_b 与逐条 lstm 逐位相同（差 " + to_str(lbd) + "）", lbd < 1e-15)
+
+var lbl3 = core.lstm_b(bx, lbwih, lbwhh, lbbih, lbbhh, bhsz, btl, bbz, false)
+check("lstm_b last 输出 3x3", lbl3.rows == 3 and lbl3.cols == 3)
+var lbd2 = 0.0
+var lb_j = 0
+while lb_j < bbz
+    var lk2 = 0
+    while lk2 < bhsz
+        lbd2 = lbd2 + core.iwa_abs(lbl3.data[lb_j * bhsz + lk2] - lb3.data[lb_j * btl * bhsz + (btl - 1) * bhsz + lk2])
+        lk2 += 1
+    lb_j += 1
+check("lstm_b last 等于各条末行（差 " + to_str(lbd2) + "）", lbd2 < 1e-15)
+
+var lbq = core.lstm_b(ai.from_flat(bmut, bbz * btl, binsz), lbwih, lbwhh, lbbih, lbbhh, bhsz, btl, bbz, true)
+var lbiso = 0.0
+var lii = btl * bhsz
+while lii < bbz * btl * bhsz
+    lbiso = lbiso + core.iwa_abs(lbq.data[lii] - lb3.data[lii])
+    lii += 1
+check("lstm_b 各条互不串味（差 " + to_str(lbiso) + "）", lbiso < 1e-15)
+
+def lb_loss()
+    return ai.mse(core.lstm_b(bx, lbwih, lbwhh, lbbih, lbbhh, bhsz, btl, bbz, true), btar)
+
+check_grad("lstm_b 整序列（x,wih,whh,bih,bhh）", lb_loss, [bx, lbwih, lbwhh, lbbih, lbbhh], 0.00001)
+
+def lbl_loss()
+    return ai.mse(core.lstm_b(bx, lbwih, lbwhh, lbbih, lbbhh, bhsz, btl, bbz, false), btarl)
+
+check_grad("lstm_b last 模式（x,bih）", lbl_loss, [bx, lbbih], 0.00001)
+
+// ---- 层封装 ----
+var rbt = ai.rnn_batch(2, 3, btl, bbz)
+check("RNNBatch 参数张量 4 个", len(rbt.params()) == 4)
+check("RNNBatch forward 9x3", rbt.forward(bx).rows == 9 and rbt.forward(bx).cols == 3)
+check("RNNBatch forward_last 3x3", rbt.forward_last(bx).rows == 3 and rbt.forward_last(bx).cols == 3)
+
+var rbtopt = ai.adam(rbt.params(), 0.05)
+var rbtl0 = ai.mse(rbt.forward_last(bx), btarl).data[0]
+rbtopt.zero_grad()
+ai.mse(rbt.forward_last(bx), btarl).backward()
+rbtopt.step()
+var rbtl1 = ai.mse(rbt.forward_last(bx), btarl).data[0]
+check("RNNBatch 一步训练 loss 下降", rbtl1 < rbtl0)
+
+var lbt = ai.lstm_batch(2, 3, btl, bbz)
+check("LSTMBatch 参数张量 4 个", len(lbt.params()) == 4)
+check("LSTMBatch forward 9x3", lbt.forward(bx).rows == 9 and lbt.forward(bx).cols == 3)
+check("LSTMBatch forward_last 3x3", lbt.forward_last(bx).rows == 3 and lbt.forward_last(bx).cols == 3)
+
+var lbtopt = ai.adam(lbt.params(), 0.05)
+var lbtl0 = ai.mse(lbt.forward_last(bx), btarl).data[0]
+lbtopt.zero_grad()
+ai.mse(lbt.forward_last(bx), btarl).backward()
+lbtopt.step()
+var lbtl1 = ai.mse(lbt.forward_last(bx), btarl).data[0]
+check("LSTMBatch 一步训练 loss 下降", lbtl1 < lbtl0)
+
+// ==================== 26. 批量多头注意力 ====================
+// 输入 [B*T, dim]，第 b 条占第 b*T..b*T+T-1 行；注意力只在条内做。
+var mdim = 4
+var mheads = 2
+var mtl = 3
+var mbs = 2
+
+var mq = ai.param([[0.5, -0.3, 0.2, 0.1], [0.2, 0.7, -0.1, 0.4], [-0.4, 0.1, 0.6, -0.2],
+                   [0.9, 0.1, -0.5, 0.3], [-0.2, -0.5, 0.2, 0.7], [0.3, 0.3, -0.1, 0.2]])
+var mkx = ai.param([[0.1, 0.2, -0.3, 0.5], [0.4, -0.2, 0.1, 0.0], [-0.2, 0.3, 0.4, -0.1],
+                    [-0.1, 0.5, 0.2, 0.3], [0.6, 0.0, -0.2, 0.1], [0.2, -0.4, 0.3, 0.5]])
+var mvx = ai.param([[0.3, -0.1, 0.4, 0.2], [-0.5, 0.2, 0.1, 0.6], [0.2, 0.4, -0.2, 0.0],
+                    [0.1, 0.3, 0.5, -0.3], [0.4, -0.2, 0.0, 0.2], [-0.3, 0.1, 0.6, 0.4]])
+
+def mslice(src, bno)
+    var rows = []
+    var i = 0
+    while i < mtl
+        var line = []
+        var j = 0
+        while j < mdim
+            arrappend(line, src.data[(bno * mtl + i) * mdim + j])
+            j += 1
+        arrappend(rows, line)
+        i += 1
+    return ai.tensor(rows)
+
+var mob = core.multihead_attention_b(mq, mkx, mvx, mheads, mtl, mbs)
+check("mha_b 输出 6x4", mob.rows == 6 and mob.cols == 4)
+
+var mdiff = 0.0
+var mbi = 0
+while mbi < mbs
+    var mone = core.multihead_attention(mslice(mq, mbi), mslice(mkx, mbi), mslice(mvx, mbi), mheads)
+    var mti = 0
+    while mti < mtl * mdim
+        mdiff = mdiff + core.iwa_abs(mone.data[mti] - mob.data[mbi * mtl * mdim + mti])
+        mti += 1
+    mbi += 1
+check("mha_b 与逐条 mha 逐位相同（差 " + to_str(mdiff) + "）", mdiff < 1e-15)
+
+var mtar = ai.tensor([[0.1, 0.2, 0.3, 0.0], [0.3, 0.1, 0.2, 0.1], [0.0, 0.4, 0.1, 0.2],
+                      [-0.1, 0.2, 0.0, 0.3], [0.2, -0.2, 0.1, 0.0], [0.1, 0.1, -0.1, 0.4]])
+
+def mha_b_loss()
+    return core.mse(core.multihead_attention_b(mq, mkx, mvx, mheads, mtl, mbs), mtar)
+
+check_grad("mha_b（q,k,v）", mha_b_loss, [mq, mkx, mvx], 0.00001)
+
+var mqmut = []
+for v in mq.data
+    arrappend(mqmut, v)
+var mz = 0
+while mz < mtl * mdim
+    mqmut[mz] = mqmut[mz] + 0.5
+    mz += 1
+var momut = core.multihead_attention_b(ai.from_flat(mqmut, mtl * mbs, mdim), mkx, mvx, mheads, mtl, mbs)
+var miso = 0.0
+var mw = mtl * mdim
+while mw < mtl * mbs * mdim
+    miso = miso + core.iwa_abs(momut.data[mw] - mob.data[mw])
+    mw += 1
+check("mha_b 条间互不串味（差 " + to_str(miso) + "）", miso < 1e-15)
+
+var mbl = ai.multihead_batch(mdim, mheads, mtl, mbs)
+check("MHA-Batch 参数张量 8 个", len(mbl.params()) == 8)
+var mbx = ai.param([[0.5, -0.3, 0.2, 0.1], [0.2, 0.7, -0.1, 0.4], [-0.4, 0.1, 0.6, -0.2],
+                    [0.9, 0.1, -0.5, 0.3], [-0.2, -0.5, 0.2, 0.7], [0.3, 0.3, -0.1, 0.2]])
+check("MHA-Batch 前向 6x4", mbl.forward(mbx).rows == 6 and mbl.forward(mbx).cols == 4)
+
+var mblopt = ai.adam(mbl.params(), 0.05)
+var mbll0 = ai.mse(mbl.forward(mbx), mtar).data[0]
+mblopt.zero_grad()
+ai.mse(mbl.forward(mbx), mtar).backward()
+mblopt.step()
+var mbll1 = ai.mse(mbl.forward(mbx), mtar).data[0]
+check("MHA-Batch 一步训练 loss 下降", mbll1 < mbll0)
+
+// ==================== 27. 形状写法 / 参数初值 / 命名空间转发 ====================
+var z1 = core.zeros([2, 3])
+var z2 = core.zeros(2, 3)
+check("zeros 支持 [行,列] 与 (行,列) 两种写法",
+      z1.rows == 2 and z1.cols == 3 and z2.rows == 2 and z2.cols == 3 and len(z2.data) == 6)
+var o1 = core.ones(4, 2)
+check("ones 支持 (行,列)", o1.rows == 4 and o1.cols == 2 and o1.data[0] == 1.0)
+
+var zbad = ""
+try
+    core.zeros(3)
+catch e
+    set zbad = to_str(e)
+check("zeros 形状写错时给出可读提示", len(zbad) > 0 and strfind(zbad, "形状要写成") >= 0)
+
+var gparam = core.param([[1.0, 2.0], [3.0, 4.0]])
+check("param 的 grad 一开始就是全 0 数组",
+      len(gparam.grad) == 4 and gparam.grad[0] == 0.0 and gparam.grad[3] == 0.0)
+var greq = core.tensor([[1.0]])
+check("非参数的 grad 仍是空数组", len(greq.grad) == 0)
+
+check("ai.add_row 顶层可见（子模块转发）",
+      ai.add_row(ai.ones([1, 2]), ai.zeros([1, 2])).data[0] == 1.0)
+check("ai.onehot 顶层可见", len(ai.onehot([0, 2], 3)) == 2)
+check("ai.accuracy 顶层可见", ai.accuracy([1, 0], [1, 0]) == 1.0)
+
+// ==================== 汇总 ====================
+print("----------------")
+print("共 " + to_str(total) + " 项，失败 " + to_str(fails) + " 项")
+if fails == 0
+    print("扩展能力自测：全部通过")
+else
+    print("扩展能力自测：有失败项")

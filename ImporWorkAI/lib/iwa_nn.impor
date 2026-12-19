@@ -1,0 +1,232 @@
+// iwa_nn.impor — ImporWorkAI 网络层（纯 Impor）
+// 依赖 iwa_core。所有层都有 forward(x) 与 params()；Sequential 串起来。
+//
+// 使用：
+//   import iwa_nn as nn
+//   var model = nn.mlp([2, 8, 1], "tanh")
+//   var p = model.forward(x)
+
+import iwa_core as ai
+
+// Xavier 均匀初始化：bound = sqrt(6 / (fan_in + fan_out))
+def xavier(fin, fout)
+    var bound = ai.sqrt(6.0 / (fin + fout))
+    var rows = []
+    var i = 0
+    while i < fin
+        var row = []
+        var j = 0
+        while j < fout
+            arrappend(row, ai.randf() * 2.0 * bound - bound)
+            j += 1
+        arrappend(rows, row)
+        i += 1
+    return ai.param(rows)
+
+def zero_param(fout)
+    var row = arrfill(fout, 0.0)
+    var rows = [row]
+    return ai.param(rows)
+
+// ==================== 层 ====================
+
+class Linear
+    def __init__(fin, fout)
+        set self.w = xavier(fin, fout)
+        set self.b = zero_param(fout)
+    def forward(x)
+        return ai.linear(x, self.w, self.b)
+    def params()
+        return [self.w, self.b]
+    def show()
+        return "Linear(" + str(self.w.rows) + "->" + str(self.w.cols) + ")"
+
+class ReLU
+    def forward(x)
+        return ai.relu_t(x)
+    def params()
+        var out = []
+        return out
+    def show()
+        return "ReLU"
+
+class Sigmoid
+    def forward(x)
+        return ai.sigmoid_t(x)
+    def params()
+        var out = []
+        return out
+    def show()
+        return "Sigmoid"
+
+class Tanh
+    def forward(x)
+        return ai.tanh_t(x)
+    def params()
+        var out = []
+        return out
+    def show()
+        return "Tanh"
+
+class Softmax
+    def forward(x)
+        return ai.softmax_t(x)
+    def params()
+        var out = []
+        return out
+    def show()
+        return "Softmax"
+
+// 恒等层，方便占位
+class Identity
+    def forward(x)
+        return x
+    def params()
+        var out = []
+        return out
+    def show()
+        return "Identity"
+
+// 训练期按概率把元素置零，预测期直通。p 用 0-1 之间的小数。
+class Dropout
+    def __init__(rate)
+        set self.rate = rate
+        set self.train = true
+    def forward(x)
+        if self.train == false
+            return x
+        if self.rate <= 0.0
+            return x
+        var flat = []
+        var keep = 1.0 / (1.0 - self.rate)
+        var i = 0
+        while i < len(x.data)
+            if ai.randf() < self.rate
+                arrappend(flat, 0.0)
+            else
+                arrappend(flat, x.data[i] * keep)
+            i += 1
+        return ai.from_flat(flat, x.rows, x.cols)
+    def params()
+        var out = []
+        return out
+    def show()
+        return "Dropout(" + str(self.rate) + ")"
+
+
+// ==================== 容器 ====================
+
+// 容器里可以放“层对象”，也可以直接放函数（如 ai.relu），这里统一调用
+def layer_forward(l, v)
+    if type_of(l) == "func"
+        return l(v)
+    return l.forward(v)
+
+class Sequential
+    def __init__(layers)
+        set self.layers = layers
+    def forward(x)
+        var v = x
+        for l in self.layers
+            v = layer_forward(l, v)
+        return v
+    def params()
+        var out = []
+        for l in self.layers
+            if type_of(l) != "func"
+                for p in l.params()
+                    arrappend(out, p)
+        return out
+    def zero_grad()
+        for p in self.params()
+            p.zero_grad()
+    def count_params()
+        var total = 0
+        for p in self.params()
+            total = total + len(p.data)
+        return total
+    def show()
+        var parts = []
+        for l in self.layers
+            if type_of(l) == "func"
+                arrappend(parts, "fn")
+            else
+                arrappend(parts, l.show())
+        return strjoin(parts, " -> ")
+
+
+// ==================== 便捷构造 ====================
+
+// sizes 例：[2, 8, 1]；act 取 "relu" / "tanh" / "sigmoid"
+def mlp(sizes, act)
+    var layers = []
+    var i = 0
+    while i < len(sizes) - 1
+        arrappend(layers, new Linear(sizes[i], sizes[i + 1]))
+        if i < len(sizes) - 2
+            if act == "relu"
+                arrappend(layers, new ReLU())
+            else
+                if act == "tanh"
+                    arrappend(layers, new Tanh())
+                else
+                    arrappend(layers, new Sigmoid())
+        i += 1
+    return new Sequential(layers)
+
+
+// ==================== 损失 ====================
+
+def mse(p, y)
+    return ai.mse(p, y)
+
+def bce(p, y)
+    return ai.bce(p, y)
+
+def bce_logits(z, y)
+    return ai.bce_logits(z, y)
+
+def cross_entropy(logits, labels)
+    return ai.softmax_xent(logits, labels)
+
+
+// ==================== 预测工具 ====================
+
+// 二分类：概率 >= thr 判 1
+def predict_binary(probs, thr)
+    var out = []
+    var i = 0
+    while i < len(probs.data)
+        if probs.data[i] >= thr
+            arrappend(out, 1)
+        else
+            arrappend(out, 0)
+        i += 1
+    return out
+
+// 多分类：取每行最大值下标
+def predict_classes(logits)
+    return logits.argmax_rows()
+
+// ==================== 工厂函数（new 只认简单类名，跨模块用函数造实例） ====================
+
+def linear_layer(fin, fout)
+    return new Linear(fin, fout)
+
+def relu_layer()
+    return new ReLU()
+
+def sigmoid_layer()
+    return new Sigmoid()
+
+def tanh_layer()
+    return new Tanh()
+
+def softmax_layer()
+    return new Softmax()
+
+def dropout(rate)
+    return new Dropout(rate)
+
+def sequential(layers)
+    return new Sequential(layers)

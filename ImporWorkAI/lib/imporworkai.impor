@@ -1,0 +1,643 @@
+// imporworkai.impor — ImporWorkAI 统一入口（纯 Impor 实现）
+//
+//   import imporworkai as ai
+//   var model = ai.nn.mlp([2, 8, 1], "tanh")         // 网络层
+//   var opt = new ai.optim.Adam(model.params(), 0.05) // 优化器
+//   var loss = ai.bce(model.forward(x), y)            // 损失
+//   loss.backward(); opt.step()
+//
+// 子模块：core（张量/自动求导/数学）、nn（层/损失）、optim（优化器）、
+//         data（分批/标准化）、metrics（指标）、io（存取）。
+
+import iwa_core as core
+import iwa_nn as nn
+import iwa_optim as optim
+import iwa_data as data
+import iwa_metrics as metrics
+import iwa_io as io
+import iwa_math as mathx
+import iwa_layer as layer
+import iwa_loss as lfn
+import iwa_train as train
+import iwa_export as ex
+import iwa_conv as cv
+import iwa_rnn as rnnx
+import iwa_util as util
+
+export core
+export nn
+export optim
+export data
+export metrics
+export io
+export mathx
+export layer
+export lfn
+export train
+
+// ---------- 顶层快捷函数（与 imporai 同名，便于迁移） ----------
+
+def set_seed(n)
+    core.set_seed(n)
+
+def tensor(rows)
+    return core.tensor(rows)
+
+def param(rows)
+    return core.param(rows)
+
+def from_flat(flat, rows, cols)
+    return core.from_flat(flat, rows, cols)
+
+def zeros(shape)
+    return core.zeros(shape)
+
+def ones(shape)
+    return core.ones(shape)
+
+def randn(shape)
+    return core.randn(shape)
+
+def uniform(shape, lo, hi)
+    return core.uniform(shape, lo, hi)
+
+def array(values)
+    return core.array(values)
+
+def add(x, y)
+    return core.add(x, y)
+
+def sub(x, y)
+    return core.sub(x, y)
+
+def mul(x, y)
+    return core.mul(x, y)
+
+def scale(x, s)
+    return core.scale(x, s)
+
+def matmul(x, y)
+    return core.matmul(x, y)
+
+def linear(x, w, b)
+    return core.linear(x, w, b)
+
+def relu(x)
+    return core.relu_t(x)
+
+def sigmoid(x)
+    return core.sigmoid_t(x)
+
+def tanh_t(x)
+    return core.tanh_t(x)
+
+def log_t(x)
+    return core.log_t(x)
+
+def softmax(x)
+    return core.softmax_t(x)
+
+def sum_all(x)
+    return core.sum_all(x)
+
+def mean(x)
+    return core.mean(x)
+
+def bce(p, y)
+    return core.bce(p, y)
+
+def bce_logits(z, y)
+    return core.bce_logits(z, y)
+
+def mse(p, y)
+    return core.mse(p, y)
+
+def softmax_xent(logits, labels)
+    return core.softmax_xent(logits, labels)
+
+def iwa_abs(x)
+    return core.iwa_abs(x)
+
+def sqrt(x)
+    return core.sqrt(x)
+
+def exp(x)
+    return core.exp(x)
+
+def log(x)
+    return core.log(x)
+
+def tanh(x)
+    return core.tanh(x)
+
+def powf(x, y)
+    return core.powf(x, y)
+
+def randf()
+    return core.randf()
+
+def save_model(path, params)
+    return io.save_params(path, params)
+
+def load_model(path)
+    return io.load_params(path)
+
+def load_into(path, params)
+    return io.load_into(path, params)
+
+// ---------- 层与优化器工厂（new 只认简单类名，这里统一用函数造实例） ----------
+
+def mlp(sizes, act)
+    return nn.mlp(sizes, act)
+
+def linear_layer(fin, fout)
+    return nn.linear_layer(fin, fout)
+
+def sequential(layers)
+    return nn.sequential(layers)
+
+def sgd(params, lr)
+    return optim.sgd(params, lr)
+
+def momentum(params, lr, mo)
+    return optim.momentum(params, lr, mo)
+
+def adam(params, lr)
+    return optim.adam(params, lr)
+
+def rmsprop(params, lr, beta)
+    return optim.rmsprop(params, lr, beta)
+
+def dropout(rate)
+    return nn.dropout(rate)
+
+def set_grad_mode(on)
+    return core.set_grad_mode(on)
+
+def grad_mode()
+    return core.grad_mode()
+
+def sin(x)
+    return mathx.sin(x)
+
+def cos(x)
+    return mathx.cos(x)
+
+def tan(x)
+    return mathx.tan(x)
+
+def pi()
+    return mathx.pi()
+
+def huber(p, y, delta)
+    return core.huber(p, y, delta)
+
+def bce_weighted(z, y, pos_w)
+    return core.bce_logits_w(z, y, pos_w)
+
+def xent_smooth(logits, labels, smooth)
+    return core.softmax_xent_smooth(logits, labels, smooth)
+
+def batchnorm(features)
+    return layer.batchnorm(features)
+
+def layernorm(features)
+    return layer.layernorm(features)
+
+def embedding(vocab, dim)
+    return layer.embedding(vocab, dim)
+
+def attention(dim)
+    return layer.attention(dim)
+
+def multihead(dim, heads)
+    return layer.multihead(dim, heads)
+
+def multihead_batch(dim, heads, tl, bs)
+    return layer.multihead_batch(dim, heads, tl, bs)
+
+def positional(dim, max_len)
+    return layer.positional(dim, max_len)
+
+// ---------- 卷积 / 池化 ----------
+def conv1d_layer(cin, cout, k, stride)
+    return cv.conv1d_layer(cin, cout, k, stride)
+
+def maxpool(window, stride, channels)
+    return cv.maxpool(window, stride, channels)
+
+def flatten()
+    return cv.flatten()
+
+// 二维：kernel/stride 方形，pad 对称，hh/ww 为输入高宽（PyTorch Conv2d 语义）
+def conv2d_layer(cin, cout, k, stride, pad, hh, ww)
+    return cv.conv2d_layer(cin, cout, k, stride, pad, hh, ww)
+
+def maxpool2d(k, stride, channels, hh, ww)
+    return cv.maxpool2d(k, stride, channels, hh, ww)
+
+// 循环层：x 为 [T, insz]，一个序列一份；last 系列只返回最后一步 [1, hsz]
+def rnn_layer(insz, hsz)
+    return rnnx.rnn_layer(insz, hsz)
+
+def rnn_last(insz, hsz)
+    return rnnx.rnn_last(insz, hsz)
+
+def lstm_layer(insz, hsz)
+    return rnnx.lstm_layer(insz, hsz)
+
+def lstm_last(insz, hsz)
+    return rnnx.lstm_last(insz, hsz)
+
+// 批量版：x 为 [B*T, insz]，forward 返回 [B*T, hsz]，forward_last 返回 [B, hsz]
+def rnn_batch(insz, hsz, tl, bs)
+    return rnnx.rnn_batch(insz, hsz, tl, bs)
+
+def lstm_batch(insz, hsz, tl, bs)
+    return rnnx.lstm_batch(insz, hsz, tl, bs)
+
+// ---------- 诊断工具 ----------
+def grad_check(name, fn, params, eps)
+    return util.grad_check(name, fn, params, eps)
+
+def grad_check_report(name, fn, params, eps)
+    return util.grad_check_report(name, fn, params, eps)
+
+def param_count(params)
+    return util.param_count(params)
+
+def summary(model)
+    return util.summary(model)
+
+// ---------- 平台衰减 / CSV ----------
+def plateau(opt, factor, patience, min_lr)
+    return optim.plateau(opt, factor, patience, min_lr)
+
+def read_csv(path, skip)
+    return data.read_csv(path, skip)
+
+def write_csv(path, rows)
+    return data.write_csv(path, rows)
+
+def read_csv_xy(path, skip, label_col)
+    return data.read_csv_xy(path, skip, label_col)
+
+def adamw(params, lr)
+    return optim.adamw(params, lr)
+
+def adagrad(params, lr)
+    return optim.adagrad(params, lr)
+
+def nadam(params, lr)
+    return optim.nadam(params, lr)
+
+def cosine_value(epoch, base_lr, total, warmup, min_lr)
+    return optim.cosine_value(epoch, base_lr, total, warmup, min_lr)
+
+def cosine_lr(opt, base_lr, total, warmup, min_lr)
+    return optim.cosine_lr(opt, base_lr, total, warmup, min_lr)
+
+def exponential_lr(opt, gamma)
+    return optim.exponential_lr(opt, gamma)
+
+def fit(model, opt, kind, xs, target, labels, epochs, bs, do_shuffle, verbose)
+    return train.fit(model, opt, kind, xs, target, labels, epochs, bs, do_shuffle, verbose)
+
+def evaluate(model, kind, xs, target, labels, smooth, delta)
+    return train.evaluate(model, kind, xs, target, labels, smooth, delta)
+
+def predict_raw(model, xs)
+    return train.predict_raw(model, xs)
+
+def predict_proba(model, xs)
+    return train.predict_proba(model, xs)
+
+def emit_model(path, sizes, act, params, meta, samples)
+    return ex.emit_mlp(path, sizes, act, params, meta, samples)
+
+def early_stopping(patience, min_delta)
+    return train.early_stopping(patience, min_delta)
+
+def steplr(opt, step_size, gamma)
+    return optim.steplr(opt, step_size, gamma)
+
+// ---------- 导出顶层 API ----------
+export set_seed export tensor export param export from_flat export zeros export ones export randn export uniform export array export add export sub export mul export scale export matmul export linear export relu export sigmoid export tanh_t export log_t export softmax export sum_all export mean export bce
+export bce_logits export mse export softmax_xent export iwa_abs
+export sqrt export exp export log export tanh export powf export randf export save_model export load_model export load_into export mlp export linear_layer export sequential export sgd export momentum export adam export rmsprop export steplr
+export set_grad_mode
+export grad_mode
+export sin
+export cos
+export tan
+export pi
+export huber
+export bce_weighted
+export xent_smooth
+export batchnorm
+export layernorm
+export embedding
+export attention
+export positional
+export adamw
+export adagrad
+export nadam
+export cosine_value
+export cosine_lr
+export exponential_lr
+export fit
+export evaluate
+export predict_raw
+export predict_proba
+export early_stopping
+export dropout
+export emit_model
+export plateau
+export read_csv
+export write_csv
+export read_csv_xy
+export conv1d_layer
+export maxpool
+export flatten
+export conv2d_layer
+export maxpool2d
+export multihead
+export multihead_batch
+export rnn_layer
+export rnn_last
+export lstm_layer
+export lstm_last
+export rnn_batch
+export lstm_batch
+export grad_check
+export grad_check_report
+export param_count
+export summary
+
+// ===== BEGIN auto-ns: 由 tools/gen_ai_ns.py 生成，勿手改 =====
+// 这些包装让 `ai.名字` 与 `ai.子模块.名字` 等价；改子模块后重跑生成器。
+def num(v)
+    return core.num(v)
+def shape_rc(shape, cols, who)
+    return core.shape_rc(shape, cols, who)
+def bw_add(t, g)
+    return core.bw_add(t, g)
+def bw_sub(t, g)
+    return core.bw_sub(t, g)
+def bw_mul(t, g)
+    return core.bw_mul(t, g)
+def bw_scale(t, g)
+    return core.bw_scale(t, g)
+def bw_add_scalar(t, g)
+    return core.bw_add_scalar(t, g)
+def bw_add_row(t, g)
+    return core.bw_add_row(t, g)
+def bw_bce(t, g)
+    return core.bw_bce(t, g)
+def bw_bce_logits(t, g)
+    return core.bw_bce_logits(t, g)
+def bw_linear(t, g)
+    return core.bw_linear(t, g)
+def bw_mse(t, g)
+    return core.bw_mse(t, g)
+def bw_bce_w(t, g)
+    return core.bw_bce_w(t, g)
+def bw_xent_smooth(t, g)
+    return core.bw_xent_smooth(t, g)
+def bw_batchnorm(t, g)
+    return core.bw_batchnorm(t, g)
+def bw_layernorm(t, g)
+    return core.bw_layernorm(t, g)
+def bw_embedding(t, g)
+    return core.bw_embedding(t, g)
+def bw_huber(t, g)
+    return core.bw_huber(t, g)
+def bw_matmul(t, g)
+    return core.bw_matmul(t, g)
+def bw_transpose(t, g)
+    return core.bw_transpose(t, g)
+def bw_sum(t, g)
+    return core.bw_sum(t, g)
+def bw_relu(t, g)
+    return core.bw_relu(t, g)
+def bw_tanh(t, g)
+    return core.bw_tanh(t, g)
+def bw_sigmoid(t, g)
+    return core.bw_sigmoid(t, g)
+def bw_log(t, g)
+    return core.bw_log(t, g)
+def bw_exp(t, g)
+    return core.bw_exp(t, g)
+def bw_softmax(t, g)
+    return core.bw_softmax(t, g)
+def bw_softmax_xent(t, g)
+    return core.bw_softmax_xent(t, g)
+def bw_conv1d(t, g)
+    return core.bw_conv1d(t, g)
+def bw_maxpool1d(t, g)
+    return core.bw_maxpool1d(t, g)
+def bw_conv2d(t, g)
+    return core.bw_conv2d(t, g)
+def bw_maxpool2d(t, g)
+    return core.bw_maxpool2d(t, g)
+def bw_mha(t, g)
+    return core.bw_mha(t, g)
+def bw_mha_b(t, g)
+    return core.bw_mha_b(t, g)
+def bw_rnn(t, g)
+    return core.bw_rnn(t, g)
+def bw_lstm(t, g)
+    return core.bw_lstm(t, g)
+def bw_rnn_b(t, g)
+    return core.bw_rnn_b(t, g)
+def bw_lstm_b(t, g)
+    return core.bw_lstm_b(t, g)
+def bw_index(op)
+    return core.bw_index(op)
+def bw_registered(op)
+    return core.bw_registered(op)
+def bw_names()
+    return core.bw_names()
+def add_scalar(x, s)
+    return core.add_scalar(x, s)
+def neg(x)
+    return core.neg(x)
+def add_row(x, b)
+    return core.add_row(x, b)
+def transpose(x)
+    return core.transpose(x)
+def relu_t(x)
+    return core.relu_t(x)
+def sigmoid_t(x)
+    return core.sigmoid_t(x)
+def exp_t(x)
+    return core.exp_t(x)
+def softmax_t(x)
+    return core.softmax_t(x)
+def softplus_neg(z)
+    return core.softplus_neg(z)
+def bce_logits_w(z, y, pos_w)
+    return core.bce_logits_w(z, y, pos_w)
+def softmax_xent_smooth(logits, labels, smooth)
+    return core.softmax_xent_smooth(logits, labels, smooth)
+def mae(p, y)
+    return core.mae(p, y)
+def conv1d(x, w, b, k, cin, cout, stride)
+    return core.conv1d(x, w, b, k, cin, cout, stride)
+def maxpool1d(x, p, stride, c)
+    return core.maxpool1d(x, p, stride, c)
+def conv2d(x, w, b, cin, cout, kh, kw, hh, ww, sh, sw, ph, pw)
+    return core.conv2d(x, w, b, cin, cout, kh, kw, hh, ww, sh, sw, ph, pw)
+def multihead_attention(q, k, v, heads)
+    return core.multihead_attention(q, k, v, heads)
+def multihead_attention_b(q, k, v, heads, tl, bs)
+    return core.multihead_attention_b(q, k, v, heads, tl, bs)
+def rnn(x, wih, whh, bih, bhh, hsz, seq)
+    return core.rnn(x, wih, whh, bih, bhh, hsz, seq)
+def lstm(x, wih, whh, bih, bhh, hsz, seq)
+    return core.lstm(x, wih, whh, bih, bhh, hsz, seq)
+def rnn_b(x, wih, whh, bih, bhh, hsz, tl, bs, seq)
+    return core.rnn_b(x, wih, whh, bih, bhh, hsz, tl, bs, seq)
+def lstm_b(x, wih, whh, bih, bhh, hsz, tl, bs, seq)
+    return core.lstm_b(x, wih, whh, bih, bhh, hsz, tl, bs, seq)
+def xavier(fin, fout)
+    return nn.xavier(fin, fout)
+def zero_param(fout)
+    return nn.zero_param(fout)
+def layer_forward(l, v)
+    return nn.layer_forward(l, v)
+def cross_entropy(logits, labels)
+    return nn.cross_entropy(logits, labels)
+def predict_binary(probs, thr)
+    return nn.predict_binary(probs, thr)
+def predict_classes(logits)
+    return nn.predict_classes(logits)
+def relu_layer()
+    return nn.relu_layer()
+def sigmoid_layer()
+    return nn.sigmoid_layer()
+def tanh_layer()
+    return nn.tanh_layer()
+def softmax_layer()
+    return nn.softmax_layer()
+def clip_grad_norm(params, max_norm)
+    return optim.clip_grad_norm(params, max_norm)
+def scale_lr(opt, k)
+    return optim.scale_lr(opt, k)
+def set_lr(opt, lr)
+    return optim.set_lr(opt, lr)
+def subset(rows, idx)
+    return data.subset(rows, idx)
+def subset_labels(labels, idx)
+    return data.subset_labels(labels, idx)
+def batches(n, bs, do_shuffle)
+    return data.batches(n, bs, do_shuffle)
+def split(n, ratio)
+    return data.split(n, ratio)
+def standardize(rows)
+    return data.standardize(rows)
+def apply_std(rows, mean, std)
+    return data.apply_std(rows, mean, std)
+def onehot(labels, classes)
+    return data.onehot(labels, classes)
+def class_counts(labels, classes)
+    return data.class_counts(labels, classes)
+def shuffled(rows, labels)
+    return data.shuffled(rows, labels)
+def minmax_scale(rows)
+    return data.minmax_scale(rows)
+def apply_minmax(rows, lo, hi)
+    return data.apply_minmax(rows, lo, hi)
+def kfold(n, k)
+    return data.kfold(n, k)
+def random_split(n, ratio)
+    return data.random_split(n, ratio)
+def accuracy(pred, labels)
+    return metrics.accuracy(pred, labels)
+def count_correct(pred, labels)
+    return metrics.count_correct(pred, labels)
+def binary_accuracy(probs, labels, thr)
+    return metrics.binary_accuracy(probs, labels, thr)
+def confusion(pred, labels, classes)
+    return metrics.confusion(pred, labels, classes)
+def prf(pred, labels, classes)
+    return metrics.prf(pred, labels, classes)
+def macro_f1(pred, labels, classes)
+    return metrics.macro_f1(pred, labels, classes)
+def values(v)
+    return metrics.values(v)
+def mse_value(pred, y)
+    return metrics.mse_value(pred, y)
+def mae_value(pred, y)
+    return metrics.mae_value(pred, y)
+def r2(pred, y)
+    return metrics.r2(pred, y)
+def accuracy_tensor(pred, y, thr)
+    return metrics.accuracy_tensor(pred, y, thr)
+def topk_accuracy(logits, labels, k)
+    return metrics.topk_accuracy(logits, labels, k)
+def binary_auc(probs, labels)
+    return metrics.binary_auc(probs, labels)
+def per_class_accuracy(pred, labels, classes)
+    return metrics.per_class_accuracy(pred, labels, classes)
+def save_params(path, params)
+    return io.save_params(path, params)
+def load_params(path)
+    return io.load_params(path)
+def save_json(path, params, meta)
+    return io.save_json(path, params, meta)
+def load_json(path)
+    return io.load_json(path)
+def read_meta(path)
+    return io.read_meta(path)
+def exists(path)
+    return io.exists(path)
+def two_pi()
+    return mathx.two_pi()
+def atanh(x)
+    return mathx.atanh(x)
+def log1p(x)
+    return mathx.log1p(x)
+def expm1(x)
+    return mathx.expm1(x)
+def ones_param(n)
+    return layer.ones_param(n)
+def zeros_param(n)
+    return layer.zeros_param(n)
+def cross_entropy_smooth(logits, labels, smooth)
+    return lfn.cross_entropy_smooth(logits, labels, smooth)
+def hinge(z, y)
+    return lfn.hinge(z, y)
+def fmt_num(v)
+    return ex.fmt_num(v)
+def rows_lit(rows)
+    return ex.rows_lit(rows)
+def vec_lit(row)
+    return ex.vec_lit(row)
+def abs_sum(params)
+    return ex.abs_sum(params)
+def act_code(act)
+    return ex.act_code(act)
+def emit_mlp(path, sizes, act, params, meta, samples)
+    return ex.emit_mlp(path, sizes, act, params, meta, samples)
+def emit_from_model(path, model, meta, samples)
+    return ex.emit_from_model(path, model, meta, samples)
+
+// 转发名的 export（与上面一一对应）
+export num shape_rc bw_add bw_sub bw_mul bw_scale bw_add_scalar bw_add_row
+export bw_bce bw_bce_logits bw_linear bw_mse bw_bce_w bw_xent_smooth bw_batchnorm bw_layernorm
+export bw_embedding bw_huber bw_matmul bw_transpose bw_sum bw_relu bw_tanh bw_sigmoid
+export bw_log bw_exp bw_softmax bw_softmax_xent bw_conv1d bw_maxpool1d bw_conv2d bw_maxpool2d
+export bw_mha bw_mha_b bw_rnn bw_lstm bw_rnn_b bw_lstm_b bw_index bw_registered
+export bw_names add_scalar neg add_row transpose relu_t sigmoid_t exp_t
+export softmax_t softplus_neg bce_logits_w softmax_xent_smooth mae conv1d maxpool1d conv2d
+export multihead_attention multihead_attention_b rnn lstm rnn_b lstm_b xavier zero_param
+export layer_forward cross_entropy predict_binary predict_classes relu_layer sigmoid_layer tanh_layer softmax_layer
+export clip_grad_norm scale_lr set_lr subset subset_labels batches split standardize
+export apply_std onehot class_counts shuffled minmax_scale apply_minmax kfold random_split
+export accuracy count_correct binary_accuracy confusion prf macro_f1 values mse_value
+export mae_value r2 accuracy_tensor topk_accuracy binary_auc per_class_accuracy save_params load_params
+export save_json load_json read_meta exists two_pi atanh log1p expm1
+export ones_param zeros_param cross_entropy_smooth hinge fmt_num rows_lit vec_lit abs_sum
+export act_code emit_mlp emit_from_model
+// ===== END auto-ns =====

@@ -1,0 +1,246 @@
+// iwa_data.impor — ImporWorkAI 数据工具（纯 Impor）
+// 分批、打乱、切分、标准化、one-hot。全部是行列表层面的操作。
+//
+// 使用：
+//   import iwa_data as data
+//   var bs = data.batches(40, 8, true)
+
+import iwa_core as ai
+
+// 取行子集：rows[下标列表]
+def subset(rows, idx)
+    var out = []
+    for i in idx
+        arrappend(out, rows[i])
+    return out
+
+def subset_labels(labels, idx)
+    var out = []
+    for i in idx
+        arrappend(out, labels[i])
+    return out
+
+// 分批：返回若干组下标
+def batches(n, bs, do_shuffle)
+    var idx = range(n)
+    if do_shuffle
+        idx = shuffle(idx)
+    var out = []
+    var i = 0
+    while i < n
+        var b = []
+        var j = i
+        while j < i + bs and j < n
+            arrappend(b, idx[j])
+            j += 1
+        arrappend(out, b)
+        i = i + bs
+    return out
+
+// 按比例切：前 ratio 份做训练（0-1 之间）
+def split(n, ratio)
+    var cut = int(n * ratio)
+    if cut < 1
+        cut = 1
+    if cut >= n
+        cut = n - 1
+    var tr = []
+    var te = []
+    var i = 0
+    while i < n
+        if i < cut
+            arrappend(tr, i)
+        else
+            arrappend(te, i)
+        i += 1
+    return [tr, te]
+
+// 列标准化：返回 {"x": 处理后 rows, "mean": 列均值, "std": 列标准差}
+def standardize(rows)
+    var n = len(rows)
+    var c = 0
+    if n > 0
+        c = len(rows[0])
+    var mean = []
+    var std = []
+    var j = 0
+    while j < c
+        var s = 0.0
+        var i = 0
+        while i < n
+            s = s + ai.num(rows[i][j])
+            i += 1
+        var m = s / n
+        var acc = 0.0
+        i = 0
+        while i < n
+            var d = ai.num(rows[i][j]) - m
+            acc = acc + d * d
+            i += 1
+        var sd = ai.sqrt(acc / n)
+        if sd < 0.0000001
+            sd = 1.0
+        arrappend(mean, m)
+        arrappend(std, sd)
+        j += 1
+    var out_rows = apply_std(rows, mean, std)
+    return {"x": out_rows, "mean": mean, "std": std}
+
+def apply_std(rows, mean, std)
+    var out = []
+    var i = 0
+    while i < len(rows)
+        var row = []
+        var j = 0
+        while j < len(rows[i])
+            arrappend(row, (ai.num(rows[i][j]) - mean[j]) / std[j])
+            j += 1
+        arrappend(out, row)
+        i += 1
+    return out
+
+// one-hot 行
+def onehot(labels, classes)
+    var out = []
+    for y in labels
+        var row = arrfill(classes, 0.0)
+        row[int(y)] = 1.0
+        arrappend(out, row)
+    return out
+
+// 每类计数
+def class_counts(labels, classes)
+    var out = arrfill(classes, 0)
+    for y in labels
+        out[int(y)] = out[int(y)] + 1
+    return out
+
+// 打乱 (rows, labels) 同一套下标
+def shuffled(rows, labels)
+    var idx = shuffle(range(len(rows)))
+    return [subset(rows, idx), subset_labels(labels, idx)]
+
+// ==================== 扩展数据工具 ====================
+// 最小-最大归一化：返回 {"x": 结果, "lo": 列最小值, "hi": 列最大值}
+def minmax_scale(rows)
+    var n = len(rows)
+    var c = 0
+    if n > 0
+        c = len(rows[0])
+    var lo = []
+    var hi = []
+    var j = 0
+    while j < c
+        var mn = ai.num(rows[0][j])
+        var mx = mn
+        var i = 0
+        while i < n
+            var v = ai.num(rows[i][j])
+            if v < mn
+                mn = v
+            if v > mx
+                mx = v
+            i += 1
+        if mx - mn < 0.0000001
+            mx = mn + 1.0
+        arrappend(lo, mn)
+        arrappend(hi, mx)
+        j += 1
+    var out = apply_minmax(rows, lo, hi)
+    return {"x": out, "lo": lo, "hi": hi}
+
+def apply_minmax(rows, lo, hi)
+    var out = []
+    var i = 0
+    while i < len(rows)
+        var row = []
+        var j = 0
+        while j < len(rows[i])
+            arrappend(row, (ai.num(rows[i][j]) - lo[j]) / (hi[j] - lo[j]))
+            j += 1
+        arrappend(out, row)
+        i += 1
+    return out
+
+// K 折切分：返回 k 组 [训练下标, 验证下标]
+def kfold(n, k)
+    var out = []
+    var fold = 0
+    while fold < k
+        var tr = []
+        var va = []
+        var i = 0
+        while i < n
+            if i % k == fold
+                arrappend(va, i)
+            else
+                arrappend(tr, i)
+            i += 1
+        arrappend(out, [tr, va])
+        fold += 1
+    return out
+
+// 随机切分（先打乱再按比例切）
+def random_split(n, ratio)
+    var idx = shuffle(range(n))
+    var cut = int(n * ratio)
+    if cut < 1
+        cut = 1
+    if cut >= n
+        cut = n - 1
+    var a = []
+    var b = []
+    var i = 0
+    while i < n
+        if i < cut
+            arrappend(a, idx[i])
+        else
+            arrappend(b, idx[i])
+        i += 1
+    return [a, b]
+
+// ==================== CSV 读写（纯文本，无外部依赖） ====================
+
+// 读 CSV：返回行列表（每行是浮点数组），skip 为跳过的前若干行（可放表头）
+def read_csv(path, skip)
+    var text = fileread(path)
+    var lines = strsplit(text, "\n")
+    var rows = []
+    var i = skip
+    while i < len(lines)
+        var line = trim(lines[i])
+        if len(line) > 0
+            var fields = strsplit(line, ",")
+            var row = []
+            for f in fields
+                arrappend(row, to_num(trim(f)) * 1.0)
+            arrappend(rows, row)
+        i += 1
+    return rows
+
+// 写 CSV
+def write_csv(path, rows)
+    var lines = []
+    for r in rows
+        var cells = []
+        for v in r
+            arrappend(cells, to_str(v))
+        arrappend(lines, strjoin(cells, ","))
+    filewrite(path, strjoin(lines, "\n"))
+    return path
+
+// 把某一列当标签、其余列当特征（常见数据集形态）
+def read_csv_xy(path, skip, label_col)
+    var rows = read_csv(path, skip)
+    var x = []
+    var y = []
+    for r in rows
+        var feat = []
+        var i = 0
+        while i < len(r)
+            if i != label_col
+                arrappend(feat, r[i])
+            i += 1
+        arrappend(x, feat)
+        arrappend(y, r[label_col])
+    return {"x": x, "y": y}

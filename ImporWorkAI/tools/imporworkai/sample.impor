@@ -1,0 +1,11 @@
+// 样例：演示 IAI 解释
+var total = 0
+
+def add(a, b)
+    return a + b
+
+for i in [1, 2, 3]
+    if i > 1
+        set total = total + i
+
+print("total =", total)

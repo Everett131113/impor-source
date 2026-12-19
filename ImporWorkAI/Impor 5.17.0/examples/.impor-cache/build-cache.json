@@ -1,0 +1,815 @@
+{
+  "version": 1,
+  "entries": {
+    "e50f61c0d624442731dd9999262f712a7e87202adf2c2aed9558856d09a6f619|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_1roskq1e\\guess.exe",
+      "size": 255488,
+      "out_sha": "5226acf4489e79634ea3805228e70fafa638ccd578817fd130e608d3321b52ff",
+      "time": "2026-12-14T11:48:34"
+    },
+    "70de3f88fd06df92969efa87b9cd7bf69e1df453d3f84a6b8b0d9042d28db104|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_1roskq1e\\hello.exe",
+      "size": 257024,
+      "out_sha": "f1adf5098c9afa81a8ec8ae7973360d141dd425bcc16592015264efed57d66fd",
+      "time": "2026-12-14T11:48:42"
+    },
+    "49fb413355c76b7133aedf8f9c56aa7c7479ad009bbaafa1686649db7a3226e0|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_1roskq1e\\icon_demo.exe",
+      "size": 140800,
+      "out_sha": "99cca9bb8d657b3decfd0f181eafe3a80de6ecdc31c7e0520505ec6856857d61",
+      "time": "2026-12-14T11:48:48"
+    },
+    "543465086c5f1257f608a0bae4d95ab5fd6e132ca268a8de15bb6ff0d2aa4748|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_1roskq1e\\oop.exe",
+      "size": 278528,
+      "out_sha": "9c3f62a0b31eff1b8f6d2b7dd1989dcc6d04d61184795398d34cd21734d01421",
+      "time": "2026-12-14T11:49:00"
+    },
+    "7134867c879eb567599e4e784688a77ebdcdf87876ee3aeada3d7c278a0316e1|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_1roskq1e\\std_collections_demo.exe",
+      "size": 299008,
+      "out_sha": "c492a6cd3a40aaf5a7e39c876927391d0f8cd00c800f0d7da049196e70699273",
+      "time": "2026-12-14T11:49:15"
+    },
+    "9be8291f0599267bc2d14fe36794ad89ce3031c07f896814b4c83f275787b7f6|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_1roskq1e\\std_demo.exe",
+      "size": 306176,
+      "out_sha": "c66098b5047af46a28b7cea5562a7e8299714d1e4a073c51b9e90a4219d699f8",
+      "time": "2026-12-14T11:49:31"
+    },
+    "e1b068f3356526b35984a9e9e1378a209d4cfd5050826a311c097a1c7f9c56d6|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_1roskq1e\\std_v39_demo.exe",
+      "size": 293888,
+      "out_sha": "4810db2b94a3e1c281ac1a7cc9de783ea6df8365e7f7d8fdbb3685c4ec2f28cc",
+      "time": "2026-12-14T11:49:45"
+    },
+    "64e5a05d03645555a58682119395a58c8da092ef492f7dc560cbc40ac4830234|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_1roskq1e\\struct.exe",
+      "size": 265216,
+      "out_sha": "f0efb6f2aacea6c386762c0cb0f15515ee6104320a1f30104a65279b49fe936a",
+      "time": "2026-12-14T11:49:55"
+    },
+    "f9515f1126a128b3463c64dd8b65f6401689c7be5ebdb48c1161d1e0c313f01f|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_1roskq1e\\test_fail_demo.exe",
+      "size": 138752,
+      "out_sha": "d9b28798037485b58f7a33d26e0371cd21b25daffaa36c3f3e396c13616e93de",
+      "time": "2026-12-14T11:50:01"
+    },
+    "fa5d20c3d54bd0a62bb57eb5198d562853755c6e7e652b0dde8fdc8016d5b576|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_1roskq1e\\test_math.exe",
+      "size": 139776,
+      "out_sha": "265d39a4379f9210cf0191037cf7202043f8c647971bdba19d906d6beacfb7c1",
+      "time": "2026-12-14T11:50:07"
+    },
+    "2536fdf3d6ce03e565bbeb9bc794a17eabb250a540c1edaf7a409b5117ce3658|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_1roskq1e\\threads.exe",
+      "size": 268800,
+      "out_sha": "a1cdec06b74c2476c58e2da9486d204a409b6ad080cb89f27bae8b1391e9e008",
+      "time": "2026-12-14T11:50:17"
+    },
+    "b66ae0f551a682f2c9036b41716d016c032778d3ecf8be085c307d26092e07a3|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\_selfhost_demo.exe",
+      "size": 272384,
+      "out_sha": "e9b66e9618a5b2ad0b9033bdd7a17ef864444a19509a7a6781f87abd2f64fe30",
+      "time": "2026-12-14T14:43:09"
+    },
+    "35b0a0b2924ee9a3060843b49bf6637ceba584be87115058b2cb01467d831aea|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\channels.exe",
+      "size": 302080,
+      "out_sha": "b3ad300a733fd170127afdcc56a020ff82c7dea1e76d8269a940ad9e22ec8f6f",
+      "time": "2026-12-14T14:43:21"
+    },
+    "b8a60facac5a8af961bbce712f8534d49173bbe060c999456c842a3bc9590dca|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\closures.exe",
+      "size": 261632,
+      "out_sha": "676f4c5c5a4ba3712a1659cb662d2d5dcf76376cedf86653a9b2e24fccbaed3d",
+      "time": "2026-12-14T14:43:28"
+    },
+    "724c0e0527e675ce2f6ffce0ccd4c3b36fb2ce63560cfe2d8e8a615f436aeceb|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\condvar.exe",
+      "size": 304128,
+      "out_sha": "1744ddc9027c53f1c26bd04dcc2e28c784ea3677046582d56ec16c2e834b34b9",
+      "time": "2026-12-14T14:43:38"
+    },
+    "9f19640d26ee47f235301c14e3741d0c0bc131e233811b1a3134f3b6f0f02385|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_01_variables.exe",
+      "size": 250880,
+      "out_sha": "f381383646ca02b4c563b2ed8247f853e9bf03eb9e140cbb69effac3313367cc",
+      "time": "2026-12-14T14:43:43"
+    },
+    "ea7ea05f60f7a8ec7b2e535acc8d52f48827c90c34a994b70ee11bf7c19fe102|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_02_arithmetic.exe",
+      "size": 250880,
+      "out_sha": "a669456b9141cdc11e1a795ad45bc739f28218342c77013ad954172c4eb1da2a",
+      "time": "2026-12-14T14:43:48"
+    },
+    "7ca1574ad9ad88aec485ec1ecba51cbc1a41b0dd9e80ec04c0259d01316ae35d|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_03_strings.exe",
+      "size": 264192,
+      "out_sha": "b6874b71592829066dfb85c587f8ee9249ff807bc997c78711aa7a5599baec54",
+      "time": "2026-12-14T14:43:54"
+    },
+    "0e1270e35a12b077a57746c5818bec4b466a27df49617cab66127a2d5ad02f3b|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_04_conditions.exe",
+      "size": 258048,
+      "out_sha": "03e4c82840d1e4e6c3065cf324dfcacf23553f69801bd81e07e1b074baa6ca41",
+      "time": "2026-12-14T14:44:01"
+    },
+    "4aad4ac3bfbc82cd9b535cd71b9fea98f01bdc38cd36eaed5cc26bec5aabb23a|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_05_loops.exe",
+      "size": 247808,
+      "out_sha": "94ac6ac4cb32d949b19234a5182da596bcf78c05384388c5f583d2ce67394e67",
+      "time": "2026-12-14T14:44:06"
+    },
+    "735818fcae24e5c9c2877269f3a0854b23c2af309a132ec4f7118a2391d36c0b|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_06_fizzbuzz.exe",
+      "size": 119296,
+      "out_sha": "a157a8571ecddb94829d1972bed9b62f13a5634cbea30cc8787f268f55f7dca8",
+      "time": "2026-12-14T14:44:08"
+    },
+    "968895e1afd238110748ad6650db9f8954c75527ae06aa17a952a10cb60ebbd5|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_07_multiplication_table.exe",
+      "size": 253440,
+      "out_sha": "02062908243647f464e3d5437cb5593a5bba1aa1672077334a232e0e38c57ee8",
+      "time": "2026-12-14T14:44:13"
+    },
+    "fc752769df9a995ae8b1ac78b4fb262904e3fc74898167dfddd7d090d5334ba6|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_08_factorial.exe",
+      "size": 121856,
+      "out_sha": "8847d0f97a41446b69dd5bc42726af52cb091536d6f471477177dac5fe5f73f9",
+      "time": "2026-12-14T14:44:15"
+    },
+    "9add79c84d545843f8daca4bca05d036358813598d553763db47219aeb339101|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_09_fibonacci.exe",
+      "size": 122880,
+      "out_sha": "f9fa0407f7e4f37c0717560f39c0e05b41c806c1b44b194ae3381df6651cc4b7",
+      "time": "2026-12-14T14:44:17"
+    },
+    "390aa06fed030ddc0420c1d7e06c6f2c40bd3d525e5b5a8d4fa1de0703de6220|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_10_primes.exe",
+      "size": 254464,
+      "out_sha": "53cad631c3ad5f1cad992087d5dda2d87f90c0cdf19ef5740c9afae53d9d1e2e",
+      "time": "2026-12-14T14:44:23"
+    },
+    "12e154bd18150b8d1899db8a0ec74f8e59685721236b9765b4fc7e30dfc95aaf|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_11_gcd_lcm.exe",
+      "size": 260096,
+      "out_sha": "010b2417d76794cd1022d5d5622ef6661b94e8229e70b9bb2b670a45d696187f",
+      "time": "2026-12-14T14:44:30"
+    },
+    "f21103c632e1c0e9e9f6e0a075ba872c063685924c49af924de9ca22dd242610|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_12_bubble_sort.exe",
+      "size": 261632,
+      "out_sha": "35dd3297b1e682eb5dfb728a7c5b70c6b35a139e3253657ff25c728e0116e7ec",
+      "time": "2026-12-14T14:44:40"
+    },
+    "a55b8158ee0bae06652674c6d799fbf090d6f10a75e6504ab03b399ff56eadeb|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_13_binary_search.exe",
+      "size": 261120,
+      "out_sha": "8ffe841c159a771fb7051619623b0ff4a8daeea5b2464f993710cfbddd4afd25",
+      "time": "2026-12-14T14:44:48"
+    },
+    "42fd66afa3868eccacbda9da507b3acde0ff19ee221e754ae85e6306a08208e5|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_14_matrix_add.exe",
+      "size": 258560,
+      "out_sha": "7f1ea3338b73c49b7a8ca684493aa60b7c37aa2f707d6c23ca8794a22b7624ee",
+      "time": "2026-12-14T14:44:53"
+    },
+    "1f3d4c63e7f58a196e9999f01f7927923a5632c358b26041230c535b7d1afa91|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_15_array_stats.exe",
+      "size": 254464,
+      "out_sha": "33584da9de541bcd66c3366da3022e7199ea8c78444f89a4d5d03a936f26226c",
+      "time": "2026-12-14T14:44:58"
+    },
+    "376fc5216486c7d3736c212bf74d12aa7918e4abb72e12b2289f3226d5575c88|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_16_reverse_string.exe",
+      "size": 257024,
+      "out_sha": "91db5f6fa824109bd667b4ae4ae9eb670decb78cf4120faa98b15e79b22e1f7a",
+      "time": "2026-12-14T14:45:04"
+    },
+    "0046d47e9574c80435b505ebb29897060a20f7fc156e05f70b8efdc26c0386b7|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_17_palindrome.exe",
+      "size": 260608,
+      "out_sha": "0cbe26a1fba7d2044e7eb572b2e0537b7d2e8ff12081fefc60201ed32d2aaefc",
+      "time": "2026-12-14T14:45:10"
+    },
+    "fdc2bb80fe18c733dc1cf7687c9bd9ccdadabadc21ab57abf383741edb9585a9|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_18_vowel_count.exe",
+      "size": 268800,
+      "out_sha": "eec15ae8525d7e146b1c8d9fc094cc3c468deabf3458885622e13bcec9150839",
+      "time": "2026-12-14T14:45:17"
+    },
+    "db3f370acbadc6616883e57b666072004f40fabc8ba0fa482c9295cfc16e7ea6|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_19_split_join.exe",
+      "size": 270848,
+      "out_sha": "924ac58438ab9db7279ad18e327dbda24648c2e81fcd9048998318c77e26129b",
+      "time": "2026-12-14T14:45:29"
+    },
+    "170f2232e19c0452fb680bf076f1f99b8c97de822130f89494e0b95441486d9d|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_20_inventory_dict.exe",
+      "size": 277504,
+      "out_sha": "a8719bb3a7cd112ec45cb20d7428060766d849af742d5402dfe5ff0d7c673933",
+      "time": "2026-12-14T14:45:40"
+    },
+    "7e35d85a1dd9c761725489e26a1dc60c03e949e63f56afe6d048d41df34d9be5|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_21_word_frequency.exe",
+      "size": 286720,
+      "out_sha": "ec7f33a909bf5ce53317abed6fdb271b16860230f446aaa2cf3b9bc27d3e7ddb",
+      "time": "2026-12-14T14:45:50"
+    },
+    "37add9ba1202bc4351f9f7c25152d1c3ab17d474ad9d2b048372ef54da7bfcc0|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_22_dict_stats.exe",
+      "size": 270336,
+      "out_sha": "3931b996f9d16e9f70b05f92377b2db73ffe6a9720e34689380e34ee2a2a6ae6",
+      "time": "2026-12-14T14:45:58"
+    },
+    "41191677582eda04f04619ff3cec5c57c56de4f4037aff2a944733cd57f4eada|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_23_stack.exe",
+      "size": 285696,
+      "out_sha": "a720b5f541cfc90a38ddca241e7af217e763158e38930155e18d92f1469d9cd9",
+      "time": "2026-12-14T14:46:07"
+    },
+    "372258cd79c4b2a887c279ecf059d729e5d11e07003a241e09fb794d04a103b5|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_24_queue.exe",
+      "size": 288768,
+      "out_sha": "b312d62ead37d8f0337b5a8822fde3fd4a216d5f34ba312ba0b6ac2900083040",
+      "time": "2026-12-14T14:46:17"
+    },
+    "9e5e31c513c18f3e683d0cf92cf9ffa8373f6edd338e5d95f590a61cc06934f2|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_25_bank_account.exe",
+      "size": 289280,
+      "out_sha": "f4d4096b0150a76b7a8d0ff1ce069242ac056c5cb9b5aaf8f575f083152160aa",
+      "time": "2026-12-14T14:46:27"
+    },
+    "1fc26c8b1fd528a684aa9617635dcb7787adbcc6de2e5011effaa39f3790ba71|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_26_struct_point.exe",
+      "size": 265216,
+      "out_sha": "784b63e747a3df4d0972259c70c0781f59a083ff6bb6865d23d7b84bcadcdf78",
+      "time": "2026-12-14T14:46:36"
+    },
+    "322dff4c35c8ff1be7b4f0376c70a4415c0c59a51b699d06737d025a6e21c069|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_27_enum.exe",
+      "size": 254464,
+      "out_sha": "8dc908a07a2bcec4957302915e8dd9834b3f7e94895252107c089060fe1a1a28",
+      "time": "2026-12-14T14:46:43"
+    },
+    "61bc457bc6c180219d353864657514e7d1135a2f0f138de27c1941cd5cb34551|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_28_inheritance.exe",
+      "size": 273408,
+      "out_sha": "cff7d19667eec86728b5ba2cee646d9804abef2985913f395e3bfd585b985b1b",
+      "time": "2026-12-14T14:46:54"
+    },
+    "b549cc3aa05360f16d93cd76c5f60ad272db6cd77b44f83d4b926606a8127381|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_29_exceptions.exe",
+      "size": 262144,
+      "out_sha": "3ca2191dd5c155784dbf2ece0ada41374170829dbf85388b8e472a0f0d918fd8",
+      "time": "2026-12-14T14:47:04"
+    },
+    "b71db52bb3c979597c52b120f1d39ab548e6f42b9717471f0e74eb3edac7ea26|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_30_closures.exe",
+      "size": 251904,
+      "out_sha": "68f7c0464c0c309cf78b96142331de476567d6fd24c63a56f1812dcd2792fa4a",
+      "time": "2026-12-14T14:47:14"
+    },
+    "8319f501128d8a63bd19bf35da963ef1023f1204e755d388ea659cd1b7eb1ed9|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_31_higher_order.exe",
+      "size": 268288,
+      "out_sha": "d1d21e27bacc6e087aa75dcef255490046f2debc3c7246f8113b06d113023be3",
+      "time": "2026-12-14T14:47:24"
+    },
+    "13d1f002df6aec68e26de0f785478fe08b2928640686816e99b38fed0f9b2f63|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_32_digit_sum.exe",
+      "size": 256000,
+      "out_sha": "5925de40c175e0f730833c20f36195ebb16398e5e46025abefe1f4f638e990a7",
+      "time": "2026-12-14T14:47:35"
+    },
+    "4d05de0339340f8887cf383b3c1f496470596856841b335af7f8e307e6eaf5ab|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_33_binary_convert.exe",
+      "size": 257536,
+      "out_sha": "50455a06bff1004e1f08ee3a564e28ffbc44532bcb2b8409532d5a796ba4c062",
+      "time": "2026-12-14T14:47:41"
+    },
+    "4bcce7f274712c947f4211dffb4d99811e64c2160665c4252e380fd7b00571e0|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_34_temperature.exe",
+      "size": 252928,
+      "out_sha": "17e6a98366bb13270a85b157f7ea390c569a3cb760953899098af43fcd025613",
+      "time": "2026-12-14T14:47:47"
+    },
+    "fd9abb950b718ffc05167c492ec2d5b3cb416b8d064d47407423a862f774a575|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_35_bmi.exe",
+      "size": 258048,
+      "out_sha": "c566227bc166db7d8f3484f1ff4b1d50b0ffad84140dcaa42dc7b427662bc2b3",
+      "time": "2026-12-14T14:47:54"
+    },
+    "352b9fc5429504b40fa6484a0d0a5e44e83a62fb4121e90716abdd48c2a47502|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_36_interest.exe",
+      "size": 248320,
+      "out_sha": "75109279c8ad8d7ec3d5d0ce4fa6181044b966389bd082ab9220eedbfd41e438",
+      "time": "2026-12-14T14:47:59"
+    },
+    "6e48fc8e71cb1ff6edd17c8ef02a27e3f0fa81c4c988df9b56d16dfaa43c0133|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_37_compound_interest.exe",
+      "size": 247808,
+      "out_sha": "5a9002d1df08a7811803582d6b1735b5e98cbd57157f812cdd82d6fcd59532d4",
+      "time": "2026-12-14T14:48:03"
+    },
+    "35b4fad4bf9be4cb995521bdea370c90035a5d225917bad4b1a67a144ae7bbb9|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_38_dice.exe",
+      "size": 246784,
+      "out_sha": "bdf262cf9a7b77aff9d17b5ee4e103926a47a0a73042b18051df17e2611da6c1",
+      "time": "2026-12-14T14:48:09"
+    },
+    "d92e7b1859d2d3a6e13249ec97629ba90ac6c0c5ed4a8ad0da129e18041ede29|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_39_json.exe",
+      "size": 265216,
+      "out_sha": "728f600190d17e8a72c1f3b681c5ee3bfa7f4ab9f0dfab8defb198177541f3ce",
+      "time": "2026-12-14T14:48:16"
+    },
+    "c556b8b4ee9cba2e011bcde33a92260993fee78f79799d828f257ac22fb9f36c|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\demo_40_assertions.exe",
+      "size": 139776,
+      "out_sha": "0900b2b8aec23d1b9788852dd5e6d9cabcaea94bc7fef3a8de899967fcac5bde",
+      "time": "2026-12-14T14:48:20"
+    },
+    "723410d22c40761e801f94adbc3036d0060eb751d14eb3405fd159a0ebe00564|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\enum_demo.exe",
+      "size": 254464,
+      "out_sha": "7d51c94c4dd35ee2bbf4f486fbd5c4e215c486d3cff085425cae211c29453d3f",
+      "time": "2026-12-14T14:48:26"
+    },
+    "9f231a3cffd3a155c3a0b037d5dbf7820701bb9a8f33fbc7d213ece18c499a07|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\errors.exe",
+      "size": 265728,
+      "out_sha": "2f99779d37059a24815553951b2072268bce6bde7e6c5b93e7e586c8261cf650",
+      "time": "2026-12-14T14:48:33"
+    },
+    "34f6e6f324bdca8c7b6eeca7c52bfa6d00cc553c93069e0d4e1d357305afdaa1|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\fib.exe",
+      "size": 271360,
+      "out_sha": "d96e4419edcd113ae25bf265d4cdde725ff0aa191a11e9ffc36ca5b071746867",
+      "time": "2026-12-14T14:48:42"
+    },
+    "ba8722961db2ed08a57a9c73ee654f716770d6ea2b71feae4591911f032a3f4b|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\fib_0_20.exe",
+      "size": 119808,
+      "out_sha": "075b17bfcbf54f235035b874be0838a2a9fb897cd71ada4b2ef42fe5d6f241cb",
+      "time": "2026-12-14T14:48:44"
+    },
+    "0b2f977f3183e70c2a37a95437dcd19a031c63ee797f8371d2f1155bd1ed4008|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\game_2048.exe",
+      "size": 304128,
+      "out_sha": "9d9d51abbaef53052c61e37600a1d7b3f1f76ad20cb01b59a176f3916a48ca94",
+      "time": "2026-12-14T14:48:54"
+    },
+    "095ee4f05a566c496a287333e8b078c5d3c020cc9e97dc3f6c3597c3e4d1c318|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\generics.exe",
+      "size": 258560,
+      "out_sha": "623f4b5681ca20943034915872b2d4b1fd277e79ca3d4de9e48135129e33ecce",
+      "time": "2026-12-14T14:49:01"
+    },
+    "ee3fd78388cc4cf77d625f56c090a03e4be233ec83d39fa80c977ab6b8b966fe|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\grade.exe",
+      "size": 268800,
+      "out_sha": "7c385d5f63ca49d13ba629776da34acd16973cbb12276ffa16f011202677a777",
+      "time": "2026-12-14T14:49:09"
+    },
+    "c761d8f5915d122bf179ba6b2434b47d2c60f89b18a074e811a624bfe5fc9e4e|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\guess.exe",
+      "size": 255488,
+      "out_sha": "cd476ed683e75bab0c46fb5f0f4c4e93d39644b206fa05ec36fb8216babfa9a7",
+      "time": "2026-12-14T14:49:15"
+    },
+    "13741dce8b40357a6957866746f33df6fcf5ca4dc16ac2650389f118061ee74c|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\hello.exe",
+      "size": 257024,
+      "out_sha": "6ef0a266f47611c42ab4754d107ad83bfc1dbbaf37d3040313b0639e9a13e1fa",
+      "time": "2026-12-14T14:49:21"
+    },
+    "baa1570df61accb67fb3b40bad9aaec8fc03e2be992552386a050d06929ae4db|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\icon_demo.exe",
+      "size": 140800,
+      "out_sha": "92bb1b697a9aa0d6f2f3412d02cb89fcee8d3e605b644a82b4a32708fab8ba37",
+      "time": "2026-12-14T14:49:25"
+    },
+    "d59cee7fd3a225d7e9d3046ca3c4a6320be2974e4d2c4934440abc4ebc85d390|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\oop.exe",
+      "size": 278528,
+      "out_sha": "80e583952a571363a906074c3469d33114e251bb6f00af8ab926442a59ba3de9",
+      "time": "2026-12-14T14:49:35"
+    },
+    "372046ebe8d2d6c4212d344ecc893dfbba735c8531a9660dcd4c5283362c1590|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\std_collections_demo.exe",
+      "size": 299520,
+      "out_sha": "7756d431db44b8dd83f16da3f5830cefed9e9f71d8090c728d59361c3df0e133",
+      "time": "2026-12-14T14:49:48"
+    },
+    "3b3a264abe78b8d9e84d89af9649e8e2ff1c5514c664328226d783c568c398c6|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\std_demo.exe",
+      "size": 306176,
+      "out_sha": "e8e6a8536ca628c42919961e45816b23c654a0edd049b00463d158fc977bfb77",
+      "time": "2026-12-14T14:49:59"
+    },
+    "52024166f6fef651144eeec7269211b9fab479b8e359df3b03ed313f100b1374|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\std_v39_demo.exe",
+      "size": 293888,
+      "out_sha": "1ef84ee8ca96072c8a6e5778e41a232150cbf1e8aeb6691670c7f9900520e4d9",
+      "time": "2026-12-14T14:50:09"
+    },
+    "659b590b76a55fafbf8a03c16217f03d160d89e2bd92fd21c67271e017bb553f|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\struct.exe",
+      "size": 265216,
+      "out_sha": "9d0bb51c0e69f2d8db92c77513e29ac178f9e772203e254282f17c77525a9be6",
+      "time": "2026-12-14T14:50:17"
+    },
+    "18c723162e748182083872baf0bd6079146955ffd39ad1c2aa67ece084eb1912|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\test_fail_demo.exe",
+      "size": 139264,
+      "out_sha": "5eaea3c789b0274c52123db85d0e1a3f7115b9f0b7ced75cd59ac40ac29fda74",
+      "time": "2026-12-14T14:50:21"
+    },
+    "de4b8283ab329200a28bfeaf1701508ec841182303e58891936539ba13602612|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\test_math.exe",
+      "size": 139776,
+      "out_sha": "ccc9760cea3d899e3bd935c4bab2e56f9877fc77e3f67478a1bfede2e0ce46e9",
+      "time": "2026-12-14T14:50:27"
+    },
+    "a563bfbcfdc52393efefae728e3fc2dccf04ef439cfd5b6530cc6fb638166115|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex_6kk0a01v\\threads.exe",
+      "size": 268800,
+      "out_sha": "73fc01726341271acc10fe4d63dfc81363f70d8ca8f8c597c68c5b6c9476f916",
+      "time": "2026-12-14T14:50:36"
+    },
+    "122107c361852e52783010df9af494d40db880d9bb974589434fd7db65e38fc7|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\_selfhost_demo.exe",
+      "size": 272384,
+      "out_sha": "fec3c82035f7a24412a80b45e332f7169cc59e8549901da301a70bd4eeae1886",
+      "time": "2026-12-14T15:47:21"
+    },
+    "cf571bb7f3c81c611a39b92733294ad7df62f4da45b9778adcef3a2b8d2f6fd9|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\channels.exe",
+      "size": 302080,
+      "out_sha": "d32c390188223e4ac326c58fb355bdaf00ce4adc339bea02175b84c42323f8a9",
+      "time": "2026-12-14T15:47:33"
+    },
+    "2846c99ca42742819d62844f2cafd4075d334570bcb5aac07a2ad117cd38ca20|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\closures.exe",
+      "size": 261632,
+      "out_sha": "95fd11b6ccebc8fd6a98b4bd0b8554d4fef7b7200c0734b6129177b91b2fa701",
+      "time": "2026-12-14T15:47:39"
+    },
+    "9f193771774ab94b4387ddd790efe84495dde15b727ba4321b77d578f9a33caa|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\condvar.exe",
+      "size": 304128,
+      "out_sha": "8f584becdb1caac09a618528373bfbe3ea0a1114c0ac64779744bfb991edc231",
+      "time": "2026-12-14T15:47:51"
+    },
+    "2840220427eacb84c88d5d7c8297755df21a5b2af9c91295d19410cdcd524aeb|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_01_variables.exe",
+      "size": 250880,
+      "out_sha": "660a62be16e61bd2a5788c454bb709c16e3c983dd041f256ed770ee012da648c",
+      "time": "2026-12-14T15:47:59"
+    },
+    "85b2336e834e2c46f1716f428c8cb29a0dc706acd1290a2bffb7d90f3e98cc15|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_02_arithmetic.exe",
+      "size": 250880,
+      "out_sha": "b73c263f2413d625e8e584e6943e4a0c5d85284c84350279d5567aa3a2073f01",
+      "time": "2026-12-14T15:48:03"
+    },
+    "8eb533c762533b53d6f13e24bcb54a444b2787de25c668cdcaded42765f979a8|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_03_strings.exe",
+      "size": 264192,
+      "out_sha": "422bb169405b67188f31b371a7133ea0fb7b844deda70a1ba928c472f0c0ee0e",
+      "time": "2026-12-14T15:48:10"
+    },
+    "2c735096c688e7fcf073c6e51ca6161a6f614d501d7e74f3e682e911aff6b8b3|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_04_conditions.exe",
+      "size": 258048,
+      "out_sha": "191416c751bbaf752bfc4188fbd1ba959967918ef4152f04489a5e892dddb88b",
+      "time": "2026-12-14T15:48:19"
+    },
+    "19789c237e6ec27fd9e352390860cb64858b3cd6637730a137dc1a5217692d00|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_05_loops.exe",
+      "size": 247808,
+      "out_sha": "90737e47cf692a2bea8fa17671e7d4929a67727e20ffc60c3311e40eeeafdc20",
+      "time": "2026-12-14T15:48:23"
+    },
+    "82743d3c725da2f089f71a0c1522b694fec4c7b1eadd3aaba9a56d0965c7e5ed|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_06_fizzbuzz.exe",
+      "size": 119296,
+      "out_sha": "4c0e8ba0064b0b95041d7ba2088a9db46fa71b17ce5063f8991e47c8e9642475",
+      "time": "2026-12-14T15:48:25"
+    },
+    "ef96598d7c370e5c6d6eb47567d92ea5e1645e796f0269bf3f72db63184798e8|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_07_multiplication_table.exe",
+      "size": 253440,
+      "out_sha": "15aee5457f4e650e9a17270d1dcba582ebfb233c350462c69636c3fc962a664b",
+      "time": "2026-12-14T15:48:30"
+    },
+    "d6c87d6a4ba1034e769d9855dbbe80308fa0d2f1a635b098773e0deb400585c4|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_08_factorial.exe",
+      "size": 121856,
+      "out_sha": "18329ba5525e930505291adaab76516a553c0bcdb72cfc4758a0823b7fdf4850",
+      "time": "2026-12-14T15:48:31"
+    },
+    "48e4e262f14061c7a0b143970b655348de742fd6ee4452aa03389fa9b9dffac7|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_09_fibonacci.exe",
+      "size": 122880,
+      "out_sha": "661fc15e075999ca2f414ed292bd04c5b6422357557283c4a670306245c2a2e8",
+      "time": "2026-12-14T15:48:33"
+    },
+    "88c6ac7acd62378574b3be36c7d06576d653f5cc65d0e5a656ae893d9ec5270b|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_10_primes.exe",
+      "size": 254464,
+      "out_sha": "3bf3b0ed040ce22c4182e1df3038949615b217deff8cbd6abf4291d7d674ef8e",
+      "time": "2026-12-14T15:48:38"
+    },
+    "74c73e86da47b428b776e7f9d5bccc333bc630c6b2aeca0fc3db2c4e6af1a22a|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_11_gcd_lcm.exe",
+      "size": 260096,
+      "out_sha": "95758c920f9851eb9ca5f0eb42de5517a8c935c90ca402cdd84bd8beb1f802fc",
+      "time": "2026-12-14T15:48:43"
+    },
+    "6f04356ff2582d1f25c822c8ef421374d0ebe0a0770ecf4cf5f78daeabd4db93|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_12_bubble_sort.exe",
+      "size": 261632,
+      "out_sha": "432fa378d8cc65e5b64cd0f2bf33b308c31e3e179652ae543682f11c63c3e000",
+      "time": "2026-12-14T15:48:49"
+    },
+    "fc27267c244596484167ce0dc5305bcf5bf20262457b784f19c8e3784ee23496|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_13_binary_search.exe",
+      "size": 261120,
+      "out_sha": "aaa46cc3727fee543edfdfcaeb3bcd0a30ec51e07b086884fe7c3d9994256af4",
+      "time": "2026-12-14T15:48:55"
+    },
+    "57233e58d20ad4e3ac24ad574b9be8ea45b54f96f2d43eeee5f23e503d2b31ea|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_14_matrix_add.exe",
+      "size": 258560,
+      "out_sha": "7e7a602ce6bcb62778f1f16293d1815b9c9710b7a2bb4a0dba393935f50388c7",
+      "time": "2026-12-14T15:49:00"
+    },
+    "a44acc749adf6593b8abe281eaeeddde2a12060867ec7e3f7d6947081c17b960|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_15_array_stats.exe",
+      "size": 254464,
+      "out_sha": "de6294edd50389a3c86d5b4eee12fe4e48b618d2350fe622383ffb08f129ab58",
+      "time": "2026-12-14T15:49:05"
+    },
+    "bdfaa81c13dac08d296b11589e5bfca92052e42cb9270c51f9720c599c6cdc88|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_16_reverse_string.exe",
+      "size": 257024,
+      "out_sha": "11d8f27c3f0e9cb2eac8cce1213ee5e28300f833f93203ac0276afabd088ebba",
+      "time": "2026-12-14T15:49:11"
+    },
+    "e6203bd16616d8e38fb312c2042f6dedffe995339d84487d013acf5380a63b1b|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_17_palindrome.exe",
+      "size": 260608,
+      "out_sha": "75e4179a7cbd637b4106d02bd96dd8300f75eb509f58c09b5e441e9e431d7d1e",
+      "time": "2026-12-14T15:49:17"
+    },
+    "87eadf099b4168b31608d3908ce26d25db9fe428aa604a9b32c4594d10f7ce54|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_18_vowel_count.exe",
+      "size": 268800,
+      "out_sha": "b3ccb950bd7f10576fbfa7331aad1bf6b9047b2caef98a8017f2dc3a9bdd798d",
+      "time": "2026-12-14T15:49:22"
+    },
+    "f7a2314130d5a9d922a969ab43d4921e6ca1b666f302367bf218395fd897a9f8|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_19_split_join.exe",
+      "size": 270848,
+      "out_sha": "cf96da426034fd5e668d4e1b555848006f7f343a0b8ab074ddd4895a6811199b",
+      "time": "2026-12-14T15:49:29"
+    },
+    "c4f654b27a128bd975697b5cce1d9b6a942ae096040b21e04d127b629baf2a91|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_20_inventory_dict.exe",
+      "size": 277504,
+      "out_sha": "c19f875db83e6bcbb3aeee651f016409951a1970b472794b05dc4357614eaba9",
+      "time": "2026-12-14T15:49:36"
+    },
+    "0a2e20082b7eed3117bd42682c4c89990c9e2a5e61908153910a71c721b1f954|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_21_word_frequency.exe",
+      "size": 286720,
+      "out_sha": "168895dd16746660270c8c34e08e127b92b589cde584f87de0b7cbbe4ffb41fe",
+      "time": "2026-12-14T15:49:44"
+    },
+    "8a2c462699b6bcf9e2ab7d36697eced129f3fff727af404000aed13c1655c8ba|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_22_dict_stats.exe",
+      "size": 270336,
+      "out_sha": "1fa5e8a10ea10b884f7c27b7ee72621aefd9adfa4b712058989e9973b8782d54",
+      "time": "2026-12-14T15:49:51"
+    },
+    "a04517499979a7d0779630dabd4ae051d3b56153b9a61d67322c57761602a4f5|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_23_stack.exe",
+      "size": 285696,
+      "out_sha": "d4483c1377b2f80a1f482be233feb5d7f92a49e2c7a9b2b860d23b16140d2ff0",
+      "time": "2026-12-14T15:49:59"
+    },
+    "0bb67e05a581bedfdc022eccd93af740fd88f050670f598a3ccb12328fa6eb75|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_24_queue.exe",
+      "size": 288768,
+      "out_sha": "5e839399e11f98f818e598c51fb282322c591c6251bd73ec919b53c906ad1423",
+      "time": "2026-12-14T15:50:07"
+    },
+    "806ebc4365361818d43b1948e44d2735c5135708060c260471ddd5a2fc63abbb|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_25_bank_account.exe",
+      "size": 289280,
+      "out_sha": "177b5e2a6ec376619079af5d60286d738fce6456b5b18bfb9a7f21d3fdf9b8a1",
+      "time": "2026-12-14T15:50:16"
+    },
+    "643d92042d56a25d418e676797b644b7e77f1eb9f2578de26fbd1633531abdfa|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_26_struct_point.exe",
+      "size": 265216,
+      "out_sha": "4e8e29462b12e1755648fd3e9d7d6ed35d0af9a37d23068bc7d19a378c875b8e",
+      "time": "2026-12-14T15:50:23"
+    },
+    "3fecf8079e548c8c8770d162f0f8de84baa19686a5605e2f05dd27ecd180490e|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_27_enum.exe",
+      "size": 254464,
+      "out_sha": "5323a22dcef077fa93e35847bf151f2528489b5df5ccd35561834dd04c8c9330",
+      "time": "2026-12-14T15:50:28"
+    },
+    "5e0d33aaf7636ca7de6abe452f9773bf4c9ba450af75f4aee857b58589957adb|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_28_inheritance.exe",
+      "size": 273408,
+      "out_sha": "0ce7a00e6be632c189c29a22aace072896ce21694dc1f14b934934e579a90e16",
+      "time": "2026-12-14T15:50:35"
+    },
+    "c08763852d8b8f5d106d03dd09ecf7c4de8599bcc1f73d49bcd32ccd63e992e3|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_29_exceptions.exe",
+      "size": 262144,
+      "out_sha": "cc382ccfd695e61e420375add48665b786b62da0b27a9b42166d0d4332dacb0e",
+      "time": "2026-12-14T15:50:41"
+    },
+    "05f92bd8ca0a3bb0adfd8aecf5dd767397cc2ac1ffa228ec14d63ee881d9170d|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_30_closures.exe",
+      "size": 251904,
+      "out_sha": "36b2cd8949def2510fb99f46c1ce1fe1498c2f8cd2c6a5935951a6e6cb331471",
+      "time": "2026-12-14T15:50:45"
+    },
+    "e84059bb710596e88efbc77a47cd0a371e1d880850c1d2a62769c8d6571caca9|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_31_higher_order.exe",
+      "size": 268288,
+      "out_sha": "76a5c7a900a6cca4ca488de2f6b61414ec5a95a9539935878af20a1b1ee0656e",
+      "time": "2026-12-14T15:50:52"
+    },
+    "e0e9a7acd8c5111e225df849e4e3c8b51900a805ed9a2771c0c417ea180671d3|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_32_digit_sum.exe",
+      "size": 256000,
+      "out_sha": "cd5cfb30c093be3c26ae01bed871b9bf60c25da0d727ba1890db9e80db785d1d",
+      "time": "2026-12-14T15:50:57"
+    },
+    "dda763be7e33ffe5c47a317155a09857856cd859cb14b9e42fc5983631cf9d5f|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_33_binary_convert.exe",
+      "size": 257536,
+      "out_sha": "da7f6164e37c7870bc03c988aae0d30a2256b3e5457f3129d00e6ece75c2ea50",
+      "time": "2026-12-14T15:51:02"
+    },
+    "f405c0182b1e80933002d2ad70ab7e2d1d86459158d7f0688ff936672497d7aa|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_34_temperature.exe",
+      "size": 252928,
+      "out_sha": "87303b34452102ee758986aae50368efedc39f6aac64238b654d28982e63a972",
+      "time": "2026-12-14T15:51:07"
+    },
+    "17a7ff6a7c5084672043ad0a0f52d1427c82b0d1ca02fcfaf9435075962d8078|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_35_bmi.exe",
+      "size": 258048,
+      "out_sha": "6f57811a526cf3d814f51f056e2f7ad08fe9e69dd14cf97ae8fd43df9d570356",
+      "time": "2026-12-14T15:51:13"
+    },
+    "5ae054c59cef7d71e6e2da73e5cc93448713c1b95525d87c20910df6fe9965fc|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_36_interest.exe",
+      "size": 248320,
+      "out_sha": "0d2e179e3d92cb22c194f8f213230fe71a0334142fcce25f28d466e72b276a19",
+      "time": "2026-12-14T15:51:17"
+    },
+    "d9c94a30bd43399f6f3091b8da8c37254e6a3cdbba6fec583b16ec8759da154a|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_37_compound_interest.exe",
+      "size": 247808,
+      "out_sha": "f76bae0da555422b69cbfbb7edc698db75386fd4aa2f6891c8f44dcfb3cf7d59",
+      "time": "2026-12-14T15:51:22"
+    },
+    "6e0b46a714e6cb9e7cda23b9f80d109f38d49c6b0ee1fe01257fe39383676d03|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_38_dice.exe",
+      "size": 246784,
+      "out_sha": "7e996be36d42b6305e01cec8da3443e1f40c3cd7e1c10ca150db7cd5e5dcd6d6",
+      "time": "2026-12-14T15:51:26"
+    },
+    "b8be03baa7cd659dc2c6a8d8c7b44f74c90a615676b2d3d0c3cf46e2f5bb2592|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_39_json.exe",
+      "size": 265216,
+      "out_sha": "7a82a26d8c77d14264e37a826aea2902d6c29c69c39c950b30577c0c469781a6",
+      "time": "2026-12-14T15:51:32"
+    },
+    "927942edae9224fd50c3726079ef1ac2bd601b45cc044bd3b2ea6d1b65892377|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\demo_40_assertions.exe",
+      "size": 139776,
+      "out_sha": "e40c490803e9b1057571d6c254a0ff4515bd04cfd4a2cb3b7864e262626848e7",
+      "time": "2026-12-14T15:51:36"
+    },
+    "476f7f7e0428cead7f26b1094a7b79ab4a3abfcf6e68081c92fd3454a91d2552|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\enum_demo.exe",
+      "size": 254464,
+      "out_sha": "f8bfdcf9f031d2c1fcec00a25cb5aa77c549ce5bbe8815195e593803825efdbb",
+      "time": "2026-12-14T15:51:41"
+    },
+    "f65fed1a367d0d6017c48b2a37c7e4b1fe26a3c8e29d4c3f5a92ef24411bc4e2|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\errors.exe",
+      "size": 265728,
+      "out_sha": "a7a2add15266e37ba56edd0bb1bb03de8b63a1a6f63c0077370f45d98ebf556a",
+      "time": "2026-12-14T15:51:48"
+    },
+    "78a25ce14db4278b80e5ffe3c49be4b921a1b3808e8f6c2028bfb69f0af5f1e8|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\fib.exe",
+      "size": 271360,
+      "out_sha": "2627d6d6ad4db5b5fb89d4ede30b5d37857c350a3ae33f110639b6037203a68b",
+      "time": "2026-12-14T15:51:55"
+    },
+    "fcf17b2f0331113365a34cb02dbb5571b134e313b2a742f339024e38fbea938b|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\fib_0_20.exe",
+      "size": 119808,
+      "out_sha": "76e1d1d9769ef114d7e083ecc948d48f8f9dc47d03f6fc0ca880a092f37a616e",
+      "time": "2026-12-14T15:51:57"
+    },
+    "f23ea6cf8511c726bbd20e4bc196a32f2dbf74e42d4c2d08e241eb64b34ef24a|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\game_2048.exe",
+      "size": 304128,
+      "out_sha": "ebf389d4cb839dee0a7a08ec37ca83c035baab5ee6825bd1b5299f3f46a4210d",
+      "time": "2026-12-14T15:52:06"
+    },
+    "0feecc9def72b9ee91debcbf0fe14353c047394d525f71a334862b9f5e07c4cc|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\generics.exe",
+      "size": 258560,
+      "out_sha": "5142c510bbcb175b8d8b29f7dc0b4b3d479eaf5ef86cb376bbc61eb5c3202f41",
+      "time": "2026-12-14T15:52:12"
+    },
+    "f7e44891615e423e63d6a36aa3a9c622f1bb23116846441faf84eed59143aba5|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\grade.exe",
+      "size": 268800,
+      "out_sha": "d5fd2b69c3a6a464bb8af4294fdc29453be1d815ee9fededeb85a53ee348082c",
+      "time": "2026-12-14T15:52:19"
+    },
+    "bca99d6d7a35ea50d02f281f7a11d6fbcd178be85d9fbb1ad84a9afc2caba925|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\guess.exe",
+      "size": 255488,
+      "out_sha": "a2534283afd81ea305f77172405a90fd1a3b7deded03d614c2b7e4fa5ca93d9f",
+      "time": "2026-12-14T15:52:24"
+    },
+    "73d4ca2df425e05b81fb9af6dab3ea143f1e89252fc74cee6db8d1e787a1a6a9|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\hello.exe",
+      "size": 257024,
+      "out_sha": "55b005f981b45a0d4e2b3d184c4ac9c6615745fdd5cca18a38041a287f4eddcf",
+      "time": "2026-12-14T15:52:29"
+    },
+    "dd62fdf5c0d3a0a5090cb554c5ceb4491caf7a7ee93dd34c2a75234c0d100ecd|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\icon_demo.exe",
+      "size": 140800,
+      "out_sha": "4076a2048cdb61ae38f3eb74f9fac4857b9d7f8133b275f31d024f518f6b3a72",
+      "time": "2026-12-14T15:52:34"
+    },
+    "01f4398fda6b7b6a782a556bb72e56c1b18a52f786a871741517a96d7cb84971|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\oop.exe",
+      "size": 278528,
+      "out_sha": "c1961b48d045b1248de8d6a225b91dac8f318e88fa9ffc5a65f70f2dc2a64788",
+      "time": "2026-12-14T15:52:47"
+    },
+    "74ad887d7d4569a4eac4c34e2f7bffb50c65b2057f6df9275dd8a61efe9169ad|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\std_collections_demo.exe",
+      "size": 299520,
+      "out_sha": "4ed3ab44f16b9e188fa93094dcbc7454a6150efadbf9009124e2f2fd8022eabd",
+      "time": "2026-12-14T15:52:57"
+    },
+    "77ace859777ea0532d9f865976615662eeb18fab05a02b1108bf261feaa70f55|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\std_demo.exe",
+      "size": 306176,
+      "out_sha": "6922c44b2dc2d73a3f546ef00c8611a59ab2a1817c6623d9d977ad91b86036ef",
+      "time": "2026-12-14T15:53:07"
+    },
+    "a840b023eaafbd37634664911346c0ed0c061dcfe48cbda3bc881f418e930cc7|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\std_v39_demo.exe",
+      "size": 293888,
+      "out_sha": "f920022a53d47292baf61e36b80e8e9c76a8c807a06f2d020d6c0d965f3a9e93",
+      "time": "2026-12-14T15:53:17"
+    },
+    "a3279e31a740113cc8027d0cb57a0ef0b07f6978ec01ca6dfbe5be58c2634bb3|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\struct.exe",
+      "size": 265216,
+      "out_sha": "06131cbe7e84cd1026c9ab2e98b63e08c7068bb4da8bcf16b0118a44cee74533",
+      "time": "2026-12-14T15:53:23"
+    },
+    "da628c1a3d770656a554203dbe1e9121f05d5f3ac2ed3198a572c1b658edea4d|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\test_fail_demo.exe",
+      "size": 139264,
+      "out_sha": "5e319643856437107beedf4a5c65243c0871d4d9836c1eb0944d16b9e784bb06",
+      "time": "2026-12-14T15:53:27"
+    },
+    "5ca541eeb2a903e32163648b3419d95279b056609fb519fbc4f0964d0f0a9206|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\test_math.exe",
+      "size": 139776,
+      "out_sha": "bb6d71a6d6ccddb9dc1a30732eda023da3a87d15c836bf9e910e7401163766a0",
+      "time": "2026-12-14T15:53:31"
+    },
+    "ecdc839dd73ec451904894048b5db3052448f33224bbe56180a578f90b89324a|cc=gcc.EXE|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\impor_ex__1y_ag7d\\threads.exe",
+      "size": 268800,
+      "out_sha": "0f2972211181b745c6cb6281bf233f5ec2c1b1624e218d9f01fda1fb48000f66",
+      "time": "2026-12-14T15:53:37"
+    }
+  }
+}

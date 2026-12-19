@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "entries": {
+    "3eb82f462dec200ca6e992de14dda9a5f7822953efc88b9b679b162c2bdd2d70|cc=gcc.exe|opt=3": {
+      "out": "C:\\TempShots\\impcheck.exe",
+      "size": 141312,
+      "out_sha": "78ee26b227719d573ef82a69fc2146392a5bd739433c89862f45831229a8a5c4",
+      "time": "2026-11-29T10:28:24"
+    },
+    "50932bc6b84c16bb8e67e6a71a821aab3afb06ceb1e9f9bf7b79e464a359fd60|cc=gcc.exe|opt=3": {
+      "out": "C:\\TempShots\\cprobe2.exe",
+      "size": 272384,
+      "out_sha": "4c96501647bf0e5b8312047befe9ff09131132a7d679ff9edac496eeb2cfff7d",
+      "time": "2026-11-29T10:29:03"
+    },
+    "4fa25be0f513bbdb6d5721b46ffa81677f6fade279564594c1cea5d1934912ca|cc=gcc.exe|opt=3": {
+      "out": "C:\\TempShots\\cprobe4.exe",
+      "size": 262656,
+      "out_sha": "2330ae4882569ffb274e7aa86a659d81947675af6935a1b5dc7df72e46078434",
+      "time": "2026-11-29T10:30:46"
+    },
+    "a27460f40556ce3f698502e91dfc51dc36892d55c40b14998ff6e91a3db53cd0|cc=gcc.exe|opt=3": {
+      "out": "C:\\TempShots\\p5a.exe",
+      "size": 259584,
+      "out_sha": "42b9e91d011ef8688213db418f0c2233706e3b95ae037dd7dbc4ebf018ded939",
+      "time": "2026-11-29T10:31:15"
+    },
+    "c03d2d350598091b8a6502796fd2b54630d0f886df0368e1c76a33a11aab983e|cc=gcc.exe|opt=3": {
+      "out": "C:\\TempShots\\p5b.exe",
+      "size": 259584,
+      "out_sha": "659e41f7f812878db6c963f05f23bc9c3de0a55a17f4298ac303f7b172c018e0",
+      "time": "2026-11-29T10:34:43"
+    }
+  }
+}

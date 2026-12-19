@@ -1,0 +1,232 @@
+// iwa_test_all.impor — ImporWorkAI 全库自测（纯 Impor）
+// 覆盖：梯度校验(bce_logits)、四种优化器、StepLR、数据工具、指标、存取、层形状、训练收敛(MNIST式多分类/回归)
+import imporworkai as ai
+import iwa_core as core
+import iwa_data as data
+import iwa_metrics as metrics
+
+var fails = 0
+var total = 0
+
+def check(name, ok)
+    total = total + 1
+    if ok
+        print("[PASS] " + name)
+    else
+        print("[FAIL] " + name)
+        fails = fails + 1
+
+// ==================== 1. bce_logits 梯度 ====================
+var wz = ai.param([[0.5, -0.3], [1.2, 0.8]])
+var bz = ai.param([[0.1, -0.2]])
+var wv = ai.param([[0.7], [-1.1]])
+var bv = ai.param([[-0.05]])
+var xz = ai.tensor([[1.0, 2.0], [0.5, -1.0], [-1.0, 0.3]])
+var yz = ai.tensor([[1.0], [0.0], [1.0]])
+
+def logits_loss()
+    var h = ai.tanh_t(ai.linear(xz, wz, bz))
+    var z = ai.linear(h, wv, bv)
+    return ai.bce_logits(z, yz)
+
+var gparams = [wz, bz, wv, bv]
+for p in gparams
+    p.zero_grad()
+var gl = logits_loss()
+gl.backward()
+var bad = 0
+var eps = 0.00001
+var pi = 0
+for p in gparams
+    var i = 0
+    while i < len(p.data)
+        var orig = p.data[i]
+        p.data[i] = orig + eps
+        var lp = logits_loss().data[0]
+        p.data[i] = orig - eps
+        var lm = logits_loss().data[0]
+        p.data[i] = orig
+        var numeric = (lp - lm) / (2.0 * eps)
+        var analytic = p.grad[i]
+        if core.iwa_abs(numeric - analytic) > 0.0001
+            bad = bad + 1
+        i += 1
+    pi += 1
+check("梯度校验 bce_logits（4 张量）", bad == 0)
+
+// ==================== 2. 四种优化器 ====================
+def quad_train(kind, lr, steps)
+    var target = ai.tensor([[0.5, 1.0]])
+    var w = ai.param([[2.0, -1.0]])
+    var ps = [w]
+    var opt = ai.sgd(ps, lr)
+    if kind == "momentum"
+        opt = ai.momentum(ps, lr, 0.9)
+    if kind == "adam"
+        opt = ai.adam(ps, lr)
+    if kind == "rmsprop"
+        opt = ai.rmsprop(ps, lr, 0.9)
+    var s = 0
+    while s < steps
+        var d = ai.sub(w, target)
+        var loss = ai.sum_all(ai.mul(d, d))
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+        s += 1
+    var err = core.iwa_abs(w.data[0] - 0.5)
+    if err < core.iwa_abs(w.data[1] - 1.0)
+        err = core.iwa_abs(w.data[1] - 1.0)
+    return err
+
+check("SGD 收敛二次函数", quad_train("sgd", 0.1, 200) < 0.001)
+check("Momentum 收敛二次函数", quad_train("momentum", 0.1, 200) < 0.001)
+check("Adam 收敛二次函数", quad_train("adam", 0.05, 200) < 0.001)
+check("RMSProp 收敛二次函数", quad_train("rmsprop", 0.05, 300) < 0.001)
+
+// ==================== 3. 学习率调度 ====================
+def lr_probe()
+    var w = ai.param([[1.0]])
+    var opt = ai.sgd([w], 0.1)
+    var sch = ai.steplr(opt, 2, 0.5)
+    sch.step()
+    sch.step()
+    return opt.lr
+check("StepLR 第2步后 lr 减半", core.iwa_abs(lr_probe() - 0.05) < 0.000001)
+
+// ==================== 4. 数据工具 ====================
+var bs = data.batches(10, 3, false)
+check("batches 切成 4 批", len(bs) == 4)
+check("batches 末批 1 条", len(bs[3]) == 1)
+
+var sp = data.split(10, 0.8)
+check("split 8/2", len(sp[0]) == 8 and len(sp[1]) == 2)
+
+var rows = [[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]]
+var st = data.standardize(rows)
+check("standardize 均值 = 3", core.iwa_abs(st["mean"][0] - 3.0) < 0.000001)
+check("standardize 后均值归零", core.iwa_abs(st["x"][0][0] + st["x"][2][0]) < 0.000001)
+
+var oh = data.onehot([0, 2, 1], 3)
+check("onehot 形状 3x3", len(oh) == 3 and len(oh[0]) == 3)
+check("onehot 第2行命中 class2", oh[1][2] == 1.0)
+check("class_counts", data.class_counts([0, 0, 2], 3)[0] == 2)
+
+// ==================== 5. 指标 ====================
+var pred = [0, 1, 2, 2]
+var lab = [0, 2, 2, 1]
+check("accuracy = 0.5", core.iwa_abs(metrics.accuracy(pred, lab) - 0.5) < 0.000001)
+
+var cm = metrics.confusion(pred, lab, 3)
+check("confusion 形状 3x3", len(cm) == 3 and len(cm[0]) == 3)
+check("confusion 计数正确", cm[0][0] == 1 and cm[2][2] == 1)
+
+var pr = metrics.prf(pred, lab, 3)
+check("prf 返回 3 行", len(pr) == 3)
+var mf = metrics.macro_f1(pred, lab, 3)
+check("macro_f1 在 (0,1]", mf > 0.0 and mf <= 1.0)
+
+var tp = ai.tensor([[1.0], [2.0], [3.0]])
+check("r2 完全拟合 = 1", core.iwa_abs(metrics.r2(tp, tp) - 1.0) < 0.000001)
+check("mse 自身为 0", metrics.mse_value(tp, tp) < 0.0000001)
+
+// ==================== 6. 存取 ====================
+var m1 = ai.mlp([2, 4, 1], "tanh")
+var path = "test_params.iwa"
+ai.save_model(path, m1.params())
+var loaded = ai.load_model(path)
+check("save/load 参数个数一致", len(loaded) == len(m1.params()))
+check("save/load 数值一致", core.iwa_abs(loaded[0].data[0] - m1.params()[0].data[0]) < 0.000001)
+
+var m2 = ai.mlp([2, 4, 1], "tanh")
+var okload = ai.load_into(path, m2.params())
+var px = ai.tensor([[0.5, -1.0]])
+check("load_into 返回 true", okload)
+check("load_into 后前向一致", core.iwa_abs(m2.forward(px).data[0] - m1.forward(px).data[0]) < 0.000001)
+
+// ==================== 7. 层与容器 ====================
+var net = ai.mlp([2, 4, 3], "relu")
+check("mlp 参数量 27", net.count_params() == 27)
+var oz = net.forward(ai.tensor([[1.0, 0.0]]))
+check("mlp 输出 1x3", oz.rows == 1 and oz.cols == 3)
+
+var seq = ai.sequential([ai.linear_layer(2, 5), ai.relu, ai.linear_layer(5, 2), ai.softmax])
+check("Sequential 参数量 27", seq.count_params() == 27)
+var sm = seq.forward(ai.tensor([[1.0, 2.0]]))
+check("Sequential+softmax 行和为 1", core.iwa_abs(sm.data[0] + sm.data[1] - 1.0) < 0.000001)
+
+var dr = ai.dropout(0.5).forward(ai.tensor([[1.0, 2.0]]))
+check("Dropout 保持形状", dr.rows == 1 and dr.cols == 2)
+
+// ==================== 8. 多分类训练 ====================
+def make_blobs(n)
+    var xs = []
+    var ys = []
+    var i = 0
+    while i < n
+        var c = randi(0, 2)
+        var cx = 0.0
+        var cy = 0.0
+        if c == 0
+            cx = 0.0
+            cy = 0.0
+        if c == 1
+            cx = 3.0
+            cy = 0.0
+        if c == 2
+            cx = 0.0
+            cy = 3.0
+        arrappend(xs, [cx + ai.randf() * 0.8 - 0.4, cy + ai.randf() * 0.8 - 0.4])
+        arrappend(ys, c)
+        i += 1
+    return [xs, ys]
+
+ai.set_seed(11)
+var bl = make_blobs(60)
+var bx = ai.tensor(bl[0])
+var by = bl[1]
+var mc = ai.mlp([2, 10, 3], "relu")
+var mo = ai.adam(mc.params(), 0.05)
+var e1 = 0
+while e1 < 120
+    var lg = mc.forward(bx)
+    var ls = ai.softmax_xent(lg, by)
+    mo.zero_grad()
+    ls.backward()
+    mo.step()
+    e1 += 1
+var pc = ai.nn.predict_classes(mc.forward(bx))
+var acc = metrics.accuracy(pc, by)
+check("三分类训练准确率 >= 0.9", acc >= 0.9)
+
+// ==================== 9. 回归训练 ====================
+var rx = []
+var ry = []
+var k = 0
+while k < 21
+    var xv = k * 0.1 - 1.0
+    arrappend(rx, [xv])
+    arrappend(ry, [xv * 2.0 + 1.0])
+    k += 1
+var tx = ai.tensor(rx)
+var ty = ai.tensor(ry)
+var rm = ai.mlp([1, 8, 1], "tanh")
+var ro = ai.adam(rm.params(), 0.05)
+var e2 = 0
+while e2 < 150
+    var ry2 = rm.forward(tx)
+    var rl = ai.mse(ry2, ty)
+    ro.zero_grad()
+    rl.backward()
+    ro.step()
+    e2 += 1
+var r2v = metrics.r2(rm.forward(tx), ty)
+check("回归 R2 >= 0.95", r2v >= 0.95)
+
+// ==================== 汇总 ====================
+print("----------------")
+print("共 " + to_str(total) + " 项，失败 " + to_str(fails) + " 项")
+if fails == 0
+    print("ImporWorkAI 全库自测：全部通过")
+else
+    print("ImporWorkAI 全库自测：有失败项")

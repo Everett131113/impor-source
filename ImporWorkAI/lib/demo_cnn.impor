@@ -1,0 +1,60 @@
+// demo_cnn.impor — 一维卷积网络识别"上升/下降"信号
+import imporworkai as ai
+import iwa_conv as cv
+import iwa_metrics as metrics
+
+ai.set_seed(5)
+
+// ---------- 造数据：L=12 的单通道信号 ----------
+var xrows = []
+var labels = []
+var i = 0
+while i < 80
+    var row = []
+    var up = i % 2 == 0
+    var j = 0
+    while j < 12
+        var base = 0.0
+        if up
+            base = 0.2 * j
+        else
+            base = 0.2 * (11 - j)
+        arrappend(row, base + (ai.randf() - 0.5) * 0.3)
+        j += 1
+    arrappend(xrows, row)
+    if up
+        arrappend(labels, 0)
+    else
+        arrappend(labels, 1)
+    i += 1
+var xs = ai.tensor(xrows)
+
+// ---------- 模型：conv(1->4,k=3) -> relu -> pool(2,2,4) -> linear(20->2) ----------
+var layers = [cv.conv1d_layer(1, 4, 3, 1), ai.nn.relu_layer(), cv.maxpool(2, 2, 4), cv.flatten(), ai.nn.linear_layer(20, 2)]
+var model = ai.nn.sequential(layers)
+var opt = ai.adam(model.params(), 0.05)
+
+var t0 = clock()
+var hist = ai.fit(model, opt, "xent", xs, [], labels, 60, 8, true, 20)
+var t1 = clock()
+print("训练耗时 " + to_str(t1 - t0) + " s")
+
+ai.set_grad_mode(false)
+var logits = model.forward(xs)
+ai.set_grad_mode(true)
+var pred = ai.nn.predict_classes(logits)
+print("训练集准确率 " + to_str(metrics.accuracy(pred, labels)))
+print("混淆矩阵 " + to_str(metrics.confusion(pred, labels, 2)))
+
+// ---------- 单样本推理（演示"把一条信号喂进去"） ----------
+var one = ai.tensor([[0.1, 0.35, 0.55, 0.8, 1.0, 1.25, 1.45, 1.7, 1.95, 2.1, 2.35, 2.5]])
+ai.set_grad_mode(false)
+var o = model.forward(one)
+ai.set_grad_mode(true)
+print("一条上升信号 logits " + to_str(o.to_rows()))
+
+var two = ai.tensor([[2.5, 2.35, 2.1, 1.95, 1.7, 1.45, 1.25, 1.0, 0.8, 0.55, 0.35, 0.1]])
+ai.set_grad_mode(false)
+var o2 = model.forward(two)
+ai.set_grad_mode(true)
+print("一条下降信号 logits " + to_str(o2.to_rows()))

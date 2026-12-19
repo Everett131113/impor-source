@@ -1,0 +1,24 @@
+// examples/std_collections_demo.impor — 新增标准库三件套演示
+// 跑法：python Impor.py run examples/std_collections_demo.impor
+import std.heap as heap
+import std.bigint as bi
+import std.hash as hash
+
+// 1) 优先队列：一堆任务按优先级出队
+var pq = []
+heap.push(pq, 5)
+heap.push(pq, 1)
+heap.push(pq, 9)
+heap.push(pq, 3)
+print("最小的先出：", heap.pop(pq), heap.pop(pq), heap.pop(pq), heap.pop(pq))
+
+// 前 3 小，不用全排序
+print("前3小：", heap.top_k([42, 7, 19, 3, 88, 5, 11], 3))
+
+// 2) 大整数：64 位装不下的直接算
+print("2^100 =", bi.pow("2", 100))
+print("30!   =", bi.fact(30))
+
+// 3) 哈希：给字符串分桶（97 个桶的哈希表）
+print("djb2(impor) =", hash.djb2("impor"))
+print("落在第", hash.bucket("impor", 97), "号桶")
