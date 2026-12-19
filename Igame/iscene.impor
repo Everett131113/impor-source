@@ -1,0 +1,396 @@
+// ============================================================
+// Igame 核心 · iscene（统一场景外壳，纯 Impor）
+// ------------------------------------------------------------
+// 一次接入，所有游戏共用同一套：
+//   · 四态状态机（标题 / 对战 / 暂停 / 结算）
+//   · 暂停菜单（继续 / 重开 / 设置 / 帮助 / 退出）
+//   · 设置面板（音量 / 静音 / 画质 / 窗口 / 键位）
+//   · 帮助页、键位自定义、F3 帧率、最高分与排行榜、循环 BGM
+//   · ESC 语义：对战中 = 暂停，暂停中 = 继续，标题/结算 = 退出
+//
+// 游戏只做三件事：画自己的画面、写自己的 update、把动作字符串处理掉。
+//
+// 用法：
+//     var S = iscene.create({"w":600,"h":660,"title":"最后的防线","id":"lastdef",
+//                            "name":"最后的防线","help":HELP,
+//                            "bgm":{"name":"def_bgm","kind":"tri","freq":180.0,"dur":2.0,"amp":0.16}})
+//     while iscene.begin(S)
+//         var act = iscene.input(S)        // "start" / "restart" / ""
+//         if act == "start" or act == "restart"
+//             new_match()
+//         if iscene.playing(S)
+//             update(iscene.dt(S))
+//             draw_field(iscene.cv(S))
+//         else
+//             if iscene.title(S)
+//                 draw_title(iscene.cv(S))
+//             if iscene.over(S)
+//                 draw_over(iscene.cv(S))
+//         iscene.render(S)
+//     iscene.finish(S)
+// ============================================================
+
+import igfx
+import istate
+import ipause
+import ihelp
+import ikeys
+import isetting
+import ihud
+import iconfig
+import isave
+import irank
+import ibgm
+
+def create(spec)
+    var cfg = iconfig.load()
+    var cv = igfx.init(spec["w"], spec["h"], spec["title"])
+    var S = {
+        "cv": cv, "spec": spec, "cfg": cfg, "hz": istate.create(),
+        "pm": ipause.create(),
+        "hp": ihelp.create(spec["name"] + " · 操作说明", spec["help"]),
+        "kp": ikeys.create(cfg), "set": isetting.create(cfg), "hud": ihud.create(),
+        "overlay": "", "dt": 0.0, "last": clock(), "quit": false,
+        "best": isave.best(spec["id"]), "newbest": false, "ranked": false,
+        "bgm_on": false, "frames": 0, "pt": clock(), "rsum": 0.0, "lsum": 0.0, "lt": clock(),
+        "trans": { "on": false, "t": 0.0, "dur": 0.35, "phase": "out" },
+        "auto": { "level": 0, "slow": 0, "fast": 0 }
+    }
+    return S
+
+def as_state(S)
+    return S["hz"]
+
+def hz(S)
+    return S["hz"]
+
+def cv(S)
+    return S["cv"]
+
+def w(S)
+    return S["spec"]["w"]
+
+def h(S)
+    return S["spec"]["h"]
+
+def dt(S)
+    return S["dt"]
+
+def state(S)
+    return S["hz"]["state"]
+
+def title(S)
+    return istate.is(S["hz"], istate.TITLE)
+
+def playing(S)
+    if istate.is(S["hz"], istate.PLAY) == false
+        return false
+    if len(S["overlay"]) > 0
+        return false
+    return true
+
+def over(S)
+    return istate.is(S["hz"], istate.OVER)
+
+def paused(S)
+    return S["overlay"] == "pause"
+
+def overlay(S)
+    return S["overlay"]
+
+def best(S)
+    return S["best"]
+
+def new_best(S)
+    return S["newbest"]
+
+// ---------- BGM ----------
+def bgm_start(S)
+    var b = S["spec"]["bgm"]
+    if b == none
+        return false
+    ibgm.play_loop(S["cfg"], b["name"], b["kind"], b["freq"], b["dur"], b["amp"])
+    S["bgm_on"] = true
+    return true
+
+def bgm_stop(S)
+    ibgm.stop()
+    S["bgm_on"] = false
+    return true
+
+def bgm_refresh(S)
+    bgm_stop(S)
+    return bgm_start(S)
+
+// ---------- 流程 ----------
+def start(S)
+    istate.start(S["hz"])
+    S["overlay"] = ""
+    S["ranked"] = false
+    S["newbest"] = false
+    bgm_start(S)
+    return true
+
+def commit(S, score)
+    var id = S["spec"]["id"]
+    if score > isave.best(id)
+        isave.set_best(id, score)
+        S["newbest"] = true
+    var b = isave.best(id)
+    if b > S["best"]
+        S["best"] = b
+    if S["ranked"] == false
+        irank.add(id, "玩家", score)
+        S["ranked"] = true
+    return true
+
+def end(S, score)
+    istate.game_over(S["hz"])
+    S["overlay"] = ""
+    commit(S, score)
+    bgm_stop(S)
+    return true
+
+// ---------- 转场（横向擦除黑场） ----------
+// 触发一次「盖黑 → 揭开」的擦除转场；dur 为单边时长（秒）。
+def play_fade(S, dur)
+    S["trans"]["on"] = true
+    S["trans"]["t"] = 0.0
+    S["trans"]["dur"] = dur
+    S["trans"]["phase"] = "out"
+    return true
+
+def _update_trans(S, dt)
+    var tr = S["trans"]
+    if tr["on"] == false
+        return true
+    var step = dt / tr["dur"]
+    if tr["phase"] == "out"
+        tr["t"] = tr["t"] + step
+        if tr["t"] >= 1.0
+            tr["t"] = 1.0
+            tr["phase"] = "in"
+    else
+        tr["t"] = tr["t"] - step
+        if tr["t"] <= 0.0
+            tr["t"] = 0.0
+            tr["on"] = false
+    return true
+
+def _draw_trans(S, cv)
+    var tr = S["trans"]
+    if tr["on"] == false
+        return false
+    var cover = tr["t"]
+    if cover <= 0.0
+        return false
+    var w = S["spec"]["w"]
+    var h = S["spec"]["h"]
+    var bw = int(w * cover)
+    if tr["phase"] == "out"
+        igfx.rect(cv, 0, 0, bw, h, igfx.rgb(8, 10, 14))
+    else
+        igfx.rect(cv, w - bw, 0, bw, h, igfx.rgb(8, 10, 14))
+    return true
+
+// ---------- 自适应画质降级 ----------
+// 档位 0 high / 1 med / 2 low；连续卡顿自动降一档，连续流畅再回升。
+def _base_tier(S)
+    var q = iconfig.quality(S["cfg"])
+    if q == "low"
+        return 2
+    if q == "med"
+        return 1
+    return 0
+
+// 自动降级档位（不含用户手动设置）。
+def degrade_level(S)
+    return S["auto"]["level"]
+
+// 实际生效档位：用户设置与自动降级取更差（数字更大）的一档。
+def quality_tier(S)
+    var b = _base_tier(S)
+    var a = S["auto"]["level"]
+    if a > b
+        return a
+    return b
+
+def _auto_tune(S)
+    var au = S["auto"]
+    var ms = S["hud"]["ms"]
+    if ms > 22.0
+        au["slow"] = au["slow"] + 1
+        au["fast"] = 0
+        if au["slow"] >= 45
+            if au["level"] < 2
+                au["level"] = au["level"] + 1
+            au["slow"] = 0
+    elif ms < 11.0
+        au["fast"] = au["fast"] + 1
+        au["slow"] = 0
+        if au["fast"] >= 180
+            if au["level"] > 0
+                au["level"] = au["level"] - 1
+            au["fast"] = 0
+    else
+        au["slow"] = 0
+        au["fast"] = 0
+    return true
+
+def begin(S)
+    var cv = S["cv"]
+    if igfx.quit(cv)
+        return false
+    var now = clock()
+    S["lsum"] = S["lsum"] +(now - S["lt"])
+    S["lt"] = now
+    var d = now - S["last"]
+    S["last"] = now
+    if d > 0.05
+        d = 0.05
+    if d < 0.0
+        d = 0.0
+    S["dt"] = d
+    _update_trans(S, d)
+    S["frames"] = S["frames"] + 1
+    if S["quit"]
+        return false
+    return true
+
+// 返回给游戏的动作："" / "start" / "restart"
+def input(S)
+    var cv = S["cv"]
+    var ov = S["overlay"]
+    var cfg = S["cfg"]
+
+    if ov == "pause"
+        var pa = ipause.handle(S["pm"], cv)
+        if pa == "resume"
+            S["overlay"] = ""
+            bgm_start(S)
+        elif pa == "restart"
+            S["overlay"] = ""
+            return "restart"
+        elif pa == "settings"
+            S["overlay"] = "set"
+        elif pa == "help"
+            S["overlay"] = "help"
+            ihelp.reset(S["hp"])
+        elif pa == "quit"
+            S["quit"] = true
+        return ""
+
+    if ov == "set"
+        var sa = isetting.handle(S["set"], cv)
+        if sa == "keys"
+            S["overlay"] = "keys"
+        elif sa == "close"
+            S["overlay"] = ""
+        elif sa == "vol_left" or sa == "vol_right" or sa == "mute"
+            bgm_refresh(S)
+        return ""
+
+    if ov == "keys"
+        if ikeys.handle(S["kp"], cv) == "close"
+            S["overlay"] = ""
+        return ""
+
+    if ov == "help"
+        if ihelp.handle(S["hp"], cv)
+            S["overlay"] = ""
+        return ""
+
+    // 无覆盖层：对战中
+    if istate.is(S["hz"], istate.PLAY)
+        if igfx.pressed(27) or igfx.pressed(iconfig.binding(cfg, "pause"))
+            S["overlay"] = "pause"
+            S["pm"]["sel"] = 0
+            S["pm"]["msg"] = ""
+            bgm_stop(S)
+        return ""
+
+    // 标题 / 结算
+    if igfx.pressed(13) or igfx.pressed(32) or igfx.pressed(iconfig.binding(cfg, "start"))
+        return "start"
+    if istate.is(S["hz"], istate.OVER)
+        if igfx.pressed(iconfig.binding(cfg, "restart"))
+            return "restart"
+    if igfx.pressed(27)
+        S["quit"] = true
+    return ""
+
+// 画叠加层 + 帧率 + 提交；返回是否继续
+def render(S)
+    var rt = clock()
+    var cv = S["cv"]
+    var ov = S["overlay"]
+    if ov == "pause"
+        var note = "最高分 " + to_str(S["best"])
+        if S["newbest"]
+            note = "新纪录 " + to_str(S["best"]) + " 分"
+        ipause.draw(S["pm"], cv, note)
+    elif ov == "help"
+        ihelp.draw(S["hp"], cv)
+    elif ov == "keys"
+        ikeys.draw(S["kp"], cv)
+    elif ov == "set"
+        isetting.draw(S["set"], cv)
+    if title(S)
+        var hint = "空格 / 回车 开始游戏 · 最高分 " + to_str(S["best"])
+        var tw = igfx.measure(cv, hint, 13, 0)
+        igfx.text_c(cv, S["spec"]["w"] / 2.0, S["spec"]["h"] - 46, hint, 13, 0, igfx.rgb(170, 176, 190))
+    ihud.hotkey(S["hud"])
+    ihud.tick(S["hud"], cv)
+    ihud.draw(S["hud"], cv)
+    _auto_tune(S)
+    _draw_trans(S, cv)
+    igfx.present(cv)
+    // 循环音频续播（BGM 走 MCI 别名，每帧最多一次状态查询）
+    ibgm.tick()
+    // 性能探针：库根放了 _fps.txt 时，每 60 帧把实测帧率写回去（只用于压测，平时不存在）
+    S["frames"] = S["frames"] + 1
+    S["rsum"] = S["rsum"] +(clock() - rt)
+    if S["frames"] % 60 == 0
+        if fileexists("_fps.txt")
+            var el = clock() - S["pt"]
+            if el > 0.05
+                filewrite("_fps.txt", to_str(int(60 / el)) + "|" + to_str(int(S["rsum"] * 100000.0 / 60) / 100.0) + "|" + to_str(int(S["lsum"] * 100000.0 / 60) / 100.0))
+                S["pt"] = clock()
+                S["rsum"] = 0.0
+                S["lsum"] = 0.0
+    sleep(0.001)
+    return S["quit"] == false
+
+def finish(S)
+    bgm_stop(S)
+    igfx.close(S["cv"])
+    return true
+
+export create
+export as_state
+export hz
+export cv
+export w
+export h
+export dt
+export state
+export title
+export playing
+export over
+export paused
+export overlay
+export best
+export new_best
+export bgm_start
+export bgm_stop
+export bgm_refresh
+export start
+export commit
+export end
+export begin
+export input
+export render
+export finish
+export play_fade
+export degrade_level
+export quality_tier

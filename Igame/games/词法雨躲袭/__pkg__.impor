@@ -1,0 +1,5 @@
+// 别名包："词法雨躲袭" -> lexrain
+// 用法：import 词法雨躲袭  或者双击同名的 玩《词法雨躲袭》.bat
+import launcher as lch
+
+lch.play_game("lexrain")

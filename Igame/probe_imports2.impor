@@ -1,0 +1,16 @@
+// 导入探针 v2：每一步写一个独立标记文件，绕开 stdout 与覆盖问题
+def mark(n)
+    filewrite("probe_mark_" + n + ".txt", n)
+
+mark("0")
+import igfx
+mark("1")
+import isnd
+mark("2")
+import iwav
+mark("3")
+import iscene
+mark("4")
+import isave
+mark("5")
+mark("6")

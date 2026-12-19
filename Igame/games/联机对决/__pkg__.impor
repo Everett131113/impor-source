@@ -1,0 +1,5 @@
+// 别名包："联机对决" -> netduel
+// 用法：import 联机对决  或者双击同名的 玩《联机对决》.bat
+import launcher as lch
+
+lch.play_game("netduel")

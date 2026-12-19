@@ -1,0 +1,780 @@
+// ============================================================
+// 《灯》 The Lamp · 雨夜
+// ------------------------------------------------------------
+//   整条街跳了闸，只剩你手里一支手电。
+//   楼上有几户人在窗边等光 —— 把光折进去。
+//
+//   点空格子：放镜子 → 再点：翻转 → 再点：拿走
+//   镜子只有这么多面，路只有那么几条。
+//
+//   鼠标操作 · H 求一手 · R 重来本关 · 空格 下一关 · ESC 退出
+//   纯 Impor · igfx（无音频）
+// ============================================================
+
+import igfx
+
+var W = 960
+var H = 620
+var GX = 90
+var GY0 = 56
+var CS = 52
+var GC = 15
+var GR = 10
+
+var CV = none
+var BG = none
+var BUF = none
+var RAIN = none
+var KEYC = 0
+var TILEM = []
+var TILEW = []
+var TILEG = none
+
+var LV = {}
+var MIR = {}
+var SOL = {}
+var ST = {}
+var WALL = {}
+var TDEC = {}
+var TTGT = []
+
+var C_TXT = 0
+var C_DIM = 0
+var C_WARM = 0
+var C_BEAM = 0
+var C_BEAM2 = 0
+var C_RED = 0
+var C_GRN = 0
+var C_PANEL = 0
+var C_LINE = 0
+
+var LINES = []
+
+def cid(c, r)
+    return c * 100 + r
+
+def CX(c)
+    return GX + c * CS + CS / 2
+
+def CY(r)
+    return GY0 + r * CS + CS / 2
+
+def setup_colors()
+    C_TXT = igfx.rgb(230, 236, 246)
+    C_DIM = igfx.rgb(108, 118, 136)
+    C_WARM = igfx.rgb(240, 202, 122)
+    C_BEAM = igfx.rgb(252, 218, 150)
+    C_BEAM2 = igfx.rgb(120, 96, 52)
+    C_RED = igfx.rgb(200, 92, 84)
+    C_GRN = igfx.rgb(126, 196, 154)
+    C_PANEL = igfx.rgb(16, 19, 26)
+    C_LINE = igfx.rgb(52, 58, 72)
+    KEYC = igfx.rgb(255, 0, 255)
+    return true
+
+def level_text()
+    LINES = []
+    arrappend(LINES, "三楼那户没睡，窗台上晾着没干的校服。")
+    arrappend(LINES, "五楼有人在给孩子量体温，灯一黑就找不着药。")
+    arrappend(LINES, "四楼窗台上摆着一盆薄荷，主人说光一照就活。")
+    arrappend(LINES, "七楼的老先生把收音机贴在窗上，等一句人声。")
+    arrappend(LINES, "二楼是通宵赶工的裁缝，针脚得看着走。")
+    arrappend(LINES, "六楼那对年轻人在收拾行李，天亮就要走。")
+    arrappend(LINES, "八楼有个女孩在写作业，蜡烛快烧完了。")
+    arrappend(LINES, "顶楼的水箱值班员，得看见楼下全亮才敢下班。")
+    arrappend(LINES, "三楼走廊那盏应急灯，还差最后一段路。")
+    arrappend(LINES, "九楼的花房，玻璃上全是水汽。")
+    arrappend(LINES, "有人把钥匙从窗缝里往下递，等你照着。")
+    arrappend(LINES, "天亮前的最后一扇窗，你就送这一回。")
+    return true
+
+// ---------- 贴图 ----------
+def mk_wall_tile()
+    var t = igfx.sub(CS, CS)
+    igfx.rect(t, 0, 0, CS, CS, igfx.rgb(30, 33, 41))
+    igfx.rect(t, 2, 2, CS - 4, CS - 4, igfx.rgb(44, 48, 58))
+    igfx.rect(t, 2, 2, CS - 4, 3, igfx.rgb(62, 67, 80))
+    igfx.rect(t, 2, CS - 6, CS - 4, 4, igfx.rgb(26, 29, 36))
+    var i = 0
+    while i < 3
+        igfx.rect(t, 6 + i * 14, 14 + (i % 2) * 12, 10, 2, igfx.rgb(52, 56, 68))
+        i = i + 1
+    return t
+
+def mk_mirror_tile(slash)
+    var t = igfx.sub(CS, CS)
+    igfx.rect(t, 0, 0, CS, CS, KEYC)
+    if slash
+        igfx.linew(t, 12, CS - 12, CS - 12, 12, igfx.rgb(22, 26, 34), 7)
+        igfx.linew(t, 12, CS - 12, CS - 12, 12, igfx.rgb(198, 208, 228), 3)
+        igfx.line(t, 15, CS - 15, CS - 15, 15, igfx.rgb(255, 250, 232))
+    else
+        igfx.linew(t, 12, 12, CS - 12, CS - 12, igfx.rgb(22, 26, 34), 7)
+        igfx.linew(t, 12, 12, CS - 12, CS - 12, igfx.rgb(198, 208, 228), 3)
+        igfx.line(t, 15, 15, CS - 15, CS - 15, igfx.rgb(255, 250, 232))
+    return t
+
+def mk_win_tile(decoy)
+    var t = igfx.sub(CS, CS)
+    igfx.rect(t, 0, 0, CS, CS, KEYC)
+    var f = igfx.rgb(52, 60, 78)
+    if decoy
+        f = igfx.rgb(72, 54, 56)
+    igfx.rect(t, 8, 8, CS - 16, CS - 16, igfx.rgb(13, 16, 22))
+    igfx.rect(t, 8, 8, CS - 16, 3, f)
+    igfx.rect(t, 8, CS - 11, CS - 16, 3, f)
+    igfx.rect(t, 8, 8, 3, CS - 16, f)
+    igfx.rect(t, CS - 11, 8, 3, CS - 16, f)
+    igfx.rect(t, CS / 2 - 1, 8, 2, CS - 16, igfx.rgb(32, 38, 48))
+    igfx.rect(t, 8, CS / 2 - 1, CS - 16, 2, igfx.rgb(32, 38, 48))
+    return t
+
+def bake_tiles()
+    TILEM = []
+    arrappend(TILEM, mk_mirror_tile(true))
+    arrappend(TILEM, mk_mirror_tile(false))
+    TILEW = []
+    arrappend(TILEW, mk_win_tile(false))
+    arrappend(TILEW, mk_win_tile(true))
+    TILEG = mk_wall_tile()
+    return true
+
+def bake_bg()
+    BG = igfx.sub(W, H)
+    igfx.vgrad(BG, 0, H, igfx.rgb(8, 11, 17), igfx.rgb(19, 24, 34), 40)
+    igfx.rect(BG, 0, 0, W, 46, igfx.rgb(6, 8, 12))
+    igfx.rect(BG, 0, 46, W, 1, igfx.rgb(40, 46, 58))
+    igfx.rect(BG, GX - 10, GY0 - 10, GC * CS + 20, GR * CS + 20, igfx.rgb(13, 16, 22))
+    igfx.rect(BG, GX - 10, GY0 - 10, GC * CS + 20, 2, igfx.rgb(46, 52, 66))
+    igfx.rect(BG, 0, H - 34, W, 34, igfx.rgb(6, 8, 12))
+    igfx.rect(BG, 0, H - 34, W, 1, igfx.rgb(34, 39, 50))
+    return true
+
+def bake_rain()
+    RAIN = igfx.sub(W, H)
+    igfx.rect(RAIN, 0, 0, W, H, KEYC)
+    var i = 0
+    while i < 150
+        var x = (i * 97) % W
+        var y = (i * 61) % H
+        var ln = 12 + (i * 7) % 16
+        var sd = 3 + (i % 3)
+        var cc = igfx.rgb(50, 60, 76)
+        var m4 = i % 4
+        if m4 == 0
+            cc = igfx.rgb(84, 98, 120)
+        igfx.line(RAIN, x, y, x + sd, y + ln, cc)
+        i = i + 1
+    return true
+
+// ---------- 关卡底图 ----------
+def bake_level()
+    igfx.blit(BUF, BG, 0, 0)
+    var r = 0
+    while r <= GR
+        igfx.rect(BUF, GX, GY0 + r * CS - 1, GC * CS, 1, igfx.rgb(26, 30, 40))
+        r = r + 1
+    var c = 0
+    while c <= GC
+        igfx.rect(BUF, GX + c * CS - 1, GY0, 1, GR * CS, igfx.rgb(23, 27, 36))
+        c = c + 1
+    var ks = WALL.keys()
+    var i = 0
+    while i < len(ks)
+        if WALL[ks[i]] > 0
+            igfx.blit_part(BUF, TILEG, GX + (ks[i] / 100) * CS, GY0 + (ks[i] % 100) * CS, CS, CS, 0, 0)
+        i = i + 1
+    i = 0
+    while i < len(TTGT)
+        igfx.blit_key(BUF, TILEW[0], GX + (TTGT[i] / 100) * CS, GY0 + (TTGT[i] % 100) * CS, KEYC)
+        i = i + 1
+    ks = TDEC.keys()
+    i = 0
+    while i < len(ks)
+        if TDEC[ks[i]] > 0
+            igfx.blit_key(BUF, TILEW[1], GX + (ks[i] / 100) * CS, GY0 + (ks[i] % 100) * CS, KEYC)
+        i = i + 1
+    return true
+
+// ---------- 随机 ----------
+def ramd()
+    LV["seed"] = (LV["seed"] * 1103515245 + 12345) % 2147483648
+    return LV["seed"] / 2147483648.0
+
+def rint(lo, hi)
+    var span = hi - lo + 1
+    var v = int(ramd() * span)
+    if v < 0
+        v = 0
+    if v > span - 1
+        v = span - 1
+    return lo + v
+
+// ---------- 光线 ----------
+def turn_dir(d, m)
+    if m == 1
+        if d == 0
+            return 3
+        if d == 1
+            return 2
+        if d == 2
+            return 1
+        return 0
+    if d == 0
+        return 1
+    if d == 1
+        return 0
+    if d == 2
+        return 3
+    return 2
+
+def trace()
+    var segs = []
+    var lit = {}
+    var c = LV["c0"]
+    var r = LV["r0"]
+    var d = LV["d0"]
+    var px = CX(c)
+    var py = CY(r)
+    var steps = 0
+    while steps < 240
+        steps = steps + 1
+        var nc = c
+        var nr = r
+        if d == 0
+            nc = c + 1
+        if d == 1
+            nr = r + 1
+        if d == 2
+            nc = c - 1
+        if d == 3
+            nr = r - 1
+        var outside = false
+        if nc < 0
+            outside = true
+        if nc >= GC
+            outside = true
+        if nr < 0
+            outside = true
+        if nr >= GR
+            outside = true
+        if outside
+            arrappend(segs, [px, py, CX(nc), CY(nr)])
+            break
+        var wv = WALL.get(cid(nc, nr))
+        if wv != none
+            if wv > 0
+                arrappend(segs, [px, py, CX(nc), CY(nr)])
+                break
+        c = nc
+        r = nr
+        arrappend(segs, [px, py, CX(c), CY(r)])
+        px = CX(c)
+        py = CY(r)
+        lit[cid(c, r)] = 1
+        var m = MIR.get(cid(c, r))
+        if m != none
+            if m > 0
+                d = turn_dir(d, m)
+    return {"segs": segs, "lit": lit}
+
+def room(c, r, d)
+    var i = 0
+    while i < 12
+        var nc = c
+        var nr = r
+        if d == 0
+            nc = c + i + 1
+        if d == 1
+            nr = r + i + 1
+        if d == 2
+            nc = c - i - 1
+        if d == 3
+            nr = r - i - 1
+        if nc < 0 or nc >= GC or nr < 0 or nr >= GR
+            return i
+        i = i + 1
+    return i
+
+def mirror_of(from_d, to_d)
+    if turn_dir(from_d, 1) == to_d
+        return 1
+    return 2
+
+// ---------- 生成 ----------
+def wipe()
+    var ks = MIR.keys()
+    var i = 0
+    while i < len(ks)
+        MIR[ks[i]] = -1
+        i = i + 1
+    ks = SOL.keys()
+    i = 0
+    while i < len(ks)
+        SOL[ks[i]] = -1
+        i = i + 1
+    ks = WALL.keys()
+    i = 0
+    while i < len(ks)
+        WALL[ks[i]] = -1
+        i = i + 1
+    ks = TDEC.keys()
+    i = 0
+    while i < len(ks)
+        TDEC[ks[i]] = -1
+        i = i + 1
+    while len(TTGT) > 0
+        var d = arrpop(TTGT)
+    return true
+
+def try_build(n)
+    wipe()
+    var turns = 3 + n
+    if turns > 8
+        turns = 8
+    var side = rint(0, 1)
+    var c0 = 0
+    var r0 = 0
+    var d0 = 0
+    if side == 0
+        c0 = 0 - 1
+        r0 = rint(1, GR - 2)
+        d0 = 0
+    else
+        c0 = GC
+        r0 = rint(1, GR - 2)
+        d0 = 2
+    LV["c0"] = c0
+    LV["r0"] = r0
+    LV["d0"] = d0
+    var cc = c0
+    var rr = r0
+    var dd = d0
+    var used = {}
+    used[cid(c0, r0)] = 1
+    var placed = 0
+    var t = 0
+    while t < turns
+        var run = rint(3, 7)
+        var moved = 0
+        while moved < run
+            var nc = cc
+            var nr = rr
+            if dd == 0
+                nc = cc + 1
+            if dd == 1
+                nr = rr + 1
+            if dd == 2
+                nc = cc - 1
+            if dd == 3
+                nr = rr - 1
+            if nc < 0
+                break
+            if nc >= GC
+                break
+            if nr < 0
+                break
+            if nr >= GR
+                break
+            var hv = used.get(cid(nc, nr))
+            if hv != none
+                break
+            cc = nc
+            rr = nr
+            used[cid(cc, rr)] = 1
+            moved = moved + 1
+        if moved < 1
+            return false
+        var p1 = 0
+        var p2 = 0
+        if dd == 0
+            p1 = 1
+            p2 = 3
+        if dd == 1
+            p1 = 0
+            p2 = 2
+        if dd == 2
+            p1 = 3
+            p2 = 1
+        if dd == 3
+            p1 = 2
+            p2 = 0
+        var r1 = room(cc, rr, p1)
+        var r2 = room(cc, rr, p2)
+        var nd = dd
+        if r1 < 2
+            if r2 < 2
+                return false
+            nd = p2
+        else
+            if r2 < 2
+                nd = p1
+            else
+                if rint(0, 1) == 0
+                    nd = p1
+                else
+                    nd = p2
+        MIR[cid(cc, rr)] = mirror_of(dd, nd)
+        placed = placed + 1
+        dd = nd
+        t = t + 1
+    var run2 = rint(2, 5)
+    var moved2 = 0
+    while moved2 < run2
+        var nc2 = cc
+        var nr2 = rr
+        if dd == 0
+            nc2 = cc + 1
+        if dd == 1
+            nr2 = rr + 1
+        if dd == 2
+            nc2 = cc - 1
+        if dd == 3
+            nr2 = rr - 1
+        if nc2 < 0 or nc2 >= GC or nr2 < 0 or nr2 >= GR
+            break
+        var hv2 = used.get(cid(nc2, nr2))
+        if hv2 != none
+            break
+        cc = nc2
+        rr = nr2
+        used[cid(cc, rr)] = 1
+        moved2 = moved2 + 1
+    if moved2 < 1
+        return false
+    var res = trace()
+    var litk = res["lit"]
+    if litk.get(cid(cc, rr)) == none
+        return false
+    while len(TTGT) > 0
+        var dd2 = arrpop(TTGT)
+    arrappend(TTGT, cid(cc, rr))
+    var wn = 6 + n
+    var guard = 0
+    while wn > 0
+        guard = guard + 1
+        if guard > 600
+            break
+        var wc = rint(0, GC - 1)
+        var wr = rint(0, GR - 1)
+        var key = cid(wc, wr)
+        if litk.get(key) == none
+            if used.get(key) == none
+                if key != cid(cc, rr)
+                    WALL[key] = 1
+                    wn = wn - 1
+    LV["k"] = placed
+    var mk = MIR.keys()
+    var z = 0
+    while z < len(mk)
+        if MIR[mk[z]] > 0
+            SOL[mk[z]] = MIR[mk[z]]
+        z = z + 1
+    return true
+
+def build_level(n)
+    var ok = false
+    var tries = 0
+    while tries < 90
+        tries = tries + 1
+        LV["seed"] = n * 977 + tries * 131 + 7
+        ok = try_build(n)
+        if ok
+            break
+    if ok == false
+        LV["k"] = 0
+    return ok
+
+def reset_level()
+    build_level(ST["lv"])
+    var ks = MIR.keys()
+    var i = 0
+    while i < len(ks)
+        MIR[ks[i]] = -1
+        i = i + 1
+    ST["placed"] = 0
+    ST["state"] = "play"
+    ST["win"] = 0
+    ST["bad"] = 0
+    ST["segs"] = []
+    ST["lit"] = {}
+    bake_level()
+    return true
+
+// ---------- 交互 ----------
+def cell_of(mx, my)
+    var c = int((mx - GX) / CS)
+    var r = int((my - GY0) / CS)
+    if c < 0
+        return -1
+    if c >= GC
+        return -1
+    if r < 0
+        return -1
+    if r >= GR
+        return -1
+    return cid(c, r)
+
+def click_cell(k)
+    var wv = WALL.get(k)
+    if wv != none
+        if wv > 0
+            return true
+    var i = 0
+    while i < len(TTGT)
+        if TTGT[i] == k
+            return true
+        i = i + 1
+    var dv = TDEC.get(k)
+    if dv != none
+        if dv > 0
+            return true
+    var m = MIR.get(k)
+    var cur = -1
+    if m != none
+        cur = m
+    if cur == -1
+        if ST["placed"] >= LV["k"]
+            return true
+        MIR[k] = 1
+        ST["placed"] = ST["placed"] + 1
+        return true
+    if cur == 1
+        MIR[k] = 2
+        return true
+    MIR[k] = -1
+    ST["placed"] = ST["placed"] - 1
+    return true
+
+def apply_hint()
+    var ks = SOL.keys()
+    var i = 0
+    while i < len(ks)
+        if SOL[ks[i]] > 0
+            MIR[ks[i]] = SOL[ks[i]]
+        i = i + 1
+    ST["placed"] = LV["k"]
+    ST["hinted"] = 1
+    refresh()
+    return true
+
+def refresh()
+    var res = trace()
+    var litk = res["lit"]
+    ST["segs"] = res["segs"]
+    ST["lit"] = litk
+    ST["win"] = 0
+    if len(TTGT) > 0
+        if litk.get(TTGT[0]) != none
+            ST["win"] = 1
+    ST["bad"] = 0
+    var ks = TDEC.keys()
+    var i = 0
+    while i < len(ks)
+        if TDEC[ks[i]] > 0
+            if litk.get(ks[i]) != none
+                ST["bad"] = 1
+        i = i + 1
+    return true
+
+def update(dt)
+    ST["t"] = ST["t"] + dt
+    if ST["state"] == "title"
+        if igfx.click(CV)
+            ST["lv"] = 1
+            ST["hinted"] = 0
+            reset_level()
+            refresh()
+        return true
+    if ST["state"] == "done"
+        if igfx.pressed(32)
+            ST["lv"] = ST["lv"] + 1
+            if ST["lv"] > 12
+                ST["state"] = "clear"
+                return true
+            reset_level()
+            refresh()
+        return true
+    if ST["state"] == "clear"
+        if igfx.pressed(82)
+            ST["state"] = "title"
+        return true
+    if ST["state"] == "play"
+        if igfx.click(CV)
+            var m = igfx.mouse(CV)
+            var k = cell_of(m["x"], m["y"])
+            if k >= 0
+                click_cell(k)
+                refresh()
+        if igfx.pressed(72)
+            apply_hint()
+        if igfx.pressed(82)
+            reset_level()
+            refresh()
+        if ST["win"] == 1
+            if ST["bad"] == 0
+                ST["state"] = "done"
+    return true
+
+// ---------- 绘制 ----------
+def draw_beam(cv)
+    var segs = ST["segs"]
+    var i = 0
+    while i < len(segs)
+        var s = segs[i]
+        igfx.linew(cv, s[0], s[1], s[2], s[3], C_BEAM2, 7)
+        i = i + 1
+    i = 0
+    while i < len(segs)
+        var s2 = segs[i]
+        igfx.linew(cv, s2[0], s2[1], s2[2], s2[3], C_BEAM, 2)
+        i = i + 1
+    return true
+
+def draw_windows(cv)
+    var litk = ST["lit"]
+    var i = 0
+    while i < len(TTGT)
+        var k = TTGT[i]
+        if litk.get(k) != none
+            var x = GX + (k / 100) * CS
+            var y = GY0 + (k % 100) * CS
+            igfx.rect(cv, x + 5, y + 5, CS - 10, CS - 10, igfx.rgb(96, 74, 38))
+            igfx.rect(cv, x + 9, y + 9, CS - 18, CS - 18, igfx.rgb(226, 188, 112))
+            igfx.rect(cv, x + 14, y + 14, CS - 28, CS - 28, igfx.rgb(252, 232, 176))
+        i = i + 1
+    var ks = TDEC.keys()
+    i = 0
+    while i < len(ks)
+        if TDEC[ks[i]] > 0
+            if litk.get(ks[i]) != none
+                igfx.rect(cv, GX + (ks[i] / 100) * CS + 8, GY0 + (ks[i] % 100) * CS + 8, CS - 16, CS - 16, igfx.rgb(92, 42, 40))
+        i = i + 1
+    return true
+
+def draw_title(cv)
+    igfx.rect(cv, 0, 0, W, H, igfx.rgb(7, 9, 14))
+    igfx.text_c(cv, 480, 128, "灯", 116, true, C_TXT)
+    igfx.text_c(cv, 480, 274, "整条街跳了闸，只剩你手里一支手电。", 19, false, C_WARM)
+    igfx.text_c(cv, 480, 312, "楼上有几户人家在窗边等光。", 17, false, igfx.rgb(146, 156, 176))
+    igfx.text_c(cv, 480, 340, "镜子放对了，光会自己走过去。", 17, false, igfx.rgb(146, 156, 176))
+    igfx.text_c(cv, 480, 408, "点一下开始", 22, true, C_TXT)
+    return true
+
+def draw_done(cv)
+    igfx.rect(cv, 296, 208, 368, 156, C_PANEL)
+    igfx.rect(cv, 296, 208, 368, 2, C_LINE)
+    igfx.rect(cv, 296, 362, 368, 2, C_LINE)
+    igfx.text_c(cv, 480, 230, "照进去了", 30, true, C_WARM)
+    igfx.text_c(cv, 480, 284, "用了 " + to_str(ST["placed"]) + " 面镜子", 16, false, C_DIM)
+    igfx.text_c(cv, 480, 316, "空格 下一扇窗", 18, true, C_TXT)
+    return true
+
+def draw_clear(cv)
+    igfx.rect(cv, 0, 0, W, H, igfx.rgb(7, 9, 14))
+    igfx.text_c(cv, 480, 206, "十二扇窗，都亮了", 40, true, C_TXT)
+    igfx.text_c(cv, 480, 288, "天亮以后，电会来。", 18, false, igfx.rgb(146, 156, 176))
+    igfx.text_c(cv, 480, 368, "R 回到标题", 18, true, C_TXT)
+    return true
+
+def draw(cv)
+    igfx.blit(cv, BUF, 0, 0)
+    draw_beam(cv)
+    draw_windows(cv)
+    var ks = MIR.keys()
+    var i = 0
+    while i < len(ks)
+        if MIR[ks[i]] > 0
+            igfx.blit_key(cv, TILEM[MIR[ks[i]] - 1], GX + (ks[i] / 100) * CS, GY0 + (ks[i] % 100) * CS, KEYC)
+        i = i + 1
+    igfx.circle(cv, int(CX(LV["c0"])), int(CY(LV["r0"])), 9, C_WARM)
+    igfx.circle(cv, int(CX(LV["c0"])), int(CY(LV["r0"])), 5, igfx.rgb(255, 244, 214))
+    var off = ST["roff"]
+    igfx.blit_key(cv, RAIN, 0, 0 - off, KEYC)
+    igfx.blit_key(cv, RAIN, 0, H - off, KEYC)
+    if ST["state"] == "title"
+        draw_title(cv)
+        return true
+    if ST["state"] == "clear"
+        draw_clear(cv)
+        return true
+    igfx.rect(cv, 0, 0, W, 46, igfx.rgb(6, 8, 12))
+    igfx.text(cv, 26, 13, "第 " + to_str(ST["lv"]) + " 关", 18, true, C_WARM)
+    igfx.text(cv, 104, 17, "/ 12", 13, false, C_DIM)
+    var left = LV["k"] - ST["placed"]
+    var mc = C_GRN
+    if left <= 0
+        mc = C_WARM
+    igfx.text(cv, 186, 13, "镜子", 14, false, C_DIM)
+    igfx.text(cv, 228, 12, to_str(left), 19, true, mc)
+    igfx.text(cv, 250, 17, "/ " + to_str(LV["k"]), 13, false, C_DIM)
+    var i2 = 0
+    while i2 < len(LINES)
+        if i2 == ST["lv"] - 1
+            igfx.text(cv, 340, 16, LINES[i2], 15, false, igfx.rgb(152, 162, 180))
+        i2 = i2 + 1
+    igfx.rect(cv, 0, H - 34, W, 34, igfx.rgb(6, 8, 12))
+    igfx.text(cv, 26, H - 24, "点格子放镜子 · 再点翻转 · 第三次拿走 · H 求一手 · R 重来", 13, false, C_DIM)
+    var hint = "把光折进那扇等着灯的窗"
+    if ST["bad"] == 1
+        hint = "别照到别人的窗，有人刚睡着"
+    igfx.text(cv, 686, H - 24, hint, 13, false, C_DIM)
+    if ST["state"] == "done"
+        draw_done(cv)
+    return true
+
+// ---------- 主循环 ----------
+def main()
+    CV = igfx.init(W, H, "灯 · 雨夜")
+    if CV == none
+        print("窗口创建失败")
+        return 0
+    setup_colors()
+    level_text()
+    bake_tiles()
+    bake_bg()
+    bake_rain()
+    BUF = igfx.sub(W, H)
+    LV["seed"] = 7
+    LV["c0"] = -1
+    LV["r0"] = 4
+    LV["d0"] = 0
+    LV["k"] = 0
+    MIR[cid(0, 0)] = -1
+    SOL[cid(0, 0)] = -1
+    WALL[cid(0, 0)] = -1
+    TDEC[cid(0, 0)] = -1
+    ST["lv"] = 1
+    ST["state"] = "title"
+    ST["placed"] = 0
+    ST["win"] = 0
+    ST["bad"] = 0
+    ST["hinted"] = 0
+    ST["t"] = 0.0
+    ST["roff"] = 0.0
+    ST["segs"] = []
+    ST["lit"] = {}
+    reset_level()
+    refresh()
+    ST["state"] = "title"
+    print("《灯》起好了 · 无音频")
+    var last = clock()
+    while igfx.quit(CV) == false
+        var now = clock()
+        var dt = now - last
+        last = now
+        if dt > 0.1
+            dt = 0.1
+        ST["roff"] = ST["roff"] + dt * 260.0
+        if ST["roff"] > H
+            ST["roff"] = ST["roff"] - H
+        update(dt)
+        draw(CV)
+        igfx.present(CV)
+        if igfx.pressed(27)
+            break
+    igfx.close(CV)
+    print("结束")
+    return 0
+
+main()

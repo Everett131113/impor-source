@@ -1,0 +1,316 @@
+// ============================================================
+// 《词法雨躲袭》 Lexical Rain Dodge
+// ------------------------------------------------------------
+// 词法 token 像雨点一样从头顶砸下来，你操控编译光标左右上下闪避；
+// 躲开一块记一分，被砸中掉一条命，三条命耗尽即编译失败。
+// 撑得越久 token 越密、越快。
+//
+// 全程只 import 三个自造模块，不碰 tkinter / math / wave / winsound：
+//   igfx —— Win32 窗口 + GDI 双缓冲 + 离屏位图
+//   iwav —— 逐样本合成 WAV
+//   isnd —— winmm PlaySoundA
+//
+// 操作：方向键 / WASD 移动 · 空格开始 · R 重来 · ESC 退出
+// ============================================================
+
+import igfx
+import isnd
+import iwav
+import iscene
+import ipart
+import isave
+
+// ---- 画布与角色 ----
+var W = 600
+var H = 660
+var HUD_H = 56
+var P = 32
+var TW = 54
+var TH = 26
+var PS = 280.0
+var WIN = 11
+
+var SC = none
+var FX = none
+
+var HELP = [
+    "方向键 / WASD：上下左右闪避",
+    "空格 / 回车：开始；游戏中被砸中即掉一条命",
+    "R：重开    P / Esc：暂停（暂停菜单里可继续、重开、改键、退出）",
+    "躲过的 token 越过底线得 1 分，撑得越久雨越密",
+    "F3：开关右上角帧率面板",
+    "设置里的画质选 low 可以让核显机器更稳"
+]
+
+// ---- 词法配色（低 → 高） ----
+var TOK = [
+    { "lb": "sep", "cn": "分隔符", "r": 64, "g": 72, "b": 84 },
+    { "lb": "ident", "cn": "标识符", "r": 72, "g": 96, "b": 116 },
+    { "lb": "lit", "cn": "字面量", "r": 64, "g": 120, "b": 124 },
+    { "lb": "kw", "cn": "关键字", "r": 72, "g": 128, "b": 104 },
+    { "lb": "op", "cn": "运算符", "r": 96, "g": 124, "b": 78 },
+    { "lb": "punct", "cn": "标点", "r": 124, "g": 120, "b": 74 },
+    { "lb": "//", "cn": "注释", "r": 150, "g": 110, "b": 86 },
+    { "lb": "type", "cn": "类型", "r": 160, "g": 96, "b": 96 },
+    { "lb": "annot", "cn": "注解", "r": 178, "g": 88, "b": 110 },
+    { "lb": "stmt", "cn": "语句", "r": 186, "g": 80, "b": 150 },
+    { "lb": "expr", "cn": "根表达式", "r": 226, "g": 176, "b": 70 }
+]
+
+var ST = {
+    "state": "title", "tokens": [], "px": 0, "py": 0,
+    "score": 0, "best": 0, "lives": 3, "invuln": 0.0,
+    "elapsed": 0.0, "spawn_t": 0.5, "frame": 0, "level": 1
+}
+
+// ---------- 工具 ----------
+def hit_test(px, py, pw, ph, tx, ty, tw, th)
+    if px < tx + tw
+        if tx < px + pw
+            if py < ty + th
+                if ty < py + ph
+                    return true
+    return false
+
+def spawn_token()
+    var lv = randi(1, WIN)
+    var x = randi(8, W - TW - 8)
+    var y =-TH
+    var vx = randi(-24, 24)
+    var vy = 130.0 + ST["elapsed"] * 2.2
+    if vy > 340.0
+        vy = 340.0
+    ST["tokens"].append([x, y, vx, vy, lv])
+
+def spawn_interval()
+    var iv = 0.85 - ST["elapsed"] * 0.008
+    if iv < 0.32
+        iv = 0.32
+    return iv
+
+def new_game()
+    ST["tokens"] = []
+    ST["px"] =(W - P) / 2.0
+    ST["py"] = H - P - 16
+    ST["score"] = 0
+    ST["lives"] = 3
+    ST["invuln"] = 0.0
+    ST["elapsed"] = 0.0
+    ST["spawn_t"] = 0.5
+    ST["frame"] = 0
+    ST["level"] = 1
+    ST["state"] = "play"
+    if FX != none
+        ipart.clear_fx(FX)
+        ipart.set_weather(FX, true, false)
+    iscene.start(SC)
+    return true
+
+// ---------- 声音 ----------
+def build_sfx()
+    iwav.make("move", "tri", 220.0, 0.05, 0.20)
+    iwav.make("hit", "noise", 360.0, 0.16, 0.9)
+    iwav.make("coin", "square", 988.0, 0.07, 0.5)
+    iwav.make("lose", "sweep", 360.0, 0.50, 0.7)
+    return isnd.init()
+
+def sfx(n)
+    isnd.play(n)
+
+// ---------- 逻辑 ----------
+def update(dt)
+    ST["elapsed"] = ST["elapsed"] + dt
+    ST["frame"] = ST["frame"] + 1
+    if ST["invuln"] > 0.0
+        ST["invuln"] = ST["invuln"] - dt
+
+    // 玩家移动（连续按住）
+    var mx = 0
+    var my = 0
+    if igfx.key(37)
+        mx = mx - 1
+    if igfx.key(65)
+        mx = mx - 1
+    if igfx.key(39)
+        mx = mx + 1
+    if igfx.key(68)
+        mx = mx + 1
+    if igfx.key(38)
+        my = my - 1
+    if igfx.key(87)
+        my = my - 1
+    if igfx.key(40)
+        my = my + 1
+    if igfx.key(83)
+        my = my + 1
+    ST["px"] = ST["px"] + mx * PS * dt
+    ST["py"] = ST["py"] + my * PS * dt
+    if ST["px"] < 8
+        ST["px"] = 8
+    if ST["px"] > W - P - 8
+        ST["px"] = W - P - 8
+    if ST["py"] < HUD_H + 8
+        ST["py"] = HUD_H + 8
+    if ST["py"] > H - P - 8
+        ST["py"] = H - P - 8
+
+    // 生成 token 雨
+    ST["spawn_t"] = ST["spawn_t"] - dt
+    if ST["spawn_t"] <= 0.0
+        spawn_token()
+        ST["spawn_t"] = spawn_interval()
+
+    // 移动 token，判定躲避 / 碰撞
+    var kept = []
+    var i = 0
+    while i < len(ST["tokens"])
+        var t = ST["tokens"][i]
+        t[1] = t[1] + t[3] * dt
+        t[0] = t[0] + t[2] * dt
+        if t[0] < 8
+            t[0] = 8
+            t[2] = 0
+        if t[0] > W - TW - 8
+            t[0] = W - TW - 8
+            t[2] = 0
+        var dropped = false
+        if t[1] > H
+            ST["score"] = ST["score"] + 1
+            ST["level"] = 1 + int(ST["score"] / 20.0)
+            if ST["score"] > ST["best"]
+                ST["best"] = ST["score"]
+            if ST["score"] % 25 == 0
+                sfx("coin")
+            dropped = true
+        var collide = false
+        if ST["invuln"] <= 0.0
+            if hit_test(ST["px"], ST["py"], P, P, t[0], t[1], TW, TH)
+                collide = true
+        if collide
+            ST["lives"] = ST["lives"] - 1
+            ST["invuln"] = 1.6
+            sfx("hit")
+            dropped = true
+            if FX != none
+                ipart.flash(FX, t[0] + TW / 2.0, t[1] + TH / 2.0)
+            if ST["lives"] <= 0
+                ST["state"] = "over"
+                sfx("lose")
+                iscene.end(SC, ST["score"])
+                isave.mark_level("lexrain", ST["level"])
+                isave.set_max("lexrain", "time", int(ST["elapsed"]))
+        if dropped == false
+            kept.append(t)
+        i = i + 1
+    ST["tokens"] = kept
+
+// ---------- 绘制 ----------
+def draw_token(cv, t)
+    var lv = t[4]
+    var tk = TOK[lv - 1]
+    var x = t[0]
+    var y = t[1]
+    var tc = igfx.rgb(236, 239, 245)
+    if lv == WIN
+        tc = igfx.rgb(46, 32, 10)
+    igfx.rect(cv, x, y, TW, TH, igfx.rgb(tk["r"], tk["g"], tk["b"]))
+    igfx.text_c(cv, x + TW / 2.0, y + TH / 2.0 - 7, tk["lb"], 12, 1, tc)
+    igfx.text_c(cv, x + TW / 2.0, y + TH / 2.0 + 5, tk["cn"], 9, 0, tc)
+
+def draw_player(cv)
+    var blink = false
+    if ST["invuln"] > 0.0
+        if ST["frame"] % 2 == 0
+            blink = true
+    if blink == false
+        igfx.rect(cv, ST["px"], ST["py"], P, P, igfx.rgb(96, 220, 210))
+        igfx.rect(cv, ST["px"] + 8, ST["py"] + 10, P - 16, 6, igfx.rgb(20, 60, 60))
+        igfx.rect(cv, ST["px"] + 8, ST["py"] + 18, P - 16, 6, igfx.rgb(20, 60, 60))
+
+def draw_hud(cv)
+    igfx.text(cv, 16, 16, "词法雨躲袭", 20, 1, igfx.rgb(238, 232, 214))
+    var i = 0
+    while i < 3
+        var hx = 20 + i * 20
+        var hc = igfx.rgb(226, 96, 110)
+        if i >= ST["lives"]
+            hc = igfx.rgb(60, 52, 56)
+        igfx.circle(cv, hx, 42, 6, hc)
+        i = i + 1
+    igfx.text(cv, 16, 58, "等级 " + to_str(ST["level"]), 13, 0, igfx.rgb(150, 196, 186))
+    igfx.rect(cv, 360, 16, 100, 34, igfx.rgb(28, 32, 42))
+    igfx.text_c(cv, 410, 22, "得分 " + to_str(ST["score"]), 15, 1, igfx.rgb(236, 239, 245))
+    igfx.rect(cv, 470, 16, 100, 34, igfx.rgb(28, 32, 42))
+    igfx.text_c(cv, 520, 22, "最高 " + to_str(iscene.best(SC)), 15, 1, igfx.rgb(236, 239, 245))
+    var secs = to_str(int(ST["elapsed"]))
+    igfx.text(cv, 16, H - 24, "存活 " + secs + "s · 方向键 / WASD 闪避 · P / Esc 暂停", 12, 0, igfx.rgb(140, 150, 160))
+
+def draw_field(cv)
+    igfx.vgrad(cv, 0, H, igfx.rgb(16, 18, 26), igfx.rgb(8, 9, 13), 12)
+    igfx.linew(cv, 8, HUD_H, W - 8, HUD_H, igfx.rgb(58, 64, 78), 2)
+    var i = 0
+    while i < len(ST["tokens"])
+        draw_token(cv, ST["tokens"][i])
+        i = i + 1
+    draw_player(cv)
+    if FX != none
+        ipart.draw(FX, cv)
+    draw_hud(cv)
+
+def draw_title(sc)
+    igfx.vgrad(sc, 0, H, igfx.rgb(18, 18, 28), igfx.rgb(6, 6, 10), 14)
+    igfx.text_c(sc, W / 2.0, 170, "词法雨躲袭", 52, 1, igfx.rgb(238, 232, 214))
+    igfx.text_c(sc, W / 2.0, 226, "Lexical Rain Dodge · Impor", 18, 0, igfx.rgb(150, 150, 170))
+    igfx.text_c(sc, W / 2.0, 292, "词法 token 从头顶砸落，操控光标闪避，躲开越多分越高", 16, 0, igfx.rgb(190, 192, 200))
+    igfx.text_c(sc, W / 2.0, 338, "sep → ident → lit → kw → op → punct → // → type → annot → stmt → expr", 12, 0, igfx.rgb(120, 170, 156))
+    igfx.rect(sc, W / 2.0 - 120, 410, 240, 44, igfx.rgb(60, 52, 40))
+    igfx.text_c(sc, W / 2.0, 422, "按 空格 开始", 20, 1, igfx.rgb(255, 230, 176))
+    igfx.text_c(sc, W / 2.0, 516, "纯 Impor 原生库 · igfx / iwav / isnd", 12, 0, igfx.rgb(110, 116, 128))
+
+def draw_over(cv)
+    igfx.rect(cv, 90, 220, 420, 180, igfx.rgb(28, 16, 18))
+    igfx.text_c(cv, W / 2.0, 254, "被词法砸中 · 编译失败", 26, 1, igfx.rgb(242, 134, 134))
+    igfx.text_c(cv, W / 2.0, 302, "躲开 " + to_str(ST["score"]) + " 块 · 存活 " + to_str(int(ST["elapsed"])) + "s", 17, 0, igfx.rgb(210, 200, 200))
+    igfx.text_c(cv, W / 2.0, 336, "最高 " + to_str(iscene.best(SC)) + " · 空格 / R 再来一次", 16, 0, igfx.rgb(180, 170, 170))
+
+// ---------- 主循环 ----------
+def main()
+    var spec = {
+        "w": W, "h": H, "title": "词法雨躲袭", "id": "lexrain", "name": "词法雨躲袭",
+        "help": HELP,
+        "bgm": { "name": "lexrain_bgm", "kind": "tri", "freq": 146.0, "dur": 2.0, "amp": 0.09 }
+    }
+    var S = iscene.create(spec)
+    SC = S
+    if iscene.cv(S) == none
+        print("窗口创建失败")
+        return 0
+    var cv = iscene.cv(S)
+    FX = ipart.new_pool(W, H)
+    var ok = build_sfx()
+    var title_off = igfx.sub(W, H)
+    draw_title(title_off)
+    isave.touch("lexrain")
+    print("音频:", ok, " 游戏就绪")
+    ST["px"] =(W - P) / 2.0
+    ST["py"] = H - P - 16
+    while iscene.begin(S)
+        var act = iscene.input(S)
+        if act == "start" or act == "restart"
+            new_game()
+            sfx("move")
+        if iscene.playing(S)
+            update(iscene.dt(S))
+            ipart.update(FX, iscene.dt(S))
+            draw_field(cv)
+        elif iscene.title(S)
+            igfx.blit(cv, title_off, 0, 0)
+        elif iscene.over(S)
+            draw_field(cv)
+            draw_over(cv)
+        iscene.render(S)
+    iscene.finish(S)
+    print("结束")
+    return 0
+
+main()

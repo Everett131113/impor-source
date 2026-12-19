@@ -1,0 +1,226 @@
+// ============================================================
+// Igame 核心 · ianim（帧动画 + 精灵表 + 离屏缓存，纯 Impor）
+// ------------------------------------------------------------
+// 两种素材都能喂：
+//   1) 一组离屏位图      make([frame1, frame2], 10, true)
+//   2) 一张精灵表切格    sheet(sheet_bmp, 4, 3, 24, 24) → 12 帧
+// 静态图层（背景 / 底板 / 罗盘）用 sub_cache 烤一次，每帧只 blit。
+//
+// 用法：
+//     var walk = ianim.make(ianim.sheet(sheet_bmp, 6, 1, 32, 32), 12, true)
+//     ianim.update(walk, dt)
+//     ianim.draw(walk, cv, x, y)
+// ============================================================
+
+import igfx
+import imath
+
+def sub_cache(w, h)
+    return igfx.sub(w, h)
+
+// 一张大位图按 cols×rows 均分成帧（用于炮台/角色多帧图）
+def sheet(src, cols, rows, fw, fh)
+    var frames = []
+    var fy = 0
+    while fy < rows
+        var fx = 0
+        while fx < cols
+            arrappend(frames, { "src": src, "sx": fx * fw, "sy": fy * fh, "w": fw, "h": fh })
+            fx = fx + 1
+        fy = fy + 1
+    return frames
+
+// frames: 离屏位图列表 或 sheet() 的返回；fps: 每秒帧；loop_on: 是否循环
+def make(frames, fps, loop_on)
+    var w = 0
+    var h = 0
+    if len(frames) > 0
+        w = frames[0]["w"]
+        h = frames[0]["h"]
+    return { "frames": frames, "i": 0, "t": 0.0, "fps": fps, "loop": loop_on, "w": w, "h": h }
+
+def update(sp, dt)
+    if len(sp["frames"]) <= 1
+        return true
+    var dur = 1.0 / sp["fps"]
+    sp["t"] = sp["t"] + dt
+    while sp["t"] >= dur
+        sp["t"] = sp["t"] - dur
+        sp["i"] = sp["i"] + 1
+        if sp["i"] >= len(sp["frames"])
+            if sp["loop"]
+                sp["i"] = 0
+            else
+                sp["i"] = len(sp["frames"]) - 1
+    return true
+
+def draw(sp, cv, x, y)
+    if len(sp["frames"]) == 0
+        return false
+    var f = sp["frames"][sp["i"]]
+    var sx = f.get("sx")
+    if sx == none
+        igfx.blit(cv, f, int(x), int(y))
+    else
+        igfx.blit_part(cv, f["src"], x, y, f["w"], f["h"], f["sx"], f["sy"])
+    return true
+
+// 直接画某一帧（不推进时间轴），炮台按角度取帧就用这个
+def draw_index(sp, cv, i, x, y)
+    if len(sp["frames"]) == 0
+        return false
+    var idx = int(i)
+    if idx < 0
+        idx = 0
+    if idx >= len(sp["frames"])
+        idx = len(sp["frames"]) - 1
+    var f = sp["frames"][idx]
+    var sx = f.get("sx")
+    if sx == none
+        igfx.blit(cv, f, int(x), int(y))
+    else
+        igfx.blit_part(cv, f["src"], x, y, f["w"], f["h"], f["sx"], f["sy"])
+    return true
+
+def reset(sp)
+    sp["i"] = 0
+    sp["t"] = 0.0
+    return true
+
+def set_index(sp, i)
+    sp["i"] = i
+    return true
+
+def frame_count(sp)
+    return len(sp["frames"])
+
+// ============================================================
+// 动画状态机：把多个 make() 出来的动画按状态名挂起来，
+// 角色/炮台在 待机 / 移动 / 受击 / 死亡 之间切换。
+// ============================================================
+
+// state_anims: { "idle": 动画, "walk": 动画, ... }；initial 为初始状态名。
+def create_sm(state_anims, initial)
+    var cur = initial
+    var keys = state_anims.keys()
+    if state_anims.get(cur) == none
+        if len(keys) > 0
+            cur = keys[0]
+    var sm = { "states": state_anims, "cur": cur, "anim": state_anims[cur] }
+    return sm
+
+// 切状态；同名不重置，不存在返回 false。
+def set_state(sm, name)
+    if sm["states"].get(name) == none
+        return false
+    if sm["cur"] == name
+        return true
+    sm["cur"] = name
+    sm["anim"] = sm["states"][name]
+    reset(sm["anim"])
+    return true
+
+// 当前状态名。
+def state(sm)
+    return sm["cur"]
+
+// 当前状态对应的动画（可取帧/直接画）。
+def anim(sm)
+    return sm["anim"]
+
+// 推进当前状态动画。
+def update_sm(sm, dt)
+    update(sm["anim"], dt)
+    return true
+
+// 画当前状态动画。
+def draw_sm(sm, cv, x, y)
+    draw(sm["anim"], cv, x, y)
+    return true
+
+// ============================================================
+// 缓动曲线 + 数值补间：位移 / 缩放 / 透明度渐变用。
+// t ∈ [0,1]，返回缓动后的系数；曲线名：
+//   linear / in_quad / out_quad / in_out_quad / in_cubic / out_cubic / in_out_sine
+// ============================================================
+def _clamp01(t)
+    if t < 0.0
+        return 0.0
+    if t > 1.0
+        return 1.0
+    return t
+
+def ease(name, t)
+    t = _clamp01(t)
+    if name == "in_quad"
+        return t * t
+    if name == "out_quad"
+        return t *(2.0 - t)
+    if name == "in_out_quad"
+        if t < 0.5
+            return 2.0 * t * t
+        var u = 0.0 - 2.0 * t + 2.0
+        return 1.0 - u * u / 2.0
+    if name == "in_cubic"
+        return t * t * t
+    if name == "out_cubic"
+        var u = t - 1.0
+        return u * u * u + 1.0
+    if name == "in_out_sine"
+        return 0.5 - imath.cos(imath.PI * t) / 2.0
+    return t
+
+// from_v → to_v，dur 秒；ease 为上面的曲线名。
+def tween(from_v, to_v, dur, ease_name)
+    if dur <= 0.0
+        dur = 0.001
+    return { "from": from_v, "to": to_v, "dur": dur, "t": 0.0, "ease": ease_name, "done": false }
+
+def tween_update(tw, dt)
+    if tw["done"]
+        return true
+    tw["t"] = tw["t"] + dt
+    var p = tw["t"] / tw["dur"]
+    if p >= 1.0
+        p = 1.0
+        tw["done"] = true
+    return tw["done"]
+
+def tween_value(tw)
+    var p = tw["t"] / tw["dur"]
+    p = _clamp01(p)
+    // 播到末尾直接给终点值：缓动曲线是近似式，末端可能差最后几位
+    if p >= 1.0
+        return tw["to"]
+    var e = ease(tw["ease"], p)
+    return tw["from"] +(tw["to"] - tw["from"]) * e
+
+def tween_done(tw)
+    return tw["done"]
+
+def tween_reset(tw)
+    tw["t"] = 0.0
+    tw["done"] = false
+    return true
+
+export sub_cache
+export sheet
+export make
+export update
+export draw
+export draw_index
+export reset
+export set_index
+export frame_count
+export create_sm
+export set_state
+export state
+export anim
+export update_sm
+export draw_sm
+export ease
+export tween
+export tween_update
+export tween_value
+export tween_done
+export tween_reset

@@ -1,0 +1,43 @@
+// 临时探针：按键查询成本（跑完删）
+import igfx
+
+var cv = igfx.init(400, 300, "按键成本")
+if cv == none
+    print("无窗口")
+    exit()
+
+var t0 = clock()
+var i = 0
+while i < 500
+    igfx.pressed(27)
+    i = i + 1
+var t1 = clock()
+print("pressed 500: " + to_str(int((t1 - t0) * 1000000 / 500)) + "us each")
+
+t0 = clock()
+i = 0
+while i < 500
+    igfx.key(38)
+    i = i + 1
+t1 = clock()
+print("key 500: " + to_str(int((t1 - t0) * 1000000 / 500)) + "us each")
+
+t0 = clock()
+i = 0
+while i < 500
+    igfx.key(39)
+    igfx.key(40)
+    igfx.key(37)
+    igfx.key(65)
+    i = i + 1
+t1 = clock()
+print("4keys 500: " + to_str(int((t1 - t0) * 1000000 / 500)) + "us each")
+
+t0 = clock()
+i = 0
+while i < 200
+    igfx.poll(cv)
+    i = i + 1
+t1 = clock()
+print("poll 200: " + to_str(int((t1 - t0) * 1000000 / 200)) + "us each")
+igfx.close(cv)

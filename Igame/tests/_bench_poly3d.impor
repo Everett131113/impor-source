@@ -1,0 +1,38 @@
+// 3D 面片开销基准：目标 760x560、每帧 40/60/100 个四边形，看 ms/帧
+import igfx
+
+var W = 760
+var H = 560
+var cv = igfx.init(W, H, "poly bench")
+var a = 0
+while a < 5
+    var p = [100.0, 100.0, 300.0, 90.0, 320.0, 300.0, 120.0, 310.0]
+    igfx.polyf(cv, p, igfx.rgb(30 + a * 8, 34, 42))
+    a = a + 1
+igfx.present(cv)
+
+def bench(count, frames)
+    var t0 = clock()
+    var f = 0
+    while f < frames
+        igfx.clear(cv, igfx.rgb(12, 14, 18))
+        var i = 0
+        while i < count
+            var x = 20 + (i % 12) * 60
+            var y = 30 + int(i / 12) * 60
+            var q = [x * 1.0, y * 1.0, x + 44.0, y + 4.0, x + 40.0, y + 46.0, x - 4.0, y + 42.0]
+            igfx.polyf(cv, q, igfx.rgb(28 + i % 7, 32, 40))
+            i = i + 1
+        igfx.present(cv)
+        f = f + 1
+    var t1 = clock()
+    var ms = (t1 - t0) * 1000.0 / frames
+    print(to_str(count) + " 面: " + to_str(int(ms * 10) / 10.0) + " ms/帧  (" + to_str(int(1000.0 / ms)) + " fps)")
+    return ms
+
+bench(20, 60)
+bench(40, 60)
+bench(60, 60)
+bench(100, 40)
+igfx.close(cv)
+print("BENCH DONE")

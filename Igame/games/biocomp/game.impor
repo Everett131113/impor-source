@@ -1,0 +1,1062 @@
+# ==============================================================
+#  《生化公司》Helix Bio · 进化 / 事件 / 科技树
+#  纯 Impor (I++) · igfx 即时模式渲染 · iscene 统一外壳 · 无第三方库
+#  画面 1440×900 · 生物实验室控制台视觉 · 逻辑固定 1/60 秒步长
+#  玩法：按住培养舱养菌株 → 诱导进化（6 形态，最终 X-13 病毒）
+#        → 投放市场换营收 / 点科技树 / 应对突发事件 → 600 万上市
+#  操作：鼠标按住培养舱；1/2/3/4 投放；E 进化；R 重开；P / Esc 暂停
+# ==============================================================
+
+import igfx
+import imath
+import iscene
+import isave
+
+# -------------------- 尺寸与节奏 --------------------
+var W = 1440
+var H = 900
+var STEP = 1.0 / 60.0
+
+# -------------------- 布局 --------------------
+var HD_Y0 = 26
+var HD_Y1 = 120
+var PY0 = 136
+var PY1 = 806
+var LX0 = 36
+var LX1 = 470
+var MX0 = 486
+var MX1 = 858
+var RX0 = 874
+var RX1 = 1404
+var DCX = 253
+var DCY = 386
+var DR = 116
+var MKX0 = 894
+var MKX1 = 1384
+var MKY0 = 202
+var MKCARD = 134
+var MKGAP = 10
+var NX0 = 558
+var NXSTEP = 98
+var NY0 = 258
+var NYSTEP = 152
+var NW = 46
+var NH = 38
+var EVX0 = 470
+var EVX1 = 1000
+var EVY0 = 536
+var EVY1 = 752
+var EBTN_Y0 = 686
+var EBTN_Y1 = 740
+
+# -------------------- 调色板（打包 rgb） --------------------
+var PANEL = igfx.rgb(7, 22, 26)
+var CARD = igfx.rgb(10, 33, 38)
+var EDGE = igfx.rgb(21, 58, 63)
+var EDGE_HI = igfx.rgb(47, 127, 127)
+var BIO = igfx.rgb(70, 240, 168)
+var CYAN = igfx.rgb(99, 217, 255)
+var AMBER = igfx.rgb(255, 199, 107)
+var RED = igfx.rgb(255, 107, 127)
+var TXT = igfx.rgb(236, 247, 245)
+var TXT_DIM = igfx.rgb(111, 143, 146)
+var TXT_SOFT = igfx.rgb(169, 198, 198)
+var DISH_FILL = igfx.rgb(5, 16, 19)
+var DISH_LIQ = igfx.rgb(8, 32, 29)
+var GOLD = igfx.rgb(255, 203, 114)
+var BR_C = [[70, 240, 168],[99, 217, 255],[255, 199, 107]]
+
+# -------------------- 经济 --------------------
+var GOAL = 6000000.0
+var CLICK_BASE = 8.0
+var AUTO_BASE = 4.0
+var RISK_MAX = 100.0
+
+# -------------------- 科技树数据 --------------------
+var T_NAME = ["培养皿", "培养机", "发酵罐", "诊所渠道", "冷链物流", "跨境并表", "法务顾问", "舆情公关", "政府关系"]
+var T_BR = [0, 0, 0, 1, 1, 1, 2, 2, 2]
+var T_TIER = [0, 1, 2, 0, 1, 2, 0, 1, 2]
+var T_COST = [12000, 34000, 90000, 14000, 50000, 120000, 18000, 50000, 125000]
+var T_GATE = [0.0, 0.0, 120000.0, 0.0, 0.0, 600000.0, 0.0, 0.0, 400000.0]
+var T_EFF = ["点击培养 +6 菌株", "自动产出 +6 菌株 / 秒", "点击 +10、自动 +8 菌株 / 秒", "市场收入 +15%", "市场收入再 +20%", "市场收入再 +35%", "警戒增幅 -18%", "警戒增幅 -22%，警戒自降 +1.2 / 秒", "警戒增幅 -26%，警戒自降 +2.0 / 秒"]
+var T_ROM = ["Ⅰ", "Ⅱ", "Ⅲ"]
+var BR_NAME = ["生产", "商业", "合规"]
+
+# -------------------- 进化链 --------------------
+var ST_NAME = ["芽孢", "双球菌", "变异杆菌", "耐药菌", "嵌合体", "X-13 病毒"]
+var ST_RANK = ["Ⅰ", "Ⅱ", "Ⅲ", "Ⅳ", "Ⅴ", "Ⅵ"]
+var ST_MULT = [1.0, 1.5, 2.2, 3.2, 4.6, 6.5]
+var ST_INC = [1.0, 1.15, 1.3, 1.5, 1.75, 2.2]
+var ST_RISK = [1.0, 1.02, 1.05, 1.08, 1.12, 1.32]
+var ST_TIP = ["单细胞菌株，稳定好养", "分裂更快，市场接受度高", "基因重排，产量猛增", "抗药性出现，监管开始盯你", "多段基因嵌合，订单暴涨", "致死的神秘病毒，谁都挡不住"]
+var EV_NEED = [40.0, 150.0, 420.0, 1000.0, 2000.0]
+var EV_COST = [10000, 35000, 100000, 240000, 560000]
+var EV_RISK = [2.0, 3.0, 5.0, 7.0, 10.0]
+
+# -------------------- 市场 --------------------
+var M_NAME = ["社区诊所", "城市三甲", "跨境冷链", "病毒空投"]
+var M_STRAIN = [12, 30, 70, 150]
+var M_INC = [9000, 30000, 78000, 260000]
+var M_RISK = [3.2, 5.5, 11.0, 30.0]
+var M_UNLOCK = [0.0, 50000.0, 180000.0, 1200000.0]
+
+# -------------------- 事件 --------------------
+var E_TITLE = ["监管抽检", "实习生感染", "风投约见", "媒体爆料", "订单暴涨"]
+var E_DESC = ["药监局突击检查，生物安全档案被要求当场核对。", "一名实习生出现高热，可能与培养舱气溶胶有关。", "一家风投想看看你的管线，会议室就在楼下。", "有记者拿到了内部邮件，正在写曝光稿。", "大客户临时追加订单，产线已经满负荷。"]
+var E_LB = [["配合检查", "塞红包"],["送医隔离", "内部消化"],["开放数据", "婉拒见面"],["付封口费", "暂不回应"],["加班扩产", "按量交付"]]
+var E_DT = [["-15% 资金 · -10 警戒", "+6 警戒"],["-8% 资金 · -4 警戒", "+12 警戒"],["+18% 资金 · +8 警戒", "无变化"],["-12% 资金 · -14 警戒", "+16 警戒"],["+25% 菌株 · +10 警戒", "+12% 资金"]]
+var E_EF = [[[-0.15,-10.0, 0.0],[0.0, 6.0, 0.0]],[[-0.08,-4.0, 0.0],[0.0, 12.0, 0.0]],[[0.18, 8.0, 0.0],[0.0, 0.0, 0.0]],[[-0.12,-14.0, 0.0],[0.0, 16.0, 0.0]],[[0.0, 10.0, 0.25],[0.12, 0.0, 0.0]]]
+var EV_TIME = 12.0
+
+# -------------------- 渐变色带 --------------------
+var PAL_BIO = []
+var PAL_CYAN = []
+var PAL_AMBER = []
+var PAL_RED = []
+
+# -------------------- 游戏状态 --------------------
+var rs = 20261130
+var SC = none
+var ST = { }
+
+var HELP = [
+    "按住左侧培养舱持续产出菌株（有概率暴击双倍）",
+    "攒够菌株与资金就「诱导进化」，形态越强收入越高",
+    "1/2/3/4 投放市场换营收，点亮科技树提升产量与毛利",
+    "突发事件二选一：在资金、菌株与监管警戒之间取舍",
+    "警戒到 100% 被查封；营收 600 万且进化到 X-13 才上市"
+]
+
+# ==================== 基础工具 ====================
+
+def rnd()
+    rs =(rs * 1103515245 + 12345) % 2147483648
+    return rs / 2147483648.0
+
+def clamp(v, lo, hi)
+    return imath.clampv(v, lo, hi)
+
+def str2(v)
+    return to_str(round(v * 10.0) / 10.0)
+
+def wan(v)
+    if v >= 10000.0
+        var w = round(v / 1000.0) / 10.0
+        var wi = round(w)
+        if imath.fabs(w - wi) < 0.05
+            return to_str(wi) + "万"
+        return to_str(w) + "万"
+    return to_str(round(v))
+
+def q(k, n)
+    var i = int(round(k *(n - 1)))
+    if i < 0
+        i = 0
+    if i > n - 1
+        i = n - 1
+    return i
+
+def mixrgb(a, b, t)
+    var tt = clamp(t, 0.0, 1.0)
+    return[int(a[0] +(b[0] - a[0]) * tt), int(a[1] +(b[1] - a[1]) * tt), int(a[2] +(b[2] - a[2]) * tt)]
+
+def ramp(a, b, n)
+    var out = []
+    var i = 0
+    while i < n
+        var t = i /(n - 1.0)
+        var c = mixrgb(a, b, t)
+        arrappend(out, igfx.rgb(c[0], c[1], c[2]))
+        i = i + 1
+    return out
+
+def init_palettes()
+    PAL_BIO = ramp([6, 20, 14],[70, 240, 168], 16)
+    PAL_CYAN = ramp([8, 20, 24],[99, 217, 255], 16)
+    PAL_AMBER = ramp([24, 16, 8],[255, 199, 107], 16)
+    PAL_RED = ramp([24, 8, 12],[255, 107, 127], 16)
+    return true
+
+# ==================== 状态复位 ====================
+
+def reset_game()
+    ST["stage"] = 0
+    ST["strain"] = 0.0
+    ST["money"] = 0.0
+    ST["revenue"] = 0.0
+    ST["risk"] = 6.0
+    ST["clicks"] = 0
+    ST["launches"] = 0
+    ST["run_time"] = 0.0
+    ST["best_money"] = 0.0
+    ST["tech"] = [0, 0, 0, 0, 0, 0, 0, 0, 0]
+    ST["parts"] = []
+    ST["floats"] = []
+    ST["dots"] = []
+    ST["ev_on"] = false
+    ST["ev_id"] = 0
+    ST["ev_left"] = 0.0
+    ST["ev_cool"] = 22.0
+    ST["ev_box"] = []
+    ST["holding"] = false
+    ST["hold_t"] = 0.0
+    ST["banner_left"] = 0
+    ST["banner_txt"] = ""
+    ST["hover_node"] =-1
+    ST["frame"] = 0
+    ST["flash_t"] = 0
+    ST["result"] = ""
+    ST["ended"] = false
+    var i = 0
+    while i < 20
+        var ang = rnd() * 360.0
+        var rr = 14.0 + rnd() * 80.0
+        var sz = 2.0 + rnd() * 3.0
+        var d = { "a": ang, "r": rr, "sp": 6.0 + rnd() * 26.0, "s": sz, "ph": rnd() * 6.0 }
+        arrappend(ST["dots"], d)
+        i = i + 1
+    return true
+
+# ==================== 经济派生 ====================
+
+def click_amt()
+    var v = CLICK_BASE
+    if ST["tech"][0] > 0
+        v = v + 6.0
+    if ST["tech"][2] > 0
+        v = v + 10.0
+    return round(v * ST_MULT[ST["stage"]])
+
+def auto_rate()
+    var v = AUTO_BASE
+    if ST["tech"][1] > 0
+        v = v + 6.0
+    if ST["tech"][2] > 0
+        v = v + 8.0
+    return v * ST_MULT[ST["stage"]]
+
+def income_mult()
+    var v = 1.0
+    if ST["tech"][3] > 0
+        v = v + 0.15
+    if ST["tech"][4] > 0
+        v = v + 0.20
+    if ST["tech"][5] > 0
+        v = v + 0.35
+    return v * ST_INC[ST["stage"]]
+
+def risk_mult()
+    var v = 1.0
+    if ST["tech"][6] > 0
+        v = v - 0.18
+    if ST["tech"][7] > 0
+        v = v - 0.22
+    if ST["tech"][8] > 0
+        v = v - 0.26
+    if v < 0.2
+        v = 0.2
+    return v * ST_RISK[ST["stage"]]
+
+def risk_drain()
+    var v = 0.0
+    if ST["tech"][7] > 0
+        v = v + 1.2
+    if ST["tech"][8] > 0
+        v = v + 2.0
+    return v
+
+def mk_unlocked(i)
+    if i == 3
+        return ST["stage"] >= 5 and ST["revenue"] >= M_UNLOCK[3]
+    return ST["revenue"] >= M_UNLOCK[i]
+
+def mk_value(i)
+    return round(M_INC[i] * income_mult())
+
+def tech_open(i)
+    if T_TIER[i] > 0
+        if ST["tech"][i - 1] <= 0
+            return false
+    if ST["revenue"] < T_GATE[i]
+        return false
+    return true
+
+def tech_state(i)
+    if ST["tech"][i] > 0
+        return 0
+    if tech_open(i) == false
+        return 3
+    if ST["money"] < T_COST[i]
+        return 2
+    return 1
+
+def tech_req_text(i)
+    var s = "费用 ¥" + wan(T_COST[i])
+    if T_TIER[i] > 0
+        if ST["tech"][i - 1] <= 0
+            s = s + "　前置：" + T_NAME[i - 1]
+    if ST["revenue"] < T_GATE[i]
+        s = s + "　营收达 ¥" + wan(T_GATE[i])
+    return s
+
+def node_x(i)
+    return NX0 + T_BR[i] * NXSTEP
+
+def node_y(i)
+    return NY0 + T_TIER[i] * NYSTEP
+
+def br_color(i, dim)
+    var c = BR_C[T_BR[i]]
+    if dim < 0.0
+        return igfx.rgb(mixrgb(c,[8, 26, 28], 0.0 - dim)[0], mixrgb(c,[8, 26, 28], 0.0 - dim)[1], mixrgb(c,[8, 26, 28], 0.0 - dim)[2])
+    return igfx.rgb(c[0], c[1], c[2])
+
+# ==================== 进化 ====================
+
+def can_evolve()
+    if ST["stage"] >= 5
+        return false
+    if ST["strain"] < EV_NEED[ST["stage"]]
+        return false
+    if ST["money"] < EV_COST[ST["stage"]]
+        return false
+    return true
+
+def ev_btn_state()
+    if ST["stage"] >= 5
+        return 2
+    if can_evolve()
+        return 0
+    return 1
+
+def do_evolve()
+    if ST["stage"] >= 5
+        add_float(DCX, 700, "已是最终形态", TXT_DIM)
+        return
+    if can_evolve() == false
+        add_float(DCX, 700, "菌株或资金不足", RED)
+        return
+    ST["strain"] = ST["strain"] - EV_NEED[ST["stage"]]
+    ST["money"] = ST["money"] - EV_COST[ST["stage"]]
+    ST["risk"] = ST["risk"] + EV_RISK[ST["stage"]]
+    ST["stage"] = ST["stage"] + 1
+    ST["flash_t"] = 8
+    burst(DCX, DCY, 26, 0)
+    burst(DCX, DCY, 16, 1)
+    show_banner("进化成功 · " + ST_NAME[ST["stage"]], 96)
+
+# ==================== 特效 ====================
+
+def add_float(x, y, txt, color)
+    if len(ST["floats"]) > 14
+        return
+    var f = { "x": x, "y": y, "ttl": 44, "txt": txt, "c": color }
+    arrappend(ST["floats"], f)
+
+def burst(x, y, n, ci)
+    var i = 0
+    while i < n
+        var sp = 50.0 + rnd() * 250.0
+        var ang = rnd() * 360.0
+        var r = 1.4 + rnd() * 2.2
+        var p = { "x": x, "y": y, "vx": sp * imath.cos(imath.radians(ang)), "vy": sp * imath.sin(imath.radians(ang)) - 80.0, "ttl": 14 + int(rnd() * 16), "r": r, "ci": ci }
+        arrappend(ST["parts"], p)
+        i = i + 1
+
+def step_parts(dt)
+    var i = 0
+    while i < len(ST["parts"])
+        var p = ST["parts"][i]
+        p["x"] = p["x"] + p["vx"] * dt
+        p["y"] = p["y"] + p["vy"] * dt
+        p["vy"] = p["vy"] + 190.0 * dt
+        p["ttl"] = p["ttl"] - 1
+        i = i + 1
+    var keep = []
+    i = 0
+    while i < len(ST["parts"])
+        var p2 = ST["parts"][i]
+        if p2["ttl"] > 0 and p2["y"] < H
+            arrappend(keep, p2)
+        i = i + 1
+    ST["parts"] = keep
+
+def step_floats()
+    var i = 0
+    while i < len(ST["floats"])
+        var f = ST["floats"][i]
+        f["y"] = f["y"] - 1.5
+        f["ttl"] = f["ttl"] - 1
+        i = i + 1
+    var keep = []
+    i = 0
+    while i < len(ST["floats"])
+        var f2 = ST["floats"][i]
+        if f2["ttl"] > 0
+            arrappend(keep, f2)
+        i = i + 1
+    ST["floats"] = keep
+
+def step_dots(dt)
+    var grow = 1.0 + ST["stage"] * 0.14
+    var i = 0
+    while i < len(ST["dots"])
+        var d = ST["dots"][i]
+        d["a"] = d["a"] + d["sp"] * dt
+        if d["a"] > 360.0
+            d["a"] = d["a"] - 360.0
+        i = i + 1
+    return grow
+
+def show_banner(s, life)
+    ST["banner_txt"] = s
+    ST["banner_left"] = life
+
+# ==================== 经济动作 ====================
+
+def do_click(x, y, n)
+    var gain = click_amt()
+    var crit = false
+    if rnd() < 0.12
+        gain = gain * 2.0
+        crit = true
+    ST["strain"] = ST["strain"] + gain
+    ST["clicks"] = ST["clicks"] + 1
+    if len(ST["floats"]) < 10
+        if crit
+            add_float(x, y - 34, "暴击 +" + str2(gain), GOLD)
+        else
+            add_float(x, y - 34, "+" + str2(gain) + " 菌株", BIO)
+    burst(x, y, n, 0)
+
+def try_tech(i)
+    var nx = node_x(i)
+    var ny = node_y(i)
+    var st = tech_state(i)
+    if st == 0
+        add_float(nx, ny - 22, "已解锁", TXT_DIM)
+        return
+    if st == 3
+        add_float(nx, ny - 22, "前置未满足", RED)
+        return
+    if st == 2
+        add_float(nx, ny - 22, "资金不足", RED)
+        return
+    ST["money"] = ST["money"] - T_COST[i]
+    ST["tech"][i] = 1
+    add_float(nx, ny - 22, "科技点亮", GOLD)
+    burst(nx, ny, 12, 1)
+    show_banner("科技点亮 · " + T_NAME[i], 84)
+
+def try_launch(i)
+    var cy = MKY0 + i *(MKCARD + MKGAP) + 82
+    if mk_unlocked(i) == false
+        add_float(RX0 + 230, cy, "未解锁", RED)
+        return
+    if ST["strain"] < M_STRAIN[i]
+        add_float(RX0 + 230, cy, "菌株不足", RED)
+        return
+    ST["strain"] = ST["strain"] - M_STRAIN[i]
+    var inc = mk_value(i)
+    ST["money"] = ST["money"] + inc
+    ST["revenue"] = ST["revenue"] + inc
+    ST["launches"] = ST["launches"] + 1
+    ST["risk"] = ST["risk"] + M_RISK[i] * risk_mult()
+    if ST["money"] > ST["best_money"]
+        ST["best_money"] = ST["money"]
+    add_float(RX0 + 230, cy, "+¥" + wan(inc), GOLD)
+    burst(MKX0 + 120, cy, 12, 1)
+    if ST["risk"] >= RISK_MAX
+        ST["risk"] = RISK_MAX
+        ST["result"] = "lose"
+
+# ==================== 事件 ====================
+
+def open_event(i)
+    ST["ev_on"] = true
+    ST["ev_id"] = i
+    ST["ev_left"] = EV_TIME
+    ST["ev_box"] = []
+    var bw =(EVX1 - EVX0 - 34 - 34 - 20) / 2.0
+    var k = 0
+    while k < 2
+        var bx0 = EVX0 + 34 + k *(bw + 20)
+        var bx1 = bx0 + bw
+        arrappend(ST["ev_box"],[bx0, EBTN_Y0, bx1, EBTN_Y1])
+        k = k + 1
+
+def close_event(choice)
+    if ST["ev_on"] == false
+        return
+    var ef = E_EF[ST["ev_id"]][choice]
+    var mp = ef[0]
+    var rd = ef[1]
+    var sp = ef[2]
+    if mp != 0.0
+        ST["money"] = round(ST["money"] *(1.0 + mp))
+    if mp > 0.0
+        ST["revenue"] = round(ST["revenue"] *(1.0 + mp))
+    if sp > 0.0
+        ST["strain"] = ST["strain"] *(1.0 + sp)
+    ST["risk"] = clamp(ST["risk"] + rd, 0.0, RISK_MAX)
+    add_float((EVX0 + EVX1) / 2.0, EVY0 - 20, E_LB[ST["ev_id"]][choice] + " · " + E_DT[ST["ev_id"]][choice], GOLD)
+    ST["ev_on"] = false
+    ST["ev_cool"] = 18.0 + rnd() * 10.0
+    if ST["risk"] >= RISK_MAX
+        ST["risk"] = RISK_MAX
+        ST["result"] = "lose"
+
+# ==================== 逻辑推进 ====================
+
+def step(dt)
+    ST["run_time"] = ST["run_time"] + dt
+    ST["strain"] = ST["strain"] + auto_rate() * dt
+    if ST["stage"] >= 5
+        ST["risk"] = ST["risk"] + 0.5 * dt
+    var drain = risk_drain()
+    if drain > 0.0
+        ST["risk"] = ST["risk"] - drain * dt
+    if ST["risk"] < 0.0
+        ST["risk"] = 0.0
+    if ST["holding"]
+        ST["hold_t"] = ST["hold_t"] + dt
+        if ST["hold_t"] >= 0.24
+            ST["hold_t"] = 0.0
+            do_click(DCX +(rnd() - 0.5) * 90.0, DCY +(rnd() - 0.5) * 90.0, 3)
+    if ST["banner_left"] > 0
+        ST["banner_left"] = ST["banner_left"] - 1
+    if ST["ev_on"]
+        ST["ev_left"] = ST["ev_left"] - dt
+        if ST["ev_left"] <= 0.0
+            close_event(0)
+    else
+        ST["ev_cool"] = ST["ev_cool"] - dt
+        if ST["ev_cool"] <= 0.0
+            var ei = int(round(rnd() * 4.0))
+            if ei > 4
+                ei = 4
+            open_event(ei)
+    if ST["risk"] >= RISK_MAX
+        ST["risk"] = RISK_MAX
+        ST["result"] = "lose"
+    if ST["revenue"] >= GOAL and ST["stage"] >= 5
+        ST["result"] = "win"
+
+# ==================== 输入判定 ====================
+
+def in_dish(x, y)
+    var dx = x - DCX
+    var dy = y - DCY
+    return dx * dx + dy * dy <= DR * DR
+
+def in_evbtn(x, y)
+    var i = 0
+    while i < len(ST["ev_box"])
+        var b = ST["ev_box"][i]
+        if x >= b[0]
+            if x <= b[2]
+                if y >= b[1]
+                    if y <= b[3]
+                        return i
+        i = i + 1
+    return - 1
+
+def tech_index(x, y)
+    var i = 0
+    while i < 9
+        if x >= node_x(i) - NW
+            if x <= node_x(i) + NW
+                if y >= node_y(i) - NH
+                    if y <= node_y(i) + NH
+                        return i
+        i = i + 1
+    return - 1
+
+def market_index(x, y)
+    if x < MKX0
+        return - 1
+    if x > MKX1
+        return - 1
+    var i = 0
+    while i < 4
+        var y0 = MKY0 + i *(MKCARD + MKGAP)
+        if y >= y0
+            if y <= y0 + MKCARD
+                return i
+        i = i + 1
+    return - 1
+
+def in_evolve_btn(x, y)
+    if x >= 60
+        if x <= 448
+            if y >= 722
+                if y <= 776
+                    return true
+    return false
+
+def handle_click(x, y)
+    if ST["ev_on"]
+        var bc = in_evbtn(x, y)
+        if bc >= 0
+            close_event(bc)
+        return
+    if in_dish(x, y)
+        do_click(x, y, 8)
+        return
+    if in_evolve_btn(x, y)
+        do_evolve()
+        return
+    var ti = tech_index(x, y)
+    if ti >= 0
+        try_tech(ti)
+        return
+    var mi = market_index(x, y)
+    if mi >= 0
+        try_launch(mi)
+
+# ==================== 绘制 ====================
+
+def panel(cv, x0, y0, x1, y1, fill, edge)
+    igfx.rect(cv, x0, y0, x1 - x0, y1 - y0, fill)
+    if edge != ""
+        igfx.line(cv, x0, y0, x1, y0, edge)
+        igfx.line(cv, x0, y1, x1, y1, edge)
+        igfx.line(cv, x0, y0, x0, y1, edge)
+        igfx.line(cv, x1, y0, x1, y1, edge)
+
+def risk_color()
+    var rp = clamp(ST["risk"] / RISK_MAX, 0.0, 1.0)
+    var rc = PAL_BIO[q(0.5, 16)]
+    if rp > 0.5
+        rc = PAL_AMBER[q(rp, 16)]
+    if rp > 0.78
+        rc = PAL_RED[q(rp * 0.9, 16)]
+    return rc
+
+def draw_header(cv)
+    panel(cv, 36, HD_Y0, 1404, HD_Y1, PANEL, EDGE)
+    igfx.text(cv, 70, 56, "生化公司", 34, 1, TXT)
+    igfx.text(cv, 70, 94, "HELIX BIO · 菌株工坊", 12, 0, TXT_DIM)
+    igfx.text(cv, 252, 94, "第 " + to_str(1 + int(round(ST["run_time"] / 9.0))) + " 天", 12, 0, igfx.rgb(78, 107, 110))
+    igfx.text(cv, 430, 50, "资金", 13, 0, TXT_DIM)
+    igfx.text(cv, 430, 86, "¥" + wan(ST["money"]), 27, 1, TXT)
+    igfx.text(cv, 720, 50, "累计营收", 13, 0, TXT_DIM)
+    igfx.text(cv, 720, 86, "¥" + wan(ST["revenue"]), 27, 1, CYAN)
+    igfx.text(cv, 1000, 50, "监管警戒", 13, 0, TXT_DIM)
+    igfx.rect(cv, 1000, 78, 332, 14, igfx.rgb(10, 30, 32))
+    var rp = clamp(ST["risk"] / RISK_MAX, 0.0, 1.0)
+    if rp > 0.0
+        igfx.rect(cv, 1001, 79, 330 * rp, 12, risk_color())
+    igfx.text(cv, 1350, 85, to_str(round(ST["risk"])) + "%", 15, 0, risk_color())
+    var drain = risk_drain()
+    var drain_txt = "无公关，警戒只增不减"
+    if drain > 0.0
+        drain_txt = "公关止损 −" + str2(drain) + " / 秒"
+    elif ST["stage"] >= 5
+        drain_txt = "X-13 泄露中：警戒 +0.5 / 秒"
+    igfx.text(cv, 1000, 108, drain_txt, 12, 0, igfx.rgb(95, 138, 134))
+
+def draw_dish(cv)
+    panel(cv, LX0, PY0, LX1, PY1, PANEL, EDGE)
+    igfx.text(cv, 62, 168, "培养舱", 20, 1, TXT)
+    igfx.text(cv, 134, 169, "CULTURE", 12, 0, TXT_DIM)
+    igfx.text(cv, 330, 169, ST_NAME[ST["stage"]] + " " + ST_RANK[ST["stage"]], 13, 0, BIO)
+    // 外壁 / 内腔
+    igfx.circle(cv, DCX, DCY, DR + 18, igfx.rgb(3, 10, 12))
+    igfx.circle(cv, DCX, DCY, DR, DISH_FILL)
+    igfx.circle(cv, DCX, DCY, DR - 12, DISH_LIQ)
+    igfx.line(cv, DCX - DR + 8, DCY, DCX + DR - 8, DCY, igfx.rgb(14, 47, 44))
+    igfx.line(cv, DCX, DCY - DR + 8, DCX, DCY + DR - 8, igfx.rgb(14, 47, 44))
+    var k = 0
+    while k < 4
+        var rr = 30 + k * 22
+        igfx.circle(cv, DCX, DCY, rr, igfx.rgb(0, 0, 0))
+        k = k + 1
+    // 棘刺
+    var sc = igfx.rgb(13, 43, 42)
+    var mix = mixrgb([13, 43, 42],[255, 107, 127], ST["stage"] / 5.0 * 0.9)
+    sc = igfx.rgb(mix[0], mix[1], mix[2])
+    var i = 0
+    while i < 18
+        var sa = i * 20.0
+        var r0 = DR + 4
+        var r1 = DR + 15
+        igfx.linew(cv, DCX + r0 * imath.cos(imath.radians(sa)), DCY + r0 * imath.sin(imath.radians(sa)), DCX + r1 * imath.cos(imath.radians(sa)), DCY + r1 * imath.sin(imath.radians(sa)), sc, 2)
+        i = i + 1
+    // 环绕菌点
+    var grow = 1.0 + ST["stage"] * 0.14
+    i = 0
+    while i < len(ST["dots"])
+        var d = ST["dots"][i]
+        var rr = d["r"] + 4.0 * imath.sin(d["a"] * 2.0 + d["ph"] * 60.0)
+        var px = DCX + rr * imath.cos(imath.radians(d["a"]))
+        var py = DCY + rr * imath.sin(imath.radians(d["a"]))
+        var ss = d["s"] * grow *(0.8 + 0.4 * imath.fabs(imath.sin(d["a"] * 3.0 + d["ph"] * 90.0)))
+        igfx.circle(cv, px, py, ss, PAL_BIO[q(0.35 + rnd() * 0.65, 16)])
+        i = i + 1
+    igfx.text_c(cv, DCX, 542, str2(ST["strain"]), 40, 1, BIO)
+    igfx.text_c(cv, DCX, 574, "菌株 STRAIN · " + ST_NAME[ST["stage"]] + " " + ST_RANK[ST["stage"]], 12, 0, TXT_DIM)
+    igfx.text_c(cv, DCX, 600, "自动 +" + str2(auto_rate()) + " / 秒", 14, 0, TXT_SOFT)
+    igfx.text_c(cv, DCX, 620, "点击 +" + str2(click_amt()), 14, 0, TXT_SOFT)
+    panel(cv, 58, 636, 250, 666, igfx.rgb(8, 33, 31), EDGE)
+    panel(cv, 264, 636, 452, 666, igfx.rgb(8, 33, 31), EDGE)
+    igfx.text_c(cv, 154, 651, "收入 ×" + str2(income_mult()), 12, 0, BIO)
+    igfx.text_c(cv, 358, 651, "警戒 ×" + str2(risk_mult()), 12, 0, AMBER)
+    // 诱导进化区
+    igfx.text(cv, 60, 698, "诱导进化", 14, 1, TXT)
+    igfx.text(cv, 380, 698, "EVOLVE", 11, 0, TXT_DIM)
+    igfx.rect(cv, 60, 710, 388, 8, igfx.rgb(10, 30, 32))
+    var es = ev_btn_state()
+    var epr = clamp(ST["strain"] / EV_NEED[ST["stage"]], 0.0, 1.0)
+    if ST["stage"] >= 5
+        epr = 1.0
+    if epr > 0.0
+        igfx.rect(cv, 61, 711, 387 * epr, 6, AMBER)
+    var ebtn_edge = igfx.rgb(74, 66, 52)
+    var ename_col = TXT_SOFT
+    var ereq_col = igfx.rgb(138, 115, 80)
+    if es == 0
+        ebtn_edge = AMBER
+        ename_col = GOLD
+        ereq_col = AMBER
+    elif es == 2
+        ebtn_edge = RED
+        ename_col = RED
+        ereq_col = igfx.rgb(176, 106, 114)
+    panel(cv, 60, 726, 448, 772, igfx.rgb(11, 33, 38), ebtn_edge)
+    if ST["stage"] >= 5
+        igfx.text(cv, 66, 740, "已达成最终形态 · X-13", 15, 1, ename_col)
+        igfx.text(cv, 66, 760, ST_TIP[5], 11, 0, ereq_col)
+    else
+        igfx.text(cv, 66, 740, "→ " + ST_NAME[ST["stage"] + 1] + " " + ST_RANK[ST["stage"] + 1], 15, 1, ename_col)
+        var reqt = to_str(round(ST["strain"])) + " / " + to_str(round(EV_NEED[ST["stage"]])) + " 菌株　·　¥" + wan(EV_COST[ST["stage"]]) + "　·　警戒 +" + str2(EV_RISK[ST["stage"]])
+        igfx.text(cv, 66, 760, reqt, 11, 0, ereq_col)
+    igfx.text_c(cv, DCX, 790, "按住舱体连续培养菌株", 12, 0, TXT_DIM)
+
+def node_color(i)
+    var st = tech_state(i)
+    if st == 0
+        return BIO
+    if st == 1
+        return AMBER
+    if st == 2
+        return igfx.rgb(74, 66, 52)
+    return igfx.rgb(18, 48, 50)
+
+def draw_tech(cv)
+    panel(cv, MX0, PY0, MX1, PY1, PANEL, EDGE)
+    igfx.text(cv, 512, 170, "科技树", 20, 1, TXT)
+    igfx.text(cv, 578, 171, "TECH TREE", 12, 0, TXT_DIM)
+    var owned = 0
+    var t = 0
+    while t < 9
+        if ST["tech"][t] > 0
+            owned = owned + 1
+        t = t + 1
+    igfx.text(cv, 800, 171, to_str(owned) + " / 9", 12, 0, TXT_DIM)
+    var k = 0
+    while k < 3
+        var bx = NX0 + k * NXSTEP
+        igfx.text_c(cv, bx, 200, BR_NAME[k], 15, 1, igfx.rgb(225, 240, 238))
+        k = k + 1
+    var i = 0
+    while i < 3
+        var ci = i * 3
+        var cx = node_x(ci)
+        igfx.line(cv, cx, node_y(ci) + NH + 5, cx, node_y(ci + 1) - NH - 5, igfx.rgb(23, 61, 61))
+        i = i + 1
+    i = 0
+    while i < 9
+        var nx = node_x(i)
+        var ny = node_y(i)
+        var st = tech_state(i)
+        panel(cv, nx - NW, ny - NH, nx + NW, ny + NH, CARD, node_color(i))
+        igfx.rect(cv, nx - 18, ny - NH + 5, 36, 2, br_color(i,-0.45))
+        var ncol = TXT
+        var ccol = AMBER
+        if st == 0
+            ccol = BIO
+        elif st == 2
+            ncol = TXT_SOFT
+            ccol = igfx.rgb(199, 154, 88)
+        elif st == 3
+            ncol = igfx.rgb(91, 116, 118)
+            ccol = igfx.rgb(68, 89, 92)
+        igfx.text_c(cv, nx, ny - 6, T_NAME[i], 15, 1, ncol)
+        if st == 0
+            igfx.text_c(cv, nx, ny + 16, "已点亮", 12, 0, BIO)
+        else
+            igfx.text_c(cv, nx, ny + 16, "¥" + wan(T_COST[i]), 12, 0, ccol)
+        igfx.text_c(cv, nx + NW - 12, ny - NH + 13, T_ROM[T_TIER[i]], 9, 0, ccol)
+        i = i + 1
+    // 详情框
+    panel(cv, 508, 636, 836, 788, igfx.rgb(6, 20, 23), igfx.rgb(18, 51, 52))
+    var hn = ST["hover_node"]
+    if hn >= 0
+        var st2 = tech_state(hn)
+        igfx.text(cv, 524, 658, T_NAME[hn] + "　" + T_ROM[T_TIER[hn]] + "　·　" + BR_NAME[T_BR[hn]] + "分支", 16, 1, TXT)
+        igfx.text(cv, 524, 688, T_EFF[hn], 12, 0, TXT_SOFT)
+        var req = tech_req_text(hn)
+        var rc2 = TXT_DIM
+        if st2 == 0
+            req = "已点亮　·　" + T_EFF[hn]
+            rc2 = BIO
+        elif st2 == 1
+            rc2 = AMBER
+        elif st2 == 2
+            rc2 = igfx.rgb(154, 127, 82)
+        igfx.text(cv, 524, 766, req, 12, 0, rc2)
+    else
+        igfx.text(cv, 524, 658, "把鼠标移到节点上查看效果", 16, 1, TXT_DIM)
+        igfx.text(cv, 524, 688, "生产 / 商业 / 合规 三条分支，各自 Ⅲ 级", 12, 0, TXT_SOFT)
+        igfx.text(cv, 524, 766, "节点右上角 Ⅰ / Ⅱ / Ⅲ 表示层级", 12, 0, TXT_DIM)
+    igfx.text(cv, 524, 726, "点击 +" + str2(click_amt()) + " · 自动 " + str2(auto_rate()) + "/秒 · 收入 ×" + str2(income_mult()) + " · 警戒 ×" + str2(risk_mult()), 11, 0, TXT_DIM)
+
+def draw_market(cv)
+    panel(cv, RX0, PY0, RX1, PY1, PANEL, EDGE)
+    igfx.text(cv, 900, 170, "市场部", 20, 1, TXT)
+    igfx.text(cv, 972, 171, "MARKET", 12, 0, TXT_DIM)
+    var i = 0
+    while i < 4
+        var my = MKY0 + i *(MKCARD + MKGAP)
+        var unlocked = mk_unlocked(i)
+        panel(cv, MKX0, my, MKX1, my + MKCARD, CARD, EDGE)
+        var ac = [255, 107, 127]
+        if i < 3
+            ac = BR_C[i]
+        igfx.rect(cv, MKX0 + 2, my + 20, 3, MKCARD - 40, igfx.rgb(ac[0], ac[1], ac[2]))
+        igfx.text(cv, MKX0 + 22, my + 24, M_NAME[i], 18, 1, TXT)
+        if unlocked
+            igfx.text(cv, MKX0 + 22, my + 50, "需要 " + to_str(M_STRAIN[i]) + " 菌株", 12, 0, TXT_SOFT)
+            igfx.rect(cv, MKX0 + 22, my + 62, MKX1 - 48, 4, igfx.rgb(10, 30, 32))
+            var prog = clamp(ST["strain"] / M_STRAIN[i], 0.0, 1.0)
+            var gcol = igfx.rgb(43, 122, 106)
+            if prog >= 1.0
+                gcol = BIO
+            igfx.rect(cv, MKX0 + 23, my + 63,(MKX1 - 49 - MKX0) * prog, 2, gcol)
+            igfx.text(cv, MKX0 + 22, my + 90, "单次 +¥" + wan(mk_value(i)), 16, 1, AMBER)
+            igfx.text(cv, MKX0 + 22, my + 114, "警戒 +" + str2(M_RISK[i] * risk_mult()), 11, 0, RED)
+            var sst = ""
+            var scol = igfx.rgb(93, 122, 124)
+            if ST["strain"] >= M_STRAIN[i]
+                sst = "可投放"
+                scol = BIO
+            else
+                sst = "菌株不足"
+                scol = AMBER
+            igfx.text(cv, MKX1 - 90, my + 26, sst, 11, 0, scol)
+        else
+            var lks = "未解锁 · 累计营收 ¥" + wan(M_UNLOCK[i]) + " 后可投放"
+            if i == 3
+                lks = "未解锁 · 进化至 X-13 且营收 ¥" + wan(M_UNLOCK[i])
+            igfx.text(cv, MKX0 + 22, my + 90, lks, 12, 0, igfx.rgb(93, 122, 124))
+        i = i + 1
+
+def draw_goal(cv)
+    panel(cv, 36, 824, 1404, 884, PANEL, EDGE)
+    var gtxt = "目标：营收 ¥" + wan(GOAL) + " 且 进化到 X-13"
+    if ST["revenue"] >= GOAL and ST["stage"] < 5
+        gtxt = "营收已达标 · 还差 " + to_str(5 - ST["stage"]) + " 次进化到 X-13"
+    elif ST["stage"] >= 5 and ST["revenue"] < GOAL
+        gtxt = "X-13 已完成 · 还差营收 ¥" + wan(GOAL - ST["revenue"])
+    elif ST["stage"] >= 5 and ST["revenue"] >= GOAL
+        gtxt = "目标达成 · 上市"
+    igfx.text(cv, 60, 854, gtxt, 15, 0, TXT_SOFT)
+    igfx.rect(cv, 420, 846, 560, 16, igfx.rgb(10, 30, 32))
+    var gp = clamp(ST["revenue"] / GOAL, 0.0, 1.0)
+    if gp > 0.0
+        igfx.rect(cv, 421, 847, 558 * gp, 14, CYAN)
+    igfx.text(cv, 996, 854, to_str(int(round(gp * 100.0))) + "%", 15, 0, TXT_SOFT)
+    igfx.text(cv, 1240, 854, "1/2/3/4 投放 · E 进化 · R 重开", 12, 0, TXT_DIM)
+
+def draw_parts(cv)
+    var i = 0
+    while i < len(ST["parts"])
+        var p = ST["parts"][i]
+        var pal = PAL_BIO
+        if p["ci"] == 1
+            pal = PAL_CYAN
+        if p["ci"] == 2
+            pal = PAL_RED
+        igfx.circle(cv, p["x"], p["y"], p["r"], pal[q(p["ttl"] / 30.0 * 0.7, 16)])
+        i = i + 1
+
+def draw_floats(cv)
+    var i = 0
+    while i < len(ST["floats"])
+        var f = ST["floats"][i]
+        igfx.text_c(cv, f["x"], f["y"], f["txt"], 19, 1, f["c"])
+        i = i + 1
+
+def draw_event(cv)
+    panel(cv, EVX0, EVY0, EVX1, EVY1, igfx.rgb(11, 34, 39), igfx.rgb(63, 143, 134))
+    igfx.line(cv, EVX0 + 40, EVY0 + 34, EVX1 - 40, EVY0 + 34, igfx.rgb(47, 111, 104))
+    igfx.text(cv, EVX0 + 34, EVY0 + 64, "突发 · " + E_TITLE[ST["ev_id"]], 20, 1, GOLD)
+    igfx.text(cv, EVX0 + 34, EVY0 + 96, E_DESC[ST["ev_id"]], 13, 0, TXT_SOFT)
+    igfx.rect(cv, EVX0 + 34, EVY1 - 96, EVX1 - 68, 4, igfx.rgb(10, 30, 32))
+    var pr = clamp(ST["ev_left"] / EV_TIME, 0.0, 1.0)
+    igfx.rect(cv, EVX0 + 35, EVY1 - 95,(EVX1 - 70) * pr, 2, AMBER)
+    var k = 0
+    while k < 2
+        var bx0 = ST["ev_box"][k][0]
+        var bx1 = ST["ev_box"][k][2]
+        panel(cv, bx0, EBTN_Y0, bx1, EBTN_Y1, igfx.rgb(14, 42, 47), igfx.rgb(58, 127, 120))
+        igfx.text_c(cv,(bx0 + bx1) / 2.0, EBTN_Y0 + 18, E_LB[ST["ev_id"]][k], 15, 1, TXT)
+        igfx.text_c(cv,(bx0 + bx1) / 2.0, EBTN_Y0 + 40, E_DT[ST["ev_id"]][k], 11, 0, TXT_DIM)
+        k = k + 1
+
+def draw_field(cv)
+    igfx.vgrad(cv, 0, H, igfx.rgb(4, 9, 12), igfx.rgb(10, 31, 36), 34)
+    draw_header(cv)
+    draw_dish(cv)
+    draw_tech(cv)
+    draw_market(cv)
+    draw_goal(cv)
+    draw_parts(cv)
+    draw_floats(cv)
+    if ST["ev_on"]
+        draw_event(cv)
+    if ST["flash_t"] > 0
+        igfx.rect(cv, 0, 0, W, H, igfx.rgb(216, 255, 240))
+    if ST["banner_left"] > 0
+        igfx.text_c(cv, W / 2.0, 74, ST["banner_txt"], 22, 1, GOLD)
+
+def draw_title(cv)
+    draw_field(cv)
+    igfx.rect(cv, 0, 0, W, H, igfx.rgb(2, 7, 10))
+    panel(cv, 276, 168, 1164, 720, igfx.rgb(10, 33, 38), igfx.rgb(37, 95, 90))
+    igfx.linew(cv, 330, 179, 1110, 179, igfx.rgb(47, 143, 124), 2)
+    igfx.text_c(cv, W / 2.0, 248, "生化公司", 70, 1, TXT)
+    igfx.text_c(cv, W / 2.0, 312, "把菌株进化成 X-13 神秘病毒，并在查封前做到 " + wan(GOAL) + " 营收", 21, 0, TXT_SOFT)
+    igfx.text_c(cv, W / 2.0, 354, "HELIX BIO · 芽孢 → 双球菌 → 变异杆菌 → 耐药菌 → 嵌合体 → X-13", 14, 0, igfx.rgb(143, 216, 184))
+    igfx.text_c(cv, W / 2.0, 414, "①  按住左侧培养舱，持续产出菌株（有概率暴击）", 18, 0, TXT_SOFT)
+    igfx.text_c(cv, W / 2.0, 448, "②  攒够菌株与资金就「诱导进化」，形态越强、收入越高", 18, 0, TXT_SOFT)
+    igfx.text_c(cv, W / 2.0, 482, "③  投放市场换营收，点亮科技树提升产量与毛利", 18, 0, TXT_SOFT)
+    igfx.text_c(cv, W / 2.0, 516, "④  突发事件二选一：钱、菌株与监管警戒之间的取舍", 18, 0, TXT_SOFT)
+    igfx.text_c(cv, W / 2.0, 550, "⑤  警戒到 100% 会被查封；营收 ¥" + wan(GOAL) + " 且进化到 X-13 才上市", 18, 0, TXT_SOFT)
+    var a = 0.5 + 0.5 * imath.sin(ST["frame"] * 3.0)
+    igfx.text_c(cv, W / 2.0, 626, "点击任意处开始经营", 30, 1, PAL_AMBER[q(0.35 + a * 0.6, 16)])
+
+def draw_end(cv)
+    var win = ST["result"] == "win"
+    var c = BIO
+    var head = "上市成功"
+    var sub = "公司站稳了，监管也追不上你"
+    if win == false
+        c = RED
+        head = "公司被查封"
+        sub = "警戒爆表，调查组接管了实验室"
+    igfx.rect(cv, 0, 0, W, H, igfx.rgb(2, 7, 10))
+    panel(cv, 330, 286, 1110, 706, igfx.rgb(10, 33, 38), igfx.rgb(37, 95, 90))
+    if win and ST["stage"] >= 5
+        head = "X-13 完成上市"
+        sub = "致死的神秘病毒扩散全球，没人拦得住你的管线"
+    igfx.text_c(cv, W / 2.0, 356, head, 52, 1, c)
+    igfx.text_c(cv, W / 2.0, 410, sub, 19, 0, TXT_SOFT)
+    igfx.text_c(cv, W / 2.0, 462, "累计营收　¥" + wan(ST["revenue"]), 26, 1, TXT)
+    igfx.text_c(cv, W / 2.0, 502, "最终形态　" + ST_NAME[ST["stage"]] + " " + ST_RANK[ST["stage"]] + "　·　进化 " + to_str(ST["stage"]) + " 次", 17, 0, TXT_SOFT)
+    igfx.text_c(cv, W / 2.0, 534, "投放 " + to_str(ST["launches"]) + " 次　·　培养 " + to_str(ST["clicks"]) + " 次　·　用时 " + to_str(round(ST["run_time"])) + " 秒", 17, 0, TXT_SOFT)
+    var owned = 0
+    var t = 0
+    while t < 9
+        if ST["tech"][t] > 0
+            owned = owned + 1
+        t = t + 1
+    igfx.text_c(cv, W / 2.0, 566, "科技树 " + to_str(owned) + " / 9　·　结束时警戒 " + str2(ST["risk"]) + "%　·　峰值资金 ¥" + wan(ST["best_money"]), 15, 0, TXT_DIM)
+    igfx.text_c(cv, W / 2.0, 646, "点击 / 按 R 再来一次　·　Esc 退出", 24, 1, GOLD)
+
+# ==================== 对局更新 ====================
+
+def play_update(dt)
+    ST["frame"] = ST["frame"] + 1
+    step(dt)
+    step_parts(dt)
+    step_floats()
+    step_dots(dt)
+    if ST["flash_t"] > 0
+        ST["flash_t"] = ST["flash_t"] - 1
+    if ST["banner_left"] > 0
+        ST["banner_left"] = ST["banner_left"] - 1
+    // 鼠标按住培养舱
+    var m = igfx.mouse(SC["cv"])
+    var held = igfx.down(SC["cv"])
+    if held and in_dish(m["x"], m["y"])
+        ST["holding"] = true
+    else
+        if held == false
+            ST["holding"] = false
+    // 悬停节点详情
+    ST["hover_node"] = tech_index(m["x"], m["y"])
+    // 点击
+    if igfx.click(SC["cv"])
+        handle_click(m["x"], m["y"])
+    // 键盘：事件弹窗内 1/2 选择选项；平时 1/2/3/4 投放
+    if ST["ev_on"]
+        if igfx.pressed(49)
+            close_event(0)
+        if igfx.pressed(50)
+            close_event(1)
+    else
+        if igfx.pressed(49)
+            try_launch(0)
+        if igfx.pressed(50)
+            try_launch(1)
+        if igfx.pressed(51)
+            try_launch(2)
+        if igfx.pressed(52)
+            try_launch(3)
+    if igfx.pressed(69)
+        do_evolve()
+    if igfx.pressed(32)
+        do_click(DCX, DCY - 30, 6)
+    // 进入结算：写最高分 + 本地榜
+    if ST["result"] != ""
+        if ST["ended"] == false
+            ST["ended"] = true
+            iscene.end(SC, int(round(ST["revenue"])))
+            isave.set_max("biocomp", "stage", ST["stage"])
+            isave.set_max("biocomp", "money", int(round(ST["best_money"])))
+            isave.set_max("biocomp", "time", int(round(ST["run_time"])))
+    return true
+
+# ==================== 主循环（iscene 外壳样板） ====================
+
+def main()
+    var spec = {
+        "w": W, "h": H, "title": "生化公司", "id": "biocomp", "name": "生化公司",
+        "help": HELP
+    }
+    var S = iscene.create(spec)
+    SC = S
+    if iscene.cv(S) == none
+        print("建窗失败：", igfx.libs())
+        return false
+    var cv = iscene.cv(S)
+    init_palettes()
+    reset_game()
+    ST["result"] = ""
+    isave.touch("biocomp")
+    while iscene.begin(S)
+        var act = iscene.input(S)
+        if act == "start" or act == "restart"
+            reset_game()
+            iscene.start(S)
+        if iscene.playing(S)
+            play_update(iscene.dt(S))
+        elif iscene.title(S)
+            ST["frame"] = ST["frame"] + 1
+            step_dots(STEP)
+            step_parts(STEP)
+            step_floats()
+        if iscene.title(S)
+            draw_title(cv)
+        elif iscene.over(S)
+            draw_end(cv)
+        else
+            draw_field(cv)
+        iscene.render(S)
+    iscene.finish(S)
+    print("结束")
+    return true
+
+main()

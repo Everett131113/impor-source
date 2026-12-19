@@ -1,0 +1,71 @@
+// ============================================================
+// _regression_matrix.impor —— 每游戏回归矩阵（不开窗口，纯逻辑）
+//    在 Igame 库根目录跑： py -3.11 Impor.py run _regression_matrix.impor
+// 逐款核对：脚本文件存在、launcher 映射到存在的脚本、最高分可读、
+// 联机标签与清单一致。引擎层逻辑回归看 _engine_selftest.impor。
+// ============================================================
+
+import igames
+import launcher
+import isave
+
+var PASS = 0
+var FAIL = 0
+
+// 联机类 id（大厅 / 会话层用得到）
+var ONLINE = ["netduel", "coopdef"]
+
+def ver(name, cond)
+    if cond
+        PASS = PASS + 1
+        print("  ok   " + name)
+    else
+        FAIL = FAIL + 1
+        print("  FAIL " + name)
+    return true
+
+def is_online(id)
+    var i = 0
+    while i < len(ONLINE)
+        if ONLINE[i] == id
+            return true
+        i = i + 1
+    return false
+
+def main()
+    print("== 回归矩阵 · " + to_str(igames.count()) + " 款 ==")
+    var i = 0
+    while i < igames.count()
+        var g = igames.get(i)
+        var id = g[0]
+        var rel = igames.path_of(i)
+        var exe = igames.exe_of(i)
+        ver(id + " 脚本存在 (" + rel + ")", fileexists(rel))
+        var lp = launcher.game_path(id)
+        ver(id + " 启动器映射存在", fileexists(lp))
+        var b = isave.best(id)
+        ver(id + " 最高分可读", b >= 0)
+        // 联机标签：tag 含「联机」「协作」，且在 ONLINE 表内
+        var tag = g[5]
+        var tag_online = false
+        if tag == "联机" or tag == "协作"
+            tag_online = true
+        ver(id + " 联机清单一致", tag_online == is_online(id))
+        ver(id + " 可执行名非空", len(exe) > 0)
+        i = i + 1
+
+    print("== 目录结构 ==")
+    ver("demo/ 已收拢演示", fileexists("demo/demoaudio.impor"))
+    ver("tests/ 已收拢探针", fileexists("tests/_probe_mix.impor"))
+    ver("根目录不再平铺演示", fileexists("demoaudio.impor") == false)
+    ver("根目录不再散落探针", fileexists("_probe_audio.impor") == false)
+    ver("压测临时文件已清理", fileexists("_prof.txt") == false and fileexists("_run.log") == false)
+
+    print("")
+    print("通过 " + to_str(PASS) + " 项，失败 " + to_str(FAIL) + " 项")
+    if FAIL > 0
+        exit(1)
+    exit(0)
+    return 0
+
+main()

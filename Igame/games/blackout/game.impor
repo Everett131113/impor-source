@@ -1,0 +1,876 @@
+// ============================================================
+// 《跳闸》 Blackout
+// ------------------------------------------------------------
+// 雨夜，老城区一条街一条街地跳闸。
+// 鼓点每落一下，就有一段线短路；你必须在下一拍之前跑到电箱跟前，
+// 按下空格把闸推回去。
+//
+//   推回去 —— 那一段街的灯亮回来，水退一点点
+//   赶不上 —— 那一段彻底黑掉，会有几户人家开门出来看你一眼
+//
+// 水一直在涨。修得越慢，涨得越快。
+//
+// 四首曲子跟着局面换：
+//   rise  平常的雨
+//   surge 有电箱在等着
+//   beat  黑掉四段，鼓点开始推着你走
+//   deep  黑掉七段，剩下的都很沉
+//
+// 操作：W/A/S/D 跑 · 空格 推闸 · R 重来 · ESC 退出
+// 画面：igfx（Win32 + GDI）· 声音：iaudio / iwav
+// ====================================
+
+import igfx
+import iaudio
+import iwav
+import imath as math
+var W = 960
+var H = 620
+var SCALE = 14.0
+
+// 街区：纵向街道 5 条（间距 33m），横向街道 4 条（间距 27m），街宽 7m
+var SW = 7.0
+var PX = 33.0
+var PZ = 27.0
+var NX = 5
+var NZ = 4
+var WX0 =-3.5
+var WX1 =(NX - 1) * PX + 3.5
+var WZ0 =-3.5
+var WZ1 =(NZ - 1) * PZ + 3.5
+
+var SPEED = 6.6
+var BEAT = 0.62
+var TRIP_EVERY = 5
+var GRACE = 4
+var DARK_MAX = 9
+var WATER_MAX = 1.75
+
+var T_RISE = "bo_rise"
+var T_SURGE = "bo_surge"
+var T_BEAT = "bo_beat"
+var T_DEEP = "bo_deep"
+var T_TICK = "bo_tick"
+var T_TRIP = "bo_trip"
+var T_FIX = "bo_fix"
+
+var LAMP = []
+var BLOCK = []
+var ST = { }
+var AU = false
+
+// ---------- 小工具 ----------
+def rf()
+    return randi(0, 10000) * 0.0001
+
+def dist(ax, az, bx, bz)
+    var dx = ax - bx
+    var dz = az - bz
+    return math.sqrt(dx * dx + dz * dz)
+
+def mixc(a, b, t)
+    if t < 0.0
+        t = 0.0
+    if t > 1.0
+        t = 1.0
+    return int(a +(b - a) * t)
+
+def f2(v)
+    var n = int(v * 100.0)
+    var a = int(n / 100.0)
+    var b = n - a * 100
+    var s = to_str(b)
+    if b < 10
+        s = "0" + s
+    return to_str(a) + "." + s
+
+def col3(r, g, b)
+    return igfx.rgb(r, g, b)
+
+def sx_of(x)
+    return(x - ST["cx"]) * SCALE + W / 2.0
+
+def sy_of(z)
+    return(z - ST["cz"]) * SCALE + H / 2.0
+
+def in_view(x, z, m)
+    var d = 0.0
+    if x < ST["cx"] - ST["hw"] - m
+        return false
+    if x > ST["cx"] + ST["hw"] + m
+        return false
+    if z < ST["cz"] - ST["hh"] - m
+        return false
+    if z > ST["cz"] + ST["hh"] + m
+        return false
+    return true
+
+// ---------- 造城 ----------
+def add_block(k, m)
+    var x0 = k * PX + SW / 2.0
+    var z0 = m * PZ + SW / 2.0
+    BLOCK.append([x0, z0, x0 +(PX - SW), z0 +(PZ - SW),(k * 3 + m) % 3])
+    return true
+
+def build_world()
+    BLOCK = []
+    LAMP = []
+    var k = 0
+    var m = 0
+    while k < NX - 1
+        m = 0
+        while m < NZ - 1
+            add_block(k, m)
+            m = m + 1
+        k = k + 1
+    // 纵向街道上的路灯（左右交替挂在街边）
+    k = 0
+    while k < NX
+        var zz = 4.0
+        var side = 1.0
+        while zz < WZ1
+            LAMP.append({ "x": k * PX + side * 2.7, "z": zz, "lit": 1, "trip": 0, "dark": 0, "due": 0.0, "fl": rf() * 6.0 })
+            zz = zz + 17.0
+            side = side - 2.0
+        k = k + 1
+    // 横向街道上的路灯
+    m = 0
+    while m < NZ
+        var xx = 6.0
+        var sg = 1.0
+        while xx < WX1
+            LAMP.append({ "x": xx, "z": m * PZ + sg * 2.7, "lit": 1, "trip": 0, "dark": 0, "due": 0.0, "fl": rf() * 6.0 })
+            xx = xx + 19.0
+            sg = sg - 2.0
+        m = m + 1
+    return true
+
+// ---------- 局面 ----------
+def reset_game()
+    ST["state"] = "play"
+    ST["t"] = 0.0
+    ST["px"] = PX * 2.0
+    ST["pz"] = PZ * 1.5
+    ST["cx"] = ST["px"]
+    ST["cz"] = ST["pz"]
+    ST["hw"] = W / 2.0 / SCALE
+    ST["hh"] = H / 2.0 / SCALE
+    ST["beat_t"] = 0.0
+    ST["beat_n"] = 0
+    ST["wy"] = 0.12
+    ST["dark"] = 0
+    ST["fixed"] = 0
+    ST["music"] = ""
+    ST["end_k"] = 0
+    ST["end_t"] = 0.0
+    ST["flash"] = 0.0
+    ST["shake"] = 0.0
+    ST["splash"] = []
+    ST["door"] = []
+    ST["rain"] = []
+    ST["splash_t"] = 0.0
+    ST["pointed"] = 0
+    ST["pend"] = 0
+    ST["fps"] = 0
+    ST["facc"] = 0.0
+    ST["fn"] = 0
+    var i = 0
+    while i < len(LAMP)
+        LAMP[i]["lit"] = 1
+        LAMP[i]["trip"] = 0
+        LAMP[i]["dark"] = 0
+        LAMP[i]["due"] = 0.0
+        i = i + 1
+    i = 0
+    while i < 200
+        ST["rain"].append([rf() * W, rf() * H, 620.0 + rf() * 520.0, 7.0 + rf() * 10.0])
+        i = i + 1
+    return true
+
+// 街道判定：任意一条街的走廊里都算街面
+def on_street(x, z)
+    var k = 0
+    while k < NX
+        if x > k * PX - SW / 2.0 and x < k * PX + SW / 2.0
+            return true
+        k = k + 1
+    var m = 0
+    while m < NZ
+        if z > m * PZ - SW / 2.0 and z < m * PZ + SW / 2.0
+            return true
+        m = m + 1
+    return false
+
+def can_go(x, z)
+    if x < WX0 or x > WX1
+        return false
+    if z < WZ0 or z > WZ1
+        return false
+    return on_street(x, z)
+
+// ---------- 灯与跳闸 ----------
+def refresh_lights()
+    var i = 0
+    while i < len(LAMP)
+        var lp = LAMP[i]
+        if lp["dark"] == 1
+            lp["lit"] = 0
+        elif lp["trip"] == 1
+            lp["lit"] = 0
+        else
+            var on = 1
+            var j = 0
+            while j < len(LAMP)
+                if LAMP[j]["dark"] == 1
+                    if dist(lp["x"], lp["z"], LAMP[j]["x"], LAMP[j]["z"]) < 13.0
+                        on = 0
+                        j = len(LAMP)
+                j = j + 1
+            lp["lit"] = on
+        i = i + 1
+    return true
+
+def pending_n()
+    var n = 0
+    var i = 0
+    while i < len(LAMP)
+        if LAMP[i]["trip"] == 1
+            n = n + 1
+        i = i + 1
+    return n
+
+def pick_lamp(lo, hi)
+    var best = []
+    var i = 0
+    while i < len(LAMP)
+        var lp = LAMP[i]
+        if lp["trip"] == 0 and lp["dark"] == 0
+            var d = dist(lp["x"], lp["z"], ST["px"], ST["pz"])
+            if d > lo and d < hi
+                best.append(i)
+        i = i + 1
+    if len(best) == 0
+        return - 1
+    return best[randi(0, len(best) - 1)]
+
+def trip_one()
+    var idx = pick_lamp(7.0, 14.5)
+    if idx < 0
+        idx = pick_lamp(3.0, 22.0)
+    if idx < 0
+        return false
+    LAMP[idx]["trip"] = 1
+    LAMP[idx]["lit"] = 0
+    LAMP[idx]["due"] = BEAT * GRACE
+    refresh_lights()
+    ST["shake"] = 1.0
+    return true
+
+def on_beat()
+    var n = ST["beat_n"]
+    var every = TRIP_EVERY
+    if ST["dark"] >= 4
+        every = 4
+    if n % every == 0
+        if pending_n() < 2
+            trip_one()
+        if ST["dark"] >= 3
+            if randi(0, 100) < 42
+                if pending_n() < 2
+                    trip_one()
+    return true
+
+def go_dark(lp)
+    lp["dark"] = 1
+    lp["trip"] = 0
+    lp["lit"] = 0
+    ST["dark"] = ST["dark"] + 1
+    ST["shake"] = 1.0
+    ST["flash"] = 0.6
+    refresh_lights()
+    // 几户人家开门出来看一眼
+    var i = 0
+    while i < 3
+        ST["door"].append({ "x": lp["x"] +(rf() - 0.5) * 3.4, "z": lp["z"] +(rf() - 0.5) * 3.4, "t":-i * 0.28 })
+        i = i + 1
+    return true
+
+def try_fix()
+    var i = 0
+    var best =-1
+    var bd = 99.0
+    while i < len(LAMP)
+        var lp = LAMP[i]
+        if lp["trip"] == 1
+            var d = dist(lp["x"], lp["z"], ST["px"], ST["pz"])
+            if d < bd
+                bd = d
+                best = i
+        i = i + 1
+    if best < 0
+        return false
+    if bd > 2.1
+        return false
+    LAMP[best]["trip"] = 0
+    LAMP[best]["lit"] = 1
+    ST["fixed"] = ST["fixed"] + 1
+    ST["wy"] = ST["wy"] - 0.06
+    if ST["wy"] < 0.03
+        ST["wy"] = 0.03
+    ST["flash"] = 0.35
+    refresh_lights()
+    return true
+
+// ---------- 声音 ----------
+def play_sfx(key)
+    if AU == false
+        return false
+    iaudio.play(key, false)
+    return true
+
+def want_track()
+    if ST["dark"] >= 7
+        return T_DEEP
+    if ST["dark"] >= 4
+        return T_BEAT
+    if pending_n() > 0
+        return T_SURGE
+    return T_RISE
+
+def tracks()
+    return[T_RISE, T_SURGE, T_BEAT, T_DEEP]
+
+def set_music(k)
+    if ST["music"] == k
+        return false
+    ST["music"] = k
+    if AU == false
+        return true
+    var ks = tracks()
+    var i = 0
+    while i < len(ks)
+        var v = 0
+        if ks[i] == k
+            v = 520
+        iaudio.set_track_volume(ks[i], v)
+        i = i + 1
+    return true
+
+def start_audio()
+    if iwav.adopt(T_RISE) == none
+        return false
+    if iwav.adopt(T_SURGE) == none
+        return false
+    if iwav.adopt(T_BEAT) == none
+        return false
+    if iwav.adopt(T_DEEP) == none
+        return false
+    if iaudio.init() == false
+        return false
+    // 四首都挂上、常驻循环，切换只改音量：
+    // 一次 iaudio.play 在这台机器上要 280ms，游戏里绝不能临场调用。
+    var ks = tracks()
+    var i = 0
+    while i < len(ks)
+        iaudio.play(ks[i], true)
+        iaudio.set_track_volume(ks[i], 0)
+        i = i + 1
+    set_music(T_RISE)
+    return true
+
+// ---------- 每帧 ----------
+def update(dt)
+    ST["t"] = ST["t"] + dt
+    if ST["flash"] > 0.0
+        ST["flash"] = ST["flash"] - dt * 1.4
+        if ST["flash"] < 0.0
+            ST["flash"] = 0.0
+    if ST["shake"] > 0.0
+        ST["shake"] = ST["shake"] - dt * 2.6
+        if ST["shake"] < 0.0
+            ST["shake"] = 0.0
+
+    if ST["state"] == "play"
+        var mx = 0.0
+        var mz = 0.0
+        if igfx.key(87)
+            mz = mz - 1.0
+        if igfx.key(83)
+            mz = mz + 1.0
+        if igfx.key(65)
+            mx = mx - 1.0
+        if igfx.key(68)
+            mx = mx + 1.0
+        if mx != 0.0 or mz != 0.0
+            var ln = math.sqrt(mx * mx + mz * mz)
+            mx = mx / ln
+            mz = mz / ln
+            var nx = ST["px"] + mx * SPEED * dt
+            var nz = ST["pz"] + mz * SPEED * dt
+            if can_go(nx, ST["pz"])
+                ST["px"] = nx
+            if can_go(ST["px"], nz)
+                ST["pz"] = nz
+        if igfx.pressed(32)
+            try_fix()
+
+        // 拍子
+        ST["beat_t"] = ST["beat_t"] + dt
+        while ST["beat_t"] >= BEAT
+            ST["beat_t"] = ST["beat_t"] - BEAT
+            ST["beat_n"] = ST["beat_n"] + 1
+            on_beat()
+
+        // 待修的电箱在倒数（没有待修的就不进循环）
+        if ST["pend"] > 0
+            var i = 0
+            while i < len(LAMP)
+                var lp = LAMP[i]
+                if lp["trip"] == 1
+                    lp["due"] = lp["due"] - dt
+                    if lp["due"] <= 0.0
+                        go_dark(lp)
+                i = i + 1
+
+        // 水
+        var rate = 0.010 + ST["dark"] * 0.0048
+        ST["wy"] = ST["wy"] + rate * dt
+
+        // 结局
+        if ST["dark"] >= DARK_MAX
+            ST["state"] = "end"
+            ST["end_k"] = 2
+            ST["end_t"] = 0.0
+            if AU
+                set_music(T_DEEP)
+        if ST["wy"] >= WATER_MAX
+            ST["state"] = "end"
+            ST["end_k"] = 1
+            ST["end_t"] = 0.0
+            if AU
+                set_music(T_DEEP)
+        set_music(want_track())
+    else
+        ST["end_t"] = ST["end_t"] + dt
+        if igfx.pressed(82)
+            reset_game()
+            if AU
+                set_music(T_RISE)
+        if igfx.pressed(32)
+            if ST["state"] == "title"
+                reset_game()
+                set_music(T_RISE)
+
+    // 相机（带一点故障抖动）
+    var shk = ST["shake"] * 0.16
+    var cx = ST["px"] +(rf() - 0.5) * shk
+    var cz = ST["pz"] +(rf() - 0.5) * shk
+    if cx < WX0 + ST["hw"]
+        cx = WX0 + ST["hw"]
+    if cx > WX1 - ST["hw"]
+        cx = WX1 - ST["hw"]
+    if cz < WZ0 + ST["hh"]
+        cz = WZ0 + ST["hh"]
+    if cz > WZ1 - ST["hh"]
+        cz = WZ1 - ST["hh"]
+    ST["cx"] = cx
+    ST["cz"] = cz
+    var sx0 = int((cx - ST["hw"]) * SCALE) - int(WX0 * SCALE)
+    var sy0 = int((cz - ST["hh"]) * SCALE) - int(WZ0 * SCALE)
+    if sx0 < 0
+        sx0 = 0
+    if sx0 > MW - W
+        sx0 = MW - W
+    if sy0 < 0
+        sy0 = 0
+    if sy0 > MH - H
+        sy0 = MH - H
+    ST["sx0"] = sx0
+    ST["sy0"] = sy0
+
+    // 雨已经烘成贴图了，这里只维护会淡出的门影
+    var j = 0
+    var keep = []
+    var nd = len(ST["door"])
+    while j < nd
+        var dr = ST["door"][j]
+        dr["t"] = dr["t"] + dt
+        if dr["t"] < 1.8
+            keep.append(dr)
+        j = j + 1
+    if len(keep) != nd
+        ST["door"] = keep
+    return true
+
+// ---------- 预渲染（这层是性能的关键） ----------
+// 每一帧能画的图元很少：Impor 里一次 GDI 调用大约 0.3ms，
+// 所以街景先烘成一张大图，每帧只做一个 blit_part。
+var MAPS = []
+var RAIN_TEX = none
+var MW = 0
+var MH = 0
+var KEYC = 0
+
+def mx_of(x)
+    return int((x - WX0) * SCALE)
+
+def mz_of(z)
+    return int((z - WZ0) * SCALE)
+
+def bake_map(wet)
+    var c = igfx.sub(MW, MH)
+    var gr = mixc(30, 38, wet)
+    var gg = mixc(36, 52, wet)
+    var gb = mixc(46, 68, wet)
+    igfx.rect(c, 0, 0, MW, MH, col3(gr, gg, gb))
+    // 街面：先整条铺湿沥青，再在中间加一道水光
+    var sw = int(SW * SCALE)
+    var i = 0
+    while i < NX
+        var x = mx_of(i * PX) - int(sw / 2)
+        igfx.rect(c, x, 0, sw, MH, col3(gr + 9, gg + 11, gb + 13))
+        igfx.rect(c, x + int(sw / 2) - int(0.6 * SCALE), 0, int(1.2 * SCALE), MH, col3(gr + 22, gg + 26, gb + 30))
+        i = i + 1
+    i = 0
+    while i < NZ
+        var y = mz_of(i * PZ) - int(sw / 2)
+        igfx.rect(c, 0, y, MW, sw, col3(gr + 9, gg + 11, gb + 13))
+        igfx.rect(c, 0, y + int(sw / 2) - int(0.6 * SCALE), MW, int(1.2 * SCALE), col3(gr + 22, gg + 26, gb + 30))
+        i = i + 1
+    // 车道虚线
+    i = 0
+    while i < NX
+        var cx = mx_of(i * PX)
+        var zz = 0.0
+        while zz < WZ1
+            igfx.rect(c, cx - 1, mz_of(zz), 2, int(2.6 * SCALE), col3(58, 62, 72))
+            zz = zz + 7.0
+        i = i + 1
+    i = 0
+    while i < NZ
+        var cz = mz_of(i * PZ)
+        var xx = 0.0
+        while xx < WX1
+            igfx.rect(c, mx_of(xx), cz - 1, int(2.6 * SCALE), 2, col3(58, 62, 72))
+            xx = xx + 7.0
+        i = i + 1
+    // 楼
+    i = 0
+    while i < len(BLOCK)
+        var bk = BLOCK[i]
+        var x0 = mx_of(bk[0])
+        var y0 = mz_of(bk[1])
+        var w = int((bk[2] - bk[0]) * SCALE)
+        var h = int((bk[3] - bk[1]) * SCALE)
+        var v = bk[4]
+        var r = 17 + v * 3
+        var g2 = 20 + v * 3
+        var b2 = 27 + v * 4
+        // 楼影往右下偏一点，才有高度感
+        igfx.rect(c, x0 + 7, y0 + 8, w, h, col3(10, 12, 17))
+        igfx.rect(c, x0, y0, w, h, col3(r, g2, b2))
+        igfx.rect(c, x0, y0, w, 3, col3(r + 26, g2 + 26, b2 + 30))
+        igfx.rect(c, x0, y0, 3, h, col3(r + 16, g2 + 16, b2 + 20))
+        igfx.rect(c, x0 + w - 3, y0, 3, h, col3(r + 6, g2 + 6, b2 + 8))
+        igfx.rect(c, x0, y0 + h - 3, w, 3, col3(r + 9, g2 + 9, b2 + 12))
+        // 屋顶：水箱、通风口、检修口
+        igfx.rect(c, x0 + int(w * 0.16), y0 + int(h * 0.22), 20, 16, col3(r + 16, g2 + 16, b2 + 18))
+        igfx.rect(c, x0 + int(w * 0.16) + 4, y0 + int(h * 0.22) + 4, 12, 8, col3(r + 2, g2 + 3, b2 + 5))
+        igfx.rect(c, x0 + int(w * 0.64), y0 + int(h * 0.18), 14, 11, col3(r + 12, g2 + 12, b2 + 14))
+        igfx.rect(c, x0 + int(w * 0.26), y0 + int(h * 0.66), 13, 9, col3(r + 9, g2 + 9, b2 + 11))
+        igfx.rect(c, x0 + int(w * 0.52), y0 + int(h * 0.5), 8, 8, col3(r + 5, g2 + 5, b2 + 7))
+        igfx.rect(c, x0 + int(w * 0.1), y0 + int(h * 0.56), int(w * 0.42), 2, col3(r + 7, g2 + 7, b2 + 9))
+        igfx.rect(c, x0 + int(w * 0.56), y0 + int(h * 0.78), int(w * 0.32), 2, col3(r + 7, g2 + 7, b2 + 9))
+        igfx.rect(c, x0 + int(w * 0.78), y0 + int(h * 0.3), 2, int(h * 0.3), col3(r + 7, g2 + 7, b2 + 9))
+        // 几扇还亮着的窗
+        var wi = 0
+        var wxp = x0 + int(w * 0.08)
+        var wyp = y0 + int(h * 0.42)
+        while wi < 4
+            if (wi + v) % 2 == 0
+                igfx.rect(c, wxp, wyp, 5, 6, col3(196, 152, 92))
+            else
+                igfx.rect(c, wxp, wyp, 5, 6, col3(r + 14, g2 + 14, b2 + 18))
+            wxp = wxp + int(w * 0.22)
+            if wi % 2 == 1
+                wyp = y0 + int(h * 0.42) + 10
+            else
+                wyp = y0 + int(h * 0.42)
+            wi = wi + 1
+        i = i + 1
+    // 灯：灯杆 + 光晕（都烘进图里，运行时只盖掉灭掉的）
+    i = 0
+    while i < len(LAMP)
+        var lp = LAMP[i]
+        var lx = mx_of(lp["x"])
+        var ly = mz_of(lp["z"])
+        igfx.circle(c, lx, ly, 56, col3(48, 45, 38))
+        igfx.circle(c, lx, ly, 40, col3(58, 53, 42))
+        igfx.circle(c, lx, ly, 28, col3(72, 65, 48))
+        igfx.circle(c, lx, ly, 17, col3(96, 84, 56))
+        igfx.circle(c, lx, ly, 9, col3(134, 112, 68))
+        igfx.circle(c, lx, ly, 5, col3(200, 170, 108))
+        igfx.circle(c, lx, ly, 3, col3(250, 232, 184))
+        // 灯下水面拖出的一小条反光
+        igfx.rect(c, lx - 3, ly + 14, 7, 3, col3(126, 108, 66))
+        igfx.rect(c, lx - 7, ly + 20, 15, 2, col3(92, 80, 52))
+        i = i + 1
+    return c
+
+def bake_rain()
+    var c = igfx.sub(W + 240, H + 280)
+    igfx.rect(c, 0, 0, W + 240, H + 280, col3(255, 0, 255))
+    var i = 0
+    while i < 340
+        var x = int(rf() *(W + 240))
+        var y = int(rf() *(H + 280))
+        var ln = 8 + int(rf() * 9)
+        igfx.rect(c, x, y, 1, ln, col3(74, 88, 106))
+        i = i + 1
+    // 少数几滴更亮的，才像雨
+    i = 0
+    while i < 40
+        var x = int(rf() *(W + 240))
+        var y = int(rf() *(H + 280))
+        igfx.rect(c, x, y, 1, 12, col3(126, 142, 164))
+        i = i + 1
+    return c
+
+def build_layers()
+    MW = int((WX1 - WX0) * SCALE)
+    MH = int((WZ1 - WZ0) * SCALE)
+    KEYC = igfx.rgb(255, 0, 255)
+    MAPS = []
+    MAPS.append(bake_map(0.0))
+    MAPS.append(bake_map(0.52))
+    MAPS.append(bake_map(1.0))
+    RAIN_TEX = bake_rain()
+    return true
+
+// ---------- 每帧画面 ----------
+def draw_player(cv, tt)
+    var x = sx_of(ST["px"])
+    var y = sy_of(ST["pz"])
+    igfx.circle(cv, x, y, 13, col3(44, 41, 29))
+    igfx.circle(cv, x, y, 7, col3(118, 130, 148))
+    igfx.circle(cv, x, y, 4, col3(180, 192, 208))
+    igfx.rect(cv, x + 6, y + 3, 7, 7, col3(142, 108, 62))
+    return true
+
+def draw_doors(cv)
+    var i = 0
+    while i < len(ST["door"])
+        var d = ST["door"][i]
+        if d["t"] > 0.0
+            var k = 1.0
+            if d["t"] < 0.25
+                k = d["t"] / 0.25
+            if d["t"] > 1.2
+                k = 1.0 -(d["t"] - 1.2) / 0.6
+            if k < 0.0
+                k = 0.0
+            if k > 0.0
+                var x = sx_of(d["x"])
+                var y = sy_of(d["z"])
+                var w = int(5.0 * k) + 1
+                igfx.rect(cv, int(x) - int(w / 2), int(y) - int(20.0 * k), w, int(26.0 * k) + 1, col3(int(216 * k), int(164 * k), int(98 * k)))
+        i = i + 1
+    return true
+
+def draw_off_lamps(cv, tt)
+    if ST["pend"] == 0 and ST["dark"] == 0
+        return true
+    var i = 0
+    while i < len(LAMP)
+        var lp = LAMP[i]
+        if lp["lit"] == 0
+            if in_view(lp["x"], lp["z"], 3.0)
+                var x = sx_of(lp["x"])
+                var y = sy_of(lp["z"])
+                igfx.circle(cv, x, y, 18, col3(26, 29, 36))
+                if lp["trip"] == 1
+                    var bl = 0.5 + 0.5 * math.sin(tt * 9.0 + lp["fl"])
+                    var r = 9.0 + 4.0 * bl
+                    igfx.circle(cv, x, y, r, col3(96, 38, 34))
+                    igfx.circle(cv, x, y, 3, col3(246, 148, 116))
+                else
+                    igfx.circle(cv, x, y, 3, col3(30, 32, 38))
+        i = i + 1
+    return true
+
+// 屏幕边缘的箭头：指向最近一个待修的电箱
+def draw_arrow(cv, lp, tt)
+    var x = sx_of(lp["x"])
+    var y = sy_of(lp["z"])
+    var mg = 46.0
+    if x > mg and x < W - mg and y > mg and y < H - mg
+        return true
+    var dx = x - W / 2.0
+    var dy = y - H / 2.0
+    var sxx = 999.0
+    if dx > 0.001 or dx <-0.001
+        sxx =(W / 2.0 - mg) / dx
+    var syy = 999.0
+    if dy > 0.001 or dy <-0.001
+        syy =(H / 2.0 - mg) / dy
+    var ss = sxx
+    if syy < ss
+        ss = syy
+    if ss < 0.0
+        ss =-ss
+    var ax = W / 2.0 + dx * ss
+    var ay = H / 2.0 + dy * ss
+    var ln = math.sqrt(dx * dx + dy * dy)
+    var ux = dx / ln
+    var uz = dy / ln
+    var pts = [ax + ux * 13.0, ay + uz * 13.0, ax - ux * 8.0 - uz * 8.0, ay - uz * 8.0 + ux * 8.0, ax - ux * 8.0 + uz * 8.0, ay - uz * 8.0 - ux * 8.0]
+    var bl = 0.5 + 0.5 * math.sin(tt * 8.0)
+    igfx.polyf(cv, pts, col3(int(130 + 100 * bl), 58, 50))
+    return true
+
+def draw_hud(cv, tt)
+    var i = 0
+    igfx.rect(cv, 12, 12, 258, 66, col3(12, 14, 19))
+    igfx.rect(cv, 12, 12, 258, 2, col3(52, 58, 70))
+    igfx.text(cv, 24, 18, "跳闸　修好 " + to_str(ST["fixed"]) + "　黑掉 " + to_str(ST["dark"]) + "/" + to_str(DARK_MAX), 14, 1, col3(232, 226, 210))
+    var p = ST["wy"] / WATER_MAX
+    if p > 1.0
+        p = 1.0
+    igfx.rect(cv, 24, 48, 150, 7, col3(24, 28, 36))
+    igfx.rect(cv, 24, 48, int(150 * p), 7, col3(52, 100, 140))
+    igfx.text(cv, 182, 44, "水 " + f2(ST["wy"]) + "m", 12, 0, col3(126, 168, 200))
+    // 待修：一条红条，越短越急
+    var pend = pending_n()
+    var near =-1
+    var bd = 999.0
+    if pend > 0
+        i = 0
+        while i < len(LAMP)
+            if LAMP[i]["trip"] == 1
+                var d = dist(LAMP[i]["x"], LAMP[i]["z"], ST["px"], ST["pz"])
+                if d < bd
+                    bd = d
+                    near = i
+            i = i + 1
+    if near >= 0
+        var left = LAMP[near]["due"] /(BEAT * GRACE)
+        if left < 0.0
+            left = 0.0
+        igfx.rect(cv, W / 2.0 - 210, 16, 420, 32, col3(30, 16, 16))
+        igfx.rect(cv, W / 2.0 - 210, 16, int(420 * left), 4, col3(206, 78, 64))
+        var msg = "电箱跳闸 · " + to_str(int(bd)) + " m · 空格 推闸"
+        if pend > 1
+            msg = "两处同时跳了 · 最近 " + to_str(int(bd)) + " m"
+        igfx.text_c(cv, W / 2.0, 25, msg, 14, 1, col3(246, 196, 176))
+        draw_arrow(cv, LAMP[near], tt)
+
+    // 拍子：一格一拍，满了就跳
+    var every = TRIP_EVERY
+    if ST["dark"] >= 4
+        every = 4
+    var cell = 26.0
+    var bx = W / 2.0 - every * cell / 2.0
+    var fill = ST["beat_n"] % every
+    i = 0
+    while i < every
+        var c = col3(32, 36, 46)
+        if i < fill
+            c = col3(92, 120, 144)
+        igfx.rect(cv, bx + i * cell, H - 42, cell - 6, 4, c)
+        i = i + 1
+
+    igfx.text(cv, 24, H - 32, "W/A/S/D 跑　空格 推闸　R 重来　ESC 退出", 12, 0, col3(122, 130, 144))
+    igfx.text(cv, W - 74, H - 32, to_str(ST["fps"]) + " fps", 11, 0, col3(72, 78, 90))
+    return true
+
+def draw_title(cv, tt)
+    igfx.rect(cv, 0, 0, W, H, col3(10, 12, 17))
+    var off = int((tt * 460.0) %(H + 280))
+    igfx.blit_key(cv, RAIN_TEX,-120, off - 280, KEYC)
+    igfx.blit_key(cv, RAIN_TEX,-120, off - 280 -(H + 280), KEYC)
+    igfx.text_c(cv, W / 2.0, 160, "跳　闸", 58, 1, col3(236, 230, 214))
+    igfx.text_c(cv, W / 2.0, 246, "Blackout · 雨夜巡线", 15, 0, col3(142, 148, 164))
+    igfx.text_c(cv, W / 2.0, 306, "鼓点落一下，就有一段街短路。", 17, 0, col3(192, 196, 206))
+    igfx.text_c(cv, W / 2.0, 334, "在下一拍之前跑到电箱跟前，按空格把闸推回去。", 17, 0, col3(192, 196, 206))
+    igfx.text_c(cv, W / 2.0, 378, "赶不上，那一段就黑了。黑掉的地方会有人开门，出来看你一眼。", 14, 0, col3(152, 144, 142))
+    igfx.text_c(cv, W / 2.0, 408, "水一直在涨。修得越慢，涨得越快。", 14, 0, col3(126, 160, 186))
+    var bl = 0.5 + 0.5 * math.sin(tt * 3.0)
+    igfx.rect(cv, W / 2.0 - 130, 460, 260, 46, col3(36, 31, 24))
+    igfx.text_c(cv, W / 2.0, 472, "按 空格 出门", 19, 1, col3(int(184 + 60 * bl), int(162 + 50 * bl), 122))
+    igfx.text_c(cv, W / 2.0, 540, "W/A/S/D 跑　空格 推闸　R 重来　ESC 退出", 13, 0, col3(112, 118, 132))
+    igfx.text_c(cv, W / 2.0, 566, "纯 Impor 写的 · igfx / iaudio / iwav", 11, 0, col3(86, 92, 104))
+    return true
+
+def draw_end(cv, tt)
+    igfx.rect(cv, 0, 0, W, H, col3(8, 9, 13))
+    if ST["end_k"] == 1
+        igfx.text_c(cv, W / 2.0, H / 2.0 - 70, "水到你膝盖以上了", 30, 1, col3(188, 202, 216))
+        igfx.text_c(cv, W / 2.0, H / 2.0 - 18, "水面比街灯还亮。你手还搭在闸上，但那一段已经没救了。", 15, 0, col3(142, 156, 174))
+    else
+        igfx.text_c(cv, W / 2.0, H / 2.0 - 70, "全城黑了", 30, 1, col3(200, 192, 186))
+        igfx.text_c(cv, W / 2.0, H / 2.0 - 18, "最后一段街灭下去的时候，雨声忽然很清楚。", 15, 0, col3(142, 150, 162))
+    if ST["end_t"] > 1.0
+        igfx.text_c(cv, W / 2.0, H / 2.0 + 34, "修好 " + to_str(ST["fixed"]) + " 段 · 黑掉 " + to_str(ST["dark"]) + " 段 · 撑了 " + to_str(int(ST["t"])) + " 秒", 15, 0, col3(198, 188, 168))
+    if ST["end_t"] > 2.4
+        igfx.text_c(cv, W / 2.0, H / 2.0 + 90, "R 再走一遍　·　ESC 退出", 14, 0, col3(112, 120, 132))
+    return true
+
+def draw(cv, tt)
+    if ST["state"] == "title"
+        draw_title(cv, tt)
+        return true
+    var mi = 0
+    if ST["wy"] > 1.15
+        mi = 2
+    elif ST["wy"] > 0.55
+        mi = 1
+    igfx.blit_part(cv, MAPS[mi], 0, 0, W, H, ST["sx0"], ST["sy0"])
+    draw_off_lamps(cv, tt)
+    draw_doors(cv)
+    draw_player(cv, tt)
+    // 雨：一张纹理上下两段，滚下去就是落雨
+    var off = int((tt * 520.0) %(H + 280))
+    igfx.blit_key(cv, RAIN_TEX,-120, off - 280, KEYC)
+    igfx.blit_key(cv, RAIN_TEX,-120, off - 280 -(H + 280), KEYC)
+    if ST["state"] == "end"
+        draw_end(cv, tt)
+    else
+        draw_hud(cv, tt)
+    return true
+
+// ---------- 主循环 ----------
+def main()
+    var cv = igfx.init(W, H, "跳闸 · 雨夜")
+    if cv == none
+        print("窗口创建失败")
+        return 0
+    build_world()
+    build_layers()
+    reset_game()
+    ST["state"] = "title"
+    AU = start_audio()
+    print("窗口 ok / 灯 " + to_str(len(LAMP)) + " 盏 / 楼 " + to_str(len(BLOCK)) + " 栋")
+    print("音频: " + to_str(AU))
+    var last = clock()
+    var now = 0.0
+    var dt = 0.0
+    while igfx.quit(cv) == false
+        now = clock()
+        dt = now - last
+        last = now
+        if dt > 0.12
+            dt = 0.12
+        update(dt)
+        draw(cv, ST["t"])
+        igfx.present(cv)
+        if AU
+            iaudio.tick()
+        if igfx.pressed(27)
+            break
+    if AU
+        iaudio.stop_all()
+    igfx.close(cv)
+    print("结束 · 修好 " + to_str(ST["fixed"]) + " 段")
+    return 0
+
+main()

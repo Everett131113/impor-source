@@ -1,0 +1,54 @@
+// 临时探针：拆解地牢单帧绘制成本（跑完删）
+import igfx
+
+var cv = igfx.init(600, 560, "帧成本")
+if cv == none
+    print("无窗口")
+    exit()
+
+var layer = igfx.sub(600, 560)
+igfx.vgrad(layer, 0, 560, igfx.rgb(16, 18, 26), igfx.rgb(8, 9, 13), 12)
+
+var t0 = clock()
+var i = 0
+while i < 60
+    igfx.blit(cv, layer, 0, 0)
+    i = i + 1
+var t1 = clock()
+print("blit full: " + to_str(int((t1 - t0) * 1000000 / 60)) + "us")
+
+t0 = clock()
+i = 0
+while i < 60
+    var e = 0
+    while e < 4
+        igfx.circle(cv, 100 + e * 50, 200, 12, igfx.rgb(200, 84, 96))
+        igfx.rect(cv, 95 + e * 50, 197, 3, 3, igfx.rgb(30, 16, 20))
+        igfx.rect(cv, 102 + e * 50, 197, 3, 3, igfx.rgb(30, 16, 20))
+        e = e + 1
+    i = i + 1
+t1 = clock()
+print("enemies x4: " + to_str(int((t1 - t0) * 1000000 / 60)) + "us")
+
+t0 = clock()
+i = 0
+while i < 60
+    igfx.text(cv, 16, 14, "地牢远征", 20, 1, igfx.rgb(238, 232, 214))
+    igfx.rect(cv, 16, 44, 120, 12, igfx.rgb(50, 40, 44))
+    igfx.text(cv, 150, 40, "HP 20/20", 13, 0, igfx.rgb(210, 200, 200))
+    igfx.text(cv, 300, 14, "深度 1", 15, 1, igfx.rgb(150, 196, 186))
+    igfx.text(cv, 300, 40, "金币 0  击杀 0", 13, 0, igfx.rgb(210, 200, 180))
+    igfx.text_c(cv, 525, 22, "最高 559", 15, 1, igfx.rgb(236, 239, 245))
+    i = i + 1
+t1 = clock()
+print("hud: " + to_str(int((t1 - t0) * 1000000 / 60)) + "us")
+
+t0 = clock()
+i = 0
+while i < 60
+    igfx.present(cv)
+    i = i + 1
+t1 = clock()
+print("present: " + to_str(int((t1 - t0) * 1000000 / 60)) + "us")
+
+igfx.close(cv)

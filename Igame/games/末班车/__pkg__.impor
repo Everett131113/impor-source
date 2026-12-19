@@ -1,0 +1,5 @@
+// 别名包："末班车" -> lasttrain
+// 用法：import 末班车  或者双击同名的 玩《末班车》.bat
+import launcher as lch
+
+lch.play_game("lasttrain")

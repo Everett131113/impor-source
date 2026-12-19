@@ -1,0 +1,17 @@
+{
+  "match": 56,
+  "reject": [
+    "ai_train.impor",
+    "asm_demo.impor",
+    "stdlib.impor"
+  ],
+  "buildfail": [],
+  "invalid": [
+    "err_demo.impor"
+  ],
+  "nondet": [
+    "demo_38_dice.impor",
+    "icon_demo.impor"
+  ],
+  "updated": "5.17"
+}

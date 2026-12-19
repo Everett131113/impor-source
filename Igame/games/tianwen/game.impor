@@ -1,0 +1,498 @@
+// 观星 —— 天文台观测
+// 纯 Impor + igfx 自绘，无外部素材，无音频
+import igfx
+
+var W = 960
+var H = 640
+var CX = 296.0
+var CY = 322.0
+var RD = 278.0
+
+// 每帧把星位绕天极转一个小角度：用预乘好的余弦/正弦常数做增量旋转。
+// 单步 0.048 度，每帧一步 —— 之前每帧要转 12 步，主循环被浮点数组读写拖死。
+var RC = 0.99999965
+var RS = 0.00083776
+var K32 = "C:/Windows/System32/kernel32.dll"
+var KL = 0
+
+// 毫秒时钟：clock() 在这套运行时里精度太粗，算不出每帧间隔
+def tickms()
+    if KL == 0
+        global set KL = ffi_open(K32)
+    var v = ffi_call(KL, "GetTickCount", [ ], "int", [ ])
+    var w = v % 4294967296
+    if w < 0
+        w = w + 4294967296
+    return w
+
+// 星位（相对天极，单位像素）
+var STX = [
+    39.39, 49.99, 40.80, 4.54, -13.51, -37.84, -105.19, -137.87, -167.77, -43.58,
+    -41.04, -32.84, 102.30, 134.82, 171.09, 160.87, 112.67, -87.50, -195.34, -181.26,
+    -141.60, 27.78, 125.00, 131.56, 207.67, 68.83, 23.10, 189.28, -241.28, -109.60
+]
+var STY = [
+    6.95, 14.33, 16.48, 129.92, 154.41, 178.02, 32.16, 24.31, 8.79, -85.54,
+    -112.76, -142.26, -109.70, -113.13, -111.11, 134.99, 211.91, 151.55, 163.91, -84.52,
+    -181.24, -157.57, -216.51, -47.88, 55.65, 98.30, 263.99, -16.56, -42.54, -109.60
+]
+// 星图上用的固定位置（不随天穹旋转）
+var P0X = [
+    39.39, 49.99, 40.80, 4.54, -13.51, -37.84, -105.19, -137.87, -167.77, -43.58,
+    -41.04, -32.84, 102.30, 134.82, 171.09, 160.87, 112.67, -87.50, -195.34, -181.26,
+    -141.60, 27.78, 125.00, 131.56, 207.67, 68.83, 23.10, 189.28, -241.28, -109.60
+]
+var P0Y = [
+    6.95, 14.33, 16.48, 129.92, 154.41, 178.02, 32.16, 24.31, 8.79, -85.54,
+    -112.76, -142.26, -109.70, -113.13, -111.11, 134.99, 211.91, 151.55, 163.91, -84.52,
+    -181.24, -157.57, -216.51, -47.88, 55.65, 98.30, 263.99, -16.56, -42.54, -109.60
+]
+
+def fc(r, g, b)
+    return igfx.rgb(r, g, b)
+
+// ---- 天穹绘制交给 C（zxsky64.dll）----
+// Impor 侧每帧发几百次 ffi_call 画圆，跨语言开销把帧时间顶到几十毫秒，
+// 鼠标明显拖影。改成每帧只发约 36 次调用，一帧图元全在 C 里一次画完。
+var SKYL = 0
+
+def sky_lib()
+    if SKYL == 0
+        global set SKYL = ffi_open("C:/Users/41482/Desktop/Impor_Master_Files/Igame/zxsky64.dll")
+    return SKYL
+
+def sky_begin(cv)
+    var l = sky_lib()
+    if l == 0
+        return 0
+    return ffi_call(l, "zxsky_begin", [ cv["mem"], cv["sw"], cv["sh"] ], "int", [ "int", "int", "int" ])
+
+def sky_star(x, y, r, col, halo)
+    var l = sky_lib()
+    if l == 0
+        return 0
+    return ffi_call(l, "zxsky_star", [ x, y, r, col, halo ], "int", [ "int", "int", "int", "int", "int" ])
+
+def sky_cloud(x, y, r, col)
+    var l = sky_lib()
+    if l == 0
+        return 0
+    return ffi_call(l, "zxsky_cloud", [ x, y, r, col ], "int", [ "int", "int", "int", "int" ])
+
+def sky_flush()
+    var l = sky_lib()
+    if l == 0
+        return 0
+    return ffi_call(l, "zxsky_flush", [ ], "int", [ ])
+
+def sky_cross(mx, my, prog, rng)
+    var l = sky_lib()
+    if l == 0
+        return 0
+    return ffi_call(l, "zxsky_cross", [ mx, my, prog, rng ], "int", [ "int", "int", "int", "int" ])
+
+// 30 颗星：极半径 / 初角（度）/ 亮度
+var SR = [
+    40, 52, 44,
+    130, 155, 182,
+    110, 140, 168,
+    96, 120, 146,
+    150, 176, 204,
+    210, 240, 175, 255, 200,
+    230, 160, 250, 140, 215,
+    120, 265, 190, 245, 155
+]
+var SA = [
+    10, 16, 22,
+    88, 95, 102,
+    163, 170, 177,
+    243, 250, 257,
+    313, 320, 327,
+    40, 62, 120, 140, 205,
+    232, 280, 300, 340, 15,
+    55, 85, 355, 190, 225
+]
+var SB = [
+    3, 3, 2,
+    3, 3, 2,
+    3, 3, 2,
+    3, 3, 2,
+    3, 3, 2,
+    1, 1, 1, 2, 1,
+    1, 1, 2, 1, 1,
+    1, 1, 2, 1, 1
+]
+
+var GS = [
+    0, 1, 2,
+    3, 4, 5,
+    6, 7, 8,
+    9, 10, 11,
+    12, 13, 14
+]
+var GNAME = [ "勾陈", "北斗", "参宿", "昴宿", "大火" ]
+var GNOTE = [
+    "勾陈居天心而不移，以此为北。",
+    "斗柄东指，天下皆春；斗柄西指，天下皆秋。",
+    "参宿三星，昏见于东，岁将更始。",
+    "昴宿七姊妹，其出也，农事起焉。",
+    "大火西流，暑退而授衣。"
+]
+var GTAIL = [
+    "自此定南北之位。",
+    "自此知四时之序。",
+    "自此候岁之首。",
+    "自此授民以时。",
+    "自此定农桑之节。"
+]
+
+// 本夜已记的星号。用定长数组 + 计数，不用列表 append ——
+// native 下对全局列表做 append / 整体替换会把主循环拖死。
+var GOT = [ 0, 0, 0, 0 ]
+var GCNT = 0
+var NIGHT = 1
+var LEFT = 45.0
+var PROG = 0.0
+var TGT = -1
+var T = 0.0
+var NOTE = ""
+var TAIL = ""
+var ST2 = 0
+var BEST = -1
+var BD = 99999.0
+
+def cur_gi()
+    var g = NIGHT - 1
+    if g > 4
+        g = 4
+    return g
+
+// 本夜这颗星是否已记下
+def got(i)
+    var k = 0
+    while k < GCNT
+        if GOT[k] == i
+            return true
+        k = k + 1
+    return false
+
+// 星图上是否该显示：往夜的组都亮，本夜只亮已记的
+def shown(i)
+    var g = cur_gi()
+    if i < g * 3
+        return true
+    if i < g * 3 + 3
+        return got(i)
+    return false
+
+// 是否本夜的目标星
+def is_target(i)
+    var g = cur_gi()
+    if i < g * 3
+        return false
+    if i < g * 3 + 3
+        return got(i) == false
+    return false
+
+def reset_night()
+    global set LEFT = 45.0
+    global set PROG = 0.0
+    global set TGT = -1
+    global set GCNT = 0
+    global set ST2 = 0
+    return true
+
+def new_game()
+    global set NIGHT = 1
+    global set T = 0.0
+    global set NOTE = ""
+    global set TAIL = ""
+    reset_night()
+    return true
+
+def spin(n)
+    var r = 0
+    var i = 0
+    var px = 0.0
+    var py = 0.0
+    while r < n
+        i = 0
+        while i < 30
+            px = STX[i]
+            py = STY[i]
+            STX[i] = px * RC - py * RS
+            STY[i] = px * RS + py * RC
+            i = i + 1
+        r = r + 1
+    return true
+
+def cloud_at(k, night, t)
+    var ti = int(t * (11.0 + k * 7.0))
+    var x = CX - 330.0 + (ti + k * 217 + night * 89) % 660
+    var y = CY - 190.0 + (k * 149 + night * 61) % 380
+    var r = 58 + (k * 23 + night * 13) % 34
+    return [ x, y, r ]
+
+def in_cloud(x, y, c1, c2, c3)
+    var dx = x - c1[0]
+    var dy = y - c1[1]
+    if dx * dx + dy * dy < c1[2] * c1[2]
+        return true
+    dx = x - c2[0]
+    dy = y - c2[1]
+    if dx * dx + dy * dy < c2[2] * c2[2]
+        return true
+    dx = x - c3[0]
+    dy = y - c3[1]
+    if dx * dx + dy * dy < c3[2] * c3[2]
+        return true
+    return false
+
+def draw_stars(cv, c1, c2, c3)
+    var i = 0
+    var x = 0
+    var y = 0
+    var br = 0
+    var tg = false
+    while i < 30
+        x = int(CX + STX[i])
+        y = int(CY + STY[i])
+        if in_cloud(x, y, c1, c2, c3) == false
+            br = SB[i]
+            tg = is_target(i)
+            if tg
+                igfx.circle(cv, x, y, 10, fc(44, 40, 30))
+                igfx.circle(cv, x, y, 3, fc(255, 238, 186))
+            elif br == 3
+                igfx.circle(cv, x, y, 2, fc(252, 244, 216))
+            elif br == 2
+                igfx.circle(cv, x, y, 2, fc(214, 222, 242))
+            else
+                igfx.circle(cv, x, y, 1, fc(180, 190, 216))
+        i = i + 1
+    return true
+
+def draw_clouds(cv, c1, c2, c3)
+    // 云压得很暗，只比天穹稍亮；每朵两团叠出絮状，够用就行
+    igfx.circle(cv, int(c1[0]), int(c1[1]), int(c1[2]), fc(17, 22, 38))
+    igfx.circle(cv, int(c1[0] - c1[2] * 0.5), int(c1[1] + c1[2] * 0.25), int(c1[2] * 0.62), fc(16, 21, 36))
+    igfx.circle(cv, int(c2[0]), int(c2[1]), int(c2[2]), fc(17, 22, 38))
+    igfx.circle(cv, int(c2[0] - c2[2] * 0.5), int(c2[1] + c2[2] * 0.25), int(c2[2] * 0.62), fc(16, 21, 36))
+    igfx.circle(cv, int(c3[0]), int(c3[1]), int(c3[2]), fc(17, 22, 38))
+    igfx.circle(cv, int(c3[0] - c3[2] * 0.5), int(c3[1] + c3[2] * 0.25), int(c3[2] * 0.62), fc(16, 21, 36))
+    return true
+
+// 空心圆环：外圆画色，内圆再压回天穹色
+def ring(cv, cx, cy, r, thick, color, base)
+    igfx.circle(cv, cx, cy, r, color)
+    igfx.circle(cv, cx, cy, r - thick, base)
+    return true
+
+def draw_cross(cv, mx, my)
+    var onb = false
+    if mx > CX - RD
+        if mx < CX + RD
+            if my > CY - RD
+                if my < CY + RD
+                    onb = true
+    if onb == false
+        return true
+    var ix = int(mx)
+    var iy = int(my)
+    ring(cv, ix, iy, 44, 1, fc(64, 88, 124), fc(13, 17, 33))
+    igfx.linew(cv, ix - 58, iy, ix - 16, iy, fc(92, 122, 162), 1)
+    igfx.linew(cv, ix + 16, iy, ix + 58, iy, fc(92, 122, 162), 1)
+    igfx.linew(cv, ix, iy - 58, ix, iy - 16, fc(92, 122, 162), 1)
+    igfx.linew(cv, ix, iy + 16, ix, iy + 58, fc(92, 122, 162), 1)
+    if TGT >= 0
+        var pr = 44 - int(PROG * 26.0)
+        if pr < 16
+            pr = 16
+        ring(cv, ix, iy, pr, 2, fc(228, 194, 118), fc(13, 17, 33))
+    return true
+
+def draw_chart(cv)
+    igfx.circle(cv, 768, 348, 78, fc(23, 29, 44))
+    ring(cv, 768, 348, 78, 1, fc(42, 50, 68), fc(23, 29, 44))
+    ring(cv, 768, 348, 52, 1, fc(34, 41, 58), fc(23, 29, 44))
+    ring(cv, 768, 348, 26, 1, fc(34, 41, 58), fc(23, 29, 44))
+    var s3 = 0
+    var pxp = 0.0
+    var pyp = 0.0
+    while s3 < 30
+        if shown(s3)
+            pxp = 768.0 + P0X[s3] / 278.0 * 76.0
+            pyp = 348.0 + P0Y[s3] / 278.0 * 76.0
+            igfx.circle(cv, int(pxp), int(pyp), 3, fc(238, 212, 146))
+        s3 = s3 + 1
+    igfx.circle(cv, 768, 348, 2, fc(90, 100, 126))
+    return true
+
+def draw_panel(cv)
+    var gi = cur_gi()
+    igfx.rect(cv, 596, 22, 344, 596, fc(15, 19, 30))
+    igfx.linew(cv, 596, 22, 596, 618, fc(40, 48, 66), 1)
+    igfx.text(cv, 620, 44, "观星", 26, 1, fc(228, 212, 176))
+    igfx.text(cv, 620, 82, "钦天监 · 候星台", 12, 0, fc(120, 130, 152))
+    igfx.linew(cv, 620, 108, 916, 108, fc(38, 45, 62), 1)
+    igfx.text(cv, 620, 122, "第 " + to_str(NIGHT) + " 夜", 15, 1, fc(196, 204, 224))
+    igfx.text(cv, 726, 124, "已记 " + to_str(GCNT) + " / 3", 13, 0, fc(150, 158, 178))
+    igfx.text(cv, 620, 150, "所候　" + GNAME[gi], 14, 0, fc(220, 184, 116))
+    igfx.text(cv, 620, 188, "更漏", 12, 0, fc(120, 130, 152))
+    igfx.rect(cv, 620, 206, 296, 7, fc(28, 34, 50))
+    var lw = int(296.0 * LEFT / 45.0)
+    if lw < 0
+        lw = 0
+    if lw > 296
+        lw = 296
+    igfx.rect(cv, 620, 206, lw, 7, fc(126, 148, 190))
+    draw_chart(cv)
+    var ny = 452
+    if len(NOTE) > 0
+        igfx.text(cv, 620, ny, NOTE, 13, 0, fc(200, 188, 158))
+        ny = ny + 26
+    if len(TAIL) > 0
+        igfx.text(cv, 620, ny, TAIL, 12, 0, fc(150, 150, 156))
+        ny = ny + 26
+    if ST2 == 1
+        igfx.text(cv, 620, 536, "夜尽，未得其象。", 14, 1, fc(206, 148, 110))
+        igfx.text(cv, 620, 562, "按空格重候此夜", 12, 0, fc(140, 146, 162))
+    elif ST2 == 2
+        igfx.text(cv, 620, 536, "五星既候，历可成矣。", 14, 1, fc(232, 196, 120))
+        igfx.text(cv, 620, 562, "按 R 再观测一轮", 12, 0, fc(140, 146, 162))
+    else
+        igfx.text(cv, 620, 536, "移鼠于星上，凝神不移", 12, 0, fc(128, 134, 150))
+        igfx.text(cv, 620, 560, "Esc 退出　R 重来", 12, 0, fc(104, 110, 126))
+    return true
+
+def find_best(mx, my)
+    var gi = cur_gi()
+    var best = -1
+    var bd = 99999.0
+    var t = 0
+    var idx = 0
+    var dx = 0.0
+    var dy = 0.0
+    var dd = 0.0
+    while t < 3
+        idx = GS[gi * 3 + t]
+        if got(idx) == false
+            dx = mx - (CX + STX[idx])
+            dy = my - (CY + STY[idx])
+            dd = dx * dx + dy * dy
+            if dd < bd
+                bd = dd
+                best = idx
+        t = t + 1
+    global set BEST = best
+    global set BD = bd
+    return true
+
+def record_star(idx)
+    if GCNT < 4
+        GOT[GCNT] = idx
+        global set GCNT = GCNT + 1
+    global set PROG = 0.0
+    global set TGT = -1
+    if GCNT >= 3
+        var gi = cur_gi()
+        global set NOTE = GNOTE[gi]
+        global set TAIL = GTAIL[gi]
+        if NIGHT >= 5
+            global set ST2 = 2
+        else
+            global set NIGHT = NIGHT + 1
+            global set LEFT = 45.0
+            global set GCNT = 0
+    return true
+
+def advance(dt, mx, my)
+    if ST2 != 0
+        return true
+    global set LEFT = LEFT - dt
+    if LEFT <= 0.0
+        global set LEFT = 0.0
+        global set ST2 = 1
+        global set PROG = 0.0
+        global set TGT = -1
+        return true
+    find_best(mx, my)
+    if BEST >= 0
+        if BD < 1936.0
+            global set TGT = BEST
+            global set PROG = PROG + dt * 0.85 * (1.0 - BD / 1936.0)
+            if PROG >= 1.0
+                record_star(BEST)
+        else
+            global set PROG = PROG - dt * 0.9
+    else
+        global set PROG = PROG - dt * 0.9
+    if PROG < 0.0
+        global set PROG = 0.0
+    return true
+
+def main()
+    var cv = igfx.init(W, H, "观星")
+    if cv == none
+        print("窗口没建起来")
+        return 0
+    new_game()
+    var last = tickms()
+    var now = 0
+    var dt = 0.0
+    var nsp = 1
+    var el = 0
+    var nap = 0
+    var rb = 0
+    var rf = 0
+    var mm = { }
+    var mx = 0.0
+    var my = 0.0
+    var c1 = [ ]
+    var c2 = [ ]
+    var c3 = [ ]
+    while igfx.quit(cv) == false
+        // clock() / GetTickCount 在这套运行时里取不到有效值，改用固定步长。
+        // 每帧末尾睡 15ms，加上渲染本身，实测约 20ms 一帧（50fps），故取 0.02 秒。
+        dt = 0.02
+        last = now
+        global set T = T + dt
+
+        mm = igfx.mouse(cv)
+        mx = mm["x"] * 1.0
+        my = mm["y"] * 1.0
+
+        c1 = cloud_at(0, NIGHT, T)
+        c2 = cloud_at(1, NIGHT, T)
+        c3 = cloud_at(2, NIGHT, T)
+
+        advance(dt, mx, my)
+        nsp = 1
+        spin(nsp)
+
+        // 天穹 + 星 + 云 + 准星全交给 zxsky64.dll，一次凑齐后 flush
+        igfx.clear(cv, fc(7, 10, 20))
+        // 天穹只留两层同心圆 + 外描边：层数太多每帧全屏填充开销翻倍
+        igfx.circle(cv, int(CX), int(CY), int(RD), fc(11, 15, 30))
+        igfx.circle(cv, int(CX), int(CY), 168, fc(14, 18, 36))
+        ring(cv, int(CX), int(CY), int(RD), 1, fc(38, 46, 66), fc(7, 10, 20))
+        draw_stars(cv, c1, c2, c3)
+        draw_clouds(cv, c1, c2, c3)
+        draw_cross(cv, mx, my)
+        draw_panel(cv)
+
+        if igfx.pressed(27)
+            break
+        if igfx.pressed(32)
+            if ST2 == 1
+                reset_night()
+        if igfx.pressed(82)
+            new_game()
+        igfx.present(cv)
+        // 限帧：只补 10ms。渲染本身若已超过 10ms 就不再等，宁可帧率波动也不要拖手感
+        nap = 10
+        ffi_call(KL, "Sleep", [ nap ], "int", [ ])
+    igfx.close(cv)
+    return 1
+
+main()

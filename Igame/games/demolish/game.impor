@@ -1,0 +1,817 @@
+// ============================================================
+// 《拆》 Demolition · 雨夜
+// ------------------------------------------------------------
+//   夜里下雨，一栋违规加盖的楼。
+//   你手上只有一颗铁球。
+//   塌，就塌在你选的那一格上。
+//
+//   鼠标瞄准 · 按住左键蓄力 · 松手扔球
+//   R 重来本关 · 空格 / N 下一关 · ESC 退出
+//
+//   纯 Impor · igfx（无音频、无外部素材）
+// ============================================================
+
+import igfx
+import imath as math
+var W = 960
+var H = 620
+var GY = 566
+var CW = 30
+var CH = 26
+var LX = 108
+var LY = 298
+var GRAV = 820.0
+var RIGHT = 906
+var MAXLV = 12
+
+var CV = none
+var BG = none
+var CUR = none
+var RAIN = none
+var KEYC = 0
+var TILE = []
+
+var ST = {}
+var LV = {}
+var BLK = []
+var OCC = {}
+var PT = []
+var BV = {}
+
+var C_TXT = 0
+var C_DIM = 0
+var C_WARM = 0
+var C_RED = 0
+var C_GRN = 0
+var C_PANEL = 0
+var C_DUST = 0
+var C_LINE = 0
+
+def cid(c, r)
+    return c * 100 + r
+
+def setup_colors()
+    C_TXT = igfx.rgb(228, 234, 244)
+    C_DIM = igfx.rgb(112, 122, 140)
+    C_WARM = igfx.rgb(236, 198, 118)
+    C_RED = igfx.rgb(206, 84, 76)
+    C_GRN = igfx.rgb(120, 196, 152)
+    C_PANEL = igfx.rgb(17, 20, 27)
+    C_DUST = igfx.rgb(124, 128, 138)
+    C_LINE = igfx.rgb(58, 64, 78)
+    KEYC = igfx.rgb(255, 0, 255)
+    return true
+
+// ---------- 砖块贴图 ----------
+def mk_tile(fr, fg, fb, tr, tg, tb, sr, sg, sb, win)
+    var t = igfx.sub(CW, CH)
+    igfx.rect(t, 0, 0, CW, CH, igfx.rgb(fr, fg, fb))
+    igfx.rect(t, 0, 0, CW, 2, igfx.rgb(tr, tg, tb))
+    igfx.rect(t, CW - 2, 0, 2, CH, igfx.rgb(sr, sg, sb))
+    igfx.rect(t, 0, CH - 2, CW, 2, igfx.rgb(sr, sg, sb))
+    if win
+        igfx.rect(t, 8, 8, 9, 10, igfx.rgb(226, 190, 112))
+        igfx.rect(t, 8, 8, 9, 2, igfx.rgb(250, 222, 152))
+        igfx.rect(t, 8, 16, 9, 2, igfx.rgb(116, 92, 56))
+    return t
+
+def bake_tiles()
+    TILE = []
+    arrappend(TILE, mk_tile(92, 96, 106, 114, 119, 130, 66, 70, 80, true))
+    arrappend(TILE, mk_tile(82, 86, 96, 102, 106, 117, 58, 62, 72, true))
+    arrappend(TILE, mk_tile(71, 75, 85, 90, 95, 106, 50, 54, 64, false))
+    var s = mk_tile(56, 62, 76, 88, 96, 114, 38, 42, 54, false)
+    igfx.rect(s, 4, 6, 5, 5, igfx.rgb(98, 106, 124))
+    igfx.rect(s, 21, 15, 5, 5, igfx.rgb(98, 106, 124))
+    arrappend(TILE, s)
+    var k = mk_tile(50, 56, 70, 80, 88, 104, 34, 38, 48, false)
+    igfx.line(k, 4, 2, 16, 20, igfx.rgb(24, 26, 32))
+    igfx.line(k, 16, 20, 10, 26, igfx.rgb(24, 26, 32))
+    igfx.rect(k, 20, 6, 6, 6, igfx.rgb(24, 26, 32))
+    arrappend(TILE, k)
+    return true
+
+// ---------- 背景 ----------
+def bake_bg()
+    BG = igfx.sub(W, H)
+    igfx.vgrad(BG, 0, GY, igfx.rgb(9, 12, 18), igfx.rgb(41, 49, 65), 48)
+    var i = 0
+    while i < 22
+        var bx = i * 46
+        var bh = 60 + (i * 37) % 95
+        var by = GY - bh - 24
+        igfx.rect(BG, bx, by, 40, bh + 24, igfx.rgb(24, 29, 38))
+        var wy = by + 10
+        var wc = 0
+        while wy < GY - 30
+            var m5 = (i * 13 + wc * 7) % 5
+            if m5 == 0
+                igfx.rect(BG, bx + 8 + (wc % 2) * 14, wy, 5, 6, igfx.rgb(158, 132, 78))
+            wc = wc + 1
+            wy = wy + 16
+        i = i + 1
+    igfx.vgrad(BG, GY - 190, GY - 60, igfx.rgb(41, 49, 65), igfx.rgb(58, 67, 84), 26)
+    igfx.rect(BG, 0, GY, W, H - GY, igfx.rgb(12, 14, 19))
+    igfx.rect(BG, 0, GY, W, 2, igfx.rgb(74, 84, 100))
+    var j = 0
+    while j < 26
+        var rx = (j * 71) % 940
+        var rw = 8 + (j * 13) % 26
+        igfx.rect(BG, rx, GY + 6 + (j % 5) * 8, rw, 2, igfx.rgb(30, 36, 48))
+        j = j + 1
+    var q = 0
+    while q < 3
+        igfx.rect(BG, 300 + q * 240, GY + 4, 3, 26, igfx.rgb(96, 78, 46))
+        q = q + 1
+    igfx.rect(BG, 0, 0, W, 46, igfx.rgb(7, 9, 13))
+    igfx.rect(BG, 0, 46, W, 1, igfx.rgb(44, 50, 62))
+    igfx.rect(BG, 0, H - 30, W, 30, igfx.rgb(7, 9, 13))
+    igfx.rect(BG, 0, H - 30, W, 1, igfx.rgb(34, 39, 50))
+    return true
+
+// ---------- 雨 ----------
+def bake_rain()
+    RAIN = igfx.sub(W, H)
+    igfx.rect(RAIN, 0, 0, W, H, KEYC)
+    var i = 0
+    while i < 190
+        var x = (i * 97) % W
+        var y = (i * 61) % H
+        var ln = 12 + (i * 7) % 18
+        var sd = 3 + (i % 3)
+        var cc = igfx.rgb(66, 78, 98)
+        var m3 = i % 3
+        if m3 == 0
+            cc = igfx.rgb(118, 136, 164)
+        igfx.line(RAIN, x, y, x + sd, y + ln, cc)
+        i = i + 1
+    return true
+
+// ---------- 关卡 ----------
+def occ_clear()
+    var ks = OCC.keys()
+    var i = 0
+    while i < len(ks)
+        OCC[ks[i]] = -1
+        i = i + 1
+    return true
+
+def add_block(c, r, n)
+    var tile = 0
+    var hp = 1
+    var a = (c * 3 + r * 5 + n) % 2
+    if a == 1
+        tile = 1
+    var b2 = (c * 7 + r * 11 + n * 3) % 5
+    if b2 == 0
+        tile = 2
+    if n >= 3
+        var s1 = c % 5
+        var s2 = r % 4
+        if s1 == 2
+            if s2 == 2
+                tile = 3
+                hp = 2
+    var o = {"c": c, "r": r, "alive": true, "fall": 0, "dy": 0.0, "v": 0.0, "hp": hp, "tile": tile}
+    arrappend(BLK, o)
+    OCC[cid(c, r)] = len(BLK) - 1
+    return true
+
+def gen_level(n)
+    while len(BLK) > 0
+        var d = arrpop(BLK)
+    occ_clear()
+    var cols = 9 + n % 4
+    var rows = 7 + n
+    if rows > 14
+        rows = 14
+    LV["cols"] = cols
+    LV["rows"] = rows
+    LV["bx0"] = RIGHT - cols * CW
+    LV["total"] = 0
+    LV["dead"] = 0
+    LV["kind"] = n % 3
+    var kind = n % 3
+    var i = 0
+    while i < cols
+        var j = 0
+        while j < rows
+            var put = true
+            if kind == 0
+                var h0 = (i * 31 + j * 17 + n * 13) % 100
+                if h0 < 7
+                    if j > 0
+                        put = false
+            if kind == 1
+                var m3 = i % 3
+                if m3 == 1
+                    if j > 0
+                        if j < rows - 2
+                            put = false
+            if kind == 2
+                var cut = int(rows * 0.45)
+                if j < cut
+                    var mid = int((cols - 1) / 2)
+                    if i < mid - 1
+                        put = false
+                    if i > mid + 1
+                        put = false
+            if put
+                add_block(i, j, n)
+                LV["total"] = LV["total"] + 1
+            j = j + 1
+        i = i + 1
+    return LV["total"]
+
+def block_x(b)
+    return LV["bx0"] + b["c"] * CW
+
+def block_y(b)
+    return GY - (b["r"] + 1) * CH
+
+def paint_block(i)
+    var b = BLK[i]
+    igfx.blit_part(CUR, TILE[b["tile"]], block_x(b), block_y(b), CW, CH, 0, 0)
+    return true
+
+def erase_cell(c, r)
+    var x = LV["bx0"] + c * CW
+    var y = GY - (r + 1) * CH
+    igfx.blit_part(CUR, BG, x, y, CW, CH, x, y)
+    return true
+
+def bake_building()
+    igfx.blit(CUR, BG, 0, 0)
+    var i = 0
+    while i < len(BLK)
+        if BLK[i]["alive"]
+            paint_block(i)
+        i = i + 1
+    return true
+
+// ---------- 小工具 ----------
+def cl(v, lo, hi)
+    if v < lo
+        return lo
+    if v > hi
+        return hi
+    return v
+
+def is_supported(c, r)
+    if r == 0
+        return true
+    var k = OCC.get(cid(c, r - 1))
+    if k == none
+        return false
+    if k < 0
+        return false
+    return BLK[k]["alive"]
+
+def any_falling()
+    var i = 0
+    while i < len(BLK)
+        if BLK[i]["alive"]
+            if BLK[i]["fall"] == 1
+                return true
+        i = i + 1
+    return false
+
+// ---------- 碎屑 ----------
+def spawn_dust(x, y, n, warm)
+    var i = 0
+    while i < n
+        if len(PT) < 30
+            var a = (i * 47 + int(x) + int(y)) % 360
+            var sp = 40.0 + (i * 37 + int(x)) % 90
+            var vx = math.cos(a * 0.01745) * sp
+            var vy = math.sin(a * 0.01745) * sp - 50.0
+            var cc = C_DUST
+            if warm
+                var m3 = i % 3
+                if m3 == 0
+                    cc = C_WARM
+            arrappend(PT, {"x": x + (i % 5) * 3, "y": y + (i % 4) * 4, "vx": vx, "vy": vy, "life": 0.5 + (i % 3) * 0.14, "c": cc})
+        i = i + 1
+    return true
+
+// ---------- 破坏 ----------
+def destroy_block(i)
+    var b = BLK[i]
+    if not b["alive"]
+        return 0
+    b["alive"] = false
+    OCC[cid(b["c"], b["r"])] = -1
+    LV["dead"] = LV["dead"] + 1
+    erase_cell(b["c"], b["r"])
+    spawn_dust(block_x(b) + 15, block_y(b) + 13, 5, b["tile"] < 2)
+    ST["combo"] = ST["combo"] + 1
+    ST["comboT"] = 0.55
+    ST["stop"] = 0.022
+    return 1
+
+def hit_block(i)
+    var b = BLK[i]
+    if b["hp"] > 1
+        b["hp"] = b["hp"] - 1
+        b["tile"] = b["tile"] + 1
+        paint_block(i)
+        spawn_dust(block_x(b) + 15, block_y(b) + 13, 3, false)
+        ST["stop"] = 0.016
+        return 0
+    return destroy_block(i)
+
+// ---------- 球 ----------
+def fire()
+    var sp = 380.0 + ST["charge"] * 760.0
+    BV["x"] = LX
+    BV["y"] = LY
+    BV["vx"] = ST["dx"] * sp
+    BV["vy"] = ST["dy"] * sp
+    BV["live"] = true
+    BV["t"] = 0.0
+    ST["balls"] = ST["balls"] - 1
+    ST["charge"] = 0.0
+    ST["charging"] = false
+    ST["state"] = "fly"
+    ST["deadT"] = 0.0
+    return true
+
+def collide_ball()
+    var r = BV["r"]
+    var bx = BV["x"]
+    var by = BV["y"]
+    var c0 = int((bx - r - LV["bx0"]) / CW) - 1
+    var c1 = int((bx + r - LV["bx0"]) / CW) + 1
+    var r1 = int((GY - (by - r)) / CH) + 1
+    var r0 = int((GY - (by + r)) / CH) - 1
+    if r0 < 0
+        r0 = 0
+    if r1 > LV["rows"] + 1
+        r1 = LV["rows"] + 1
+    var c = c0
+    while c <= c1
+        var rr = r0
+        while rr <= r1
+            var k = OCC.get(cid(c, rr))
+            if k != none
+                if k >= 0
+                    var b = BLK[k]
+                    if b["alive"]
+                        if b["fall"] == 0
+                            var qx = LV["bx0"] + c * CW
+                            var qy = GY - (rr + 1) * CH
+                            var nx = cl(bx, qx, qx + CW)
+                            var ny = cl(by, qy, qy + CH)
+                            var dx = bx - nx
+                            var dy = by - ny
+                            if dx * dx + dy * dy < r * r
+                                var mx = qx + CW * 0.5
+                                var my = qy + CH * 0.5
+                                var ox = math.fabs(bx - mx) / CW
+                                var oy = math.fabs(by - my) / CH
+                                if ox > oy
+                                    if bx < mx
+                                        BV["x"] = qx - r
+                                        BV["vx"] = 0.0 - BV["vx"] * 0.52
+                                    else
+                                        BV["x"] = qx + CW + r
+                                        BV["vx"] = 0.0 - BV["vx"] * 0.52
+                                else
+                                    if by < my
+                                        BV["y"] = qy - r
+                                        BV["vy"] = 0.0 - BV["vy"] * 0.52
+                                    else
+                                        BV["y"] = qy + CH + r
+                                        BV["vy"] = 0.0 - BV["vy"] * 0.52
+                                BV["vx"] = BV["vx"] * 0.9
+                                BV["vy"] = BV["vy"] * 0.9
+                                hit_block(k)
+                                return true
+            rr = rr + 1
+        c = c + 1
+    return false
+
+def step_ball(dt)
+    var sub = 6
+    var h = dt / sub
+    var s = 0
+    while s < sub
+        BV["vy"] = BV["vy"] + GRAV * h
+        BV["x"] = BV["x"] + BV["vx"] * h
+        BV["y"] = BV["y"] + BV["vy"] * h
+        collide_ball()
+        s = s + 1
+    BV["t"] = BV["t"] + dt
+    if BV["y"] + BV["r"] > GY
+        BV["y"] = GY - BV["r"]
+        if math.fabs(BV["vy"]) < 70.0
+            BV["vy"] = 0.0
+            BV["vx"] = BV["vx"] * 0.6
+        else
+            BV["vy"] = 0.0 - BV["vy"] * 0.34
+            BV["vx"] = BV["vx"] * 0.7
+    var sp = math.fabs(BV["vx"]) + math.fabs(BV["vy"])
+    if BV["x"] > W + 60
+        BV["live"] = false
+    if BV["x"] < 0 - 60
+        BV["live"] = false
+    if sp < 26.0
+        BV["live"] = false
+    if BV["t"] > 8.0
+        BV["live"] = false
+    return true
+
+// ---------- 塌落 ----------
+def settle(dt)
+    var i = 0
+    while i < len(BLK)
+        var b = BLK[i]
+        if b["alive"]
+            if b["fall"] == 0
+                if not is_supported(b["c"], b["r"])
+                    b["fall"] = 1
+                    b["v"] = 30.0
+                    b["dy"] = 0.0
+                    erase_cell(b["c"], b["r"])
+            else
+                b["v"] = b["v"] + 1500.0 * dt
+                b["dy"] = b["dy"] + b["v"] * dt
+                var guard = 0
+                while b["dy"] >= CH
+                    if guard > 14
+                        break
+                    guard = guard + 1
+                    var nr = b["r"] - 1
+                    if nr < 0
+                        break
+                    var below = 0
+                    var k = OCC.get(cid(b["c"], nr))
+                    if k != none
+                        if k >= 0
+                            below = 1
+                    if below == 1
+                        break
+                    OCC[cid(b["c"], b["r"])] = -1
+                    b["r"] = nr
+                    OCC[cid(b["c"], nr)] = i
+                    b["dy"] = b["dy"] - CH
+                var landed = false
+                if b["r"] <= 0
+                    landed = true
+                if b["dy"] >= CH * 0.55
+                    landed = true
+                if landed
+                    var fallv = b["v"]
+                    b["dy"] = 0.0
+                    b["v"] = 0.0
+                    b["fall"] = 0
+                    paint_block(i)
+                    if fallv > 900.0
+                        spawn_dust(block_x(b) + 15, block_y(b) + CH, 4, false)
+                        ST["stop"] = 0.014
+                    if fallv > 1300.0
+                        destroy_block(i)
+        i = i + 1
+    return true
+
+// ---------- 流程 ----------
+def reset_level()
+    gen_level(ST["lv"])
+    bake_building()
+    ST["balls"] = 2
+    ST["charge"] = 0.0
+    ST["charging"] = false
+    ST["state"] = "aim"
+    ST["combo"] = 0
+    ST["comboT"] = 0.0
+    ST["deadT"] = 0.0
+    ST["stop"] = 0.0
+    ST["stars"] = 0
+    ST["pct"] = 0.0
+    ST["score"] = 0
+    BV["live"] = false
+    while len(PT) > 0
+        var dp = arrpop(PT)
+    return true
+
+def level_pct()
+    var t = LV["total"]
+    if t <= 0
+        return 0.0
+    return 1.0 * LV["dead"] / t
+
+def stars_of(p)
+    if p >= 0.85
+        return 3
+    if p >= 0.65
+        return 2
+    if p >= 0.45
+        return 1
+    return 0
+
+def finish_shot()
+    ST["pct"] = level_pct()
+    ST["stars"] = stars_of(ST["pct"])
+    ST["state"] = "result"
+    ST["score"] = LV["dead"] * 12
+    ST["earn"] = ST["score"] + ST["stars"] * 120
+    return true
+
+def next_level()
+    if ST["stars"] <= 0
+        reset_level()
+        return true
+    ST["total"] = ST["total"] + ST["score"] + ST["stars"] * 120
+    ST["lv"] = ST["lv"] + 1
+    if ST["lv"] > MAXLV
+        ST["state"] = "clear"
+        return true
+    reset_level()
+    return true
+
+def start_game()
+    ST["lv"] = 1
+    ST["total"] = 0
+    ST["t"] = 0.0
+    reset_level()
+    return true
+
+// ---------- 更新 ----------
+def update(dt)
+    ST["t"] = ST["t"] + dt
+    if ST["state"] == "title"
+        if igfx.click(CV)
+            start_game()
+        return true
+    if ST["state"] == "clear"
+        if igfx.pressed(82)
+            ST["state"] = "title"
+        return true
+    if ST["stop"] > 0.0
+        ST["stop"] = ST["stop"] - dt
+        return true
+    if ST["comboT"] > 0.0
+        ST["comboT"] = ST["comboT"] - dt
+        if ST["comboT"] <= 0.0
+            ST["combo"] = 0
+    # 碎屑
+    var np = []
+    var i = 0
+    while i < len(PT)
+        var p = PT[i]
+        p["vy"] = p["vy"] + 1400.0 * dt
+        p["x"] = p["x"] + p["vx"] * dt
+        p["y"] = p["y"] + p["vy"] * dt
+        p["life"] = p["life"] - dt
+        if p["life"] > 0.0
+            arrappend(np, p)
+        i = i + 1
+    while len(PT) > 0
+        var dp = arrpop(PT)
+    i = 0
+    while i < len(np)
+        arrappend(PT, np[i])
+        i = i + 1
+    if ST["state"] == "aim"
+        var m = igfx.mouse(CV)
+        var adx = m["x"] - LX
+        var ady = m["y"] - LY
+        if adx < 46
+            adx = 46
+        var ln = math.sqrt(adx * adx + ady * ady)
+        if ln < 24.0
+            ln = 24.0
+        ST["dx"] = adx / ln
+        ST["dy"] = ady / ln
+        if igfx.down(CV)
+            ST["charging"] = true
+            ST["charge"] = ST["charge"] + dt / 0.85
+            if ST["charge"] > 1.0
+                ST["charge"] = 1.0
+        else
+            if ST["charging"]
+                if ST["charge"] > 0.06
+                    fire()
+                else
+                    ST["charging"] = false
+                    ST["charge"] = 0.0
+    if ST["state"] == "fly"
+        if BV["live"]
+            step_ball(dt)
+        else
+            ST["deadT"] = ST["deadT"] + dt
+            if ST["deadT"] > 0.5
+                if not any_falling()
+                    if ST["balls"] > 0
+                        ST["state"] = "aim"
+                        ST["charge"] = 0.0
+                        ST["charging"] = false
+                    else
+                        finish_shot()
+    if ST["state"] == "result"
+        if igfx.pressed(82)
+            reset_level()
+            return true
+        if igfx.pressed(32)
+            next_level()
+            return true
+        if igfx.pressed(78)
+            next_level()
+            return true
+    settle(dt)
+    return true
+
+// ---------- 绘制 ----------
+def draw_hud(cv)
+    var p = level_pct()
+    var pc = C_GRN
+    if p < 0.45
+        pc = C_RED
+    igfx.text(cv, 26, 13, "第 " + to_str(ST["lv"]) + " 关", 18, true, C_WARM)
+    igfx.text(cv, 104, 17, "/ " + to_str(MAXLV), 13, false, C_DIM)
+    igfx.text(cv, 186, 13, "球", 14, false, C_DIM)
+    var i = 0
+    while i < ST["balls"]
+        igfx.circle(cv, 220 + i * 22, 23, 6, C_WARM)
+        i = i + 1
+    igfx.text(cv, 470, 13, "塌毁", 15, false, C_DIM)
+    igfx.rect(cv, 518, 17, 170, 12, igfx.rgb(28, 32, 42))
+    igfx.rect(cv, 518, 17, int(170 * p), 12, pc)
+    igfx.text(cv, 700, 12, to_str(int(p * 100)) + "%", 15, true, pc)
+    igfx.text(cv, 780, 13, "总分 " + to_str(ST["total"]), 14, false, C_DIM)
+    if ST["combo"] > 1
+        igfx.text(cv, 340, 10, "连击 x" + to_str(ST["combo"]), 16, true, C_WARM)
+    return true
+
+def draw_aim(cv)
+    var sp = 380.0 + ST["charge"] * 760.0
+    if ST["charge"] <= 0.0
+        sp = 380.0 + 0.42 * 760.0
+    var i = 0
+    while i < 12
+        var tt = 0.06 + i * 0.072
+        var px = LX + ST["dx"] * sp * tt
+        var py = LY + ST["dy"] * sp * tt + 0.5 * GRAV * tt * tt
+        if py < GY - 4
+            var rr = 3
+            if i < 3
+                rr = 2
+            igfx.circle(cv, int(px), int(py), rr, igfx.rgb(146, 156, 174))
+        i = i + 1
+    igfx.rect(cv, 62, 462, 14, 100, igfx.rgb(24, 28, 36))
+    var hh = int(100 * ST["charge"])
+    var cc = C_GRN
+    if ST["charge"] > 0.8
+        cc = C_WARM
+    igfx.rect(cv, 62, 462 + 100 - hh, 14, hh, cc)
+    igfx.text(cv, 52, 572, "蓄力", 12, false, C_DIM)
+    return true
+
+def draw_ball(cv)
+    if BV["live"]
+        var i = 0
+        while i < 4
+            var a = i * 0.8 + ST["t"] * 6.0
+            var rr = 10 - i * 2
+            igfx.circle(cv, int(BV["x"] - math.cos(a) * i * 3), int(BV["y"] - math.sin(a) * i * 3), rr, igfx.rgb(96, 100, 112))
+            i = i + 1
+        igfx.circle(cv, int(BV["x"]), int(BV["y"]), 11, igfx.rgb(74, 78, 88))
+        igfx.circle(cv, int(BV["x"]), int(BV["y"]), 8, igfx.rgb(132, 138, 150))
+        igfx.circle(cv, int(BV["x"]) - 3, int(BV["y"]) - 3, 3, igfx.rgb(196, 202, 212))
+    return true
+
+def draw_result(cv)
+    igfx.rect(cv, 250, 176, 460, 268, C_PANEL)
+    igfx.rect(cv, 250, 176, 460, 2, C_LINE)
+    igfx.rect(cv, 250, 442, 460, 2, C_LINE)
+    igfx.text_c(cv, 480, 200, "塌毁 " + to_str(int(ST["pct"] * 100)) + "%", 40, true, C_TXT)
+    var s = ""
+    var i = 0
+    while i < 3
+        if i < ST["stars"]
+            s = s + "★"
+        else
+            s = s + "☆"
+        i = i + 1
+    var sc = C_WARM
+    if ST["stars"] <= 0
+        sc = C_RED
+    igfx.text_c(cv, 480, 268, s, 44, true, sc)
+    if ST["stars"] <= 0
+        igfx.text_c(cv, 480, 336, "楼还站着。再找一格。", 18, false, C_DIM)
+        igfx.text_c(cv, 480, 396, "R 重来", 20, true, C_TXT)
+    else
+        igfx.text_c(cv, 480, 332, "本关 " + to_str(ST["score"]) + " 分   +" + to_str(ST["stars"] * 120), 17, false, C_DIM)
+        igfx.text_c(cv, 480, 396, "空格 下一关    R 重来", 20, true, C_TXT)
+    return true
+
+def draw_title(cv)
+    igfx.rect(cv, 0, 46, W, H - 46, igfx.rgb(10, 13, 19))
+    igfx.text_c(cv, 480, 150, "拆", 120, true, C_TXT)
+    igfx.text_c(cv, 480, 292, "雨夜 · 十二栋违规加盖的楼", 20, false, C_WARM)
+    igfx.text_c(cv, 480, 330, "你只有一颗铁球。瞄准，蓄力，扔出去。", 17, false, C_DIM)
+    igfx.text_c(cv, 480, 356, "塌下来的部分，就是你的分数。", 17, false, C_DIM)
+    igfx.text_c(cv, 480, 424, "点一下开始", 22, true, C_TXT)
+    return true
+
+def draw_clear(cv)
+    igfx.rect(cv, 0, 46, W, H - 46, igfx.rgb(10, 13, 19))
+    igfx.text_c(cv, 480, 200, "十二栋，都拆完了", 40, true, C_TXT)
+    igfx.text_c(cv, 480, 280, "总分 " + to_str(ST["total"]), 26, true, C_WARM)
+    igfx.text_c(cv, 480, 340, "天亮以后，这里会是一个广场。", 17, false, C_DIM)
+    igfx.text_c(cv, 480, 420, "R 回到标题", 18, true, C_TXT)
+    return true
+
+def draw(cv)
+    igfx.blit(cv, CUR, 0, 0)
+    var i = 0
+    while i < len(BLK)
+        var b = BLK[i]
+        if b["alive"]
+            if b["fall"] == 1
+                igfx.blit_part(cv, TILE[b["tile"]], block_x(b), int(block_y(b) + b["dy"]), CW, CH, 0, 0)
+        i = i + 1
+    var off = ST["roff"]
+    igfx.blit_key(cv, RAIN, 0, 0 - off, KEYC)
+    igfx.blit_key(cv, RAIN, 0, H - off, KEYC)
+    draw_ball(cv)
+    i = 0
+    while i < len(PT)
+        var p = PT[i]
+        igfx.rect(cv, int(p["x"]), int(p["y"]), 3, 3, p["c"])
+        i = i + 1
+    if ST["state"] == "title"
+        draw_title(cv)
+        return true
+    if ST["state"] == "clear"
+        draw_clear(cv)
+        return true
+    draw_hud(cv)
+    if ST["state"] == "aim"
+        draw_aim(cv)
+    if ST["state"] == "result"
+        draw_result(cv)
+    igfx.text(cv, 26, H - 22, "按住左键蓄力 · 松手扔球 · R 重来 · ESC 退出", 13, false, C_DIM)
+    return true
+
+// ---------- 主循环 ----------
+def main()
+    CV = igfx.init(W, H, "拆 · 雨夜")
+    if CV == none
+        print("窗口创建失败")
+        return 0
+    setup_colors()
+    bake_tiles()
+    bake_bg()
+    bake_rain()
+    CUR = igfx.sub(W, H)
+    ST["lv"] = 1
+    ST["total"] = 0
+    ST["state"] = "title"
+    ST["balls"] = 2
+    ST["charge"] = 0.0
+    ST["charging"] = false
+    ST["dx"] = 0.72
+    ST["dy"] = 0.0 - 0.69
+    ST["t"] = 0.0
+    ST["combo"] = 0
+    ST["comboT"] = 0.0
+    ST["stop"] = 0.0
+    ST["deadT"] = 0.0
+    ST["pct"] = 0.0
+    ST["stars"] = 0
+    ST["score"] = 0
+    ST["earn"] = 0
+    ST["roff"] = 0.0
+    BV["x"] = LX
+    BV["y"] = LY
+    BV["vx"] = 0.0
+    BV["vy"] = 0.0
+    BV["live"] = false
+    BV["r"] = 11
+    BV["t"] = 0.0
+    ST["lv"] = 1
+    gen_level(3)
+    bake_building()
+    print("《拆》起好了 · 无音频")
+    var last = clock()
+    var dt = 0.0
+    while igfx.quit(CV) == false
+        var now = clock()
+        dt = now - last
+        last = now
+        if dt > 0.1
+            dt = 0.1
+        ST["roff"] = ST["roff"] + dt * 300.0
+        if ST["roff"] > H
+            ST["roff"] = ST["roff"] - H
+        update(dt)
+        draw(CV)
+        igfx.present(CV)
+        if igfx.pressed(27)
+            break
+    igfx.close(CV)
+    print("结束")
+    return 0
+
+main()

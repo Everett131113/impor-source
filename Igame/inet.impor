@@ -1,0 +1,305 @@
+// ============================================================
+// Igame 原生运行时 · inet（纯 Impor 的 TCP 网络层）
+// ------------------------------------------------------------
+// 不 import socket / select：
+//   直接 ffi 调 ws2_32.dll
+//   WSAStartup → socket → bind/listen → connect → send/recv
+//   等可读用 WSAPoll（select 的 Windows 原生替代品）
+//
+// 用法（回环聊天、联机对战都够用）：
+//     import inet
+//     inet.init()
+//     var ls = inet.listen(50999)
+//     var c  = inet.connect("127.0.0.1", 50999)
+//     inet.wait_read([ls], 3000)
+//     var sv = inet.accept(ls)
+//     inet.send(c, "hi")
+//     inet.wait_read([sv], 3000)
+//     print(inet.recv(sv, 512))
+// ============================================================
+
+var WS = "C:/Windows/System32/ws2_32.dll"
+var ST = { "lib": 0, "ready": false, "err": "", "socks": { }, "rx": "" }
+
+var AF_INET = 2
+var SOCK_STREAM = 1
+var SOCK_DGRAM = 2
+var IPPROTO_TCP = 6
+var IPPROTO_UDP = 17
+var SOL_SOCKET = 2
+var SO_BROADCAST = 6
+var FIONBIO = 2147772030
+var POLLRDNORM = 256
+var UDP_PORT = 50998
+
+def init()
+    try
+        var lib = ffi_open(WS)
+        ST["lib"] = lib
+        var data = ffi_alloc(512)
+        var ok = ffi_call(lib, "WSAStartup",[514, data], "int",["int", "ptr"])
+        if ok == 0
+            ST["ready"] = true
+        else
+            ST["ready"] = false
+            ST["err"] = "WSAStartup=" + to_str(ok)
+    catch err
+        ST["ready"] = false
+        ST["err"] = to_str(err)
+    return ST["ready"]
+
+def is_ready()
+    return ST["ready"]
+
+def backend()
+    return "ws2_32.WSAPoll"
+
+def last_err()
+    return ST["err"]
+
+// 点分 IP → 直接可以写进内存的整数（按小端字节序排好：127.0.0.1 → 字节 7F 00 00 01）
+// 注意这里不是常见的 big-endian 数值：内存里要的正是「网络字节序」的字节串。
+def ip2int(ip)
+    var acc = [0, 0, 0, 0]
+    var idx = 0
+    var cur = 0
+    var i = 0
+    while i < len(ip)
+        var ch = ip[i]
+        if ch == "."
+            acc[idx] = cur
+            idx = idx + 1
+            cur = 0
+        else
+            if idx < 4
+                cur = cur * 10 +(ord(ch) - 48)
+        i = i + 1
+    if idx < 4
+        acc[idx] = cur
+    var b0 = acc[0] % 256
+    var b1 = acc[1] % 256
+    var b2 = acc[2] % 256
+    var b3 = acc[3] % 256
+    return b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
+
+// 端口 → 网络字节序（高低位互换；Impor 没有位运算，用乘除代）
+def port_be(port)
+    var lo = port % 256
+    var hi = floor((port - lo) / 256)
+    return lo * 256 + hi
+
+// 填 sockaddr_in（16 字节）
+// family(0-1) + port(2-3) 写在偏移 0；地址写在偏移 4（IPv4 就在 sin_addr 处，后面 4 字节 sin_zero 自然为 0）
+// 注意：地址不能拼进第一个 i64 的高 32 位——数值会超过 double 的整数精度，写进去就错位。
+def _addr(ip, port)
+    var b = ffi_alloc(16)
+    ffi_write_i64(b, AF_INET + port_be(port) * 65536, 0)
+    ffi_write_i64(b, ip2int(ip), 4)
+    return b
+
+def _sock_new()
+    var s = ffi_call(ST["lib"], "socket",[AF_INET, SOCK_STREAM, IPPROTO_TCP], "int",["int", "int", "int"])
+    return s
+
+// 设为非阻塞（ioctlsocket FIONBIO），与旧 gnet 的 setblocking(false) 对齐
+def _nonblock(s)
+    if s == 0
+        return
+    var p = ffi_alloc(8)
+    ffi_write_i64(p, 1, 0)
+    ffi_call(ST["lib"], "ioctlsocket",[s, FIONBIO, p], "int",["int", "int", "ptr"])
+    return true
+
+def listen(port)
+    if ST["ready"] == false
+        init()
+    var s = _sock_new()
+    if s < 0
+        ST["err"] = "socket 失败"
+        return 0
+    var a = _addr("0.0.0.0", port)
+    var r = ffi_call(ST["lib"], "bind",[s, a, 16], "int",["int", "ptr", "int"])
+    if r != 0
+        ST["err"] = "bind 失败(" + to_str(r) + ")"
+        ffi_call(ST["lib"], "closesocket",[s], "int",["int"])
+        return 0
+    r = ffi_call(ST["lib"], "listen",[s, 8], "int",["int", "int"])
+    if r != 0
+        ST["err"] = "listen 失败(" + to_str(r) + ")"
+        ffi_call(ST["lib"], "closesocket",[s], "int",["int"])
+        return 0
+    _nonblock(s)
+    ST["socks"][to_str(s)] = 1
+    return s
+
+def connect(ip, port)
+    if ST["ready"] == false
+        init()
+    var s = _sock_new()
+    if s < 0
+        ST["err"] = "socket 失败"
+        return 0
+    var a = _addr(ip, port)
+    var r = ffi_call(ST["lib"], "connect",[s, a, 16], "int",["int", "ptr", "int"])
+    if r != 0
+        ST["err"] = "connect 失败(" + to_str(r) + ")"
+        ffi_call(ST["lib"], "closesocket",[s], "int",["int"])
+        return 0
+    _nonblock(s)
+    ST["socks"][to_str(s)] = 1
+    return s
+
+def accept(ls)
+    var r = ffi_call(ST["lib"], "accept",[ls, 0, 0], "int",["int", "int", "int"])
+    if r < 0
+        return 0
+    _nonblock(r)
+    ST["socks"][to_str(r)] = 1
+    return r
+
+def send(sock, text)
+    var cs = ffi_alloc_str(text)
+    var blen = ffi_buffer_size(cs) - 1
+    var n = ffi_call(ST["lib"], "send",[sock, cs, blen, 0], "int",["int", "ptr", "int", "int"])
+    return n
+
+def recv(sock, maxlen)
+    var buf = ffi_alloc(maxlen + 4)
+    var n = ffi_call(ST["lib"], "recv",[sock, buf, maxlen, 0], "int",["int", "ptr", "int", "int"])
+    if n == 0
+        ST["rx"] = "closed"
+        return ""
+    if n < 0
+        var e = ffi_call(ST["lib"], "WSAGetLastError",[], "int",[])
+        if e == 10035
+            ST["rx"] = "would"
+        else
+            ST["rx"] = "closed"
+        return ""
+    ST["rx"] = "ok"
+    return ffi_read_str(buf, 0)
+
+// 上一次 recv 的状态：ok / closed / would（非阻塞暂无数据，不应判断线）
+def rx_state()
+    return ST["rx"]
+
+// WSAPoll：返回「可读的 sock」列表（timeout 毫秒，-1 一直等）
+def wait_read(socks, timeout)
+    var n = len(socks)
+    if n == 0
+        return[]
+    var arr = ffi_alloc(n * 8)
+    var i = 0
+    while i < n
+        ffi_write_i64(arr, socks[i] + POLLRDNORM * 4294967296, i * 8)
+        i = i + 1
+    var rc = ffi_call(ST["lib"], "WSAPoll",[arr, n, timeout], "int",["ptr", "int", "int"])
+    var out = []
+    if rc <= 0
+        return out
+    i = 0
+    while i < n
+        var raw = ffi_read_i64(arr, i * 8)
+        var revents = floor(raw / 4294967296) % 65536
+        if revents != 0
+            out.append(socks[i])
+        i = i + 1
+    return out
+
+def close(sock)
+    ffi_call(ST["lib"], "closesocket",[sock], "int",["int"])
+    return true
+
+// ==================== UDP 房间发现广播 ====================
+
+// 从 sockaddr_in 缓冲区还原点分 IP（字节序与 ip2int 一致）
+def _ip_str(addr)
+    var v = ffi_read_i64(addr, 4)
+    var b0 = v % 256
+    var b1 = floor((v - b0) / 256) % 256
+    var b2 = floor((v - b0 - b1 * 256) / 65536) % 256
+    var b3 = floor(v / 16777216) % 256
+    return to_str(b0) + "." + to_str(b1) + "." + to_str(b2) + "." + to_str(b3)
+
+// 从 sockaddr_in 缓冲区还原端口（网络字节序还原回主机序）
+def _port_of(addr)
+    var v = ffi_read_i64(addr, 0)
+    var be = floor(v / 65536) % 65536
+    var lo = be % 256
+    var h2 = floor((be - lo) / 256)
+    return h2 * 256 + lo
+
+// 绑定 UDP 监听端口，返回套接字；0 表示失败
+def udp_listen(port)
+    if ST["ready"] == false
+        init()
+    var s = ffi_call(ST["lib"], "socket",[AF_INET, SOCK_DGRAM, IPPROTO_UDP], "int",["int", "int", "int"])
+    if s < 0
+        return 0
+    var a = _addr("0.0.0.0", port)
+    var r = ffi_call(ST["lib"], "bind",[s, a, 16], "int",["int", "ptr", "int"])
+    if r != 0
+        ffi_call(ST["lib"], "closesocket",[s], "int",["int"])
+        return 0
+    ST["socks"][to_str(s)] = 1
+    return s
+
+// 向目标（广播地址或单播 IP）宣告一条消息，返回发送字节数
+def udp_announce(msg, target, port)
+    if ST["ready"] == false
+        init()
+    var s = ffi_call(ST["lib"], "socket",[AF_INET, SOCK_DGRAM, IPPROTO_UDP], "int",["int", "int", "int"])
+    if s < 0
+        return - 1
+    var opt = ffi_alloc(8)
+    ffi_write_i64(opt, 1, 0)
+    ffi_call(ST["lib"], "setsockopt",[s, SOL_SOCKET, SO_BROADCAST, opt, 4], "int",["int", "int", "int", "ptr", "int"])
+    var a = _addr(target, port)
+    var cs = ffi_alloc_str(msg)
+    var blen = ffi_buffer_size(cs) - 1
+    var n = ffi_call(ST["lib"], "sendto",[s, cs, blen, 0, a, 16], "int",["int", "ptr", "int", "int", "ptr", "int"])
+    ffi_call(ST["lib"], "closesocket",[s], "int",["int"])
+    return n
+
+// 非阻塞轮询一次：返回 [{ip, port, msg}]，没有数据就是 []
+def udp_poll(ls)
+    var out = []
+    if ls == 0
+        return out
+    var rd = wait_read([ls], 0)
+    if len(rd) == 0
+        return out
+    var buf = ffi_alloc(512 + 4)
+    var addr = ffi_alloc(16)
+    var alen = ffi_alloc(8)
+    ffi_write_i64(alen, 16, 0)
+    var n = ffi_call(ST["lib"], "recvfrom",[ls, buf, 512, 0, addr, alen], "int",["int", "ptr", "int", "int", "ptr", "ptr"])
+    if n > 0
+        var msg = ffi_read_str(buf, 0)
+        out.append({ "ip": _ip_str(addr), "port": _port_of(addr), "msg": msg })
+    return out
+
+def udp_close(ls)
+    if ls != 0
+        ffi_call(ST["lib"], "closesocket",[ls], "int",["int"])
+    return true
+
+export init
+export is_ready
+export backend
+export last_err
+export ip2int
+export port_be
+export listen
+export connect
+export accept
+export send
+export recv
+export rx_state
+export wait_read
+export close
+export UDP_PORT
+export udp_listen
+export udp_announce
+export udp_poll
+export udp_close

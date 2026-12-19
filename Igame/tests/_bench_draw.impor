@@ -1,0 +1,136 @@
+// igfx 绘制基准：逐项测每次调用的平均耗时（ms）
+// 注意：Impor 没有函数值/回调，所以每项单独写循环计时
+import igfx
+
+var W = 600
+var H = 660
+var cv = igfx.init(W, H, "igfx bench")
+if cv == none
+    print("窗口创建失败")
+    return 0
+
+var acc = igfx.sub(W, H)
+igfx.vgrad(acc, 0, H, igfx.rgb(16, 18, 26), igfx.rgb(8, 9, 13), 12)
+
+def per(n, dt)
+    return int(dt * 1000.0 / n) / 1000.0
+
+def report(name, n, dt)
+    print(name, " n=", n, " 总 ", to_str(int(dt * 10) / 10.0), "ms  单次 ", to_str(per(n, dt)), "ms")
+    return true
+
+// 1. 纯矩形
+var t0 = clock()
+var i = 0
+while i < 1000
+    igfx.rect(cv, 10, 10, 120, 40, igfx.rgb(40, 80, 60))
+    i = i + 1
+var d1 = (clock() - t0) * 1000.0
+report("rect", 1000, d1)
+
+// 2. 文字（短中文，HUD 典型尺寸）
+t0 = clock()
+i = 0
+while i < 500
+    igfx.text(cv, 40, 40, "得分 1234 · 第 3 波", 14, 0, igfx.rgb(220, 220, 220))
+    i = i + 1
+var d2 = (clock() - t0) * 1000.0
+report("text", 500, d2)
+
+// 3. 居中文字（内部先 measure）
+t0 = clock()
+i = 0
+while i < 500
+    igfx.text_c(cv, 300, 60, "防线 88 · 撑到第 4 波", 15, 0, igfx.rgb(200, 240, 220))
+    i = i + 1
+var d3 = (clock() - t0) * 1000.0
+report("text_c", 500, d3)
+
+// 4. 纯 measure
+t0 = clock()
+i = 0
+while i < 1000
+    igfx.measure(cv, "防线 88 · 撑到第 4 波", 15, 0)
+    i = i + 1
+var d4 = (clock() - t0) * 1000.0
+report("measure", 1000, d4)
+
+// 5. 竖向渐变（12 条）
+t0 = clock()
+i = 0
+while i < 200
+    igfx.vgrad(cv, 0, 400, igfx.rgb(30, 30, 40), igfx.rgb(10, 10, 14), 12)
+    i = i + 1
+var d5 = (clock() - t0) * 1000.0
+report("vgrad12", 200, d5)
+
+// 6. 离屏 blit
+t0 = clock()
+i = 0
+while i < 500
+    igfx.blit(cv, acc, 0, 0)
+    i = i + 1
+var d6 = (clock() - t0) * 1000.0
+report("blit 全屏", 500, d6)
+
+// 7. present
+t0 = clock()
+i = 0
+while i < 300
+    igfx.present(cv)
+    i = i + 1
+var d7 = (clock() - t0) * 1000.0
+report("present", 300, d7)
+
+// 8. 按键查询
+t0 = clock()
+i = 0
+while i < 2000
+    igfx.pressed(32)
+    i = i + 1
+var d8 = (clock() - t0) * 1000.0
+report("pressed", 2000, d8)
+
+// 9. 多边形（rush 这类 3D 每帧几十个）
+var quad = [60, 60, 200, 60, 200, 160, 60, 160]
+t0 = clock()
+i = 0
+while i < 500
+    igfx.poly(cv, quad, igfx.rgb(70, 90, 120))
+    i = i + 1
+var d9 = (clock() - t0) * 1000.0
+report("poly 4 点", 500, d9)
+
+// 9b. 只填充多边形（polyf）
+t0 = clock()
+i = 0
+while i < 500
+    igfx.polyf(cv, quad, igfx.rgb(70, 90, 120))
+    i = i + 1
+var d9b = (clock() - t0) * 1000.0
+report("polyf 4 点", 500, d9b)
+
+// 10. 实心圆t0 = clock()
+i = 0
+while i < 500
+    igfx.circle(cv, 120, 220, 10, igfx.rgb(220, 90, 90))
+    i = i + 1
+var d10 = (clock() - t0) * 1000.0
+report("circle", 500, d10)
+
+// 11. 粗线
+t0 = clock()
+i = 0
+while i < 500
+    igfx.linew(cv, 20, 300, 400, 300, igfx.rgb(90, 140, 170), 2)
+    i = i + 1
+var d11 = (clock() - t0) * 1000.0
+report("linew", 500, d11)
+
+print("--- 单帧参考（60fps 预算 16.7ms）")
+print("present 单次 ", to_str(per(300, d7)), "ms  占预算 ", to_str(int(d7 / 300.0 / 16.7 * 100.0)), "%")
+print("text 单次 ", to_str(per(500, d2)), "ms ；text_c 单次 ", to_str(per(500, d3)), "ms ；measure 单次 ", to_str(per(1000, d4)), "ms")
+print("rect 单次 ", to_str(per(1000, d1)), "ms ；vgrad12 ", to_str(per(200, d5)), "ms ；blit 全屏 ", to_str(per(500, d6)), "ms")
+print("poly 单次 ", to_str(per(500, d9)), "ms ；polyf ", to_str(per(500, d9b)), "ms ；circle ", to_str(per(500, d10)), "ms ；linew ", to_str(per(500, d11)), "ms")
+print("pressed 单次 ", to_str(per(2000, d8)), "ms")
+igfx.close(cv)

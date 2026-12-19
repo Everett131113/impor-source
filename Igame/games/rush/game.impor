@@ -1,0 +1,368 @@
+// ============================================================
+// 《狂奔 3D》 Rush Dash 3D
+// ------------------------------------------------------------
+// 固定视角伪 3D 跑酷：相机在玩家后上方直视跑道，盒体投影到屏幕，
+// 空格 / 上 / W 跳跃越过障碍；被撞上掉一条命，三条命耗尽即停下。
+// 跑得越远，速度越快、障碍越密。
+//
+// 全程只 import 三个自造模块，不碰 tkinter / math / wave / winsound：
+//   igfx —— Win32 窗口 + GDI 双缓冲 + 多边形图元
+//   iwav —— 逐样本合成 WAV
+//   isnd —— winmm PlaySoundA
+//
+// 性能口径：固定相机（无每帧三角/旋转）；背面与近远裁剪；面数封顶
+// （地面 1 + 每个障碍 4 面 + 玩家 4 面）；天空渐变烤进离屏位图。
+//
+// 操作：空格 / 上 / W 跳跃 · 空格开始 · R 重来 · ESC 退出
+// ============================================================
+
+import igfx
+import isnd
+import iwav
+import iscene
+import isave
+
+var SC = none
+var HELP = [
+    "空格 / ↑ / W：跳跃，越过红黑障碍箱",
+    "撞上障碍掉一条命，三条命用完即停下；距离按 1m = 10 单位计",
+    "R：重开    P / Esc：暂停（继续 / 重开 / 设置 / 帮助 / 退出）",
+    "空格 / 回车：开始    F3：开关帧率面板",
+    "跑得越远速度越快、障碍越密；最高距离会存进本地存档"
+]
+
+// ---- 画布与相机 ----
+var W = 600
+var H = 660
+var ROAD = 55.0
+var CAM_X = 0.0
+var CAM_Y = 46.0
+var CAM_Z = 70.0
+var FOCAL = 572.0
+
+// ---- 玩家半尺寸 / 物理 ----
+var PLAYER_HX = 8.0
+var PLAYER_HY = 10.0
+var PLAYER_HZ = 8.0
+var GRAV = 1800.0
+var JUMP_V =-560.0
+var SPEED0 = 240.0
+var SPEED_MAX = 420.0
+
+// ---- 光照 / 雾 ----
+var FOG = [7, 16, 19]
+var SHADE_TOP = 0.70
+var SHADE_BACK = 0.71
+var SHADE_LEFT = 0.95
+var SHADE_RIGHT = 0.75
+var SHADE_GROUND = 0.85
+
+var ST = {
+    "state": "title", "obstacles": [], "playerY": 0.0, "vy": 0.0,
+    "onGround": true, "lives": 3, "invuln": 0.0, "dist": 0.0,
+    "speed": SPEED0, "elapsed": 0.0, "spawn_t": 0.6, "frame": 0,
+    "best": 0, "jump_req": false, "last_mile": 0, "level": 1
+}
+
+// ---------- 投影 ----------
+def project(x, y, z)
+    var depth = CAM_Z - z
+    if depth < 4.0
+        depth = 4.0
+    var sx = W / 2.0 + FOCAL *(x - CAM_X) / depth
+    var sy = H / 2.0 - FOCAL *(y - CAM_Y) / depth
+    return[sx, sy]
+
+def emit_face(faces, c0, c1, c2, c3, base, shade)
+    var p0 = project(c0[0], c0[1], c0[2])
+    var p1 = project(c1[0], c1[1], c1[2])
+    var p2 = project(c2[0], c2[1], c2[2])
+    var p3 = project(c3[0], c3[1], c3[2])
+    var depth =(CAM_Z - c0[2] + CAM_Z - c1[2] + CAM_Z - c2[2] + CAM_Z - c3[2]) / 4.0
+    if depth < 4.0
+        depth = 4.0
+    var fog = depth / 1900.0
+    if fog < 0.0
+        fog = 0.0
+    if fog > 0.30
+        fog = 0.30
+    var br = base[0] * shade
+    var bg = base[1] * shade
+    var bb = base[2] * shade
+    br = br +(FOG[0] - br) * fog
+    bg = bg +(FOG[1] - bg) * fog
+    bb = bb +(FOG[2] - bb) * fog
+    faces.append([depth, p0[0], p0[1], p1[0], p1[1], p2[0], p2[1], p3[0], p3[1], igfx.rgb(int(br), int(bg), int(bb))])
+
+def box_faces(faces, cx, cy, cz, hx, hy, hz, base)
+    var v0 = [cx - hx, cy - hy, cz - hz]
+    var v1 = [cx + hx, cy - hy, cz - hz]
+    var v2 = [cx + hx, cy + hy, cz - hz]
+    var v3 = [cx - hx, cy + hy, cz - hz]
+    var v4 = [cx - hx, cy - hy, cz + hz]
+    var v5 = [cx + hx, cy - hy, cz + hz]
+    var v6 = [cx + hx, cy + hy, cz + hz]
+    var v7 = [cx - hx, cy + hy, cz + hz]
+    emit_face(faces, v3, v2, v6, v7, base, SHADE_TOP)
+    emit_face(faces, v4, v5, v6, v7, base, SHADE_BACK)
+    emit_face(faces, v0, v3, v7, v4, base, SHADE_LEFT)
+    emit_face(faces, v1, v5, v6, v2, base, SHADE_RIGHT)
+
+def ground_faces(faces)
+    var g0 = [-ROAD, 0.0,-520.0]
+    var g1 = [ROAD, 0.0,-520.0]
+    var g2 = [ROAD, 0.0, 20.0]
+    var g3 = [-ROAD, 0.0, 20.0]
+    emit_face(faces, g0, g1, g2, g3,[26, 30, 38], SHADE_GROUND)
+
+// ---------- 工具 ----------
+def spawn_obstacle()
+    var hx = randi(9, 13)
+    var hy = randi(12, 26)
+    var hz = 8
+    var ox = randi(-40, 40)
+    ST["obstacles"].append([ox,-520.0, hx, hy, hz,[210, 110, 80]])
+
+def spawn_interval()
+    var iv = 0.75 - ST["elapsed"] * 0.003
+    if iv < 0.45
+        iv = 0.45
+    return iv
+
+def new_game()
+    ST["obstacles"] = []
+    ST["playerY"] = 0.0
+    ST["vy"] = 0.0
+    ST["onGround"] = true
+    ST["lives"] = 3
+    ST["invuln"] = 0.0
+    ST["dist"] = 0.0
+    ST["speed"] = SPEED0
+    ST["elapsed"] = 0.0
+    ST["spawn_t"] = 0.6
+    ST["frame"] = 0
+    ST["jump_req"] = false
+    ST["last_mile"] = 0
+    ST["level"] = 1
+    ST["state"] = "play"
+    iscene.start(SC)
+    return true
+
+// ---------- 声音 ----------
+def build_sfx()
+    iwav.make("jump", "tri", 300.0, 0.06, 0.25)
+    iwav.make("hit", "noise", 360.0, 0.16, 0.9)
+    iwav.make("coin", "square", 988.0, 0.07, 0.5)
+    iwav.make("lose", "sweep", 360.0, 0.50, 0.7)
+    return isnd.init()
+
+def sfx(n)
+    isnd.play(n)
+
+// ---------- 逻辑 ----------
+def update(dt)
+    ST["elapsed"] = ST["elapsed"] + dt
+    ST["frame"] = ST["frame"] + 1
+    if ST["invuln"] > 0.0
+        ST["invuln"] = ST["invuln"] - dt
+
+    ST["speed"] = SPEED0 + ST["elapsed"] * 4.0
+    if ST["speed"] > SPEED_MAX
+        ST["speed"] = SPEED_MAX
+    ST["dist"] = ST["dist"] + ST["speed"] * dt
+
+    if ST["jump_req"]
+        if ST["onGround"]
+            ST["vy"] = JUMP_V
+            ST["onGround"] = false
+            sfx("jump")
+        ST["jump_req"] = false
+
+    if ST["onGround"] == false
+        ST["vy"] = ST["vy"] + GRAV * dt
+        ST["playerY"] = ST["playerY"] + ST["vy"] * dt
+        if ST["playerY"] >= 0.0
+            ST["playerY"] = 0.0
+            ST["vy"] = 0.0
+            ST["onGround"] = true
+
+    ST["spawn_t"] = ST["spawn_t"] - dt
+    if ST["spawn_t"] <= 0.0
+        spawn_obstacle()
+        ST["spawn_t"] = spawn_interval()
+
+    var meters = int(ST["dist"] / 10.0)
+    ST["level"] = 1 + int(meters / 400.0)
+    if meters > ST["last_mile"]
+        if meters % 100 == 0
+            sfx("coin")
+        ST["last_mile"] = meters
+
+    var kept = []
+    var i = 0
+    while i < len(ST["obstacles"])
+        var o = ST["obstacles"][i]
+        o[1] = o[1] + ST["speed"] * dt
+        var dropped = false
+        if o[1] > CAM_Z + 10.0
+            dropped = true
+        var collide = false
+        if ST["invuln"] <= 0.0
+            var dx = o[0]
+            if dx < 0.0
+                dx = 0.0 - dx
+            var dy = o[3] -(ST["playerY"] + PLAYER_HY)
+            if dy < 0.0
+                dy = 0.0 - dy
+            var dz = o[1]
+            if dz < 0.0
+                dz = 0.0 - dz
+            if dx < o[2] + PLAYER_HX
+                if dy < o[3] + PLAYER_HY
+                    if dz < o[4] + PLAYER_HZ
+                        collide = true
+        if collide
+            ST["lives"] = ST["lives"] - 1
+            ST["invuln"] = 1.6
+            sfx("hit")
+            dropped = true
+            if ST["lives"] <= 0
+                ST["state"] = "over"
+                sfx("lose")
+                iscene.end(SC, int(ST["dist"] / 10.0))
+                isave.mark_level("rush", ST["level"])
+                isave.set_max("rush", "dist", meters)
+                isave.set_max("rush", "time", int(ST["elapsed"]))
+        if dropped == false
+            kept.append(o)
+        i = i + 1
+    ST["obstacles"] = kept
+    if meters > ST["best"]
+        ST["best"] = meters
+
+def handle_input()
+    if igfx.pressed(32)
+        ST["jump_req"] = true
+    if igfx.pressed(38)
+        ST["jump_req"] = true
+    if igfx.pressed(87)
+        ST["jump_req"] = true
+
+// ---------- 绘制 ----------
+def draw_scene(cv)
+    var faces = []
+    ground_faces(faces)
+    var i = 0
+    while i < len(ST["obstacles"])
+        var o = ST["obstacles"][i]
+        box_faces(faces, o[0], o[3], o[1], o[2], o[3], o[4], o[5])
+        i = i + 1
+    var blink = false
+    if ST["invuln"] > 0.0
+        if ST["frame"] % 2 == 0
+            blink = true
+    if blink == false
+        box_faces(faces, 0.0, ST["playerY"] + PLAYER_HY, 0.0, PLAYER_HX, PLAYER_HY, PLAYER_HZ,[96, 220, 210])
+    faces.sort()
+    var idx = len(faces) - 1
+    while idx >= 0
+        var f = faces[idx]
+        var pts = [f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8]]
+        igfx.poly(cv, pts, f[9])
+        idx = idx - 1
+    // 道路两侧边线
+    var g0 = project(-ROAD, 0.0,-520.0)
+    var g3 = project(-ROAD, 0.0, 20.0)
+    var g1 = project(ROAD, 0.0,-520.0)
+    var g2 = project(ROAD, 0.0, 20.0)
+    igfx.linew(cv, g0[0], g0[1], g3[0], g3[1], igfx.rgb(58, 64, 78), 2)
+    igfx.linew(cv, g1[0], g1[1], g2[0], g2[1], igfx.rgb(58, 64, 78), 2)
+
+def draw_hud(cv)
+    igfx.text(cv, 16, 16, "狂奔 3D", 20, 1, igfx.rgb(238, 232, 214))
+    var i = 0
+    while i < 3
+        var hx = 20 + i * 20
+        var hc = igfx.rgb(226, 96, 110)
+        if i >= ST["lives"]
+            hc = igfx.rgb(60, 52, 56)
+        igfx.circle(cv, hx, 42, 6, hc)
+        i = i + 1
+    igfx.text(cv, 16, 58, "等级 " + to_str(ST["level"]), 13, 0, igfx.rgb(150, 196, 186))
+    var meters = to_str(int(ST["dist"] / 10.0))
+    igfx.rect(cv, 340, 16, 110, 34, igfx.rgb(28, 32, 42))
+    igfx.text_c(cv, 395, 22, "距离 " + meters + "m", 15, 1, igfx.rgb(236, 239, 245))
+    igfx.rect(cv, 460, 16, 110, 34, igfx.rgb(28, 32, 42))
+    igfx.text_c(cv, 515, 22, "最高 " + to_str(iscene.best(SC)) + "m", 15, 1, igfx.rgb(236, 239, 245))
+    igfx.text(cv, 16, H - 24, "空格 / 上 / W 跳跃 · P / Esc 暂停 · R 重来", 12, 0, igfx.rgb(140, 150, 160))
+
+def draw_title(sc)
+    igfx.vgrad(sc, 0, H, igfx.rgb(18, 18, 28), igfx.rgb(6, 6, 10), 14)
+    igfx.text_c(sc, W / 2.0, 170, "狂奔 3D", 56, 1, igfx.rgb(238, 232, 214))
+    igfx.text_c(sc, W / 2.0, 226, "Rush Dash 3D · Impor", 18, 0, igfx.rgb(150, 150, 170))
+    igfx.text_c(sc, W / 2.0, 292, "固定视角 3D 跑道，跳跃越过障碍，跑得越远越快", 16, 0, igfx.rgb(190, 192, 200))
+    igfx.rect(sc, W / 2.0 - 120, 410, 240, 44, igfx.rgb(60, 52, 40))
+    igfx.text_c(sc, W / 2.0, 422, "按 空格 开始", 20, 1, igfx.rgb(255, 230, 176))
+    igfx.text_c(sc, W / 2.0, 516, "纯 Impor 原生库 · igfx / iwav / isnd", 12, 0, igfx.rgb(110, 116, 128))
+
+def draw_over(cv)
+    igfx.rect(cv, 90, 220, 420, 180, igfx.rgb(28, 16, 18))
+    igfx.text_c(cv, W / 2.0, 254, "狂奔停下了", 26, 1, igfx.rgb(242, 134, 134))
+    var meters = to_str(int(ST["dist"] / 10.0))
+    igfx.text_c(cv, W / 2.0, 302, "跑出 " + meters + "m · 最高 " + to_str(iscene.best(SC)) + "m", 17, 0, igfx.rgb(210, 200, 200))
+    igfx.text_c(cv, W / 2.0, 336, "空格 / R 重新出发", 16, 0, igfx.rgb(180, 170, 170))
+
+// ---------- 主循环 ----------
+def main()
+    var spec = {
+        "w": W, "h": H, "title": "狂奔 3D", "id": "rush", "name": "狂奔 3D",
+        "help": HELP,
+        "bgm": { "name": "rush_bgm", "kind": "tri", "freq": 132.0, "dur": 2.0, "amp": 0.08 }
+    }
+    var S = iscene.create(spec)
+    SC = S
+    if iscene.cv(S) == none
+        print("窗口创建失败")
+        return 0
+    var cv = iscene.cv(S)
+    var ok = build_sfx()
+    var sky = igfx.sub(W, H)
+    igfx.vgrad(sky, 0, H, igfx.rgb(16, 18, 26), igfx.rgb(8, 9, 13), 12)
+    var title_off = igfx.sub(W, H)
+    draw_title(title_off)
+    isave.touch("rush")
+    if fileexists("_dev_state.txt")
+        var dv = trim(fileread("_dev_state.txt"))
+        if dv == "play" or dv == "pause" or dv == "over"
+            new_game()
+        if dv == "pause"
+            S["overlay"] = "pause"
+        if dv == "over"
+            ST["lives"] = 0
+            iscene.end(SC, int(ST["dist"] / 10.0))
+    print("音频:", ok, " 3D 场景就绪")
+    while iscene.begin(S)
+        var act = iscene.input(S)
+        if act == "start" or act == "restart"
+            new_game()
+            sfx("jump")
+        if iscene.playing(S)
+            handle_input()
+            update(iscene.dt(S))
+            igfx.blit(cv, sky, 0, 0)
+            draw_scene(cv)
+            draw_hud(cv)
+        elif iscene.title(S)
+            igfx.blit(cv, title_off, 0, 0)
+        else
+            igfx.blit(cv, sky, 0, 0)
+            draw_scene(cv)
+            draw_hud(cv)
+            if iscene.over(S)
+                draw_over(cv)
+        iscene.render(S)
+    iscene.finish(S)
+    print("结束")
+    return 0
+
+main()

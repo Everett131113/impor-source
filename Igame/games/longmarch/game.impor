@@ -1,0 +1,892 @@
+// ============================================================
+// 《伟大的长征》 1934.10 — 1936.10
+// ------------------------------------------------------------
+//   一场按历史时间轴推进的行军博弈。
+//   你带着中央红军，从瑞金出发，走到会宁。
+//   每一步都要在粮草、体力、士气、兵力之间做取舍。
+//   关键战役是实时的：湘江、泸定桥、腊子口。
+//
+//   纯 Impor + igfx，无音频。
+//   操作：数字键选，Enter/Space 继续，ESC 退出，R 重来
+// ============================================================
+
+import igfx
+import std.text as text
+
+var W = 960
+var H = 600
+
+var CV = none
+var C_BG = 0
+var C_PANEL = 0
+var C_TXT = 0
+var C_DIM = 0
+var C_LINE = 0
+var C_RED = 0
+var C_GOLD = 0
+var C_OK = 0
+var C_BAD = 0
+var C_BLUE = 0
+var C_MAP = 0
+var C_LAND = 0
+
+// 地图框
+var MX0 = 24
+var MY0 = 52
+var MW = 520
+var MH = 296
+
+// 右侧面板
+var PX0 = 560
+var PY0 = 52
+var PW = 376
+var PH = 296
+
+// 文本框
+var TX0 = 24
+var TY0 = 360
+var TW = 912
+var TH = 222
+
+// 状态
+var ST = "title"
+var IDX = 0
+var CHOICE = 0
+var DT = 0.0
+var T = 0.0
+var BLINK = 0.0
+
+// 资源
+var TR = 86000
+var MO = 80
+var SP = 80
+var STA = 90
+var DAY = 0
+var KM = 0
+
+// 章节数据
+var CHA = []
+var OPT = []
+var RXP = []
+var RYP = []
+
+// 当前页缓存的排好版文字
+var NLINES = []
+var RESLINES = []
+var FACTLINES = []
+var DLINE = ""
+
+// 实时场景
+var CG_TITLE = ""
+var CG_DESC = ""
+var CG_NEED = 40
+var CG_LOSS = 0.0
+var CG_PROG = 0.0
+var CG_FLASH = 0.0
+var CG_TR = 0
+var CG_DONE = false
+var CG_GOOD = false
+var CG_TARGET = 0
+var CG_TR0 = 8000
+
+// ---------------- 构造小工具 ----------------
+def chap(date, place, title, narr, fact, kind)
+    return {"d": date, "p": place, "t": title, "n": narr, "f": fact, "k": kind}
+
+def opt(l, dt, dm, ds, dst, r)
+    return {"l": l, "dt": dt, "dm": dm, "ds": ds, "dst": dst, "r": r}
+
+def add(ch, ops, x, y)
+    arrappend(CHA, ch)
+    arrappend(OPT, ops)
+    arrappend(RXP, x)
+    arrappend(RYP, y)
+    return true
+
+// ---------------- 建关卡表 ----------------
+def build()
+    CHA = []
+    OPT = []
+    RXP = []
+    RYP = []
+
+    // 01
+    add(chap("1934.10.10", "江西·瑞金 于都河", "出发",
+            "第五次反“围剿”失利了。八万六千人从瑞金、于都出发，队伍里抬着印钞机、X光机、石印机，像一支搬家的城。河上只有几座浮桥，走一夜还没走完。",
+            "1934年10月10日，中共中央、中革军委率红一方面军主力8.6万余人，从瑞金等地出发，开始长征。",
+            "choose"),
+        [opt("全部家当都带上，一件不丢", 0, -4, 0, -8, "队伍被辎重拖成一条长绳，一天走不到三十里。"),
+         opt("丢弃笨重辎重，轻装疾行", 0, 4, -4, 8, "机器沉进河里，脚步终于快了起来。")],
+        458, 236)
+
+    // 02
+    add(chap("1934.11", "湖南·宜章 郴州", "突破封锁线",
+            "三道封锁线被一一撕开。粤军、湘军咬着后脚，追兵不到二十里。前面还有第四道——湘江。",
+            "1934年11月，红军连续突破国民党军设置的第二、第三道封锁线，但也付出了减员的代价。",
+            "choose"),
+        [opt("连夜急行军，甩开追兵", -12000, -2, -7, -12, "队伍在雨里跑了三夜，掉队的人越来越多。"),
+         opt("就地阻击，掩护主力", -15000, 4, -4, -6, "伏击打得很硬，追兵停了半天，代价是血肉。")],
+        412, 232)
+
+    // 03 湘江
+    var c3 = chap("1934.11.27—12.1", "广西·湘江 界首渡口", "血战湘江",
+            "湘江两岸三十万敌军。渡口只剩几处，浮桥被炸了又架。江水是红的，人从水上过，也从水上沉下去。",
+            "湘江战役是长征最惨烈的一战。中央红军由出发时的8.6万余人锐减至3万余人。",
+            "charge")
+    add(c3,
+        [opt("", 0, -10, -10, -20, "主力过了江。回身望去，湘江两岸安静得可怕。")],
+        384, 220)
+
+    // 04 通道
+    add(chap("1934.12.12", "湖南·通道", "通道转兵",
+            "队伍只剩三万。原定北上湘西与红二、六军团会合，可那里已经等着几十万敌军，口袋张开了。",
+            "通道紧急会议上，毛泽东力主放弃北上湘西的原定计划，改向敌人力量薄弱的贵州前进。",
+            "choose"),
+        [opt("照原计划北上湘西", -8000, -10, 0, -6, "队伍往口袋里走，前卫撞上阻击，损失惨重。"),
+         opt("转兵贵州，往薄弱处走", -500, 6, -4, -2, "队伍拐了个弯，敌人扑空。这是长征第一次自己找路。")],
+        360, 214)
+
+    // 05 黎平
+    add(chap("1934.12.18", "贵州·黎平", "黎平会议",
+            "在黎平的一座木屋里开会，争论到深夜。屋里只有一盏桐油灯。",
+            "黎平会议通过《中央政治局关于战略方针之决定》，决定向以遵义为中心的川黔边地区前进。",
+            "choose"),
+        [opt("全军向遵义方向，集中行动", 0, 8, -8, 4, "方向定了，人心也定了些。"),
+         opt("分兵打游击，各自为战", -2000, -6, 4, 2, "分出去的队伍，后来很多再没归队。")],
+        338, 208)
+
+    // 06 乌江
+    add(chap("1935.1.1", "贵州·乌江 江界河渡口", "强渡乌江",
+            "江面二百米，水急如沸，两岸峭壁。对岸机枪压着水面，竹筏一下水就被打散。",
+            "1935年1月1日至3日，红军强渡乌江，突破被称为天险的乌江防线。",
+            "choose"),
+        [opt("扎竹筏，夜渡偷袭", -1400, 6, -4, -8, "三十多只竹筏，过去一半。天亮时，北岸已经没有敌人了。"),
+         opt("等大雾再渡，稳一点", -400, -2, -9, 2, "雾等了三天，粮袋空了三天。")],
+        322, 198)
+
+    // 07 遵义
+    add(chap("1935.1.7—9", "贵州·遵义", "进遵义城",
+            "城里的商号照常开门。红军进城不进民房，睡在街上檐下。老百姓端着热水出来。",
+            "1935年1月7日，红军攻占遵义城。这是长征以来占领的第一座中等城市。",
+            "choose"),
+        [opt("严守纪律，秋毫无犯，就地休整", 0, 10, 6, 6, "三天里，队伍补了粮、补了鞋，也补了人。"),
+         opt("抓紧筹款扩红，动作快些", 1500, 2, 10, -4, "扩红三千人，也惊动了周围的敌人。")],
+        308, 188)
+
+    // 08 遵义会议
+    add(chap("1935.1.15—17", "贵州·遵义 老城琵琶桥", "遵义会议",
+            "一间长方形的屋子，火盆烧着炭。桌上摊着地图。前面一路的仗是怎么打输的，必须说清楚。",
+            "遵义会议集中解决了当时具有决定意义的军事和组织问题，确立了以毛泽东为代表的马克思主义正确路线在党中央的领导地位，是党的历史上一个生死攸关的转折点。",
+            "choose"),
+        [opt("开会总结，把路线和指挥改正过来", 0, 14, -2, 2, "会开了三天。散会时，人们的脸色变了。"),
+         opt("敌情紧，边打边走，会不开了", 0, -12, 2, 4, "仗还在按老办法打。队伍里开始有人小声问：到底谁在指挥？")],
+        308, 188)
+
+    // 09 土城
+    add(chap("1935.1.29", "贵州·土城 赤水河", "一渡赤水",
+            "土城打得很苦。情报说敌人四个团，打起来发现是六个团，而且是川军精锐。",
+            "土城战斗失利后，红军一渡赤水河，进入川南，暂时摆脱追敌。",
+            "choose"),
+        [opt("迅速脱离，一渡赤水西进", -3500, -4, -4, -6, "连夜架浮桥过河，把敌人甩在赤水东岸。"),
+         opt("硬拼到底，歼灭川军", -7000, -12, -6, -10, "拼掉了半个团，敌人还是压上来。")],
+        292, 182)
+
+    // 10 娄山关
+    add(chap("1935.2.18—28", "贵州·娄山关 遵义", "二渡赤水 娄山关大捷",
+            "回师东进，二渡赤水。娄山关一线天，石阶陡得像墙，两边是绝壁。",
+            "二渡赤水后，红军取得娄山关大捷并再占遵义，这是长征以来最大的一次胜利。",
+            "choose"),
+        [opt("正面强攻娄山关", -1200, 12, -6, -8, "关上的敌人被压下去。红旗插上一线天。"),
+         opt("绕山迂回，从侧后打", -600, 9, -4, -10, "绕了四十里山路，从背后捅进去，敌人垮得更快。")],
+        306, 184)
+
+    // 11 茅台
+    add(chap("1935.3.16", "贵州·茅台", "三渡赤水",
+            "茅台镇的酒香飘在雾里，队伍从酒坊前过，没人动一坛。",
+            "红军在茅台及其附近三渡赤水河，佯装北渡长江，把敌军主力引向川南。",
+            "choose"),
+        [opt("大张旗鼓渡河，做出北上的样子", -300, 8, -5, -4, "浮桥架得又宽又亮，故意让飞机看见。敌人跟着往西走。"),
+         opt("悄悄渡，不留痕迹", -300, 2, -3, -2, "渡得干净，可敌人也没被引走。")],
+        294, 180)
+
+    // 12 四渡赤水
+    add(chap("1935.3.21—31", "贵州·赤水 乌江", "四渡赤水 南渡乌江",
+            "敌人主力全被吸到川南。红军突然掉头，四渡赤水，南渡乌江，兵锋直指贵阳——蒋介石正在贵阳。",
+            "四渡赤水，红军彻底摆脱了几十万敌军的围追堵截。毛泽东后来称之为自己军事生涯的“得意之笔”。",
+            "choose"),
+        [opt("佯攻贵阳，逼蒋介石调兵", 0, 14, -4, -6, "贵阳城里的守军慌了，滇军连夜东调。红军从缝隙里穿过去。"),
+         opt("直接西进云南，不作佯动", -800, 0, -4, -4, "走得直，也走得险，追兵跟了一路。")],
+        316, 196)
+
+    // 13 金沙江
+    add(chap("1935.5.3—9", "云南·皎平渡 金沙江", "巧渡金沙江",
+            "金沙江水急，两岸是山。渡口只有七条木船，船工被找到时还在发抖。九天九夜，人不能停。",
+            "红军在皎平渡依靠七条小船，昼夜不停九天九夜渡过金沙江，从此摆脱数十万追兵。",
+            "choose"),
+        [opt("七条船昼夜不停，九天渡完", -400, 10, -8, -10, "船工轮班，红军轮班，江面上灯火没灭过。"),
+         opt("沿江再找船，稳妥些", -1200, -6, -12, -6, "船没找到，追兵到了江边。")],
+        252, 178)
+
+    // 14 彝海
+    add(chap("1935.5.22", "四川·冕宁 彝海", "彝海结盟",
+            "进入彝族区。山路上到处是滚石和冷枪。前卫被缴了枪，人被打伤。",
+            "5月22日，刘伯承在彝海边与彝族首领小叶丹歃血为盟，红军顺利通过彝区，留下了民族团结的佳话。",
+            "choose"),
+        [opt("派代表谈判，歃血为盟", 0, 12, -2, -3, "一碗鸡血酒，一条山路打开。彝民抬着担架送红军过山。"),
+         opt("强行通过，不与交涉", -1800, -10, -2, -4, "枪声一路响到山那边，队伍带着伤走出去。")],
+        242, 166)
+
+    // 15 大渡河
+    add(chap("1935.5.25", "四川·安顺场 大渡河", "强渡大渡河",
+            "大渡河比金沙江更凶。七十二年前，石达开就在这条河边全军覆没。渡口只有一条小船。",
+            "红一团17名勇士在安顺场强渡大渡河成功，为红军打开北上通道。",
+            "choose"),
+        [opt("十七勇士乘一条船强渡", -1000, 12, -6, -8, "船在浪里翻了两次，还是靠了岸。十七个人冲上滩头。"),
+         opt("等架好浮桥再全队过", -400, -6, -10, -2, "浮桥架到一半，追兵已到河边。")],
+        232, 150)
+
+    // 16 泸定桥
+    add(chap("1935.5.29", "四川·泸定桥 大渡河", "飞夺泸定桥",
+            "二百四十里，一天一夜。到桥头时，桥板已被抽走，只剩十三根铁链横在江上。对岸机枪架好了，桥头浇了煤油。",
+            "22名突击队员冒着弹雨攀着铁索冲过泸定桥，夺下桥头，红军主力得以渡过大渡河。",
+            "charge"),
+        [opt("", -600, 10, -6, -14, "铁索还在晃。桥那一头，红旗先立住了。")],
+        224, 140)
+
+    // 17 夹金山
+    add(chap("1935.6.12", "四川·夹金山", "翻越第一座大雪山",
+            "当地人说，夹金山是神山，上去的人不能说话、不能停。山上空气薄，坐下就起不来。",
+            "6月12日，红一方面军先头部队翻越长征途中第一座大雪山——夹金山，并在达维与红四方面军会师。",
+            "choose"),
+        [opt("天亮前出发，中午前必须翻过去", -900, 6, -6, -18, "雪光刺眼。有人走着走着就停住了，再没起来。"),
+         opt("白天慢慢爬，边走边歇", -1600, -4, -8, -10, "停下的人越来越多，山上不能停。")],
+        216, 128)
+
+    // 18 两河口
+    add(chap("1935.6.26—8", "四川·两河口 毛儿盖", "北上还是南下",
+            "两个方面军会师了，兵力十万。可往哪走，会上争得很凶。北面是陕甘，南面是川康。",
+            "两河口会议确定北上建立川陕甘根据地的方针；8月毛儿盖会议后，红军分左右两路北上。",
+            "choose"),
+        [opt("坚持北上，向陕甘前进", 0, 10, -8, -6, "北上。这一步走对了，后来才知道有多对。"),
+         opt("南下川康，另寻出路", -5000, -18, -6, -8, "南下碰壁，队伍又折回来，人少了一大截。")],
+        214, 122)
+
+    // 19 草地
+    add(chap("1935.8.21—27", "四川·松潘草地", "过草地",
+            "一望无际的水草。脚下是泥沼，踩错一步就往下沉。青稞早吃完了，皮带煮软了分着吃。夜里下雨，人挤在一起取暖。",
+            "红军以野菜、皮带充饥，历时七天七夜走出茫茫水草地，付出了极大的牺牲。",
+            "choose"),
+        [opt("沿前卫踩出的脚印走，快穿过去", -9000, -2, -14, -22, "七天七夜。走出草地那天，很多人跪在干地上。"),
+         opt("绕远走山脚，避开深处沼泽", -6000, -4, -22, -14, "多走了三天，粮草见底，但陷进去的人少了。")],
+        222, 108)
+
+    // 20 腊子口
+    add(chap("1935.9.17", "甘肃·腊子口", "突破腊子口",
+            "两山夹一道，宽三十米，绝壁几十丈。碉堡在头上，手榴弹扔下来就炸。正面冲了几次，都退回来了。",
+            "红军攀上绝壁，从侧后突袭，一举突破腊子口天险，打开了北上的最后一道关口。",
+            "charge"),
+        [opt("", -700, 14, -6, -12, "崖顶的手榴弹先落进碉堡。腊子口开了。")],
+        250, 84)
+
+    // 21 吴起镇
+    add(chap("1935.10.19", "陕西·吴起镇", "到达陕北",
+            "看见窑洞和黄土坡。后面还有骑兵追着，得把这条尾巴割掉。",
+            "1935年10月19日，中央红军到达陕北吴起镇，历时一年、行程二万五千里的长征胜利结束。",
+            "choose"),
+        [opt("打退追敌骑兵，“割尾巴”", -600, 12, -4, -6, "一战打掉三个骑兵团，陕北站稳了。"),
+         opt("先入城休整，暂不迎战", -1200, -4, 4, 6, "骑兵在城外烧了两个村子才走。")],
+        300, 62)
+
+    // 22 直罗镇
+    add(chap("1935.11.20—24", "陕西·直罗镇", "奠基礼",
+            "中央红军到陕北不到一个月，敌人一个师钻进直罗镇这条沟里。",
+            "直罗镇战役的胜利，为党中央把全国革命大本营放在西北举行了奠基礼。",
+            "choose"),
+        [opt("设伏于两山，关门打狗", -400, 10, -4, -4, "沟里打了一天一夜，全歼其一个师又一个团。"),
+         opt("正面迎敌，硬碰", -1500, 2, -4, -6, "赢了，但伤亡比预想的大。")],
+        306, 52)
+
+    // 23 会宁
+    add(chap("1936.10.9—22", "甘肃·会宁 将台堡", "三大主力会师",
+            "会宁城门口，红一、红二、红四方面军的人抱在一起。有人从江西出发，走了整整两年。",
+            "1936年10月，红一、红二、红四方面军在会宁、将台堡胜利会师，宣告长征全部结束。",
+            "choose"),
+        [opt("三军会师，长征结束", 0, 20, 6, 8, "锣鼓响了一夜。长征，走完了。")],
+        292, 40)
+
+    return true
+
+// ---------------- 排版 ----------------
+def wrap(s, maxw, size)
+    var out = []
+    var cur = ""
+    var i = 0
+    var n = len(s)
+    while i < n
+        var ch = text.char_at(s, i)
+        var trial = cur + ch
+        if igfx.measure(CV, trial, size, 0) > maxw
+            arrappend(out, cur)
+            cur = ch
+        else
+            cur = trial
+        i = i + 1
+    if cur != ""
+        arrappend(out, cur)
+    return out
+
+def fmt_troops(n)
+    if n >= 10000
+        var w = int(n / 1000)
+        var a = int(w / 10)
+        var b = w - a * 10
+        return to_str(a) + "." + to_str(b) + " 万"
+    return to_str(n) + " 人"
+
+def load_chapter(i)
+    IDX = i
+    var ch = CHA[i]
+    NLINES = wrap(ch["n"], TW - 48, 15)
+    RESLINES = []
+    FACTLINES = []
+    CHOICE = 0
+    ST = "chap"
+    return true
+
+def sgn(v)
+    if v > 0
+        return "+" + to_str(v)
+    if v == 0
+        return "0"
+    return to_str(v)
+
+def apply_choice(k)
+    var ops = OPT[IDX]
+    var o = ops[k]
+    TR = TR + o["dt"]
+    MO = MO + o["dm"]
+    SP = SP + o["ds"]
+    STA = STA + o["dst"]
+    // 行军消耗与宿营恢复
+    SP = SP - 2
+    STA = STA + 3
+    DAY = DAY + 16
+    KM = KM + 1100
+    DLINE = "兵力 " + sgn(o["dt"]) + "　士气 " + sgn(o["dm"]) + "　粮草 " + sgn(o["ds"]) + "　体力 " + sgn(o["dst"])
+    if MO > 100
+        MO = 100
+    if MO < 0
+        MO = 0
+    if SP > 100
+        SP = 100
+    if STA > 100
+        STA = 100
+    var pen = ""
+    if SP <= 0
+        SP = 0
+        TR = TR - 2000
+        MO = MO - 4
+        pen = "断粮了。队伍挖野菜、煮皮带，又有两千人没跟上。"
+    if STA <= 0
+        STA = 0
+        TR = TR - 800
+        pen = "体力见底，行军掉队八百人。"
+    if MO < 0
+        MO = 0
+    if TR < 0
+        TR = 0
+    RESLINES = wrap(o["r"], TW - 48, 15)
+    if pen != ""
+        RESLINES = arrinsert(RESLINES, len(RESLINES), pen)
+        DLINE = DLINE + "　（断粮／掉队）"
+    FACTLINES = wrap(CHA[IDX]["f"], TW - 56, 14)
+    ST = "result"
+    if TR < 6000 or MO <= 0
+        ST = "fail"
+    return true
+
+def start_charge()
+    var ch = CHA[IDX]
+    CG_TITLE = ch["t"]
+    if IDX == 2
+        CG_DESC = "连按空格，把部队架过浮桥。敌人的炮火不会停。"
+        CG_NEED = 42
+        CG_LOSS = 320.0
+        CG_TARGET = 30000
+        CG_TR = 8000
+    elif IDX == 15
+        CG_DESC = "连按空格，沿着铁索往前爬。桥板没有了，火在烧。"
+        CG_NEED = 46
+        CG_LOSS = 150.0
+        CG_TARGET = 0
+        CG_TR = 800
+    else
+        CG_DESC = "连按空格，攀上崖壁从侧后打。手榴弹在头上。"
+        CG_NEED = 38
+        CG_LOSS = 110.0
+        CG_TARGET = 0
+        CG_TR = 1200
+    CG_PROG = 0.0
+    CG_FLASH = 0.0
+    CG_TR0 = CG_TR
+    CG_DONE = false
+    CG_GOOD = false
+    ST = "charge"
+    return true
+
+def in_charge(dt)
+    var gain = 100.0 / (CG_NEED * 1.0)
+    if STA < 18
+        gain = gain * 0.55
+    if igfx.pressed(32)
+        CG_PROG = CG_PROG + gain
+        STA = STA - 1.7
+        if STA < 0
+            STA = 0
+    else
+        CG_PROG = CG_PROG - 0.6 * dt
+        STA = STA + 1.4 * dt
+        if STA > 100
+            STA = 100
+    CG_TR = CG_TR - CG_LOSS * dt
+    if CG_TR < 4000
+        CG_TR = 4000
+    TR = int(CG_TR)
+    CG_FLASH = CG_FLASH + dt
+    if CG_FLASH > 0.9
+        CG_FLASH = 0.0
+    if CG_PROG <= 0
+        CG_PROG = 0
+    if CG_PROG >= 100
+        CG_PROG = 100
+        CG_DONE = true
+        CG_GOOD = true
+        if CG_TARGET > 0
+            TR = CG_TARGET
+        apply_choice(0)
+    return true
+
+// ---------------- 颜色 ----------------
+def setup_colors()
+    C_BG = igfx.rgb(14, 14, 16)
+    C_PANEL = igfx.rgb(20, 20, 24)
+    C_TXT = igfx.rgb(232, 230, 226)
+    C_DIM = igfx.rgb(140, 138, 132)
+    C_LINE = igfx.rgb(52, 50, 48)
+    C_RED = igfx.rgb(190, 52, 44)
+    C_GOLD = igfx.rgb(226, 184, 106)
+    C_OK = igfx.rgb(140, 190, 150)
+    C_BAD = igfx.rgb(210, 96, 84)
+    C_BLUE = igfx.rgb(96, 128, 156)
+    C_MAP = igfx.rgb(26, 28, 28)
+    C_LAND = igfx.rgb(34, 36, 34)
+    return true
+
+def box(cv, x, y, w, h, title)
+    igfx.rect(cv, x, y, w, h, C_PANEL)
+    igfx.rect(cv, x, y, w, 1, C_LINE)
+    igfx.rect(cv, x, y + h - 1, w, 1, C_LINE)
+    igfx.rect(cv, x, y, 1, h, C_LINE)
+    igfx.rect(cv, x + w - 1, y, 1, h, C_LINE)
+    if title != ""
+        igfx.text(cv, x + 12, y + 9, title, 11, 0, igfx.rgb(120, 116, 110))
+    return true
+
+def bar(cv, x, y, w, v, col, label, val)
+    igfx.text(cv, x, y - 2, label, 12, 0, C_DIM)
+    igfx.text(cv, x + w - 62, y - 2, val, 12, 0, igfx.rgb(190, 186, 180))
+    igfx.rect(cv, x, y + 15, w, 6, igfx.rgb(40, 38, 38))
+    var fw = int(w * v / 100)
+    igfx.rect(cv, x, y + 15, fw, 6, col)
+    return true
+
+// ---------------- 地图 ----------------
+def draw_map(cv)
+    box(cv, MX0, MY0, MW, MH, "行军路线")
+    var i = 0
+    while i < 9
+        igfx.rect(cv, MX0 + 8, MY0 + 34 + i * 28, MW - 16, 1, igfx.rgb(28, 30, 30))
+        i = i + 1
+    // 黄河
+    igfx.text(cv, MX0 + MW - 46, MY0 + 40, "黄河", 10, 0, igfx.rgb(66, 82, 96))
+    igfx.rect(cv, MX0 + 236, MY0 + 54, 90, 3, igfx.rgb(58, 74, 88))
+    igfx.rect(cv, MX0 + 326, MY0 + 50, 90, 3, igfx.rgb(58, 74, 88))
+    igfx.rect(cv, MX0 + 416, MY0 + 56, 78, 3, igfx.rgb(58, 74, 88))
+    igfx.rect(cv, MX0 + 326, MY0 + 50, 3, 6, igfx.rgb(58, 74, 88))
+    igfx.rect(cv, MX0 + 416, MY0 + 54, 3, 6, igfx.rgb(58, 74, 88))
+    // 长江
+    igfx.text(cv, MX0 + MW - 46, MY0 + 214, "长江", 10, 0, igfx.rgb(66, 82, 96))
+    igfx.rect(cv, MX0 + 150, MY0 + 202, 96, 3, igfx.rgb(58, 74, 88))
+    igfx.rect(cv, MX0 + 246, MY0 + 206, 96, 3, igfx.rgb(58, 74, 88))
+    igfx.rect(cv, MX0 + 342, MY0 + 200, 96, 3, igfx.rgb(58, 74, 88))
+    igfx.rect(cv, MX0 + 246, MY0 + 202, 3, 7, igfx.rgb(58, 74, 88))
+    igfx.rect(cv, MX0 + 342, MY0 + 200, 3, 7, igfx.rgb(58, 74, 88))
+    // 山形标记（雪山与隘口）
+    var mk = 0
+    var mxp = [216, 218, 224, 250]
+    var myp = [128, 122, 140, 84]
+    while mk < 4
+        var ax = MX0 + mxp[mk] + 16
+        var ay = MY0 + myp[mk] + 16
+        igfx.polyf(cv, [ax, ay, ax + 9, ay + 14, ax - 9, ay + 14], igfx.rgb(52, 54, 52))
+        igfx.polyf(cv, [ax, ay, ax + 4, ay + 7, ax - 4, ay + 7], igfx.rgb(94, 96, 94))
+        mk = mk + 1
+    // 路线
+    var k = 0
+    while k < len(RXP) - 1
+        var x1 = MX0 + RXP[k]
+        var y1 = MY0 + RYP[k]
+        var x2 = MX0 + RXP[k + 1]
+        var y2 = MY0 + RYP[k + 1]
+        if k < IDX
+            igfx.rect(cv, x1, y1 - 1, x2 - x1, 3, igfx.rgb(150, 46, 40))
+        else
+            igfx.rect(cv, x1, y1, x2 - x1, 1, igfx.rgb(52, 50, 48))
+        k = k + 1
+    // 节点
+    k = 0
+    while k < len(RXP)
+        var px = MX0 + RXP[k]
+        var py = MY0 + RYP[k]
+        if k < IDX
+            igfx.circle(cv, px, py, 3, igfx.rgb(170, 52, 44))
+        elif k == IDX
+            igfx.circle(cv, px, py, 9, igfx.rgb(64, 56, 52))
+            igfx.circle(cv, px, py, 5, C_GOLD)
+        else
+            igfx.circle(cv, px, py, 2, igfx.rgb(78, 76, 72))
+        k = k + 1
+    // 当前地点标签
+    var cx = MX0 + RXP[IDX]
+    var cy = MY0 + RYP[IDX]
+    var nm = CHA[IDX]["p"]
+    var ww = igfx.measure(cv, nm, 12, 0)
+    var lx = cx - int(ww / 2)
+    if lx < MX0 + 10
+        lx = MX0 + 10
+    if lx + ww > MX0 + MW - 10
+        lx = MX0 + MW - 10 - ww
+    igfx.text(cv, lx, cy + 12, nm, 12, 0, C_GOLD)
+    // 图例
+    igfx.circle(cv, MX0 + 20, MY0 + MH - 18, 3, igfx.rgb(170, 52, 44))
+    igfx.text(cv, MX0 + 30, MY0 + MH - 25, "已走过", 10, 0, igfx.rgb(110, 106, 100))
+    igfx.circle(cv, MX0 + 82, MY0 + MH - 18, 4, C_GOLD)
+    igfx.text(cv, MX0 + 92, MY0 + MH - 25, "现在", 10, 0, igfx.rgb(110, 106, 100))
+    igfx.text(cv, MX0 + 136, MY0 + MH - 25, "共 " + to_str(len(CHA)) + " 站", 10, 0, igfx.rgb(92, 90, 86))
+    return true
+
+def draw_panel(cv)
+    box(cv, PX0, PY0, PW, PH, "")
+    var ch = CHA[IDX]
+    igfx.text(cv, PX0 + 14, PY0 + 12, ch["d"], 12, 0, C_DIM)
+    igfx.text(cv, PX0 + 14, PY0 + 32, ch["t"], 17, 1, C_TXT)
+    igfx.text(cv, PX0 + 14, PY0 + 58, ch["p"], 12, 0, igfx.rgb(170, 166, 158))
+    igfx.rect(cv, PX0 + 14, PY0 + 80, PW - 28, 1, C_LINE)
+
+    bar(cv, PX0 + 14, PY0 + 92, PW - 28, int(MO), C_OK, "士气", to_str(int(MO)))
+    bar(cv, PX0 + 14, PY0 + 128, PW - 28, int(SP), igfx.rgb(196, 168, 96), "粮草", to_str(int(SP)))
+    bar(cv, PX0 + 14, PY0 + 164, PW - 28, int(STA), C_BLUE, "体力", to_str(int(STA)))
+
+    igfx.text(cv, PX0 + 14, PY0 + 202, "兵力", 12, 0, C_DIM)
+    igfx.text(cv, PX0 + PW - 130, PY0 + 196, fmt_troops(TR), 22, 1, C_TXT)
+    igfx.text(cv, PX0 + 14, PY0 + 226, "中央红军", 11, 0, igfx.rgb(110, 106, 100))
+
+    var prog = int(IDX * 100 / (len(CHA) - 1))
+    igfx.text(cv, PX0 + 14, PY0 + 252, "行程进度 " + to_str(prog) + "%", 11, 0, C_DIM)
+    igfx.rect(cv, PX0 + 14, PY0 + 268, PW - 28, 5, igfx.rgb(40, 38, 38))
+    igfx.rect(cv, PX0 + 14, PY0 + 268, int((PW - 28) * prog / 100), 5, C_RED)
+    return true
+
+def draw_text_box(cv)
+    box(cv, TX0, TY0, TW, TH, "")
+    var y = TY0 + 24
+    var i = 0
+    while i < len(NLINES)
+        igfx.text(cv, TX0 + 24, y, NLINES[i], 15, 0, C_TXT)
+        y = y + 27
+        i = i + 1
+    y = y + 14
+    igfx.rect(cv, TX0 + 24, y - 10, TW - 48, 1, igfx.rgb(44, 42, 40))
+
+    if CHA[IDX]["k"] == "charge"
+        var t2 = "▶  按 Enter 冲过去"
+        var col2 = C_GOLD
+        if BLINK >= 0.6
+            col2 = igfx.rgb(170, 138, 78)
+        igfx.rect(cv, TX0 + 24, y, TW - 48, 38, igfx.rgb(26, 24, 26))
+        igfx.rect(cv, TX0 + 24, y, 3, 38, C_RED)
+        igfx.text(cv, TX0 + 42, y + 10, t2, 16, 1, col2)
+    else
+        var ops = OPT[IDX]
+        var k = 0
+        while k < len(ops)
+            var o = ops[k]
+            var oy = y + k * 40
+            igfx.rect(cv, TX0 + 24, oy, TW - 48, 34, igfx.rgb(25, 24, 26))
+            igfx.rect(cv, TX0 + 24, oy, 3, 34, igfx.rgb(70, 66, 62))
+            igfx.text(cv, TX0 + 40, oy + 8, to_str(k + 1), 15, 1, C_GOLD)
+            igfx.text(cv, TX0 + 64, oy + 8, o["l"], 15, 0, igfx.rgb(226, 222, 214))
+            k = k + 1
+    igfx.text(cv, TX0 + 24, TY0 + TH - 20, "数字键选择　ESC 退出", 11, 0, igfx.rgb(104, 100, 96))
+    return true
+
+def draw_result(cv)
+    box(cv, TX0, TY0, TW, TH, "结果")
+    igfx.text(cv, TX0 + TW - 40 - igfx.measure(cv, DLINE, 12, 0), TY0 + 14, DLINE, 12, 0, C_GOLD)
+    var y = TY0 + 36
+    var i = 0
+    while i < len(RESLINES)
+        igfx.text(cv, TX0 + 24, y, RESLINES[i], 15, 0, C_TXT)
+        y = y + 27
+        i = i + 1
+    y = y + 6
+    igfx.text(cv, TX0 + 24, y, "· 史实", 13, 1, C_GOLD)
+    y = y + 24
+    i = 0
+    while i < len(FACTLINES)
+        igfx.text(cv, TX0 + 30, y, FACTLINES[i], 14, 0, igfx.rgb(212, 194, 160))
+        y = y + 24
+        i = i + 1
+    igfx.rect(cv, TX0 + 24, TY0 + TH - 30, TW - 48, 1, igfx.rgb(46, 44, 42))
+    igfx.text(cv, TX0 + 24, TY0 + TH - 20, "Enter / 空格　继续", 12, 0, C_DIM)
+    return true
+
+def draw_charge(cv)
+    var ch = CHA[IDX]
+    igfx.text(cv, 40, 32, ch["d"], 13, 0, C_DIM)
+    igfx.text(cv, 40, 56, ch["t"], 32, 1, C_TXT)
+    igfx.text(cv, 40, 104, CG_DESC, 14, 0, igfx.rgb(196, 190, 182))
+
+    // 江面
+    igfx.rect(cv, 0, 148, W, 176, igfx.rgb(16, 22, 26))
+    var wv = 0
+    while wv < 8
+        var lx = 20 + (wv - (wv / 2) * 2) * 30 + (wv / 2) * 18
+        while lx < W - 70
+            igfx.rect(cv, lx, 160 + wv * 20, 52, 1, igfx.rgb(26, 34, 40))
+            lx = lx + 78
+        wv = wv + 1
+    // 对岸
+    igfx.rect(cv, W - 56, 142, 56, 188, igfx.rgb(26, 26, 24))
+    igfx.text(cv, W - 44, 152, "岸", 12, 0, igfx.rgb(84, 80, 74))
+
+    // 桥
+    var bx = 76
+    var by = 236
+    var bw = 780
+    igfx.rect(cv, bx, by, bw, 4, igfx.rgb(46, 48, 54))
+    igfx.rect(cv, bx, by + 16, bw, 4, igfx.rgb(46, 48, 54))
+    var pc = int(bw * CG_PROG / 100)
+    var i = 0
+    while i < 39
+        var tx = bx + i * 20
+        if tx <= bx + pc
+            igfx.rect(cv, tx, by - 1, 6, 22, igfx.rgb(126, 100, 68))
+            igfx.rect(cv, tx, by - 1, 6, 4, igfx.rgb(160, 130, 90))
+        i = i + 1
+    igfx.rect(cv, bx, by, pc, 3, igfx.rgb(172, 170, 166))
+    igfx.rect(cv, bx, by + 17, pc, 3, igfx.rgb(172, 170, 166))
+
+    // 桥上的人：一个小队
+    var px = bx + pc
+    igfx.circle(cv, px, by - 12, 7, C_GOLD)
+    igfx.rect(cv, px - 2, by - 5, 4, 12, C_GOLD)
+    var d = 0
+    while d < 8
+        if pc > 40 + d * 30
+            igfx.circle(cv, bx + pc - 40 - d * 30, by + 6, 3, igfx.rgb(150, 122, 84))
+        d = d + 1
+
+    igfx.text(cv, bx, by + 44, "突破进度 " + to_str(int(CG_PROG)) + "%", 16, 1, C_TXT)
+
+    bar(cv, bx, by + 84, 240, STA, C_BLUE, "体力", to_str(int(STA)))
+    var trp = 0
+    if CG_TR0 > 0
+        trp = int(CG_TR * 100 / CG_TR0)
+    bar(cv, bx + 280, by + 84, 240, trp, C_RED, "突击队", fmt_troops(int(CG_TR)))
+
+    if BLINK < 0.6
+        igfx.text(cv, bx + 580, by + 90, "连按 空格", 22, 1, C_GOLD)
+    else
+        igfx.text(cv, bx + 580, by + 90, "连按 空格", 22, 1, igfx.rgb(150, 118, 66))
+
+    igfx.text(cv, 40, 372, "每按一次，队伍往对岸挪一步。体力见底时，一步只算半步；停下来，铁索会把你往回拖。", 13, 0, igfx.rgb(122, 118, 112))
+
+    igfx.text(cv, 40, 430, ch["n"], 14, 0, igfx.rgb(150, 146, 140))
+    igfx.rect(cv, 40, 470, 880, 1, igfx.rgb(40, 38, 36))
+    igfx.text(cv, 40, 490, "这一仗打完，才能翻到下一页。", 13, 0, igfx.rgb(110, 106, 100))
+
+    if CG_FLASH < 0.18
+        igfx.rect(cv, 0, 0, W, 5, igfx.rgb(150, 40, 34))
+        igfx.rect(cv, 0, H - 5, W, 5, igfx.rgb(150, 40, 34))
+        igfx.rect(cv, 0, 0, 5, H, igfx.rgb(150, 40, 34))
+        igfx.rect(cv, W - 5, 0, 5, H, igfx.rgb(150, 40, 34))
+    return true
+
+def draw_title(cv)
+    igfx.rect(cv, 0, 0, W, H, igfx.rgb(12, 12, 14))
+    var i = 0
+    while i < 14
+        igfx.rect(cv, 0, 120 + i * 16, W, 2, igfx.rgb(20 + i, 14 + int(i / 2), 14))
+        i = i + 1
+    igfx.text_c(cv, W / 2, 150, "伟 大 的 长 征", 52, 1, igfx.rgb(226, 222, 214))
+    igfx.text_c(cv, W / 2, 226, "1 9 3 4 . 1 0  —  1 9 3 6 . 1 0", 16, 0, C_RED)
+    igfx.text_c(cv, W / 2, 286, "二万五千里 · 三百六十八天 · 翻越十八座大山 · 渡过二十四条大河", 14, 0, igfx.rgb(150, 146, 140))
+    igfx.text_c(cv, W / 2, 312, "你带的是中央红军。兵力、士气、粮草、体力，四样东西撑不到最后。", 14, 0, igfx.rgb(150, 146, 140))
+    if BLINK < 0.6
+        igfx.text_c(cv, W / 2, 420, "按 Enter 出发", 20, 1, C_GOLD)
+    igfx.text_c(cv, W / 2, 500, "数字键做选择　Space / Enter 继续　ESC 退出", 12, 0, igfx.rgb(110, 106, 100))
+    return true
+
+def draw_end(cv)
+    igfx.rect(cv, 0, 0, W, H, igfx.rgb(12, 12, 14))
+    igfx.text_c(cv, W / 2, 70, "长 征 胜 利 结 束", 40, 1, C_GOLD)
+    igfx.text_c(cv, W / 2, 130, "1936 年 10 月 · 甘肃会宁 将台堡", 14, 0, C_DIM)
+
+    igfx.rect(cv, 120, 176, 720, 1, C_LINE)
+    igfx.text(cv, 150, 200, "出发时", 13, 0, C_DIM)
+    igfx.text(cv, 340, 194, "8.6 万 人", 20, 1, C_TXT)
+    igfx.text(cv, 150, 236, "你带到陕北的", 13, 0, C_DIM)
+    igfx.text(cv, 340, 230, fmt_troops(TR), 26, 1, C_RED)
+    igfx.text(cv, 150, 282, "史实：中央红军到达陕北时约 7000 余人", 13, 0, igfx.rgb(180, 176, 168))
+
+    var facts = []
+    arrappend(facts, "行程 二万五千里（约 12500 公里），纵横 11 个省")
+    arrappend(facts, "翻越 18 座大山，其中 5 座终年积雪")
+    arrappend(facts, "渡过 24 条大河，平均每 300 米就有一名红军牺牲")
+    arrappend(facts, "中央红军平均年龄不到 20 岁，每天行军约 37 公里")
+    var i = 0
+    var y = 326
+    while i < len(facts)
+        igfx.text(cv, 150, y, "· " + facts[i], 14, 0, igfx.rgb(214, 210, 202))
+        y = y + 30
+        i = i + 1
+    igfx.rect(cv, 120, 500, 720, 1, C_LINE)
+    igfx.text_c(cv, W / 2, 526, "长征是宣言书，长征是宣传队，长征是播种机。", 16, 0, igfx.rgb(226, 200, 150))
+    if BLINK < 0.6
+        igfx.text_c(cv, W / 2, 566, "R 重新走一次　ESC 退出", 13, 0, C_DIM)
+    return true
+def draw_fail(cv)
+    igfx.rect(cv, 0, 0, W, H, igfx.rgb(16, 10, 10))
+    igfx.text_c(cv, W / 2, 200, "队 伍 走 不 动 了", 38, 1, C_BAD)
+    igfx.text_c(cv, W / 2, 270, "士气与兵力跌到底线，长征在这条路上中断。", 15, 0, igfx.rgb(190, 186, 180))
+    igfx.text_c(cv, W / 2, 320, "回到第 " + to_str(IDX + 1) + " 站：" + CHA[IDX]["p"], 14, 0, C_DIM)
+    if BLINK < 0.6
+        igfx.text_c(cv, W / 2, 400, "R 重新走一次　ESC 退出", 15, 0, C_GOLD)
+    return true
+
+def restart()
+    TR = 86000
+    MO = 80
+    SP = 80
+    STA = 90
+    DAY = 0
+    KM = 0
+    load_chapter(0)
+    return true
+
+def draw_frame(cv)
+    igfx.rect(cv, 0, 0, W, H, C_BG)
+    if ST == "title"
+        draw_title(cv)
+    elif ST == "end"
+        draw_end(cv)
+    elif ST == "fail"
+        draw_fail(cv)
+    elif ST == "charge"
+        draw_charge(cv)
+    else
+        igfx.text(cv, 24, 16, "伟大的长征", 18, 1, C_TXT)
+        igfx.text(cv, 150, 22, "第 " + to_str(IDX + 1) + " / " + to_str(len(CHA)) + " 站", 12, 0, C_DIM)
+        draw_map(cv)
+        draw_panel(cv)
+        if ST == "result"
+            draw_result(cv)
+        else
+            draw_text_box(cv)
+    return true
+
+def check_fail()
+    if ST == "charge"
+        return false
+    if TR < 4000 or MO <= 0
+        ST = "fail"
+        return true
+    return false
+
+def main()
+    CV = igfx.init(W, H, "伟大的长征")
+    if CV == none
+        print("窗口创建失败")
+        return 0
+    setup_colors()
+    build()
+    load_chapter(0)
+    ST = "title"
+    print("《伟大的长征》起好了 · 纯 Impor · 无音频")
+    var last = clock()
+    while igfx.quit(CV) == false
+        var now = clock()
+        var dt = now - last
+        last = now
+        if dt > 0.1
+            dt = 0.1
+        DT = dt
+        T = T + dt
+        BLINK = BLINK + dt
+        if BLINK > 1.2
+            BLINK = 0.0
+
+        if igfx.pressed(27)
+            break
+
+        if ST == "title"
+            if igfx.pressed(13) or igfx.pressed(32)
+                load_chapter(0)
+        elif ST == "chap"
+            var ops = OPT[IDX]
+            var k = 0
+            while k < len(ops)
+                if igfx.pressed(49 + k)
+                    if CHA[IDX]["k"] == "charge"
+                        start_charge()
+                    else
+                        apply_choice(k)
+                    k = len(ops)
+                k = k + 1
+            if ST == "chap"
+                if CHA[IDX]["k"] == "charge"
+                    if igfx.pressed(13) or igfx.pressed(32)
+                        start_charge()
+        elif ST == "result"
+            if igfx.pressed(13) or igfx.pressed(32)
+                advance()
+        elif ST == "charge"
+            in_charge(dt)
+        elif ST == "end"
+            if igfx.pressed(82)
+                restart()
+            if igfx.pressed(13) or igfx.pressed(32)
+                ST = "title"
+        elif ST == "fail"
+            if igfx.pressed(82)
+                restart()
+            if igfx.pressed(13) or igfx.pressed(32)
+                ST = "title"
+
+        draw_frame(CV)
+        igfx.present(CV)
+    igfx.close(CV)
+    print("结束")
+    return 0
+
+def advance()
+    if CG_DONE == true
+        CG_DONE = false
+    if IDX + 1 < len(CHA)
+        load_chapter(IDX + 1)
+    else
+        ST = "end"
+    return true
+
+main()

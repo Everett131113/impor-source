@@ -1,0 +1,269 @@
+{
+  "bomFormat": "Impor-SBOM",
+  "specVersion": "1.0",
+  "metadata": {
+    "component": "Impor (I++)",
+    "version": "5.17",
+    "note": "生成方式：python tools/gen_sbom.py（离线、不解析依赖图）"
+  },
+  "source": {
+    "files": 1098,
+    "lines": 474655,
+    "components": [
+      {
+        "type": "source-collection",
+        "language": "impor",
+        "files": 772,
+        "lines": 294566,
+        "bytes": 10482988,
+        "share_of_lines": 62.1
+      },
+      {
+        "type": "source-collection",
+        "language": "c",
+        "files": 91,
+        "lines": 74398,
+        "bytes": 3177755,
+        "share_of_lines": 15.7
+      },
+      {
+        "type": "source-collection",
+        "language": "python",
+        "files": 104,
+        "lines": 67323,
+        "bytes": 2752270,
+        "share_of_lines": 14.2
+      },
+      {
+        "type": "source-collection",
+        "language": "c-header",
+        "files": 101,
+        "lines": 36636,
+        "bytes": 1291901,
+        "share_of_lines": 7.7
+      },
+      {
+        "type": "source-collection",
+        "language": "powershell",
+        "files": 20,
+        "lines": 1483,
+        "bytes": 62175,
+        "share_of_lines": 0.3
+      },
+      {
+        "type": "source-collection",
+        "language": "batch",
+        "files": 10,
+        "lines": 249,
+        "bytes": 6935,
+        "share_of_lines": 0.1
+      }
+    ],
+    "largest": [
+      {
+        "lines": 9282,
+        "path": "impor/c_runtime.c"
+      },
+      {
+        "lines": 8871,
+        "path": "examples/底层/05_运算.c"
+      },
+      {
+        "lines": 8816,
+        "path": "examples/底层/ax_05.c"
+      },
+      {
+        "lines": 8785,
+        "path": "impor/impor_bench.c"
+      },
+      {
+        "lines": 7573,
+        "path": "bootstrap/imporc_hot.impor"
+      },
+      {
+        "lines": 7560,
+        "path": "bootstrap/imporc_hot2.impor"
+      },
+      {
+        "lines": 7536,
+        "path": "bootstrap/imporc_pr.impor"
+      },
+      {
+        "lines": 7534,
+        "path": "bootstrap/imporc_p14.impor"
+      },
+      {
+        "lines": 7529,
+        "path": "bootstrap/imporc.impor"
+      },
+      {
+        "lines": 7511,
+        "path": "bootstrap/imporc_pf6.impor"
+      }
+    ]
+  },
+  "artifacts": [
+    {
+      "path": "impor_native.exe",
+      "bytes": 1341440,
+      "sha256": "81bdc5e7b4a7f819b1bf29b3ac96c93ca4074d648232f0101922c24ca60fd1a2"
+    },
+    {
+      "path": "impor/imporc.exe",
+      "bytes": 2785792,
+      "sha256": "4bb4c3c50bbbab21c05bf586b51a8e6d91bad41b7fd88a8797e39be8d1eeebf9"
+    },
+    {
+      "path": "dist/ImporPortable.exe",
+      "bytes": 13807715,
+      "sha256": "de216d623a5d556d823d4fec6251364273edf73610ae94cf5bc1270740c3a813"
+    },
+    {
+      "path": "impor/tcc/win32/tcc.exe",
+      "bytes": 20992,
+      "sha256": "11b86934bb2833f57fa0453a605ca342aee9207e193faea9b973baa2b2b4c35b"
+    }
+  ],
+  "externalDependencies": [
+    {
+      "name": "tcc (Tiny C Compiler)",
+      "kind": "bundled-toolchain",
+      "path": "impor/tcc/win32/tcc.exe",
+      "note": "随包分发，用于 32 位产物；缺失时 build 退化为需要系统 gcc"
+    },
+    {
+      "name": "Windows 系统 DLL (kernel32/user32/advapi32/ws2_32 等)",
+      "kind": "os-provided",
+      "path": null,
+      "note": "由操作系统提供，不随包分发；FFI 白名单在 .impor/ffi_allow.json 内"
+    },
+    {
+      "name": "certutil.exe",
+      "kind": "os-provided",
+      "path": null,
+      "note": "仅 --sealed 打印 SHA-256 时调用；缺失时只少一行哈希，不影响产物"
+    },
+    {
+      "name": "gcc (可选)",
+      "kind": "optional-build-tool",
+      "path": null,
+      "note": "存在时 build 默认走 gcc -O2（产物更大但更快）；不存在则用随包 tcc"
+    }
+  ],
+  "buildProperties": {
+    "networkRequired": false,
+    "telemetry": false,
+    "reproducibleCanonical": "see tools/repro_build.ps1",
+    "sealedDelivery": "impor build --sealed"
+  },
+  "excludedGeneratedC": [
+    {
+      "path": "_ir_iter2.c",
+      "bytes": 373500
+    },
+    {
+      "path": "bench7.c",
+      "bytes": 358158
+    },
+    {
+      "path": "bench8.c",
+      "bytes": 357283
+    },
+    {
+      "path": "bench9.c",
+      "bytes": 361771
+    },
+    {
+      "path": "c1.c",
+      "bytes": 355684
+    },
+    {
+      "path": "examples/底层/out2.c",
+      "bytes": 354130
+    },
+    {
+      "path": "h1.c",
+      "bytes": 355684
+    },
+    {
+      "path": "impor/out2.c",
+      "bytes": 940672
+    },
+    {
+      "path": "impor_bench.c",
+      "bytes": 330842
+    },
+    {
+      "path": "impor_repl.c",
+      "bytes": 330592
+    },
+    {
+      "path": "impor_teach_grade.c",
+      "bytes": 330843
+    },
+    {
+      "path": "imporc_axerr.c",
+      "bytes": 758784
+    },
+    {
+      "path": "imporc_base.c",
+      "bytes": 757299
+    },
+    {
+      "path": "imporc_core/src/ucd/ucd_tables.c",
+      "bytes": 16617126
+    },
+    {
+      "path": "imporc_new.c",
+      "bytes": 741094
+    },
+    {
+      "path": "imporc_new2.c",
+      "bytes": 741094
+    },
+    {
+      "path": "imporc_new3.c",
+      "bytes": 742262
+    },
+    {
+      "path": "imporc_new4.c",
+      "bytes": 750566
+    },
+    {
+      "path": "iter.c",
+      "bytes": 373893
+    },
+    {
+      "path": "lib.c",
+      "bytes": 340264
+    },
+    {
+      "path": "plain.c",
+      "bytes": 374648
+    },
+    {
+      "path": "r1.c",
+      "bytes": 374648
+    },
+    {
+      "path": "r2.c",
+      "bytes": 374648
+    },
+    {
+      "path": "spd.c",
+      "bytes": 356087
+    },
+    {
+      "path": "spd_cli19.c",
+      "bytes": 368984
+    },
+    {
+      "path": "spd_new.c",
+      "bytes": 368606
+    },
+    {
+      "path": "t_str_after.c",
+      "bytes": 374169
+    }
+  ]
+}

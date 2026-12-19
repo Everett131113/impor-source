@@ -1,0 +1,65 @@
+// ============================================================
+// _net_loopback.impor —— inet 原生层回环自检（不开窗口，纯 FFI）
+//    在 Igame 库根目录跑： py -3.11 Impor.py run _net_loopback.impor
+// 验证：UDP 宣告可被同机监听收到并解析；TCP 回环可连上、收齐一行消息。
+// ============================================================
+
+import inet
+
+var PASS = 0
+var FAIL = 0
+
+def ver(name, cond)
+    if cond
+        PASS = PASS + 1
+        print("  ok   " + name)
+    else
+        FAIL = FAIL + 1
+        print("  FAIL " + name)
+    return true
+
+def main()
+    print("== inet UDP 回环 ==")
+    inet.init()
+    var ls = inet.udp_listen(inet.UDP_PORT)
+    ver("UDP 监听建立", ls != 0)
+    inet.udp_announce("room netduel 50606 测试房", "127.0.0.1", inet.UDP_PORT)
+    var got = []
+    var k = 0
+    while k < 10 and len(got) == 0
+        got = inet.udp_poll(ls)
+        k = k + 1
+    ver("UDP 收到宣告", len(got) > 0)
+    if len(got) > 0
+        ver("UDP 解析房间行", strcut(got[0]["msg"], 0, 4) == "room")
+        ver("UDP 解析回环地址", got[0]["ip"] == "127.0.0.1")
+    inet.udp_close(ls)
+
+    print("== inet TCP 回环 ==")
+    var sv = inet.listen(50977)
+    ver("TCP 监听建立", sv != 0)
+    var cl = inet.connect("127.0.0.1", 50977)
+    ver("TCP 客户端连接", cl != 0)
+    var rd = inet.wait_read([sv], 500)
+    var svc = 0
+    if len(rd) > 0
+        svc = inet.accept(sv)
+    ver("TCP 服务端接受", svc != 0)
+    if cl != 0 and svc != 0
+        inet.send(cl, "state 1 2 3")
+        var rd2 = inet.wait_read([svc], 500)
+        var txt = ""
+        if len(rd2) > 0
+            txt = inet.recv(svc, 256)
+        ver("TCP 回环收到消息", strcut(txt, 0, 5) == "state")
+    inet.close(cl)
+    inet.close(sv)
+
+    print("")
+    print("通过 " + to_str(PASS) + " 项，失败 " + to_str(FAIL) + " 项")
+    if FAIL > 0
+        exit(1)
+    exit(0)
+    return 0
+
+main()

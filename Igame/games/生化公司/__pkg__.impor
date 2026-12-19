@@ -1,0 +1,5 @@
+// 别名包："生化公司" -> biocomp
+// 用法：import 生化公司  或者双击同名的 玩《生化公司》.bat
+import launcher as lch
+
+lch.play_game("biocomp")

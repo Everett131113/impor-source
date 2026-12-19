@@ -1,0 +1,55 @@
+// 同进程 A/B：旧写法（四次 _px 函数调用）vs 新写法（内联缩放），交替多轮
+import igfx
+
+def px(cv, v)
+    var s = cv.get("sc")
+    if s == none
+        return int(v)
+    return int(v * s + 0.5)
+
+// 旧写法复刻：每次 4 次 _px 调用
+def rect_old(cv, x, y, w, h, color)
+    var g = igfx.libs()["g"]
+    var mem = cv["mem"]
+    var x0 = px(cv, x)
+    var y0 = px(cv, y)
+    var x1 = px(cv, x + w)
+    var y1 = px(cv, y + h)
+    ffi_call(g, "PatBlt",[mem, x0, y0, x1 - x0, y1 - y0, 15728673], "bool",["int", "int", "int", "int", "int", "int"])
+    return true
+
+def main()
+    var cv = igfx.init(600, 660, "bench ab")
+    var c = igfx.rgb(200, 200, 200)
+    var N = 600
+    var i = 0
+    while i < 50
+        igfx.rect(cv, 10, 10, 100, 20, c)
+        rect_old(cv, 10, 10, 100, 20, c)
+        i = i + 1
+    var to = 0.0
+    var tn = 0.0
+    var r = 0
+    var t0 = 0.0
+    var t1 = 0.0
+    var t2 = 0.0
+    while r < 5
+        t0 = clock()
+        i = 0
+        while i < N
+            rect_old(cv, 10 +(i % 100), 40, 100, 20, c)
+            i = i + 1
+        t1 = clock()
+        i = 0
+        while i < N
+            igfx.rect(cv, 10 +(i % 100), 40, 100, 20, c)
+            i = i + 1
+        t2 = clock()
+        to = to +(t1 - t0)
+        tn = tn +(t2 - t1)
+        r = r + 1
+    print("旧", int(to * 1000000.0 / (N * 5)), "us/次 · 新", int(tn * 1000000.0 / (N * 5)), "us/次 · 提速到", int(to * 100.0 / tn), "%")
+    igfx.close(cv)
+    return 0
+
+main()

@@ -1,0 +1,519 @@
+// ============================================================
+// 《涨潮线》 Last Waterline
+// ------------------------------------------------------------
+// 一夜之间城里开始进水。水不商量，只往上。
+// 街上唯一能做的事：找到更高的地方。
+//
+// 段落由四首曲子划分：
+//   rise  → 楼里还在走的时候（轻、宽）
+//   surge → 水从街口推过来（亮、压满）
+//   deep  → 水已经进楼（闷、沉）
+//   drums → 每一次脉冲，水位跳一格
+//
+// 操作：W/S 前后 · A/D 平移 · ←/→ 转身 · ↑/↓ 抬头 · 空格 跳 · Shift 快走
+// 渲染：native/rain3d.dll（C 软光栅），Impor 管世界、碰撞、水位、音乐
+// ====================================
+
+import igfx
+import iaudio
+import iwav
+import imath as math
+var W = 900
+var H = 600
+var EYE = 1.62
+var FOV = 1.06
+var SPEED = 3.05
+var GRAV = 15.0
+var JUMP = 5.0
+var DLL = "C:/Users/41482/Desktop/Impor_Master_Files/Igame/native/rain3d.dll"
+
+var T_RISE = "lastwater_rise"
+var T_SURGE = "lastwater_surge"
+var T_DEEP = "lastwater_deep"
+var T_DRUMS = "lastwater_drums"
+
+// 世界盒子：[x0, z0, x1, z1, y0, y1, tex, shade]
+var B = []
+var LAMPS = []
+var LIB = none
+var NATIVE = false
+var RSW = W
+var RSH = H
+
+var ST = { }
+
+def reset_trip()
+    ST = { }
+    ST["px"] = 0.0
+    ST["pz"] = 9.0
+    ST["h"] = 0.0
+    ST["vy"] = 0.0
+    ST["yaw"] = 0.0
+    ST["pitch"] = 0.10
+    ST["cf"] = 1.0
+    ST["sf"] = 0.0
+    ST["t"] = 0.0
+    ST["wy"] = 0.40
+    ST["pulse_t"] = 8.5
+    ST["pulse_flash"] = 0.0
+    ST["pulse_n"] = 0
+    ST["music"] = "rise"
+    ST["end_k"] = 0
+    ST["end_t"] = 0.0
+    ST["quit"] = 0
+    ST["bob"] = 0.0
+    ST["walk"] = 0.0
+    ST["drag"] = 0
+    ST["lx"] = 0
+    ST["ly"] = 0
+    return true
+
+// ---------- 造世界 ----------
+def add_box(x0, z0, x1, z1, y0, y1, tex, sh)
+    B.append([x0, z0, x1, z1, y0, y1, tex, sh])
+    return true
+
+def build_city()
+    B = []
+    LAMPS = []
+    var i = 0
+    var z0 = 0.0
+    var hh = 0.0
+    // 左墙：一整排贴着巷子的楼，砖和灰泥交替
+    i = 0
+    while i < 8
+        z0 =-6.0 + i * 10.0
+        hh = 9.0 +(i % 4) * 1.5
+        add_box(-19.0, z0,-3.40, z0 + 9.2, 0.0, hh, 1 +(i % 2), 0.86)
+        i = i + 1
+    // 右墙：塔楼那一段先空出来
+    i = 0
+    while i < 8
+        z0 =-6.0 + i * 10.0
+        hh = 8.0 +((i + 2) % 4) * 1.6
+        if z0 + 9.2 < 39.0 or z0 > 59.0
+            add_box(3.40, z0, 19.0, z0 + 9.2, 0.0, hh, 1 +((i + 1) % 2), 0.82)
+        i = i + 1
+    add_box(3.40, 33.2, 19.0, 40.0, 0.0, 13.0, 2, 0.86)
+    // 塔楼：巷子尽头右侧，16m，全场最高；天台是唯一的岸
+    add_box(3.40, 40.0, 19.0, 59.0, 0.0, 16.0, 2, 0.90)
+    // 巷口封死，巷尾也封死：这条巷子只有往上一条路
+    add_box(-3.40,-5.0, 3.40,-2.2, 0.0, 11.0, 1, 0.78)
+    add_box(-19.0, 70.0, 19.0, 72.4, 0.0, 12.5, 1, 0.84)
+    // 外挂楼梯：贴着右墙，55 级，每十四级一处平台
+    i = 0
+    while i < 55
+        z0 = 18.0 + i * 0.63
+        if i % 14 == 13
+            add_box(0.32, z0, 3.40, z0 + 0.66, 0.0,(i + 1) * 0.29, 2, 0.95)
+        else
+            add_box(1.05, z0, 3.40, z0 + 0.66, 0.0,(i + 1) * 0.29, 2, 0.92)
+        i = i + 1
+    // 天台：护栏、水塔、排气管
+    add_box(3.40, 40.0, 19.0, 40.35, 16.0, 16.95, 7, 0.85)
+    add_box(3.40, 58.65, 19.0, 59.0, 16.0, 16.95, 7, 0.85)
+    add_box(18.65, 40.0, 19.0, 59.0, 16.0, 16.95, 7, 0.85)
+    add_box(11.6, 45.2, 15.2, 48.6, 16.0, 19.4, 8, 0.92)
+    add_box(8.40, 52.6, 9.60, 53.8, 16.0, 17.7, 7, 0.88)
+    // 左边的门、招牌、雨棚
+    add_box(-3.40, 3.20,-3.26, 4.25, 0.0, 2.15, 3, 0.95)
+    add_box(-3.40, 3.15,-3.22, 4.30, 2.20, 2.62, 5, 1.00)
+    add_box(-3.40, 13.80,-3.26, 14.85, 0.0, 2.15, 3, 0.90)
+    add_box(-3.40, 13.75,-3.22, 14.90, 2.20, 2.62, 5, 0.85)
+    add_box(-3.40, 24.40,-3.26, 25.45, 0.0, 2.15, 3, 0.95)
+    add_box(-3.40, 24.35,-3.22, 25.50, 2.20, 2.62, 9, 0.80)
+    add_box(-3.40, 35.60,-3.26, 36.65, 0.0, 2.15, 3, 0.88)
+    add_box(-3.40, 46.90,-3.26, 47.95, 0.0, 2.15, 3, 0.92)
+    add_box(-3.40, 46.85,-3.22, 48.00, 2.20, 2.62, 5, 0.90)
+    add_box(-3.40, 58.20,-3.26, 59.25, 0.0, 2.15, 3, 0.86)
+    add_box(-3.40, 12.20,-2.30, 13.90, 2.90, 3.02, 7, 0.90)
+    add_box(-3.40, 33.40,-2.30, 35.20, 2.90, 3.02, 7, 0.88)
+    add_box(-3.40, 55.60,-2.30, 57.30, 2.90, 3.02, 7, 0.86)
+    // 右边的门（楼梯开始之前那段）
+    add_box(3.26, 5.60, 3.40, 6.65, 0.0, 2.15, 3, 0.92)
+    add_box(3.22, 5.55, 3.40, 6.70, 2.20, 2.62, 5, 0.88)
+    add_box(3.26, 11.60, 3.40, 12.65, 0.0, 2.15, 3, 0.86)
+    // 空调外机：爬升途中抬头能看见的铁盒子
+    add_box(-3.40, 5.60,-2.78, 6.40, 3.60, 4.20, 7, 0.92)
+    add_box(-3.40, 27.80,-2.78, 28.60, 6.20, 6.80, 7, 0.90)
+    add_box(-3.40, 43.30,-2.78, 44.10, 9.10, 9.70, 7, 0.88)
+    add_box(2.78, 9.10, 3.40, 9.90, 5.10, 5.70, 7, 0.90)
+    // 落水管
+    add_box(-3.40, 8.00,-3.26, 8.16, 0.0, 13.2, 7, 0.90)
+    add_box(-3.40, 41.00,-3.26, 41.16, 0.0, 11.6, 7, 0.88)
+    add_box(3.26, 20.00, 3.40, 20.16, 0.0, 12.0, 7, 0.86)
+    // 几扇还亮着的窗
+    add_box(-3.42, 18.60,-3.30, 19.50, 6.40, 7.50, 12, 0.24)
+    add_box(-3.42, 29.20,-3.30, 30.10, 4.10, 5.20, 12, 0.18)
+    add_box(-3.42, 50.40,-3.30, 51.30, 7.30, 8.40, 12, 0.22)
+    add_box(3.30, 7.90, 3.42, 8.80, 5.80, 6.90, 12, 0.20)
+    add_box(3.30, 26.30, 3.42, 27.20, 8.20, 9.30, 12, 0.16)
+    // 墙根的杂物
+    add_box(-3.10, 20.80,-2.40, 21.60, 0.0, 1.05, 8, 0.95)
+    add_box(2.60, 16.00, 3.20, 16.70, 0.0, 0.95, 8, 0.90)
+    // 巷子里的灯：左右交替，水面会各自拖一条倒影
+    LAMPS.append([-2.95, 5.5])
+    LAMPS.append([2.85, 12.0])
+    LAMPS.append([-2.95, 22.0])
+    LAMPS.append([-2.95, 34.0])
+    LAMPS.append([-2.95, 46.0])
+    LAMPS.append([2.85, 60.0])
+    return true
+
+def r3_open()
+    LIB = ffi_open(DLL)
+    return true
+
+def r3_init(w, h)
+    if LIB == none
+        return false
+    var r = ffi_call(LIB, "r3_init",[w, h], "int",["int", "int"])
+    if r != 1
+        return false
+    NATIVE = true
+    return true
+
+def r3_city()
+    if LIB == none
+        return false
+    ffi_call(LIB, "r3_city_reset",[], "void",[])
+    var i = 0
+    var b = []
+    while i < len(B)
+        b = B[i]
+        ffi_call(LIB, "r3_addbox",[b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]], "void",["float", "float", "float", "float", "float", "float", "float", "float"])
+        i = i + 1
+    i = 0
+    while i < len(LAMPS)
+        ffi_call(LIB, "r3_addlamp",[LAMPS[i][0], 3.1, LAMPS[i][1], 1.0], "void",["float", "float", "float", "float"])
+        i = i + 1
+    ffi_call(LIB, "r3_bake",[-24.0,-10.0, 24.0, 80.0], "void",["float", "float", "float", "float"])
+    ffi_call(LIB, "r3_setrain",[560.0], "void",["float"])
+    return true
+
+// ---------- 碰撞 ----------
+def ground_at(x, z, h)
+    var best = 0.0
+    var i = 0
+    var b = []
+    while i < len(B)
+        b = B[i]
+        if x > b[0] - 0.16 and x < b[2] + 0.16 and z > b[1] - 0.16 and z < b[3] + 0.16
+            if b[5] <= h + 0.46 and b[5] > best
+                best = b[5]
+        i = i + 1
+    return best
+
+def blocked(x, z, h)
+    var i = 0
+    var b = []
+    while i < len(B)
+        b = B[i]
+        if x > b[0] - 0.30 and x < b[2] + 0.30 and z > b[1] - 0.30 and z < b[3] + 0.30
+            if b[4] < h + 1.58 and b[5] > h + 0.46
+                return true
+        i = i + 1
+    return false
+
+// ---------- 音乐 ----------
+def set_music(k)
+    if ST["music"] == k
+        return false
+    if iaudio.is_ready() == true == false
+        return false
+    iaudio.stop_all()
+    ST["music"] = k
+    if k == "rise"
+        iaudio.play(T_RISE, true)
+        iaudio.set_track_volume(T_RISE, 620)
+    if k == "surge"
+        iaudio.play(T_SURGE, true)
+        iaudio.set_track_volume(T_SURGE, 520)
+    if k == "deep"
+        iaudio.play(T_DEEP, true)
+        iaudio.set_track_volume(T_DEEP, 560)
+    if k == "drums"
+        iaudio.play(T_DRUMS, true)
+        iaudio.set_track_volume(T_DRUMS, 500)
+    return true
+
+def start_bgm()
+    if iwav.adopt(T_RISE) == none
+        return false
+    if iwav.adopt(T_SURGE) == none
+        return false
+    if iwav.adopt(T_DEEP) == none
+        return false
+    if iwav.adopt(T_DRUMS) == none
+        return false
+    if iaudio.init() == false
+        return false
+    iaudio.play(T_RISE, true)
+    iaudio.set_track_volume(T_RISE, 620)
+    return true
+
+// ---------- 输入 ----------
+def look(cv, dt)
+    var turn = 0.0
+    var nod = 0.0
+    if igfx.key(37)
+        turn = turn - 2.1 * dt
+    if igfx.key(39)
+        turn = turn + 2.1 * dt
+    if igfx.key(38)
+        nod = nod + 1.4 * dt
+    if igfx.key(40)
+        nod = nod - 1.4 * dt
+    var m = igfx.mouse(cv)
+    if igfx.down(cv)
+        if ST["drag"] == 0
+            ST["drag"] = 1
+            ST["lx"] = m["x"]
+            ST["ly"] = m["y"]
+        turn = turn -(m["x"] - ST["lx"]) * 0.0055
+        nod = nod -(m["y"] - ST["ly"]) * 0.0055
+        ST["lx"] = m["x"]
+        ST["ly"] = m["y"]
+    else
+        ST["drag"] = 0
+    if turn != 0.0
+        ST["yaw"] = ST["yaw"] + turn
+        ST["cf"] = math.cos(ST["yaw"])
+        ST["sf"] = math.sin(ST["yaw"])
+    if nod != 0.0
+        var p = ST["pitch"] + nod
+        if p > 1.10
+            p = 1.10
+        if p <-0.95
+            p =-0.95
+        ST["pitch"] = p
+    return true
+
+// ---------- 每帧 ----------
+def step(cv, dt)
+    var t = ST["t"] + dt
+    ST["t"] = t
+    look(cv, dt)
+
+    var fw = 0.0
+    var sd = 0.0
+    if igfx.key(87)
+        fw = 1.0
+    if igfx.key(83)
+        fw =-1.0
+    if igfx.key(65)
+        sd =-1.0
+    if igfx.key(68)
+        sd = 1.0
+    var sp = SPEED
+    if igfx.key(16)
+        sp = SPEED * 1.6
+    // 水里的阻力
+    if ST["h"] < ST["wy"] - 0.05
+        sp = sp * 0.55
+
+    var cf = ST["cf"]
+    var sf = ST["sf"]
+    if fw != 0.0 or sd != 0.0
+        var mx =(fw * sf + sd * cf) * sp * dt
+        var mz =(fw * cf - sd * sf) * sp * dt
+        if blocked(ST["px"] + mx, ST["pz"], ST["h"]) == false
+            ST["px"] = ST["px"] + mx
+        if blocked(ST["px"], ST["pz"] + mz, ST["h"]) == false
+            ST["pz"] = ST["pz"] + mz
+        ST["walk"] = ST["walk"] + dt * sp
+
+    // 重力 / 落地 / 跳
+    var gh = ground_at(ST["px"], ST["pz"], ST["h"])
+    if ST["h"] <= gh + 0.02 and ST["vy"] <= 0.1
+        ST["h"] = gh
+        ST["vy"] = 0.0
+        if igfx.key(32)
+            ST["vy"] = JUMP
+            ST["h"] = gh + 0.03
+    else
+        ST["vy"] = ST["vy"] - GRAV * dt
+        ST["h"] = ST["h"] + ST["vy"] * dt
+        if ST["h"] <= gh and ST["vy"] <= 0.0
+            ST["h"] = gh
+            ST["vy"] = 0.0
+    if ST["h"] < 0.0
+        ST["h"] = 0.0
+
+    // 水位：每 8.5 秒一次脉冲，跳 0.95m
+    ST["pulse_t"] = ST["pulse_t"] - dt
+    if ST["pulse_t"] <= 0.0
+        ST["pulse_t"] = 8.5
+        ST["wy"] = ST["wy"] + 0.95
+        ST["pulse_n"] = ST["pulse_n"] + 1
+        ST["pulse_flash"] = 1.0
+        set_music("drums")
+    if ST["pulse_flash"] > 0.0
+        ST["pulse_flash"] = ST["pulse_flash"] - dt * 0.55
+        if ST["pulse_flash"] < 0.0
+            ST["pulse_flash"] = 0.0
+
+    // 段落切换
+    var gap = ST["wy"] - ST["h"]
+    if ST["pulse_flash"] == 0.0
+        if gap <-3.2
+            set_music("rise")
+        if gap >=-3.2 and gap < 0.1
+            set_music("surge")
+        if gap >= 0.1
+            set_music("deep")
+
+    // 结局判定
+    if ST["end_k"] == 0
+        if ST["h"] >= 15.85
+            ST["end_k"] = 1
+            ST["end_t"] = 0.0
+            if iaudio.is_ready() == true
+                iaudio.stop_all()
+        if ST["wy"] - ST["h"] >= 1.35
+            ST["end_k"] = 2
+            ST["end_t"] = 0.0
+            if iaudio.is_ready() == true
+                iaudio.stop_all()
+    if ST["end_k"] != 0
+        ST["end_t"] = ST["end_t"] + dt
+        if igfx.pressed(82)
+            reset_trip()
+            if iaudio.is_ready() == true
+                iaudio.stop_all()
+            set_music("rise")
+    if igfx.pressed(27)
+        ST["quit"] = 1
+    ST["bob"] = math.sin(ST["walk"] * 3.4) * 0.035
+    return true
+
+// ---------- 画面 ----------
+def r3_frame()
+    var vy = ST["h"] + EYE + ST["bob"]
+    var shk = 0.0
+    if ST["pulse_flash"] > 0.0
+        shk = ST["pulse_flash"] * 0.05
+    ffi_call(LIB, "r3_water_set",[ST["wy"]], "void",["float"])
+    ffi_call(LIB, "r3_cam",[ST["px"], vy + shk, ST["pz"], ST["yaw"], ST["pitch"], FOV], "void",["float", "float", "float", "float", "float", "float"])
+    ffi_call(LIB, "r3_glow_clear",[], "void",[])
+    var i = 0
+    var lp = []
+    while i < len(LAMPS)
+        lp = LAMPS[i]
+        if lp[1] > ST["wy"]
+            ffi_call(LIB, "r3_glow",[lp[0], 3.1, lp[1], 0.55, 1.0, 0.80, 0.45], "void",["float", "float", "float", "float", "float", "float", "float"])
+        i = i + 1
+    ffi_call(LIB, "r3_render",[ST["t"]], "void",["float"])
+    return true
+
+def bar(cv, x, y, w, h, p, col, bg)
+    igfx.rect(cv, x, y, w, h, bg)
+    var ww = int(w * p)
+    if ww > 0
+        igfx.rect(cv, x, y, ww, h, col)
+    return true
+
+def draw_hud(cv)
+    igfx.text(cv, 22, 18, "涨潮线", 15, 0, igfx.rgb(198, 210, 224))
+    igfx.text(cv, 22, 40, "水下 " + to_str(ST["wy"] - ST["h"]) + " m", 13, 0, igfx.rgb(146, 166, 190))
+    var hp = ST["h"] / 16.0
+    if hp > 1.0
+        hp = 1.0
+    igfx.text(cv, 22, 62, "高度 " + to_str(ST["h"]) + " m", 13, 0, igfx.rgb(214, 190, 140))
+    bar(cv, 22, 82, 150, 5, hp, igfx.rgb(198, 164, 96), igfx.rgb(28, 30, 36))
+    // 下一次脉冲的倒计时
+    var pp = 1.0 - ST["pulse_t"] / 8.5
+    bar(cv, 22, 92, 150, 3, pp, igfx.rgb(120, 82, 78), igfx.rgb(24, 26, 32))
+    if ST["pulse_flash"] > 0.0
+        igfx.text(cv, 22, 106, "又涨了一格", 13, 0, igfx.rgb(226, 132, 112))
+    igfx.text(cv, 22, H - 34, "W/S 前后　A/D 平移　空格 跳　←/→ 转身　↑/↓ 抬头　Shift 快走　ESC 退出", 12, 0, igfx.rgb(128, 138, 152))
+    // 高度提示：往上看
+    if ST["h"] < 3.0
+        igfx.text(cv, W - 300, 20, "楼梯在街右侧，往上", 13, 0, igfx.rgb(168, 152, 116))
+    return true
+
+def draw_end(cv)
+    var k = ST["end_t"]
+    var a = 0.0
+    if k > 1.2
+        a = 1.0
+    igfx.rect(cv, 0, 0, W, H, igfx.rgb(6, 8, 11))
+    if ST["end_k"] == 1
+        igfx.text(cv, W / 2 - 60, H / 2 - 40, "天台", 26, 0, igfx.rgb(214, 222, 232))
+        igfx.text(cv, W / 2 - 190, H / 2 + 10, "雨在你脚下停了。水还在涨，但到不了这里。", 14, 0, igfx.rgb(148, 162, 180))
+        igfx.text(cv, W / 2 - 120, H / 2 + 44, "你一共听见 " + to_str(ST["pulse_n"]) + " 次涨水。", 13, 0, igfx.rgb(120, 132, 148))
+    else
+        igfx.text(cv, W / 2 - 90, H / 2 - 40, "没过了", 26, 0, igfx.rgb(190, 202, 216))
+        igfx.text(cv, W / 2 - 178, H / 2 + 10, "水从下面抱住你的时候，比雨温柔。", 14, 0, igfx.rgb(148, 162, 180))
+        igfx.text(cv, W / 2 - 108, H / 2 + 44, "你停在 " + to_str(ST["h"]) + " 米。", 13, 0, igfx.rgb(120, 132, 148))
+    if k > 3.0
+        igfx.text(cv, W / 2 - 92, H / 2 + 96, "R 再来一次　·　ESC 退出", 13, 0, igfx.rgb(96, 108, 124))
+    return true
+
+def main()
+    var cv = igfx.init(W, H, "涨潮线 · 雨夜")
+    if cv == none
+        print("窗口创建失败")
+        return 0
+    var pw = cv["sw"]
+    var ph = cv["sh"]
+    var budget = 430000
+    var rw = pw
+    var rh = ph
+    if pw * ph > budget
+        var sc = math.sqrt(budget /(pw * ph))
+        rw = int(pw * sc)
+        rh = int(ph * sc)
+    print("窗口 " + to_str(cv["w"]) + "x" + to_str(cv["h"]) + " / 渲染 " + to_str(rw) + "x" + to_str(rh))
+    if r3_open() == false
+        print("找不到 native/rain3d.dll")
+        igfx.close(cv)
+        return 1
+    if r3_init(rw, rh) == false
+        print("渲染器初始化失败")
+        igfx.close(cv)
+        return 1
+    RSW = pw
+    RSH = ph
+    reset_trip()
+    build_city()
+    print("街区 " + to_str(len(B)) + " 块 / 灯 " + to_str(len(LAMPS)) + " 盏")
+    r3_city()
+    print("BGM: " + to_str(start_bgm()))
+    var last = clock()
+    var now = 0.0
+    var dt = 0.0
+    while igfx.quit(cv) == false
+        now = clock()
+        dt = now - last
+        last = now
+        if dt > 0.08
+            dt = 0.08
+        if ST["quit"] == 1
+            break
+        if ST["end_k"] == 0
+            step(cv, dt)
+        else
+            ST["end_t"] = ST["end_t"] + dt
+            if igfx.pressed(82)
+                reset_trip()
+                if iaudio.is_ready() == true
+                    iaudio.stop_all()
+                set_music("rise")
+            if igfx.pressed(27)
+                break
+        if NATIVE
+            r3_frame()
+            ffi_call(LIB, "r3_present",[cv["mem"], RSW, RSH], "void",["int", "int", "int"])
+        if ST["end_k"] == 0
+            draw_hud(cv)
+        else
+            draw_end(cv)
+        igfx.present(cv)
+        if iaudio.is_ready() == true
+            iaudio.tick()
+    if iaudio.is_ready() == true
+        iaudio.stop_all()
+    igfx.close(cv)
+    return 0
+main()

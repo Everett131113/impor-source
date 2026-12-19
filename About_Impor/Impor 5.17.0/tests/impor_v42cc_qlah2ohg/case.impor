@@ -1,0 +1,15 @@
+def make_counter(start)
+    var count = start
+    def inc()
+        nonlocal set count = count + 1
+        return count
+    return inc
+var c1 = make_counter(0)
+print("c1:", c1(), c1(), c1())
+var c2 = make_counter(100)
+print("c2:", c2())
+def plus_one(x)
+    return x + 1
+def apply_twice(f, x)
+    return f(f(x))
+print("apply_twice(plus_one, 3) =", apply_twice(plus_one, 3))

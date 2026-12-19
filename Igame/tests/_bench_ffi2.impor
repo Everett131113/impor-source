@@ -1,0 +1,30 @@
+// 临时探针：分段测 FFI 成本，看是否有首次预热开销（跑完删）
+var k = ffi_open("C:/Windows/System32/kernel32.dll")
+
+def bench(n)
+    var t0 = clock()
+    var i = 0
+    while i < n
+        ffi_call(k, "GetTickCount", [], "int", [])
+        i = i + 1
+    var t1 = clock()
+    return int((t1 - t0) * 1000000)
+
+print("seg1 100: " + to_str(bench(100)) + "us")
+print("seg2 100: " + to_str(bench(100)) + "us")
+print("seg3 100: " + to_str(bench(100)) + "us")
+
+def bench2(n)
+    var t0 = clock()
+    var i = 0
+    while i < n
+        igfx_probe()
+        i = i + 1
+    var t1 = clock()
+    return int((t1 - t0) * 1000000)
+
+def igfx_probe()
+    ffi_call(k, "GetTickCount", [], "int", [])
+    return true
+
+print("via-fn 100: " + to_str(bench2(100)) + "us")

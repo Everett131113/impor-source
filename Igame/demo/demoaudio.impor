@@ -1,0 +1,152 @@
+// ============================================================
+// gaudio 演示 · 合成器（8 键音阶 + 波形预览 + 频谱条）
+// 运行： Impor run demoaudio.impor
+// 操作： 键盘 1~8 或点按琴键发声；空格 = 胜利音效；S = 扫升阶
+// 加 --smoke 自动弹一遍音阶后退出
+// ============================================================
+
+import tkinter as tk
+import sys
+import math
+import time
+import gaudio
+
+var W = 1000
+var H = 620
+var BG = "#0a1215"
+
+var root = tk.Tk()
+root.title("gaudio · 合成器")
+root.geometry("1000x620")
+var cv = tk.Canvas(root, {"width": W, "height": H, "bg": BG, "highlightthickness": 0})
+cv.pack()
+
+var ok = gaudio.init()
+print("mixer ready:", ok, "err:", gaudio.last_err())
+
+var NOTES = [261.6, 293.7, 329.6, 349.2, 392.0, 440.0, 493.9, 523.3]
+var NAMES = ["C", "D", "E", "F", "G", "A", "B", "C+"]
+
+cv.create_text(60, 44, {"text": "gaudio · 合成器", "anchor": "w", "fill": "#7ff0d2", "font": "{Microsoft YaHei} 26 bold"})
+cv.create_text(60, 84, {"text": "键盘 1~8 弹琴 · 空格 胜利音 · S 升阶 · 纯 Impor 合成 + winsound 播放", "anchor": "w", "fill": "#5b7f7c", "font": "{Microsoft YaHei} 13"})
+
+// 波形预览
+var wave_y = 150
+cv.create_rectangle(60, wave_y - 40, W - 60, wave_y + 40, {"fill": "#0f1d21", "outline": "#1d3b3b"})
+var wl = []
+var i = 0
+var n = 220
+while i < n
+    var x = 60 + (W - 120) * i / (n - 1)
+    var yy = wave_y + 30 * math.sin(i * 0.09)
+    wl.append([x, yy])
+    i = i + 1
+var wi = 0
+while wi < len(wl) - 1
+    cv.create_line(wl[wi][0], wl[wi][1], wl[wi + 1][0], wl[wi + 1][1], {"fill": "#3fd8b8", "width": 2})
+    wi = wi + 1
+
+// 琴键
+var KEY_X = 70
+var KEY_W = 104
+var KEY_GAP = 10
+var KEY_Y = 300
+var KEY_H = 210
+var keys = []
+i = 0
+while i < 8
+    var x0 = KEY_X + i * (KEY_W + KEY_GAP)
+    var rid = cv.create_rectangle(x0, KEY_Y, x0 + KEY_W, KEY_Y + KEY_H, {"fill": "#122426", "outline": "#2a5050", "width": 2})
+    var nid = cv.create_text(x0 + KEY_W / 2.0, KEY_Y + KEY_H - 34, {"text": NAMES[i], "fill": "#8fd8c8", "font": "{Microsoft YaHei} 20 bold"})
+    var kid = cv.create_text(x0 + KEY_W / 2.0, KEY_Y + 40, {"text": to_str(i + 1), "fill": "#3d6b68", "font": "{Microsoft YaHei} 14"})
+    keys.append([rid, x0, x0 + KEY_W, kid])
+    i = i + 1
+
+// 频谱条
+var bars = []
+i = 0
+while i < 26
+    var bx = 70 + i * 34
+    var bar = cv.create_rectangle(bx, 570, bx + 24, 570, {"fill": "#1a3a3a"})
+    bars.append(bar)
+    i = i + 1
+
+var level = 0.0
+var flash = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+var last_key = -1
+
+def press(idx)
+    if idx < 0 or idx > 7
+        return
+    gaudio.play_note(NOTES[idx])
+    flash[idx] = 1.0
+    var kk = keys[idx]
+    cv.itemconfigure(kk[0], {"fill": "#2fe0bc"})
+    cv.itemconfigure(kk[3], {"fill": "#04231e"})
+    level = 1.0
+    return true
+
+var smoke = false
+var argi = 1
+while argi < len(sys.argv)
+    if sys.argv[argi] == "--smoke"
+        smoke = true
+    argi = argi + 1
+
+var frames = 0
+var running = true
+var smoke_step = 0
+
+while running
+    frames = frames + 1
+    if smoke
+        if frames == 30
+            press(0)
+        if frames == 45
+            press(2)
+        if frames == 60
+            press(4)
+        if frames == 75
+            press(7)
+        if frames == 90
+            gaudio.win()
+            level = 1.0
+        if frames > 118
+            running = false
+    else
+        var z2 = 0
+    try
+        root.update()
+    catch err
+        running = false
+
+    // 衰减 + 重绘
+    i = 0
+    while i < 8
+        if flash[i] > 0.0
+            flash[i] = flash[i] - 0.08
+            if flash[i] <= 0.0
+                flash[i] = 0.0
+                var kk2 = keys[i]
+                cv.itemconfigure(kk2[0], {"fill": "#122426"})
+                cv.itemconfigure(kk2[3], {"fill": "#3d6b68"})
+        i = i + 1
+    if level > 0.0
+        level = level - 0.05
+        if level < 0.0
+            level = 0.0
+    var bi = 0
+    while bi < len(bars)
+        var tt = frames / 10.0 + bi * 0.7
+        var hgt = 8 + (34 + 46 * level) * (0.5 + 0.5 * math.sin(tt))
+        cv.coords(bars[bi], 70 + bi * 34, 570 - hgt, 70 + bi * 34 + 24, 570)
+        bi = bi + 1
+    time.sleep(0.016)
+
+print("frames:", frames, "mixer:", gaudio.is_ready(), "files:", len(gaudio.file_list()))
+gaudio.stop_all()
+try
+    root.destroy()
+catch err
+    var z3 = 0
+print("DEMOAUDIO DONE")

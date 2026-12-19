@@ -1,0 +1,5 @@
+// 别名包："雨夜擂台" -> ring
+// 用法：import 雨夜擂台  或者双击同名的 玩《雨夜擂台》.bat
+import launcher as lch
+
+lch.play_game("ring")

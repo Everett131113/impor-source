@@ -1,0 +1,131 @@
+# tools/fixpoint.impor —— 自举定点检查（纯 Impor，全程不碰 CPython）
+#
+# 干什么：用现有的 impor\imporc.exe 把 bootstrap\imporc.impor 编译三轮，
+#         然后比对第 2 轮和第 3 轮的产物是否逐字节相同。
+#         相同 = 编译器已经收敛（fixpoint），以后任何一轮重建都不会再变。
+#
+# 跑法（仓库根目录，任选其一）：
+#   impor_native.exe run tools/fixpoint.impor
+#   impor.exe run tools/fixpoint.impor
+#
+# 耗时参考（AMD 核显本）：一轮约 8 分钟，三轮约 24 分钟。
+# 5.17.11：替代原来的 tools/selfhost_fixpoint.py + bootstrap/selfhost_check.py。
+
+def basename(p)
+    var i = len(p) - 1
+    var c = ""
+    while i >= 0
+        set c = strcut(p, i, i + 1)
+        if c == "/"
+            return strcut(p, i + 1, len(p))
+        if c == "\\"
+            return strcut(p, i + 1, len(p))
+        set i = i - 1
+    return p
+
+def dirname(p)
+    var i = len(p) - 1
+    var c = ""
+    while i >= 0
+        set c = strcut(p, i, i + 1)
+        if c == "/"
+            return strcut(p, 0, i)
+        if c == "\\"
+            return strcut(p, 0, i)
+        set i = i - 1
+    return ""
+
+# 本脚本既可能在仓库根，也可能在 tools\ 里，往上找仓库根
+def home_dir()
+    var here = exedir()
+    if basename(here) == "impor"
+        return dirname(here)
+    if basename(here) == "tools"
+        return dirname(here)
+    return here
+
+def q(s)
+    return "\"" + s + "\""
+
+# 用 comp 编译 src，产物写到 out，返回退出码
+def build_with(comp, src, out, tag)
+    if not fileexists(comp)
+        print("  [失败] 找不到编译器：" + comp)
+        return 1
+    print("  " + tag)
+    print("    " + basename(comp) + "  ->  " + basename(out))
+    var rc = system(q(comp) + " build " + q(src) + " -o " + q(out) + " > nul 2>&1")
+    if rc != 0
+        print("    [失败] 退出码 " + to_str(rc))
+        return rc
+    if not fileexists(out)
+        print("    [失败] 没有生成产物")
+        return 1
+    print("    [完成] 已生成 " + basename(out))
+    return 0
+
+# 用 fc /b 做逐字节比较，0 表示完全一致
+def same_bytes(a, b)
+    if not fileexists(a)
+        return 0
+    if not fileexists(b)
+        return 0
+    var rc = system("fc /b " + q(a) + " " + q(b) + " > nul 2>&1")
+    if rc == 0
+        return 1
+    return 0
+
+var home = home_dir()
+var seed = home + "\\impor\\imporc.exe"
+var src = home + "\\bootstrap\\imporc.impor"
+var ra = home + "\\bootstrap\\_fix_r1.exe"
+var rb = home + "\\bootstrap\\_fix_r2.exe"
+var rc2 = home + "\\bootstrap\\_fix_r3.exe"
+
+print("=== Impor 自举定点检查 ===")
+print("仓库根   : " + home)
+print("源码     : " + src)
+print("起始编译 : " + seed)
+print("")
+
+if not fileexists(src)
+    print("[失败] 找不到编译器源码：" + src)
+    exit(1)
+if not fileexists(seed)
+    print("[失败] 找不到起始编译器：" + seed)
+    print("       先跑 tools/rebuild_imporc.impor 重建一个。")
+    exit(1)
+
+var r1 = build_with(seed, src, ra, "第 1 轮：现有编译器编自己")
+if r1 != 0
+    exit(1)
+
+var r2 = build_with(ra, src, rb, "第 2 轮：第 1 轮产物编自己")
+if r2 != 0
+    exit(1)
+
+var r3 = build_with(rb, src, rc2, "第 3 轮：第 2 轮产物编自己")
+if r3 != 0
+    exit(1)
+
+print("")
+print("=== 比对 ===")
+var s12 = same_bytes(ra, rb)
+var s23 = same_bytes(rb, rc2)
+
+if s12 == 1
+    print("第 1 轮 vs 第 2 轮：一致")
+else
+    print("第 1 轮 vs 第 2 轮：不同（说明起始编译器与当前的代码生成有差异，正常）")
+
+if s23 == 1
+    print("第 2 轮 vs 第 3 轮：一致  ★ 定点达成")
+    print("")
+    print("结论：编译器已收敛。从这一代起，重建不会再来回摆动。")
+    print("      可以把 " + basename(rb) + " 装成 impor\\imporc.exe。")
+    exit(0)
+else
+    print("第 2 轮 vs 第 3 轮：不同  × 还没收敛")
+    print("")
+    print("结论：编译器还没稳定，需要继续查 C 生成里跟自身产物相关的地方。")
+    exit(1)

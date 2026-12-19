@@ -1,0 +1,215 @@
+// ============================================================
+// Igame 核心 · ikeys（按键自定义面板，纯 Impor）
+// ------------------------------------------------------------
+// 点一行 → 按任意键 → 立刻写入 iconfig（落盘到 save/igame.ini）。
+// 冲突会标红提示（两个动作绑同一个键）。Esc 取消当前等待，再按一次关面板。
+//
+// 用法：
+//     import ikeys
+//     var kp = ikeys.create(cfg)
+//     ikeys.draw(kp, cv)
+//     if ikeys.handle(kp, cv) == "close"
+//         ...
+// ============================================================
+
+import igfx
+import iconfig
+
+var ACTIONS = ["up", "down", "left", "right", "fire", "start", "pause", "restart"]
+var LABELS = ["上移", "下移", "左移", "右移", "开火 / 确认", "开始", "暂停", "重新开始"]
+
+var PW = 470
+var ROW_H = 40
+var BAR_H = 48
+var FOOT_H = 56
+var ALPHA = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+def create(cfg)
+    return { "cfg": cfg, "wait":-1, "sel": 0, "hits": [], "flash": 0.0, "msg": "" }
+
+def key_name(vk)
+    var v = int(vk)
+    if v == 8
+        return "Backspace"
+    if v == 9
+        return "Tab"
+    if v == 13
+        return "Enter"
+    if v == 16
+        return "Shift"
+    if v == 17
+        return "Ctrl"
+    if v == 18
+        return "Alt"
+    if v == 27
+        return "Esc"
+    if v == 32
+        return "Space"
+    if v == 37
+        return "←"
+    if v == 38
+        return "↑"
+    if v == 39
+        return "→"
+    if v == 40
+        return "↓"
+    if v >= 48 and v <= 57
+        return strcut("0123456789", v - 48, v - 47)
+    if v >= 65 and v <= 90
+        return strcut(ALPHA, v - 65, v - 64)
+    if v >= 96 and v <= 105
+        return "小键盘" + strcut("0123456789", v - 96, v - 95)
+    if v >= 112 and v <= 123
+        return "F" + to_str(v - 111)
+    return "VK" + to_str(v)
+
+def _panel(w, h)
+    var ph = BAR_H + len(ACTIONS) * ROW_H + FOOT_H
+    return[int(w / 2.0 - PW / 2.0), int(h / 2.0 - ph / 2.0), PW, ph]
+
+def layout(kp, w, h)
+    var r = _panel(w, h)
+    var hits = []
+    var i = 0
+    while i < len(ACTIONS)
+        arrappend(hits,[ACTIONS[i], r[0] + 18, r[1] + BAR_H + i * ROW_H, r[2] - 36, ROW_H - 6])
+        i = i + 1
+    kp["hits"] = hits
+    return hits
+
+// 找与某动作绑同一键的另一个动作下标；没有返回 -1
+def _conflict_index(cfg, action, vk)
+    var i = 0
+    while i < len(ACTIONS)
+        if ACTIONS[i] != action
+            if iconfig.binding(cfg, ACTIONS[i]) == vk
+                return i
+        i = i + 1
+    return - 1
+
+// 对外：返回占用同一键的动作中文名；无冲突返回 ""
+def conflict_for(cfg, action, vk)
+    var i = _conflict_index(cfg, action, vk)
+    if i < 0
+        return ""
+    return LABELS[i]
+
+def _conflict(kp, action, vk)
+    return conflict_for(kp["cfg"], action, vk)
+
+def draw(kp, cv)
+    var w = igfx.size_w(cv)
+    var h = igfx.size_h(cv)
+    layout(kp, w, h)
+    var r = _panel(w, h)
+    var px = r[0]
+    var py = r[1]
+    igfx.rect(cv, px - 2, py - 2, PW + 4, r[3] + 4, igfx.rgb(8, 9, 14))
+    igfx.rect(cv, px, py, PW, r[3], igfx.rgb(20, 22, 30))
+    igfx.rect(cv, px, py, PW, BAR_H, igfx.rgb(38, 42, 56))
+    igfx.text_c(cv, w / 2.0, py + 12, "按键设置", 18, 1, igfx.rgb(240, 234, 216))
+
+    var i = 0
+    while i < len(ACTIONS)
+        var it = kp["hits"][i]
+        var act = ACTIONS[i]
+        var vk = iconfig.binding(kp["cfg"], act)
+        var waiting = kp["wait"] == i
+        var bg = igfx.rgb(28, 31, 40)
+        if waiting
+            bg = igfx.rgb(64, 54, 34)
+        elif kp["sel"] == i
+            bg = igfx.rgb(42, 47, 60)
+        igfx.rect(cv, it[1], it[2], it[3], it[4], bg)
+        igfx.text(cv, it[1] + 14, it[2] + 8, LABELS[i], 15, 1, igfx.rgb(214, 218, 228))
+        var kn = key_name(vk)
+        var kc = igfx.rgb(150, 220, 200)
+        if waiting
+            kn = "按任意键…"
+            kc = igfx.rgb(255, 220, 140)
+        var cf = _conflict(kp, act, vk)
+        if len(cf) > 0 and waiting == false
+            kc = igfx.rgb(238, 130, 130)
+        var kw = igfx.measure(cv, kn, 14, 1)
+        igfx.rect(cv, it[1] + it[3] - kw - 28, it[2] + 5, kw + 18, it[4] - 10, igfx.rgb(18, 20, 26))
+        igfx.text(cv, it[1] + it[3] - kw - 19, it[2] + 8, kn, 14, 1, kc)
+        i = i + 1
+
+    var foot = "点一行再按键即可改键 · Esc 取消 / 关闭 · 已写入 save/igame.ini"
+    if len(kp["msg"]) > 0
+        foot = kp["msg"]
+    igfx.text_c(cv, w / 2.0, py + r[3] - 34, foot, 12, 0, igfx.rgb(146, 154, 166))
+    return true
+
+// 返回 "" 或 "close"
+def handle(kp, cv)
+    var w = igfx.size_w(cv)
+    var h = igfx.size_h(cv)
+    layout(kp, w, h)
+    var m = igfx.mouse(cv)
+
+    if kp["wait"] >= 0
+        if igfx.pressed(27)
+            kp["wait"] =-1
+            kp["msg"] = "已取消"
+            return ""
+        var vk = 8
+        var found = 0
+        while vk < 255
+            if igfx.pressed(vk)
+                if found == 0
+                    found = vk
+            vk = vk + 1
+        if found > 0
+            var act = ACTIONS[kp["wait"]]
+            var old_vk = iconfig.binding(kp["cfg"], act)
+            var oi = _conflict_index(kp["cfg"], act, found)
+            if oi >= 0
+                var other = ACTIONS[oi]
+                iconfig.set_binding(kp["cfg"], other, old_vk)
+                iconfig.set_binding(kp["cfg"], act, found)
+                kp["msg"] = LABELS[kp["wait"]] + " 与「" + LABELS[oi] + "」互换：" + key_name(found) + " / " + key_name(old_vk)
+            else
+                iconfig.set_binding(kp["cfg"], act, found)
+                if found == old_vk
+                    kp["msg"] = LABELS[kp["wait"]] + " 未改动"
+                else
+                    kp["msg"] = LABELS[kp["wait"]] + " → " + key_name(found) + "，已保存"
+            kp["wait"] =-1
+        return ""
+
+    if igfx.pressed(38)
+        kp["sel"] = kp["sel"] - 1
+        if kp["sel"] < 0
+            kp["sel"] = len(ACTIONS) - 1
+    if igfx.pressed(40)
+        kp["sel"] = kp["sel"] + 1
+        if kp["sel"] >= len(ACTIONS)
+            kp["sel"] = 0
+    if igfx.pressed(13) or igfx.pressed(32)
+        kp["wait"] = kp["sel"]
+        kp["msg"] = ""
+        return ""
+    if igfx.pressed(27)
+        return "close"
+    if igfx.click(cv)
+        var j = 0
+        while j < len(kp["hits"])
+            var it = kp["hits"][j]
+            if m["x"] >= it[1] and m["x"] <= it[1] + it[3] and m["y"] >= it[2] and m["y"] <= it[2] + it[4]
+                kp["sel"] = j
+                kp["wait"] = j
+                kp["msg"] = ""
+                return ""
+            j = j + 1
+        var px = int(w / 2.0 - PW / 2.0)
+        var py = int(h / 2.0 -(BAR_H + len(ACTIONS) * ROW_H + FOOT_H) / 2.0)
+        if m["x"] < px or m["x"] > px + PW or m["y"] < py or m["y"] > py + BAR_H + len(ACTIONS) * ROW_H + FOOT_H
+            return "close"
+    return ""
+
+export create
+export draw
+export handle
+export key_name
+export conflict_for

@@ -1,0 +1,14 @@
+class A
+    var v = 5
+    def get(self)
+        return 42
+
+print("1")
+var a = new A
+print("2")
+print(type(a))
+print("3")
+print(a.v)
+print("4")
+print(a.get())
+print("5")

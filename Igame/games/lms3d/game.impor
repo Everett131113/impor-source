@@ -1,0 +1,759 @@
+// ============================================================
+// 《二万五千里 · 3D》  —— 二十三个关键节点，一站不落
+// ------------------------------------------------------------
+//   第一人称，你自己走。
+//   按住 → 走，松开就停。体力会耗尽；雪山上停下，会冻僵。
+//   每一站换天、换地、换光。走过去的人会一个一个变少。
+//
+//   渲染：纯 Impor 手写透视 + igfx 光栅，无第三方库
+//   音频：无
+// ------------------------------------------------------------
+//   键位：→ / D 走   E 吃一口   R 重来   ESC 退出
+// ============================================================
+import igfx
+
+// 命令行参数走语言内建 args()（不引 Python 的 sys）
+var ARGV = args()
+
+var W = 960
+var H = 600
+var MIDY = 300.0
+var FOC = 560.0
+var EYE = 1.62
+
+var CV = none
+
+var CAMZ = 0.0
+var STAM = 100.0
+var TEMP = 100.0
+var TROOPS = 86000
+var FOOD = 5
+var ST = "title"
+var T = 0.0
+var CARD = ""
+var CARDT = 0.0
+var FLASH = 0.0
+var NODE = 0
+var FPS = 0.0
+var BOB = 0.0
+var WALKING = false
+var STRIP = ""
+
+var NODEZ = []
+var NODED = []
+var NODEP = []
+var NODEN = []
+var NODET = []
+var NODEL = []
+var NODETH = []
+var THEMES = []
+
+def clampi(v, lo, hi)
+    if v < lo
+        return lo
+    if v > hi
+        return hi
+    return v
+
+def mixc(a, b, k)
+    var t = k
+    if t < 0.0
+        t = 0.0
+    if t > 1.0
+        t = 1.0
+    return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+
+def shade(c, k)
+    return [clampi(c[0] * k, 0.0, 255.0), clampi(c[1] * k, 0.0, 255.0), clampi(c[2] * k, 0.0, 255.0)]
+
+def cc(c)
+    return igfx.rgb(int(c[0]), int(c[1]), int(c[2]))
+
+def hh(v)
+    var x = v * 374761 + 12345
+    x = x - int(x / 1009) * 1009
+    if x < 0
+        x = 0 - x
+    return x
+
+def sx_of(x, rz)
+    return W / 2.0 + FOC * x / rz
+
+def sy_of(y, rz)
+    return MIDY - FOC * (y - EYE) / rz
+
+def sc_of(rz)
+    return FOC / rz
+
+// ---------------- 数据 ----------------
+def build()
+    NODEN = [
+        "出发 · 于都河", "突破四道封锁线", "血战湘江", "通道转兵", "黎平会议",
+        "强渡乌江", "攻占遵义", "遵义会议", "一渡赤水", "二渡赤水·娄山关",
+        "三渡赤水", "四渡赤水", "巧渡金沙江", "彝海结盟", "强渡大渡河",
+        "飞夺泸定桥", "翻越夹金山", "两河口会议", "过松潘草地", "突破腊子口",
+        "翻越六盘山", "到达吴起镇", "会宁会师"
+    ]
+    NODED = [
+        "1934.10.10", "1934.11.中", "1934.12.1", "1934.12.12", "1934.12.18",
+        "1935.1.1", "1935.1.7", "1935.1.15", "1935.1.29", "1935.2.26",
+        "1935.3.16", "1935.3.21", "1935.5.9", "1935.5.22", "1935.5.25",
+        "1935.5.29", "1935.6.12", "1935.6.26", "1935.8.21", "1935.9.17",
+        "1935.10.7", "1935.10.19", "1936.10.9"
+    ]
+    NODEP = [
+        "江西 于都", "湘南 封锁线", "广西 湘江", "湖南 通道", "贵州 黎平",
+        "贵州 乌江", "贵州 遵义", "贵州 遵义", "贵州 土城", "贵州 娄山关",
+        "贵州 茅台", "贵州 赤水", "云南 皎平渡", "四川 冕宁", "四川 安顺场",
+        "四川 泸定", "四川 夹金山", "四川 两河口", "四川 松潘", "甘肃 腊子口",
+        "宁夏 六盘山", "陕西 吴起镇", "甘肃 会宁"
+    ]
+    NODET = [
+        "八万六千人，夜里过浮桥。回头看不见岸。",
+        "三道封锁线都撕开了。追兵不到二十里。",
+        "浮桥炸了又架。江水是红的：人从水上过，也从水上沉。",
+        "往敌人薄弱的地方拐。这是第一次自己找路。",
+        "在一间木屋里，把队伍往贵州腹地引。",
+        "乌江天险，竹筏夜渡。江水比枪更冷。",
+        "进城的时候街上没有人，门缝里有眼睛。",
+        "火盆烧着炭。方向在这里被改正过来。",
+        "土城一仗没打好。第一次渡过赤水，往西。",
+        "娄山关的石头是白的，血落在上面看得清。",
+        "第三次渡回河这边。敌人又被牵着走。",
+        "第四次。然后在贵阳边上消失。",
+        "七条小船，九天九夜。船工的手一直在抖。",
+        "彝海边上一碗酒。刘伯承和小叶丹喝下去。",
+        "十七个人，一条船。对岸的枪口亮着。",
+        "桥板被抽走，只剩十三根铁索。二十二个人爬过去。",
+        "海拔四千米。空气薄得像纸，坐下的人没有站起来。",
+        "两河口。往北，还是往南，在这里定下来。",
+        "七天七夜。野菜、皮带、泥沼。走过去的人不多。",
+        "绝壁三十米。手榴弹从头上落下来。",
+        "六盘山上高峰，红旗漫卷西风。",
+        "看见窑洞和黄土坡。有人蹲下去抓了一把土。",
+        "三军会师。长征结束。"
+    ]
+    NODEL = [
+        0, -1200, -45000, 0, 0, -900, -300, 0, -700, -1500,
+        0, -400, -300, 0, -2500, -5000, -3000, 0, -8000, -2000,
+        -600, -300, 0
+    ]
+    NODETH = [
+        0, 1, 2, 3, 3, 3, 3, 3, 4, 4,
+        4, 4, 5, 6, 6, 6, 7, 7, 8, 9,
+        9, 10, 10
+    ]
+    var i = 0
+    var z = 0.0
+    while i < 23
+        NODEZ.append(z)
+        z = z + 90.0
+        i = i + 1
+    return true
+
+def setup_themes()
+    THEMES = [
+        {"s1": [22, 26, 32], "s2": [92, 96, 96], "gz": [62, 58, 46], "rd": [96, 88, 68], "mt": [46, 52, 60], "fg": [92, 96, 96], "cap": [200, 204, 208]},
+        {"s1": [26, 18, 22], "s2": [104, 56, 52], "gz": [58, 46, 38], "rd": [92, 74, 58], "mt": [50, 38, 40], "fg": [100, 58, 52], "cap": [190, 170, 160]},
+        {"s1": [18, 10, 12], "s2": [96, 24, 20], "gz": [48, 34, 32], "rd": [78, 48, 44], "mt": [44, 24, 24], "fg": [92, 26, 22], "cap": [170, 120, 110]},
+        {"s1": [20, 28, 26], "s2": [96, 118, 96], "gz": [48, 54, 40], "rd": [86, 92, 66], "mt": [40, 54, 46], "fg": [98, 118, 98], "cap": [210, 216, 210]},
+        {"s1": [24, 26, 22], "s2": [128, 104, 78], "gz": [62, 50, 38], "rd": [108, 88, 62], "mt": [56, 46, 36], "fg": [124, 100, 76], "cap": [210, 200, 186]},
+        {"s1": [28, 22, 18], "s2": [150, 104, 66], "gz": [92, 64, 42], "rd": [132, 98, 64], "mt": [78, 56, 40], "fg": [148, 104, 68], "cap": [220, 200, 176]},
+        {"s1": [30, 36, 44], "s2": [168, 186, 202], "gz": [34, 38, 46], "rd": [128, 138, 148], "mt": [52, 62, 76], "fg": [166, 182, 198], "cap": [240, 246, 252]},
+        {"s1": [26, 30, 38], "s2": [140, 150, 158], "gz": [162, 168, 178], "rd": [216, 224, 232], "mt": [104, 116, 130], "fg": [176, 186, 196], "cap": [250, 252, 255]},
+        {"s1": [26, 26, 22], "s2": [104, 112, 84], "gz": [54, 56, 38], "rd": [74, 76, 48], "mt": [48, 54, 42], "fg": [100, 108, 82], "cap": [190, 196, 176]},
+        {"s1": [26, 20, 22], "s2": [120, 76, 56], "gz": [48, 40, 36], "rd": [84, 68, 54], "mt": [50, 40, 36], "fg": [116, 76, 56], "cap": [200, 180, 166]},
+        {"s1": [24, 26, 30], "s2": [140, 132, 108], "gz": [66, 54, 38], "rd": [110, 88, 62], "mt": [60, 54, 42], "fg": [136, 126, 104], "cap": [222, 214, 198]},
+        {"s1": [26, 26, 28], "s2": [152, 142, 118], "gz": [74, 58, 40], "rd": [122, 98, 68], "mt": [66, 58, 46], "fg": [148, 138, 116], "cap": [226, 218, 200]}
+    ]
+    return true
+
+def theme_of(idx)
+    return THEMES[NODETH[idx]]
+
+def build_strip()
+    var s = ""
+    var i = 0
+    while i < 23
+        if i < NODE
+            s = s + "■"
+        elif i == NODE
+            s = s + "◆"
+        else
+            s = s + "□"
+        i = i + 1
+    STRIP = s
+    return true
+
+def reset()
+    CAMZ = 0.0
+    STAM = 100.0
+    TEMP = 100.0
+    TROOPS = 86000
+    FOOD = 5
+    NODE = 0
+    CARD = NODEN[0] + "　" + NODET[0]
+    CARDT = 7.0
+    FLASH = 0.0
+    build_strip()
+    ST = "play"
+    return true
+
+// ---------------- 绘制 ----------------
+def draw_sky(cv, th)
+    igfx.vgrad(cv, 0, 292, cc(th["s1"]), cc(th["s2"]), 24)
+    igfx.rect(cv, 0, 282, W, 22, cc(mixc(th["s2"], th["fg"], 0.55)))
+    return true
+
+def draw_mountains(cv, th, snow)
+    var lay = 0
+    while lay < 2
+        var base = 300.0 + lay * 8.0
+        var amp = 104.0 - lay * 34.0
+        var per = 400.0 - lay * 96.0
+        var off = CAMZ * (2.4 + lay * 3.4)
+        var col = shade(th["mt"], 1.10 - lay * 0.22)
+        if snow == true
+            col = shade(col, 0.82)
+        col = mixc(col, th["fg"], 0.18)
+        var om = off - int(off / per) * per
+        var x0 = -om - per
+        var idx = int(off / per) + 3
+        while x0 < W + per
+            var sd = hh(idx + lay * 37)
+            var hpk = amp + (sd - int(sd / 34) * 34) * 1.7
+            var cxp = x0 + per * 0.34
+            igfx.polyf(cv, [x0, base, cxp, base - hpk, x0 + per * 0.66, base], cc(col))
+            igfx.polyf(cv, [cxp, base - hpk, x0 + per * 0.66, base, cxp, base], cc(shade(col, 0.80)))
+            if sd - int(sd / 3) * 3 == 0
+                var h2 = hpk * 0.44
+                var c2 = x0 + per * 0.86
+                igfx.polyf(cv, [x0 + per * 0.62, base, c2, base - h2, x0 + per * 1.18, base], cc(shade(col, 0.86)))
+            x0 = x0 + per
+            idx = idx + 1
+        lay = lay + 1
+    if snow == true
+        lay = 1
+        while lay >= 0
+            var base2 = 300.0 + lay * 8.0
+            var amp2 = 104.0 - lay * 34.0
+            var per2 = 400.0 - lay * 96.0
+            var off2 = CAMZ * (2.4 + lay * 3.4)
+            var om2 = off2 - int(off2 / per2) * per2
+            var x2 = -om2 - per2
+            var idx2 = int(off2 / per2) + 3
+            while x2 < W + per2
+                var sd2 = hh(idx2 + lay * 37)
+                var hpk2 = amp2 + (sd2 - int(sd2 / 34) * 34) * 1.7
+                var cxp2 = x2 + per2 * 0.34
+                var cw = per2 * 0.11
+                igfx.polyf(cv, [cxp2 - cw, base2 - hpk2 + hpk2 * 0.30, cxp2, base2 - hpk2, cxp2 + cw, base2 - hpk2 + hpk2 * 0.30], cc(shade(th["cap"], 1.0 - lay * 0.10)))
+                x2 = x2 + per2
+                idx2 = idx2 + 1
+            lay = lay - 1
+    igfx.rect(cv, 0, 288, W, 14, cc(mixc(th["fg"], th["gz"], 0.30)))
+    igfx.rect(cv, 0, 300, W, 8, cc(mixc(th["fg"], th["gz"], 0.46)))
+    return true
+
+def draw_ground(cv, th, roadw)
+    var gz = th["gz"]
+    var rd = th["rd"]
+    igfx.vgrad(cv, 298, H, cc(mixc(gz, th["fg"], 0.10)), cc(shade(gz, 0.90)), 16)
+    igfx.rect(cv, 0, 298, W, 22, cc(mixc(gz, th["fg"], 0.46)))
+    igfx.rect(cv, 0, 320, W, 30, cc(mixc(gz, th["fg"], 0.18)))
+    // 路面行跟着脚步往镜头滚：整组 z 乘以一个 1.0–1.68 的连续因子，走到整数格再归位
+    var ph = CAMZ - int(CAMZ / 3.0) * 3.0
+    var kz = 1.0 + 0.68 * (1.0 - ph / 3.0)
+    var zs = []
+    var zz = 2.2 * kz
+    var i = 0
+    while i < 9
+        zs.append(zz)
+        zz = zz * 1.68
+        i = i + 1
+    i = len(zs) - 1
+    while i > 0
+        var zf = zs[i]
+        var zn = zs[i - 1]
+        var yf = sy_of(0.0, zf)
+        var yn = sy_of(0.0, zn)
+        var xf = roadw * sc_of(zf)
+        var xn = roadw * sc_of(zn)
+        var fade = (zf - 2.0) / 190.0
+        if fade < 0.0
+            fade = 0.0
+        if fade > 0.68
+            fade = 0.68
+        if yf < 640.0
+            var yb = yn
+            if yb > 680.0
+                yb = 680.0
+            igfx.polyf(cv, [W / 2 - xf, yf, W / 2 + xf, yf, W / 2 + xn, yb, W / 2 - xn, yb], cc(mixc(rd, th["fg"], fade * fade)))
+        i = i - 1
+    // 路肩：一条压暗的窄带，给路面接边
+    var zl = 2.4
+    var zh = 190.0
+    var e1x = sx_of(0.0 - roadw, zl)
+    var e2x = sx_of(0.0 - roadw - 0.16, zl)
+    var e3x = sx_of(0.0 - roadw - 0.16, zh)
+    var e4x = sx_of(0.0 - roadw, zh)
+    igfx.polyf(cv, [e1x, sy_of(0.0, zl), e2x, sy_of(0.0, zl), e3x, sy_of(0.0, zh), e4x, sy_of(0.0, zh)], cc(shade(rd, 0.52)))
+    e1x = sx_of(roadw, zl)
+    e2x = sx_of(roadw + 0.16, zl)
+    e3x = sx_of(roadw + 0.16, zh)
+    e4x = sx_of(roadw, zh)
+    igfx.polyf(cv, [e1x, sy_of(0.0, zl), e2x, sy_of(0.0, zl), e3x, sy_of(0.0, zh), e4x, sy_of(0.0, zh)], cc(shade(rd, 0.52)))
+    return true
+
+def draw_props(cv, th, snow)
+    var i = 0
+    while i < 6
+        var base = int(CAMZ / 8.0) + i
+        var sd = hh(base)
+        var xo = -3.2 - (sd - int(sd / 26) * 26) * 0.16
+        if sd - int(sd / 2) * 2 == 1
+            xo = 3.2 + (sd - int(sd / 26) * 26) * 0.16
+        var zz = (base + 1) * 8.0
+        var rz = zz - CAMZ
+        if rz > 8.5
+            var px = sx_of(xo, rz)
+            var py = sy_of(0.0, rz)
+            var s = sc_of(rz)
+            if s > 30.0
+                s = 30.0
+            if px > -90.0
+                if px < W + 90.0
+                    var kind = sd - int(sd / 3) * 3
+                    var fog = 0.0
+                    if rz > 60.0
+                        fog = (rz - 60.0) / 150.0
+                        if fog > 0.55
+                            fog = 0.55
+                    if kind == 0
+                        // 路边一株瘦高的树
+                        var hgt = (2.4 + (sd - int(sd / 7) * 7) * 0.20) * s
+                        var wd = hgt * 0.15
+                        igfx.rect(cv, px - wd * 0.5, py - hgt, wd, hgt, cc(mixc(shade(th["mt"], 0.45), th["fg"], fog)))
+                        igfx.polyf(cv, [px - wd * 1.25, py - hgt * 0.42, px, py - hgt * 1.06, px + wd * 1.25, py - hgt * 0.42], cc(mixc(shade(th["mt"], 0.66), th["fg"], fog)))
+                        igfx.polyf(cv, [px - wd * 0.95, py - hgt * 0.70, px, py - hgt * 1.14, px + wd * 0.95, py - hgt * 0.70], cc(mixc(shade(th["mt"], 0.78), th["fg"], fog)))
+                    elif kind == 1
+                        // 一间矮房
+                        var w2 = (1.5 + (sd - int(sd / 5) * 5) * 0.26) * s
+                        var h2 = w2 * 0.62
+                        igfx.rect(cv, px - w2 * 0.5, py - h2, w2, h2, cc(mixc(shade(th["mt"], 0.62), th["fg"], fog)))
+                        igfx.polyf(cv, [px - w2 * 0.62, py - h2, px, py - h2 - w2 * 0.42, px + w2 * 0.62, py - h2], cc(mixc(shade(th["mt"], 0.40), th["fg"], fog)))
+                        if s > 9.0
+                            igfx.rect(cv, px - w2 * 0.13, py - h2 * 0.62, w2 * 0.26, h2 * 0.62, cc(mixc([186, 158, 104], th["fg"], fog)))
+                    else
+                        // 一块石头
+                        var r2 = (0.5 + (sd - int(sd / 9) * 9) * 0.09) * s
+                        igfx.polyf(cv, [px - r2, py, px - r2 * 0.5, py - r2 * 0.85, px + r2 * 0.6, py - r2 * 0.7, px + r2, py], cc(mixc(shade(th["mt"], 0.55), th["fg"], fog)))
+                    if snow == true
+                        igfx.rect(cv, px - s * 1.1, py - s * 0.9, s * 2.2, s * 0.10, cc([236, 242, 248]))
+        i = i + 1
+    return true
+
+def draw_steles(cv, th)
+    var k = NODE
+    while k < NODE + 2
+        if k < 23
+            var zz = NODEZ[k] - CAMZ
+            if zz > 12.0
+                var px = sx_of(-2.8, zz)
+                var py = sy_of(0.0, zz)
+                var s = sc_of(zz)
+                if s > 38.0
+                    s = 38.0
+                if px > -100.0
+                    if px < W + 100.0
+                        igfx.rect(cv, px - 0.18 * s, py - 3.0 * s, 0.36 * s, 3.0 * s, cc([94, 86, 72]))
+                        igfx.rect(cv, px - 1.05 * s, py - 4.5 * s, 2.1 * s, 1.6 * s, cc([214, 210, 196]))
+                        igfx.rect(cv, px - 1.05 * s, py - 3.02 * s, 2.1 * s, 0.14 * s, cc([150, 60, 50]))
+                        if s > 15.0
+                            igfx.text_c(cv, px, py - 4.16 * s, NODEN[k], 9, 1, cc([120, 44, 38]))
+        k = k + 1
+    return true
+
+def draw_column(cv, th)
+    var n = 4
+    var want = int(TROOPS / 14000)
+    if want < n
+        n = want
+    if n < 1
+        n = 1
+    var i = 0
+    while i < n
+        var zz = CAMZ + 9.0 + i * 4.4
+        var xo = -0.95 + (i - int(i / 3) * 3) * 0.85
+        var rz = zz - CAMZ
+        var px = sx_of(xo, rz)
+        var py = sy_of(0.0, rz)
+        var s = sc_of(rz)
+        if s > 120.0
+            s = 120.0
+        var bw = 0.40 * s
+        var bh = 0.64 * s
+        var lh = 0.50 * s
+        var sway = int(T * 5.0 + i * 2)
+        sway = sway - int(sway / 2) * 2
+        igfx.rect(cv, px - bw * 0.40 + sway * 0.03 * s, py - lh, bw * 0.32, lh, cc([40, 37, 33]))
+        igfx.rect(cv, px + bw * 0.06, py - lh, bw * 0.32, lh, cc([40, 37, 33]))
+        igfx.rect(cv, px - bw * 0.52, py - lh - bh, bw * 1.04, bh, cc([62, 56, 48]))
+        igfx.circle(cv, px, py - lh - bh - 0.12 * s, 0.12 * s, cc([76, 69, 60]))
+        i = i + 1
+    return true
+
+def draw_weather(cv, th, snow, rain)
+    if rain == true
+        var i = 0
+        while i < 16
+            var seed = i * 137
+            var px = seed + int(T * 60) - int((seed + int(T * 60)) / W) * W
+            var py = seed * 5 + int(T * 560) - int((seed * 5 + int(T * 560)) / H) * H
+            igfx.line(cv, px, py, px - 3, py + 14, cc(mixc(th["fg"], [200, 210, 220], 0.3)))
+            i = i + 1
+    if snow == true
+        var j = 0
+        while j < 14
+            var sd = j * 211
+            var px2 = sd + int(T * 34) - int((sd + int(T * 34)) / W) * W
+            var py2 = sd * 3 + int(T * 80) - int((sd * 3 + int(T * 80)) / H) * H
+            igfx.rect(cv, px2, py2, 3, 3, cc([238, 244, 248]))
+            j = j + 1
+        igfx.rect(cv, 0, 0, W, 3, cc([208, 216, 224]))
+    return true
+
+def draw_hud(cv, th)
+    igfx.rect(cv, 0, 0, W, 44, cc([10, 10, 12]))
+    igfx.rect(cv, 0, 44, W, 1, cc([46, 44, 42]))
+    igfx.text(cv, 18, 12, NODED[NODE] + "　" + NODEP[NODE], 15, 1, cc([230, 226, 218]))
+    igfx.text(cv, 306, 14, "第 " + to_str(NODE + 1) + "/23 站　" + NODEN[NODE], 13, 0, cc([172, 168, 162]))
+    igfx.text(cv, W - 214, 2, to_str(int(TROOPS)) + " 人", 22, 1, cc([238, 234, 226]))
+
+    if NODE > 3
+        igfx.text(cv, 18, 54, STRIP, 13, 0, cc([188, 168, 112]))
+
+    igfx.rect(cv, 0, 512, W, 88, cc([9, 9, 11]))
+    igfx.rect(cv, 0, 512, W, 1, cc([46, 44, 42]))
+    igfx.text(cv, 18, 524, "体力 " + to_str(int(STAM)), 13, 0, cc([176, 172, 166]))
+    igfx.rect(cv, 96, 527, 190, 5, cc([34, 32, 30]))
+    var fw = int(190 * STAM / 100.0)
+    var scol = [142, 190, 152]
+    if STAM < 30.0
+        scol = [204, 118, 74]
+    if fw > 0
+        igfx.rect(cv, 96, 527, fw, 5, cc(scol))
+    if snow_at() == true
+        igfx.text(cv, 312, 524, "体温 " + to_str(int(TEMP)), 13, 0, cc([150, 180, 210]))
+        igfx.rect(cv, 392, 527, 150, 5, cc([34, 32, 30]))
+        igfx.rect(cv, 392, 527, int(150 * TEMP / 100.0), 5, cc([116, 168, 212]))
+    igfx.text(cv, 18, 552, "→ 按住走（松开就停）　　E 吃一口（干粮 " + to_str(FOOD) + " 份）　　R 重来　　ESC 退出", 13, 0, cc([172, 168, 162]))
+    var tail = "队伍在身后，脚步一停，后面的人也跟着停。"
+    if snow_at() == true
+        tail = "雪山上一停下，体温就往下掉。走不动的时候，还得走。"
+    if NODE >= 19
+        if NODE <= 21
+            tail = "草地上不敢停：脚下是软的，坐下就陷进去。"
+    igfx.text(cv, 18, 576, tail, 12, 0, cc([110, 106, 102]))
+    return true
+
+def draw_card(cv)
+    if CARDT <= 0
+        return false
+    igfx.rect(cv, 60, 78, 840, 96, cc([11, 10, 10]))
+    igfx.rect(cv, 60, 78, 3, 96, cc([176, 46, 38]))
+    igfx.rect(cv, 60, 78, 840, 1, cc([64, 60, 56]))
+    igfx.rect(cv, 60, 173, 840, 1, cc([64, 60, 56]))
+    igfx.text(cv, 82, 92, NODED[NODE] + "　" + NODEN[NODE], 18, 1, cc([240, 236, 228]))
+    igfx.text(cv, 82, 126, NODET[NODE], 14, 0, cc([196, 192, 184]))
+    igfx.text(cv, 82, 152, NODEP[NODE] + "　·　第 " + to_str(NODE + 1) + " 站，共 23 站", 11, 0, cc([136, 132, 126]))
+    return true
+
+def draw_title(cv)
+    igfx.vgrad(cv, 0, H, cc([9, 9, 11]), cc([44, 34, 28]), 26)
+    var x = -60
+    while x < W + 120
+        var sd = hh(int(x / 90) + 5)
+        var hpk = 120.0 + (sd - int(sd / 40) * 40) * 3.0
+        igfx.polyf(cv, [x, 520, x + 90, 520 - hpk, x + 180, 520], cc([17, 17, 19]))
+        x = x + 90
+    igfx.text_c(cv, W / 2, 148, "二万五千里", 52, 1, cc([238, 234, 226]))
+    igfx.text_c(cv, W / 2, 212, "3D　·　二十三个关键节点　·　一站不落", 15, 0, cc([182, 62, 52]))
+    igfx.text_c(cv, W / 2, 262, "第一人称。你自己走。", 16, 0, cc([172, 168, 162]))
+    igfx.text_c(cv, W / 2, 294, "按住 → 走，松开就停。体力会耗尽；雪山上停下，会冻僵。", 13, 0, cc([124, 120, 114]))
+    if CARDT > 0
+        igfx.text_c(cv, W / 2, 366, "按 Enter 出发", 20, 1, cc([226, 190, 118]))
+    igfx.text_c(cv, W / 2, 462, "纯 Impor 手写透视投影 · igfx 光栅 · 无音频", 12, 0, cc([96, 92, 88]))
+    return true
+
+def draw_end(cv)
+    igfx.rect(cv, 0, 0, W, H, cc([10, 10, 12]))
+    var x = -60
+    while x < W + 120
+        var sd = hh(int(x / 100) + 9)
+        var hpk = 92.0 + (sd - int(sd / 40) * 40) * 2.2
+        igfx.polyf(cv, [x, 560, x + 100, 560 - hpk, x + 200, 560], cc([17, 17, 19]))
+        x = x + 100
+    igfx.text_c(cv, W / 2, 46, "1936.10.9　甘肃会宁", 20, 1, cc([226, 190, 118]))
+    igfx.text_c(cv, W / 2, 86, "二万五千里，走完了。", 16, 0, cc([184, 180, 174]))
+    igfx.text(cv, 168, 136, "出发时", 13, 0, cc([140, 136, 130]))
+    igfx.text(cv, 300, 130, "86000 人", 20, 1, cc([236, 232, 224]))
+    igfx.text(cv, 168, 174, "和你一起走到的", 13, 0, cc([140, 136, 130]))
+    igfx.text(cv, 300, 166, to_str(int(TROOPS)) + " 人", 26, 1, cc([178, 48, 40]))
+    igfx.text(cv, 168, 210, "史实：中央红军到陕北时约 7000 余人", 12, 0, cc([146, 142, 136]))
+    igfx.text(cv, 168, 250, "· 368 天，纵横 11 个省，翻越 18 座大山，渡过 24 条大河", 14, 0, cc([212, 208, 202]))
+    igfx.text(cv, 168, 278, "· 平均每 300 米就有一名战士倒下", 14, 0, cc([212, 208, 202]))
+    igfx.text(cv, 168, 306, "· 出发时平均年龄不到 20 岁，每天行军 37 公里", 14, 0, cc([212, 208, 202]))
+    igfx.text_c(cv, W / 2, 364, "长征是宣言书，长征是宣传队，长征是播种机。", 17, 0, cc([226, 200, 150]))
+    igfx.text_c(cv, W / 2, 396, "—— 1935 年 12 月，瓦窑堡", 11, 0, cc([116, 110, 102]))
+    if CARDT > 0
+        igfx.text_c(cv, W / 2, 462, "R 再走一次　　ESC 退出", 13, 0, cc([126, 122, 116]))
+    return true
+
+def draw_lost(cv)
+    igfx.rect(cv, 0, 0, W, H, cc([14, 11, 11]))
+    igfx.text_c(cv, W / 2, 206, "队 伍 散 了", 40, 1, cc([190, 70, 60]))
+    igfx.text_c(cv, W / 2, 276, "走到第 " + to_str(NODE + 1) + " 站，" + NODEN[NODE] + "。", 16, 0, cc([180, 176, 170]))
+    igfx.text_c(cv, W / 2, 310, "剩下的人撑不起一支队伍了。", 14, 0, cc([150, 146, 140]))
+    igfx.text_c(cv, W / 2, 344, "在真实的历史里，他们没有一个人往回走。", 14, 0, cc([150, 146, 140]))
+    if CARDT > 0
+        igfx.text_c(cv, W / 2, 424, "R 重新走一次　　ESC 退出", 15, 0, cc([226, 190, 118]))
+    return true
+
+// ---------------- 逻辑 ----------------
+def advance_nodes()
+    var guard = 0
+    while guard < 24
+        guard = guard + 1
+        if NODE + 1 < 23
+            if CAMZ >= NODEZ[NODE + 1]
+                NODE = NODE + 1
+                CARD = NODEN[NODE]
+                CARDT = 6.5
+                FLASH = 0.45
+                if NODEL[NODE] != 0
+                    TROOPS = TROOPS + NODEL[NODE]
+                build_strip()
+        else
+            guard = 99
+    return true
+
+def snow_at()
+    if NODE >= 16
+        if NODE <= 18
+            return true
+    return false
+
+def rain_at()
+    if NODE == 2
+        return true
+    if NODE == 18
+        return true
+    return false
+
+def tick(dt)
+    var snow = snow_at()
+    WALKING = false
+    if igfx.key(39) or igfx.key(68)
+        WALKING = true
+    var sp = 21.0
+    if STAM <= 0.0
+        sp = 8.4
+    if snow == true
+        sp = sp * (0.5 + TEMP / 200.0)
+    if WALKING == true
+        CAMZ = CAMZ + sp * dt
+        STAM = STAM - 3.3 * dt
+        BOB = BOB + dt * 6.5
+        if snow == true
+            TEMP = TEMP - 1.2 * dt
+    else
+        if snow == true
+            TEMP = TEMP - 7.0 * dt
+        else
+            STAM = STAM + 2.3 * dt
+    if STAM > 100.0
+        STAM = 100.0
+    if STAM < 0.0
+        STAM = 0.0
+    if TEMP <= 0.0
+        TEMP = 40.0
+        TROOPS = TROOPS - 900
+        CARD = "有人冻僵了。风把雪抹平，看不见脚印。"
+        CARDT = 5.0
+        FLASH = 0.5
+    if TEMP > 100.0
+        TEMP = 100.0
+
+    var at = 5.5
+    if STAM <= 0.0
+        at = 13.0
+    if snow == true
+        at = 8.5
+    if NODE == 18
+        at = 11.0
+    TROOPS = TROOPS - at * dt
+    advance_nodes()
+    if TROOPS < 2500
+        TROOPS = 2500
+        ST = "lost"
+        CARDT = 3.0
+    if CAMZ >= NODEZ[22] + 16.0
+        ST = "end"
+        CARDT = 3.0
+    return true
+
+def main()
+    CV = igfx.init(W, H, "二万五千里 3D")
+    if CV == none
+        print("窗口创建失败")
+        return 0
+    build()
+    setup_themes()
+    reset()
+    ST = "title"
+    CARDT = 100.0
+
+    var ai = 0
+    while ai < len(ARGV)
+        if ARGV[ai] == "--at"
+            NODE = int(ARGV[ai + 1])
+            if NODE > 22
+                NODE = 22
+            CAMZ = NODEZ[NODE] + 4.0
+            TROOPS = 86000 - int(74000 * NODE / 23)
+            STAM = 76.0
+            TEMP = 100.0
+            if snow_at() == true
+                TEMP = 58.0
+            CARDT = 4.0
+            ST = "play"
+            build_strip()
+            ai = len(ARGV)
+        elif ARGV[ai] == "--end"
+            NODE = 22
+            TROOPS = 15211
+            ST = "end"
+            CARDT = 100.0
+            build_strip()
+            ai = len(ARGV)
+        else
+            ai = ai + 1
+    var bi = 0
+    while bi < len(ARGV)
+        if ARGV[bi] == "--bench"
+            NODE = 16
+            CAMZ = NODEZ[16] + 20.0
+            TEMP = 55.0
+            var th0 = theme_of(NODE)
+            var acc = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+            var fi = 0
+            while fi < 40
+                var q0 = clock()
+                draw_sky(CV, th0)
+                var q1 = clock()
+                draw_mountains(CV, th0, true)
+                var q2 = clock()
+                draw_ground(CV, th0, 2.3)
+                var q3 = clock()
+                draw_props(CV, th0, true)
+                draw_steles(CV, th0)
+                var q4 = clock()
+                draw_column(CV, th0)
+                draw_weather(CV, th0, true, false)
+                var q5 = clock()
+                draw_hud(CV, th0)
+                draw_card(CV)
+                var q6 = clock()
+                igfx.present(CV)
+                var q7 = clock()
+                acc[0] = acc[0] + (q1 - q0)
+                acc[1] = acc[1] + (q2 - q1)
+                acc[2] = acc[2] + (q3 - q2)
+                acc[3] = acc[3] + (q4 - q3)
+                acc[4] = acc[4] + (q5 - q4)
+                acc[5] = acc[5] + (q6 - q5)
+                acc[6] = acc[6] + (q7 - q6)
+                fi = fi + 1
+            print("sky " + to_str(int(acc[0] / 40 * 1000)) + " mt " + to_str(int(acc[1] / 40 * 1000)) + " gnd " + to_str(int(acc[2] / 40 * 1000)) + " obj " + to_str(int(acc[3] / 40 * 1000)) + " ppl+wx " + to_str(int(acc[4] / 40 * 1000)) + " hud " + to_str(int(acc[5] / 40 * 1000)) + " present " + to_str(int(acc[6] / 40 * 1000)))
+            igfx.close(CV)
+            return 0
+        bi = bi + 1
+    print("3D 版起好了")
+
+    var last = clock()
+    var fcnt = 0
+    var ftime = 0.0
+    while igfx.quit(CV) == false
+        var now = clock()
+        var dt = now - last
+        last = now
+        if dt > 0.07
+            dt = 0.07
+        T = T + dt
+        fcnt = fcnt + 1
+        ftime = ftime + dt
+        if ftime > 0.6
+            FPS = fcnt / ftime
+            fcnt = 0
+            ftime = 0.0
+        if CARDT > 0
+            CARDT = CARDT - dt
+        if FLASH > 0
+            FLASH = FLASH - dt
+
+        if igfx.pressed(27)
+            break
+        if igfx.pressed(82)
+            reset()
+            ST = "title"
+            CARDT = 100.0
+
+        if ST == "title"
+            draw_title(CV)
+            if igfx.pressed(13) or igfx.pressed(32)
+                reset()
+        elif ST == "play"
+            if igfx.pressed(69)
+                if FOOD > 0
+                    FOOD = FOOD - 1
+                    STAM = STAM + 34.0
+                    if STAM > 100.0
+                        STAM = 100.0
+                    CARD = "一把炒面，或者一截煮软的皮带。咽下去，接着走。"
+                    CARDT = 3.5
+                else
+                    CARD = "干粮袋是空的。"
+                    CARDT = 2.5
+            tick(dt)
+            var th = theme_of(NODE)
+            var snow = snow_at()
+            draw_sky(CV, th)
+            draw_mountains(CV, th, snow)
+            draw_ground(CV, th, 2.3)
+            draw_props(CV, th, snow)
+            draw_steles(CV, th)
+            draw_column(CV, th)
+            draw_weather(CV, th, snow, rain_at())
+            draw_hud(CV, th)
+            draw_card(CV)
+            if FLASH > 0
+                igfx.rect(CV, 0, 46, W, 460, cc([48, 14, 10]))
+        elif ST == "end"
+            draw_end(CV)
+            if igfx.pressed(13)
+                reset()
+                ST = "title"
+                CARDT = 100.0
+        else
+            draw_lost(CV)
+            if igfx.pressed(13)
+                reset()
+                ST = "title"
+                CARDT = 100.0
+        igfx.present(CV)
+    igfx.close(CV)
+    print("结束")
+    return 0
+
+main()

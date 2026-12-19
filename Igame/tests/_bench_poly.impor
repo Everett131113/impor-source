@@ -1,0 +1,51 @@
+// 批量矩形基准：100 次 igfx.rect  vs  1 次 PolyPolygon(100 个矩形)
+import igfx
+
+def main()
+    var cv = igfx.init(600, 400, "bench poly")
+    var g = ffi_open("C:/Windows/System32/gdi32.dll")
+    var mem = cv["mem"]
+    var bg = igfx.rgb(8, 10, 16)
+    var col = igfx.rgb(200, 120, 90)
+    var NP = 100
+    var pts = ffi_alloc(NP * 32)
+    var cnt = ffi_alloc(NP * 8)
+    var i = 0
+    var x = 0
+    var y = 0
+    var w = 40
+    var h = 20
+    while i < NP
+        x = 20 +(i * 7) % 520
+        y = 20 +(i * 13) % 340
+        ffi_write_i64(pts, x + y * 4294967296, i * 32)
+        ffi_write_i64(pts, (x + w) + y * 4294967296, i * 32 + 8)
+        ffi_write_i64(pts, (x + w) + (y + h) * 4294967296, i * 32 + 16)
+        ffi_write_i64(pts, x + (y + h) * 4294967296, i * 32 + 24)
+        ffi_write_i64(cnt, 4 + 4 * 4294967296, i * 8)
+        i = i + 1
+    // 奇偶填充改成 winding：重叠的同向多边形也照样填满
+    ffi_call(g, "SetPolyFillMode",[mem, 2], "int",["int", "int"])
+    var n = 0
+    var t0 = 0.0
+    var t1 = 0.0
+    var t2 = 0.0
+    var t3 = 0.0
+    while n < 4
+        igfx.clear(cv, bg)
+        t0 = clock()
+        i = 0
+        while i < NP
+            igfx.rect(cv, 20 +(i * 7) % 520, 20 +(i * 13) % 340, w, h, col)
+            i = i + 1
+        t1 = clock()
+        igfx.clear(cv, bg)
+        t2 = clock()
+        ffi_call(g, "PolyPolygon",[mem, pts, cnt, NP], "bool",["int", "ptr", "ptr", "int"])
+        t3 = clock()
+        print("rect100", int((t1 - t0) * 100000.0) / 100.0, "ms · poly100", int((t3 - t2) * 100000.0) / 100.0, "ms")
+        n = n + 1
+    igfx.close(cv)
+    return 0
+
+main()

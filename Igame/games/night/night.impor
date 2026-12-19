@@ -1,0 +1,1044 @@
+// ============================================================
+// 《Impor的午夜后宫》 Impor's Midnight Court
+// ------------------------------------------------------------
+// 你是 Impor 运行时的夜班运维。12 点接班，六点交班。
+// 五个流水线成员在机房里游走：
+//   词法怪 Token · 语法怪 AST · 回收幽灵 GC · 递归栈怪 Recur · 空指针 Null
+// 它们顺着走廊摸到你的左门 / 右门。
+// 你只有一间监控室、两道卷帘门、两盏门灯和一台监视器。
+// 关门、开灯、看监控都吃电；电用完，门就再也关不上。
+//
+// 全程只 import 四个自造模块，不碰 tkinter / math / wave / winsound：
+//   igfx —— Win32 窗口 + GDI 双缓冲 + 离屏位图
+//   imath —— 自己写的 sin/cos
+//   iwav —— 逐样本合成 WAV
+//   isnd —— winmm PlaySoundA
+//
+// 操作：Q/E 开关左右门 · A/D 开关门灯 · C 监视器 · 1~9 切摄像头
+//       鼠标点按钮也行 · R 重来 · ESC 退出
+// ============================================================
+
+import igfx
+import imath
+import isnd
+import iwav
+import iscene
+import isave
+
+var W = 960
+var H = 560
+
+// ---- 时间与电量 ----
+var HOUR = 13.0
+var NIGHT_LEN = 78.0
+var P_BASE = 0.18
+var P_DOOR = 0.45
+var P_CAM = 0.50
+var P_LIGHT = 0.14
+var BGM_LEN = 3.55
+
+// ---- 房间编号（9 个摄像头房间 + 左右门） ----
+var R_STAGE = 0
+var R_BACK = 1
+var R_STOR = 2
+var R_LHALL = 3
+var R_RHALL = 4
+var R_VENT = 5
+var R_TYPE = 6
+var R_OPT = 7
+var R_LINK = 8
+var R_LDOOR = 9
+var R_RDOOR = 10
+
+var ROOM_NAME = ["词法 Tokens", "语法树 AST", "符号表", "控制流", "代码生成", "GC 通风口", "类型检查", "优化器", "链接装载"]
+var ADJ = [[1, 3],[0, 2, 4],[1, 5],[0, 4, 6, 9],[1, 3, 5, 7],[2, 4, 8, 10],[3, 7],[4, 6, 8],[5, 7],[3],[5]]
+var ROOMPOS = [[8, 56],[70, 56],[132, 56],[8, 110],[70, 110],[132, 110],[8, 164],[70, 164],[132, 164]]
+var MAP_SHORT = ["Tokens", "AST", "符号表", "控制流", "代码生成", "GC通风", "类型检查", "优化器", "链接装载"]
+
+// ---- 怪物档案：k=外形，nm=名字，r/g/b=配色 ----
+var KINDS = [
+    { "k": 0, "nm": "词法怪", "r": 214, "g": 78, "b": 70 },
+    { "k": 1, "nm": "语法怪", "r": 128, "g": 142, "b": 158 },
+    { "k": 2, "nm": "回收幽灵", "r": 150, "g": 102, "b": 192 },
+    { "k": 3, "nm": "递归栈怪", "r": 64, "g": 160, "b": 150 },
+    { "k": 4, "nm": "空指针", "r": 36, "g": 36, "b": 44 }
+]
+
+var ST = { "state": 3, "night": 1, "t": 0.0, "power": 100.0, "cam": 0, "camroom": 0, "shake": 0.0, "scare":-1, "scare_t": 0.0, "msg": "", "msg_t": 0.0, "fps": 0.0, "blink": 0.0, "enemies": [], "door": [0, 0], "danim": [0.0, 0.0], "light": [0, 0], "music_t": 0.0, "alert": [0, 0], "sig": "" }
+
+// 离屏缓存（外壳接管窗口后，由 main 一次性建好供各绘制函数复用）
+var OFF = none
+var ROOMS = []
+var DOORD = []
+var DOORL = []
+var SCR = []
+var HBD = none
+var HBT = none
+var MMSC = none
+var SIG_BOT = ""
+var SIG_TOP = ""
+var SIG_MAP = ""
+var SC = none
+
+var HELP = [
+    "Q / E：开关左 / 右卷帘门；A / D：开关左 / 右门灯",
+    "C：开关监视器；1~9 或点地图房间切换摄像头",
+    "关门、开灯、看监控都耗电；电用完门就再也关不上",
+    "盯着摄像头里的怪物它就不动；溜到门口会拍门，别一直敞着",
+    "撑到 6AM 即交班成功；被扑到则当夜失败，R 重来 / 进入下一夜",
+    "P / Esc：暂停（继续 / 重开 / 设置 / 帮助 / 退出）"
+]
+
+// ---------- 小工具 ----------
+def clampf(v, a, b)
+    if v < a
+        return a
+    if v > b
+        return b
+    return v
+
+def clampb(v)
+    if v < 0
+        return 0
+    if v > 255
+        return 255
+    return v
+
+def rgbk(k, f)
+    var kk = KINDS[k]
+    return igfx.rgb(clampb(kk["r"] * f), clampb(kk["g"] * f), clampb(kk["b"] * f))
+
+def hrnd()
+    return randi(0, 9999) / 10000.0
+
+def in_rect(mx, my, x, y, w, h)
+    if mx < x
+        return false
+    if my < y
+        return false
+    if mx > x + w
+        return false
+    if my > y + h
+        return false
+    return true
+
+// ---------- 声音：柔和、轻松一点的氛围 ----------
+def build_sfx()
+    var ok = false
+    iwav.make("btn", "tri", 300.0, 0.06, 0.30)
+    iwav.make("door", "tri", 130.0, 0.28, 0.40)
+    iwav.make("cam", "noise", 640.0, 0.12, 0.22)
+    iwav.make("step", "tri", 170.0, 0.08, 0.14)
+    iwav.make("scare", "sweep", 150.0, 0.90, 0.80)
+    iwav.make("alarm", "tri", 440.0, 0.22, 0.35)
+    iwav.make_seq("win",[["tri", 523.0, 0.16, 0.6],["tri", 659.0, 0.16, 0.6],["tri", 784.0, 0.30, 0.7]])
+    iwav.make_seq("lose",[["tri", 196.0, 0.24, 0.6],["tri", 147.0, 0.24, 0.6],["tri", 110.0, 0.40, 0.6]])
+    // 背景音乐：低采样率合成，低 drone + A 小调温柔琶音，循环重播
+    iwav.make_seq_music("bgm",[["sine", 110.0, 1.00, 0.20],["tri", 220.0, 0.28, 0.26],["tri", 262.0, 0.28, 0.26],["tri", 330.0, 0.28, 0.26],["tri", 392.0, 0.28, 0.26],["tri", 330.0, 0.28, 0.24],["tri", 262.0, 0.28, 0.24],["tri", 220.0, 0.36, 0.24]])
+    ok = isnd.init()
+    return ok
+
+def sfx(n)
+    isnd.play(n)
+
+// ---------- 初始局 ----------
+def new_enemy(idx, room, cd)
+    var e = { "i": idx, "r": room, "cd": cd, "wait": 0.0, "at":-1 }
+    return e
+
+def new_night(n)
+    ST["state"] = 0
+    ST["night"] = n
+    ST["t"] = 0.0
+    ST["power"] = 100.0
+    ST["cam"] = 0
+    ST["camroom"] = 0
+    ST["shake"] = 0.0
+    ST["scare"] =-1
+    ST["scare_t"] = 0.0
+    ST["blink"] = 0.0
+    ST["door"] = [0, 0]
+    ST["danim"] = [0.0, 0.0]
+    ST["light"] = [0, 0]
+    ST["alert"] = [0, 0]
+    ST["music_t"] = 0.0
+    ST["enemies"] = []
+    ST["sig"] = ""
+    SIG_BOT = ""
+    SIG_TOP = ""
+    SIG_MAP = ""
+    ST["msg"] = "第 " + to_str(n) + " 夜 · 12AM 接班"
+    ST["msg_t"] = 3.0
+    var cnt = 2
+    if n >= 2
+        cnt = 3
+    if n >= 3
+        cnt = 4
+    if n >= 4
+        cnt = 5
+    var starts = [0, 1, 6, 3, 8]
+    var base = 3.6 - n * 0.30
+    if base < 1.4
+        base = 1.4
+    var i = 0
+    while i < cnt
+        ST["enemies"].append(new_enemy(i, starts[i], base + hrnd() * 1.6))
+        i = i + 1
+    return true
+
+// ---------- AI ----------
+def move_enemy(s, e)
+    var cur = e["r"]
+    if cur == R_LDOOR
+        e["r"] = R_LHALL
+        return true
+    if cur == R_RDOOR
+        e["r"] = R_VENT
+        return true
+    var opts = ADJ[cur]
+    var pick = opts[randi(0, len(opts) - 1)]
+    if pick == R_LDOOR
+        e["at"] = 0
+    if pick == R_RDOOR
+        e["at"] = 1
+    e["r"] = pick
+    return true
+
+def upd_ai(s, dt)
+    var i = 0
+    var es = s["enemies"]
+    var al0 = 0
+    var al1 = 0
+    while i < len(es)
+        var e = es[i]
+        var stared = false
+        if s["cam"] == 1
+            if s["camroom"] == e["r"]
+                stared = true
+        if stared == false
+            e["cd"] = e["cd"] - dt
+            if e["cd"] <= 0.0
+                move_enemy(s, e)
+                var ag = 3.6 - s["night"] * 0.30
+                if ag < 1.4
+                    ag = 1.4
+                e["cd"] = ag + hrnd() * 1.5
+        if e["at"] >= 0
+            var d = e["at"]
+            if d == 0
+                al0 = 1
+            else
+                al1 = 1
+            if s["door"][d] == 1
+                e["wait"] = e["wait"] + dt
+                if e["wait"] > 1.0
+                    e["wait"] = 0.0
+                    e["at"] =-1
+                    e["r"] = R_LHALL
+                    if d == 1
+                        e["r"] = R_VENT
+                    e["cd"] = 2.2
+                    s["msg"] = KINDS[e["i"]]["nm"] + "被门挡回去了"
+                    s["msg_t"] = 1.8
+                    sfx("door")
+            else
+                e["wait"] = e["wait"] + dt
+                if e["wait"] > 3.5
+                    e["wait"] = 3.5
+                    s["state"] = 2
+                    s["scare"] = e["i"]
+                    s["scare_t"] = 0.0
+                    s["shake"] = 1.0
+                    sfx("scare")
+        else
+            e["wait"] = 0.0
+        i = i + 1
+    // 门口告警：新到一侧门口就响一步提示音
+    if al0 == 1 and s["alert"][0] == 0
+        sfx("step")
+    if al1 == 1 and s["alert"][1] == 0
+        sfx("step")
+    s["alert"][0] = al0
+    s["alert"][1] = al1
+    return true
+
+// ---------- 电量 ----------
+def upd_power(s, dt)
+    var uu = P_BASE
+    if s["door"][0] == 1
+        uu = uu + P_DOOR
+    if s["door"][1] == 1
+        uu = uu + P_DOOR
+    if s["cam"] == 1
+        uu = uu + P_CAM
+    if s["light"][0] == 1
+        uu = uu + P_LIGHT
+    if s["light"][1] == 1
+        uu = uu + P_LIGHT
+    s["power"] = s["power"] - uu * dt
+    if s["power"] < 0.0
+        s["power"] = 0.0
+        s["door"] = [0, 0]
+        s["light"] = [0, 0]
+        s["cam"] = 0
+    return uu
+
+// ---------- 怪物：几何块拼成五个流水线成员 ----------
+def draw_monster(cv, cx, cy, sz, kind, br)
+    var base = rgbk(kind, br)
+    var dark = rgbk(kind, br * 0.42)
+    var eye = igfx.rgb(clampb(255 * br), clampb(236 * br), clampb(214 * br))
+    // 地面影子
+    igfx.circle(cv, cx, cy + sz * 1.30, sz * 0.66, igfx.rgb(8, 8, 12))
+    // 身体
+    igfx.circle(cv, cx, cy + sz * 1.05, sz * 0.80, dark)
+    igfx.circle(cv, cx, cy + sz * 0.86, sz * 0.60, base)
+    // 头
+    if kind == 1
+        igfx.rect(cv, cx - sz * 0.60, cy - sz * 0.62, sz * 1.20, sz * 1.14, base)
+        igfx.rect(cv, cx - sz * 0.66, cy - sz * 0.10, sz * 1.32, sz * 0.18, igfx.rgb(226, 96, 60))
+    else
+        if kind == 4
+            igfx.circle(cv, cx, cy - sz * 0.02, sz * 0.66, igfx.rgb(46, 46, 58))
+            igfx.circle(cv, cx, cy - sz * 0.02, sz * 0.52, dark)
+        else
+            igfx.circle(cv, cx, cy, sz * 0.64, base)
+    // 耳朵 / 天线 / 长发 / 第二个头
+    if kind == 0
+        igfx.rect(cv, cx - sz * 0.50, cy - sz * 1.42, sz * 0.20, sz * 0.86, base)
+        igfx.rect(cv, cx + sz * 0.30, cy - sz * 1.42, sz * 0.20, sz * 0.86, base)
+        igfx.rect(cv, cx - sz * 0.44, cy - sz * 1.30, sz * 0.08, sz * 0.56, dark)
+        igfx.rect(cv, cx + sz * 0.36, cy - sz * 1.30, sz * 0.08, sz * 0.56, dark)
+    if kind == 1
+        igfx.rect(cv, cx - sz * 0.05, cy - sz * 0.92, sz * 0.10, sz * 0.34, dark)
+        igfx.circle(cv, cx, cy - sz * 0.98, sz * 0.10, igfx.rgb(226, 96, 60))
+    if kind == 3
+        igfx.circle(cv, cx + sz * 0.66, cy - sz * 0.30, sz * 0.40, base)
+        igfx.circle(cv, cx + sz * 0.66, cy - sz * 0.30, sz * 0.10, eye)
+    if kind == 2
+        igfx.rect(cv, cx - sz * 0.70, cy - sz * 0.10, sz * 0.16, sz * 1.60, dark)
+        igfx.rect(cv, cx + sz * 0.54, cy - sz * 0.10, sz * 0.16, sz * 1.60, dark)
+    // 眼睛
+    var ex1 = cx - sz * 0.28
+    var ex2 = cx + sz * 0.28
+    if kind == 1
+        igfx.rect(cv, cx - sz * 0.40, cy - sz * 0.34, sz * 0.80, sz * 0.12, eye)
+        igfx.rect(cv, cx - sz * 0.20, cy - sz * 0.34, sz * 0.10, sz * 0.12, igfx.rgb(16, 10, 14))
+    else
+        igfx.circle(cv, ex1, cy - sz * 0.14, sz * 0.16, eye)
+        igfx.circle(cv, ex2, cy - sz * 0.14, sz * 0.16, eye)
+        igfx.circle(cv, ex1, cy - sz * 0.14, sz * 0.07, igfx.rgb(16, 10, 14))
+        igfx.circle(cv, ex2, cy - sz * 0.14, sz * 0.07, igfx.rgb(16, 10, 14))
+    // 嘴
+    if kind == 4
+        igfx.circle(cv, cx, cy + sz * 0.34, sz * 0.16, igfx.rgb(8, 8, 10))
+    else
+        igfx.rect(cv, cx - sz * 0.34, cy + sz * 0.26, sz * 0.68, sz * 0.18, igfx.rgb(24, 10, 14))
+        var t = 0
+        while t < 4
+            igfx.rect(cv, cx - sz * 0.30 + t * sz * 0.16, cy + sz * 0.26, sz * 0.06, sz * 0.10, eye)
+            t = t + 1
+    return true
+
+// ---------- 监控室静态底图 ----------
+def build_office(sc)
+    igfx.vgrad(sc, 0, 400, igfx.rgb(22, 23, 31), igfx.rgb(36, 36, 46), 10)
+    igfx.vgrad(sc, 392, H, igfx.rgb(26, 22, 22), igfx.rgb(10, 10, 14), 8)
+    // 墙板缝线
+    var wy = 60
+    while wy < 380
+        igfx.linew(sc, 0, wy, 300, wy, igfx.rgb(28, 29, 38), 1)
+        igfx.linew(sc, 660, wy, W, wy, igfx.rgb(28, 29, 38), 1)
+        wy = wy + 64
+    // 顶灯 + 光晕
+    igfx.rect(sc, 400, 16, 160, 14, igfx.rgb(58, 58, 70))
+    igfx.rect(sc, 424, 30, 112, 8, igfx.rgb(255, 232, 176))
+    igfx.circle(sc, 480, 44, 120, igfx.rgb(36, 33, 30))
+    // 后墙：一张贴满 Impor 代码的公告板
+    igfx.rect(sc, 352, 108, 256, 120, igfx.rgb(24, 28, 36))
+    igfx.linew(sc, 352, 108, 608, 108, igfx.rgb(120, 130, 150), 2)
+    igfx.text_c(sc, 480, 118, "IMPOR  RUNTIME", 22, 1, igfx.rgb(150, 168, 196))
+    igfx.text(sc, 372, 150, "import igfx", 14, 0, igfx.rgb(150, 190, 170))
+    igfx.text(sc, 372, 172, "def main()", 14, 0, igfx.rgb(170, 180, 210))
+    igfx.text(sc, 388, 194, "while alive", 14, 0, igfx.rgb(170, 180, 210))
+    igfx.text(sc, 388, 216, "    power -= drain", 14, 0, igfx.rgb(210, 176, 120))
+    // 左右门洞（底色由离屏门图覆盖）
+    var d = 0
+    while d < 2
+        var dx = 28
+        if d == 1
+            dx = 732
+        igfx.rect(sc, dx, 118, 200, 268, igfx.rgb(7, 7, 10))
+        igfx.rect(sc, dx - 6, 112, 212, 8, igfx.rgb(64, 56, 48))
+        igfx.linew(sc, dx - 6, 118, dx - 6, 386, igfx.rgb(72, 62, 52), 3)
+        igfx.linew(sc, dx + 200, 118, dx + 200, 386, igfx.rgb(72, 62, 52), 3)
+        d = d + 1
+    // 桌面
+    igfx.rect(sc, 0, 430, W, 130, igfx.rgb(32, 25, 22))
+    igfx.linew(sc, 0, 430, W, 430, igfx.rgb(76, 60, 46), 2)
+    // 监视器：绿屏运行日志
+    igfx.rect(sc, 322, 296, 316, 136, igfx.rgb(16, 18, 22))
+    igfx.rect(sc, 330, 304, 300, 116, igfx.rgb(20, 38, 34))
+    igfx.linew(sc, 330, 304, 630, 304, igfx.rgb(70, 84, 82), 1)
+    igfx.text(sc, 344, 318, "> tok -> ast -> ir -> codegen", 13, 0, igfx.rgb(120, 200, 176))
+    igfx.text(sc, 344, 344, "栈: main · upd_ai · render", 13, 0, igfx.rgb(110, 176, 160))
+    igfx.text(sc, 344, 370, "tokens 2048 · 0 err", 13, 0, igfx.rgb(120, 200, 176))
+    igfx.circle(sc, 600, 392, 7, igfx.rgb(120, 220, 150))
+    igfx.text(sc, 560, 384, "OK", 12, 1, igfx.rgb(120, 220, 150))
+    // 键盘 & 杯子
+    var kb = 0
+    while kb < 10
+        igfx.rect(sc, 350 + kb * 24, 438, 20, 12, igfx.rgb(46, 42, 40))
+        kb = kb + 1
+    igfx.rect(sc, 690, 402, 34, 26, igfx.rgb(70, 66, 62))
+    igfx.rect(sc, 694, 428, 26, 8, igfx.rgb(52, 48, 46))
+    igfx.linew(sc, 700, 392, 706, 384, igfx.rgb(120, 116, 112), 1)
+    igfx.linew(sc, 712, 392, 718, 384, igfx.rgb(120, 116, 112), 1)
+    // 通风口
+    igfx.rect(sc, 690, 150, 76, 54, igfx.rgb(40, 38, 40))
+    var g = 0
+    while g < 5
+        igfx.rect(sc, 694, 154 + g * 10, 68, 4, igfx.rgb(22, 21, 24))
+        g = g + 1
+    return true
+
+// ---------- 门洞离屏图 ----------
+def paint_door(sc, lit)
+    if lit == 1
+        igfx.vgrad(sc, 0, 268, igfx.rgb(132, 118, 92), igfx.rgb(60, 50, 36), 10)
+        igfx.circle(sc, 100, 22, 40, igfx.rgb(226, 208, 164))
+        igfx.rect(sc, 84, 4, 32, 12, igfx.rgb(236, 226, 186))
+    else
+        igfx.vgrad(sc, 0, 268, igfx.rgb(26, 25, 28), igfx.rgb(6, 6, 9), 8)
+    igfx.rect(sc, 0, 0, 16, 268, igfx.rgb(10, 9, 11))
+    igfx.rect(sc, 184, 0, 16, 268, igfx.rgb(10, 9, 11))
+    igfx.rect(sc, 22, 6, 156, 6, igfx.rgb(28, 26, 26))
+    igfx.rect(sc, 34, 150, 132, 4, igfx.rgb(30, 28, 28))
+    igfx.rect(sc, 60, 168, 80, 3, igfx.rgb(22, 20, 22))
+    igfx.rect(sc, 80, 182, 40, 2, igfx.rgb(16, 15, 16))
+    return true
+
+// ---------- 监控房间底图（含静态扫描线） ----------
+def build_room(sc, room)
+    if room == R_STAGE
+        igfx.vgrad(sc, 0, 300, igfx.rgb(32, 19, 25), igfx.rgb(56, 30, 34), 8)
+        igfx.vgrad(sc, 300, 420, igfx.rgb(46, 26, 28), igfx.rgb(18, 12, 16), 6)
+        igfx.rect(sc, 60, 120, 420, 180, igfx.rgb(72, 34, 40))
+        igfx.rect(sc, 60, 100, 420, 22, igfx.rgb(120, 52, 52))
+        igfx.linew(sc, 60, 120, 480, 120, igfx.rgb(160, 70, 66), 3)
+        var tk = 0
+        while tk < 3
+            igfx.rect(sc, 96 + tk * 110, 190, 90, 110, igfx.rgb(14, 10, 12))
+            igfx.text(sc, 108 + tk * 110, 220, "tok", 13, 0, igfx.rgb(190, 120, 110))
+            tk = tk + 1
+    if room == R_BACK
+        igfx.vgrad(sc, 0, 420, igfx.rgb(18, 20, 24), igfx.rgb(10, 11, 14), 8)
+        igfx.rect(sc, 40, 60, 480, 250, igfx.rgb(24, 26, 30))
+        // 语法树：根节点 + 两条分叉
+        igfx.circle(sc, 280, 100, 26, igfx.rgb(64, 72, 84))
+        igfx.circle(sc, 170, 190, 22, igfx.rgb(52, 58, 70))
+        igfx.circle(sc, 390, 190, 22, igfx.rgb(52, 58, 70))
+        igfx.circle(sc, 120, 260, 18, igfx.rgb(44, 48, 58))
+        igfx.circle(sc, 220, 260, 18, igfx.rgb(44, 48, 58))
+        igfx.circle(sc, 340, 260, 18, igfx.rgb(44, 48, 58))
+        igfx.circle(sc, 430, 260, 18, igfx.rgb(44, 48, 58))
+        igfx.linew(sc, 280, 120, 170, 172, igfx.rgb(70, 76, 86), 2)
+        igfx.linew(sc, 280, 120, 390, 172, igfx.rgb(70, 76, 86), 2)
+        igfx.linew(sc, 170, 210, 120, 246, igfx.rgb(58, 62, 72), 1)
+        igfx.linew(sc, 170, 210, 220, 246, igfx.rgb(58, 62, 72), 1)
+        igfx.linew(sc, 390, 210, 340, 246, igfx.rgb(58, 62, 72), 1)
+        igfx.linew(sc, 390, 210, 430, 246, igfx.rgb(58, 62, 72), 1)
+        igfx.linew(sc, 40, 310, 520, 310, igfx.rgb(70, 76, 86), 2)
+    if room == R_STOR
+        igfx.vgrad(sc, 0, 420, igfx.rgb(22, 18, 16), igfx.rgb(10, 8, 8), 8)
+        igfx.rect(sc, 60, 90, 120, 200, igfx.rgb(52, 40, 28))
+        igfx.rect(sc, 200, 130, 140, 160, igfx.rgb(44, 34, 26))
+        igfx.rect(sc, 350, 80, 100, 210, igfx.rgb(56, 42, 28))
+        var sy = 0
+        while sy < 4
+            igfx.rect(sc, 74, 104 + sy * 44, 92, 30, igfx.rgb(36, 28, 20))
+            sy = sy + 1
+        igfx.text_c(sc, 120, 110, "var x", 12, 0, igfx.rgb(170, 130, 90))
+        igfx.text_c(sc, 270, 150, "symbols", 12, 0, igfx.rgb(170, 130, 90))
+    if room == R_LHALL
+        igfx.vgrad(sc, 0, 200, igfx.rgb(16, 16, 20), igfx.rgb(26, 26, 30), 6)
+        igfx.vgrad(sc, 200, 420, igfx.rgb(20, 20, 24), igfx.rgb(6, 6, 8), 8)
+        var q = 0
+        while q < 6
+            var w0 = 300 - q * 42
+            var h0 = 240 + q * 50
+            var x0 = 260 - w0 * 0.5
+            igfx.linew(sc, x0, 200 + h0 * 0.22, 260 + w0 * 0.5, 200 + h0 * 0.22, igfx.rgb(52, 50, 52), 1)
+            igfx.linew(sc, x0, 200 + h0 * 0.78, 260 + w0 * 0.5, 200 + h0 * 0.78, igfx.rgb(38, 36, 38), 1)
+            q = q + 1
+        // 两条控制流分支
+        igfx.linew(sc, 260, 120, 180, 220, igfx.rgb(70, 72, 80), 2)
+        igfx.linew(sc, 260, 120, 340, 220, igfx.rgb(70, 72, 80), 2)
+        igfx.rect(sc, 236, 120, 48, 300, igfx.rgb(10, 10, 12))
+    if room == R_RHALL
+        igfx.vgrad(sc, 0, 420, igfx.rgb(18, 18, 22), igfx.rgb(6, 6, 8), 8)
+        var q2 = 0
+        while q2 < 5
+            igfx.rect(sc, 80 + q2 * 90, 60 + q2 * 40, 60, 300 - q2 * 40, igfx.rgb(26, 26, 30))
+            q2 = q2 + 1
+        var ln = 0
+        while ln < 5
+            igfx.text(sc, 120, 100 + ln * 42, "mov r0, 0", 13, 0, igfx.rgb(150, 160, 150))
+            ln = ln + 1
+        igfx.linew(sc, 0, 360, 560, 360, igfx.rgb(48, 46, 48), 2)
+    if room == R_VENT
+        igfx.vgrad(sc, 0, 420, igfx.rgb(14, 16, 18), igfx.rgb(6, 7, 8), 8)
+        var v3 = 0
+        while v3 < 9
+            igfx.rect(sc, 40, 40 + v3 * 40, 480, 12, igfx.rgb(30, 32, 36))
+            igfx.rect(sc, 40, 52 + v3 * 40, 480, 6, igfx.rgb(16, 18, 20))
+            v3 = v3 + 1
+        // 回收漩涡
+        var sw = 0
+        while sw < 3
+            igfx.circle(sc, 280, 210, 70 - sw * 20, igfx.rgb(28, 30, 34))
+            sw = sw + 1
+    if room == R_TYPE
+        igfx.vgrad(sc, 0, 420, igfx.rgb(20, 22, 30), igfx.rgb(10, 11, 16), 8)
+        igfx.rect(sc, 40, 70, 480, 250, igfx.rgb(26, 28, 36))
+        igfx.rect(sc, 80, 120, 110, 70, igfx.rgb(40, 48, 60))
+        igfx.text_c(sc, 135, 146, "int", 16, 1, igfx.rgb(170, 200, 230))
+        igfx.rect(sc, 225, 120, 110, 70, igfx.rgb(40, 48, 60))
+        igfx.text_c(sc, 280, 146, "bool", 16, 1, igfx.rgb(170, 200, 230))
+        igfx.rect(sc, 370, 120, 110, 70, igfx.rgb(60, 40, 44))
+        igfx.text_c(sc, 425, 146, "str", 16, 1, igfx.rgb(230, 170, 170))
+        igfx.linew(sc, 190, 155, 225, 155, igfx.rgb(90, 100, 120), 2)
+        igfx.linew(sc, 335, 155, 370, 155, igfx.rgb(120, 80, 80), 2)
+        igfx.text(sc, 96, 232, "var n: int", 14, 0, igfx.rgb(150, 190, 170))
+        igfx.text(sc, 96, 262, "if ok: bool", 14, 0, igfx.rgb(150, 190, 170))
+    if room == R_OPT
+        igfx.vgrad(sc, 0, 420, igfx.rgb(16, 24, 24), igfx.rgb(8, 12, 12), 8)
+        var op = 0
+        while op < 3
+            var oy = 86 + op * 82
+            igfx.rect(sc, 110, oy, 340, 58, igfx.rgb(24, 40, 38))
+            igfx.rect(sc, 110, oy, 10, 58, igfx.rgb(70, 150, 130))
+            igfx.text(sc, 140, oy + 20, "pass " + to_str(op + 1), 13, 0, igfx.rgb(120, 200, 180))
+            var opl = ["常量折叠", "内联展开", "死码消除"]
+            igfx.text(sc, 250, oy + 20, opl[op], 15, 1, igfx.rgb(180, 220, 200))
+            if op < 2
+                igfx.linew(sc, 280, oy + 58, 280, oy + 82, igfx.rgb(70, 110, 100), 2)
+            op = op + 1
+    if room == R_LINK
+        igfx.vgrad(sc, 0, 420, igfx.rgb(24, 20, 16), igfx.rgb(10, 8, 7), 8)
+        var lk = 0
+        while lk < 3
+            var ly = 90 + lk * 92
+            igfx.rect(sc, 60, ly, 440, 10, igfx.rgb(56, 42, 28))
+            var cr = 0
+            while cr < 4
+                igfx.rect(sc, 90 + cr * 100, ly - 56, 80, 50, igfx.rgb(48, 36, 24))
+                igfx.text_c(sc, 130 + cr * 100, ly - 38, ".impor", 11, 0, igfx.rgb(190, 150, 100))
+                cr = cr + 1
+            lk = lk + 1
+    // 地面 + 静态扫描线（烤进底图，每帧不再重画）
+    igfx.vgrad(sc, 360, 420, igfx.rgb(30, 30, 34), igfx.rgb(8, 8, 10), 4)
+    var sy2 = 0
+    while sy2 < 70
+        igfx.rect(sc, 0, sy2 * 6, 560, 2, igfx.rgb(10, 22, 20))
+        sy2 = sy2 + 1
+    return true
+
+// ---------- HUD（离屏缓存，签名没变就不重画） ----------
+def hud_sign(s)
+    var hr = int(s["t"] / HOUR)
+    if hr > 6
+        hr = 6
+    return to_str(hr) + "|" + to_str(s["night"]) + "|" + to_str(int(s["power"])) + "|" + to_str(s["door"][0]) + to_str(s["door"][1]) + to_str(s["cam"]) + to_str(s["light"][0]) + to_str(s["light"][1])
+
+def draw_hud_bottom(sc, s)
+    var usg = 1
+    if s["door"][0] == 1
+        usg = usg + 1
+    if s["door"][1] == 1
+        usg = usg + 1
+    if s["cam"] == 1
+        usg = usg + 1
+    if s["light"][0] == 1
+        usg = usg + 1
+    if s["light"][1] == 1
+        usg = usg + 1
+    igfx.rect(sc, 0, 0, W, 56, igfx.rgb(10, 11, 15))
+    igfx.linew(sc, 0, 0, W, 0, igfx.rgb(48, 50, 60), 1)
+    // 电量条：20 格
+    var seg = int(s["power"] / 5.0)
+    var ci = 0
+    while ci < 20
+        var c = igfx.rgb(70, 74, 82)
+        if ci < seg
+            c = igfx.rgb(96, 210, 150)
+        if s["power"] < 40.0
+            if ci < seg
+                c = igfx.rgb(232, 196, 90)
+        if s["power"] < 18.0
+            if ci < seg
+                c = igfx.rgb(226, 84, 70)
+        igfx.rect(sc, 18 + ci * 12, 16, 10, 22, c)
+        ci = ci + 1
+    igfx.text(sc, 270, 20, "电量 " + to_str(int(s["power"])) + "%", 15, 1, igfx.rgb(226, 226, 230))
+    igfx.text(sc, 392, 20, "用电 " + to_str(usg) + "/5", 15, 0, igfx.rgb(160, 168, 184))
+    var bi = 0
+    while bi < usg
+        igfx.rect(sc, 470 + bi * 12, 18, 9, 18, igfx.rgb(120, 200, 160))
+        bi = bi + 1
+    return true
+
+def draw_hud_top(sc, s)
+    var hr = int(s["t"] / HOUR)
+    if hr > 6
+        hr = 6
+    var lbl = "12AM"
+    if hr == 1
+        lbl = "1AM"
+    if hr == 2
+        lbl = "2AM"
+    if hr == 3
+        lbl = "3AM"
+    if hr == 4
+        lbl = "4AM"
+    if hr == 5
+        lbl = "5AM"
+    if hr >= 6
+        lbl = "6AM"
+    igfx.rect(sc, 0, 0, W, 56, igfx.rgb(10, 11, 15))
+    igfx.text(sc, W - 118, 12, lbl, 26, 1, igfx.rgb(236, 236, 240))
+    igfx.text(sc, W - 118, 44, "第 " + to_str(s["night"]) + " 夜", 12, 0, igfx.rgb(150, 156, 170))
+    return true
+
+// ---------- 监控室 ----------
+def draw_office(cv, s, off, doorD, doorL, scratch)
+    igfx.blit(cv, off, 0, 0)
+    var d = 0
+    while d < 2
+        var dx = 28
+        if d == 1
+            dx = 732
+        var hasm =-1
+        var i = 0
+        var es = s["enemies"]
+        while i < len(es)
+            if es[i]["at"] == d
+                hasm = es[i]["i"]
+            i = i + 1
+        if hasm >= 0
+            var sc = scratch[d]
+            igfx.blit(sc, doorD[d], 0, 0)
+            if s["light"][d] == 1
+                igfx.blit(sc, doorL[d], 0, 0)
+                draw_monster(sc, 100, 104, 66, hasm, 0.80)
+            else
+                if s["door"][d] == 1
+                    draw_monster(sc, 100, 118, 60, hasm, 0.22)
+            igfx.blit(cv, sc, dx, 118)
+        else
+            igfx.blit(cv, doorD[d], dx, 118)
+        var an = s["danim"][d]
+        if an > 0.01
+            var hh = int(268 * an)
+            igfx.rect(cv, dx, 118, 200, hh, igfx.rgb(70, 68, 74))
+            igfx.rect(cv, dx, 118, 200, 8, igfx.rgb(112, 110, 118))
+            var l = 0
+            while l < 9
+                var ly = 118 + l * 30
+                if ly < 118 + hh - 4
+                    igfx.rect(cv, dx, ly, 200, 5, igfx.rgb(48, 47, 52))
+                l = l + 1
+        d = d + 1
+    // 左右控制面板
+    var b0 = 0
+    while b0 < 2
+        var bx = 246
+        if b0 == 1
+            bx = 668
+        igfx.rect(cv, bx, 292, 46, 108, igfx.rgb(26, 26, 30))
+        igfx.rect(cv, bx + 5, 297, 36, 46, igfx.rgb(60, 58, 60))
+        igfx.rect(cv, bx + 5, 350, 36, 46, igfx.rgb(60, 58, 60))
+        if s["alert"][b0] == 1
+            var pa = int(130 + 100 * imath.sin(s["t"] * 8.0))
+            if pa < 0
+                pa = 0
+            igfx.rect(cv, bx + 5, 284, 36, 6, igfx.rgb(pa, 42, 36))
+        else
+            igfx.rect(cv, bx + 5, 284, 36, 6, igfx.rgb(30, 30, 34))
+        if s["door"][b0] == 1
+            igfx.rect(cv, bx + 8, 300, 30, 40, igfx.rgb(226, 84, 70))
+        else
+            igfx.rect(cv, bx + 8, 300, 30, 40, igfx.rgb(120, 200, 150))
+        if s["light"][b0] == 1
+            igfx.rect(cv, bx + 8, 353, 30, 40, igfx.rgb(255, 216, 120))
+        else
+            igfx.rect(cv, bx + 8, 353, 30, 40, igfx.rgb(86, 84, 88))
+        igfx.text(cv, bx + 14, 344, "门", 12, 0, igfx.rgb(190, 190, 196))
+        igfx.text(cv, bx + 14, 398, "灯", 12, 0, igfx.rgb(190, 190, 196))
+        b0 = b0 + 1
+    // 监视器开关
+    igfx.rect(cv, W / 2 - 92, H - 96, 184, 32, igfx.rgb(28, 30, 34))
+    igfx.text_c(cv, W / 2.0, H - 90, "打开监视器  (C)", 15, 1, igfx.rgb(160, 210, 200))
+    // 低电量红闪
+    if s["power"] < 15.0
+        var a = int(60 + 40 * imath.sin(s["t"] * 6.0))
+        if a > 0
+            igfx.rect(cv, 0, 0, W, 6, igfx.rgb(a, a * 0.2, a * 0.2))
+            igfx.rect(cv, 0, H - 6, W, 6, igfx.rgb(a, a * 0.2, a * 0.2))
+    return true
+
+// ---------- 监控地图离屏 ----------
+def map_sign(s)
+    var t = to_str(s["camroom"])
+    var j = 0
+    var es = s["enemies"]
+    while j < len(es)
+        t = t + ":" + to_str(es[j]["r"])
+        j = j + 1
+    return t
+
+def draw_map(sc, s)
+    igfx.rect(sc, 0, 0, 196, 424, igfx.rgb(12, 18, 16))
+    igfx.text(sc, 10, 10, "机房平面图", 13, 1, igfx.rgb(120, 190, 172))
+    var r = 0
+    while r < 9
+        var rp = ROOMPOS[r]
+        var bx = rp[0]
+        var by = rp[1]
+        igfx.rect(sc, bx, by, 56, 34, igfx.rgb(24, 36, 32))
+        if r == s["camroom"]
+            igfx.rect(sc, bx, by, 56, 34, igfx.rgb(58, 106, 90))
+        igfx.text(sc, bx + 4, by + 11, MAP_SHORT[r], 9, 0, igfx.rgb(150, 220, 200))
+        var j2 = 0
+        var es2 = s["enemies"]
+        while j2 < len(es2)
+            if es2[j2]["r"] == r
+                igfx.circle(sc, bx + 48, by + 9, 5, igfx.rgb(226, 84, 70))
+            j2 = j2 + 1
+        r = r + 1
+    igfx.rect(sc, 8, 300, 56, 28, igfx.rgb(66, 32, 30))
+    igfx.text(sc, 16, 308, "左门", 11, 0, igfx.rgb(214, 164, 142))
+    igfx.rect(sc, 132, 300, 56, 28, igfx.rgb(66, 32, 30))
+    igfx.text(sc, 140, 308, "右门", 11, 0, igfx.rgb(214, 164, 142))
+    return true
+
+// ---------- 监视器画面 ----------
+def draw_cam(cv, s, rooms, mmsc)
+    igfx.rect(cv, 0, 0, W, H, igfx.rgb(4, 6, 6))
+    igfx.blit(cv, rooms[s["camroom"]], 184, 66)
+    igfx.rect(cv, 180, 62, 574, 424, igfx.rgb(40, 70, 64))
+    // 画面里的怪物
+    var i = 0
+    var es = s["enemies"]
+    while i < len(es)
+        var e = es[i]
+        if e["r"] == s["camroom"]
+            var mx = 184 + 90 + e["i"] * 96
+            draw_monster(cv, mx, 250, 62, e["i"], 0.85)
+        i = i + 1
+    // 标题条
+    igfx.rect(cv, 184, 66, 560, 26, igfx.rgb(10, 18, 16))
+    igfx.text(cv, 196, 72, "CAM 0" + to_str(s["camroom"] + 1) + "  ·  " + ROOM_NAME[s["camroom"]], 15, 1, igfx.rgb(140, 220, 200))
+    igfx.text(cv, 640, 72, "SIGNAL 弱", 12, 0, igfx.rgb(96, 150, 140))
+    // 地图（离屏缓存）
+    igfx.blit(cv, mmsc, 756, 62)
+    igfx.text(cv, 764, 448, "点房间切换 · C 关闭", 11, 0, igfx.rgb(100, 160, 146))
+    igfx.text(cv, 196, 496, "监控中 · 耗电 +1 格 · 盯着它它就不动", 14, 0, igfx.rgb(160, 200, 186))
+    return true
+
+// ---------- 恐怖画面 ----------
+def draw_scare(cv, s)
+    igfx.rect(cv, 0, 0, W, H, igfx.rgb(10, 2, 4))
+    var t = s["scare_t"]
+    var sh = int(imath.sin(t * 40.0) * 18)
+    var k = s["scare"]
+    if k < 0
+        k = 0
+    draw_monster(cv, W / 2.0 + sh, 236, 148, k, 0.95)
+    var a = int(120 + 100 * imath.sin(t * 18.0))
+    igfx.rect(cv, 0, 0, W, H, igfx.rgb(clampb(a * 0.5), 0, 0))
+    igfx.text_c(cv, W / 2.0, H - 92, KINDS[k]["nm"] + " 抓住了你", 34, 1, igfx.rgb(250, 120, 110))
+    return true
+
+// ---------- 结算 / 标题 ----------
+def draw_end(cv, s, win)
+    if win
+        igfx.vgrad(cv, 0, H, igfx.rgb(30, 26, 40), igfx.rgb(8, 8, 14), 12)
+        igfx.circle(cv, W / 2.0, 232, 90, igfx.rgb(80, 66, 44))
+        igfx.circle(cv, W / 2.0, 232, 60, igfx.rgb(196, 158, 88))
+    else
+        igfx.vgrad(cv, 0, H, igfx.rgb(26, 8, 10), igfx.rgb(6, 3, 4), 12)
+    var t1 = "6AM · 交班了"
+    var t2 = "你熬到了天亮，机器重新跑起来。"
+    if win == false
+        t1 = "RUN  FAILED"
+        t2 = "夜班在 3 号机房结束。"
+    igfx.text_c(cv, W / 2.0, 150, t1, 52, 1, igfx.rgb(245, 240, 226))
+    igfx.text_c(cv, W / 2.0, 232, t2, 19, 0, igfx.rgb(196, 198, 204))
+    var l1 = "电量剩余 " + to_str(int(s["power"])) + "%"
+    var l2 = "第 " + to_str(s["night"]) + " 夜 · 撑到 " + to_str(int(s["t"] / HOUR)) + " 点"
+    igfx.text_c(cv, W / 2.0, 300, l1, 18, 0, igfx.rgb(180, 210, 190))
+    igfx.text_c(cv, W / 2.0, 328, l2, 18, 0, igfx.rgb(180, 196, 210))
+    if win
+        if s["night"] < 5
+            igfx.text_c(cv, W / 2.0, 392, "按 R 进入第 " + to_str(s["night"] + 1) + " 夜", 22, 1, igfx.rgb(255, 226, 160))
+        else
+            igfx.text_c(cv, W / 2.0, 392, "五夜全清 · 你成了正式运维", 22, 1, igfx.rgb(255, 226, 160))
+    else
+        igfx.text_c(cv, W / 2.0, 392, "按 R 重来这一夜", 22, 1, igfx.rgb(255, 190, 176))
+    igfx.text_c(cv, W / 2.0, 470, "ESC 退出", 15, 0, igfx.rgb(150, 150, 156))
+    return true
+
+def draw_title(cv, s)
+    igfx.vgrad(cv, 0, H, igfx.rgb(18, 18, 26), igfx.rgb(4, 4, 7), 14)
+    // 关键词装饰条
+    var kw = ["import", "def", "var", "while", "if", "return"]
+    var ki = 0
+    while ki < 6
+        igfx.rect(cv, 80 + ki * 140, 70, 110, 26, igfx.rgb(22, 24, 32))
+        igfx.text(cv, 92 + ki * 140, 76, kw[ki], 13, 0, igfx.rgb(90, 116, 140))
+        ki = ki + 1
+    igfx.text_c(cv, W / 2.0, 132, "IMPOR", 26, 0, igfx.rgb(110, 140, 170))
+    igfx.text_c(cv, W / 2.0, 158, "的 午 夜 后 宫", 54, 1, igfx.rgb(238, 226, 208))
+    igfx.text_c(cv, W / 2.0, 224, "Impor's Midnight Court", 18, 0, igfx.rgb(150, 132, 120))
+    igfx.text_c(cv, W / 2.0, 256, "lex  →  parse  →  sym  →  type  →  opt  →  codegen  →  gc", 14, 0, igfx.rgb(120, 160, 150))
+    draw_monster(cv, 208, 330, 58, 0, 0.55)
+    draw_monster(cv, 376, 336, 52, 1, 0.50)
+    draw_monster(cv, 480, 342, 50, 2, 0.50)
+    draw_monster(cv, 586, 336, 52, 3, 0.50)
+    draw_monster(cv, 752, 330, 58, 4, 0.45)
+    igfx.text_c(cv, W / 2.0, 428, "你在机房值夜班。五个流水线成员在走廊里走。", 17, 0, igfx.rgb(190, 190, 198))
+    igfx.text_c(cv, W / 2.0, 452, "关门、开灯、看监控——都吃电。撑到 6AM。", 17, 0, igfx.rgb(170, 172, 182))
+    igfx.rect(cv, W / 2 - 120, 490, 240, 40, igfx.rgb(60, 52, 40))
+    igfx.text_c(cv, W / 2.0, 502, "按 空格 开始第 1 夜", 19, 1, igfx.rgb(255, 230, 176))
+    igfx.text_c(cv, W / 2.0, 542, "Q/E 门 · A/D 灯 · C 监控 · 1~9 摄像头 · R 重来 · ESC 退出", 12, 0, igfx.rgb(120, 122, 132))
+    return true
+
+// ---------- 输入 ----------
+def toggle_door(cv, s, d)
+    if s["door"][d] == 1
+        s["door"][d] = 0
+    else
+        s["door"][d] = 1
+    sfx("btn")
+    return true
+
+def toggle_light(cv, s, d)
+    if s["light"][d] == 1
+        s["light"][d] = 0
+    else
+        s["light"][d] = 1
+    sfx("btn")
+    return true
+
+def handle_keys(cv, s)
+    if igfx.pressed(81)
+        toggle_door(cv, s, 0)
+    if igfx.pressed(69)
+        toggle_door(cv, s, 1)
+    if igfx.pressed(65)
+        toggle_light(cv, s, 0)
+    if igfx.pressed(68)
+        toggle_light(cv, s, 1)
+    if igfx.pressed(67)
+        if s["cam"] == 1
+            s["cam"] = 0
+        else
+            s["cam"] = 1
+            sfx("cam")
+    var k = 0
+    while k < 9
+        if igfx.pressed(49 + k)
+            s["camroom"] = k
+            s["cam"] = 1
+            sfx("cam")
+        k = k + 1
+    return true
+
+def handle_mouse(cv, s)
+    var mo = igfx.mouse(cv)
+    var clk = igfx.click(cv)
+    if clk == false
+        return true
+    var mx = mo["x"]
+    var my = mo["y"]
+    if s["cam"] == 1
+        var r = 0
+        while r < 9
+            var rp = ROOMPOS[r]
+            if in_rect(mx, my, rp[0] + 756, rp[1] + 62, 56, 34)
+                s["camroom"] = r
+                sfx("cam")
+            r = r + 1
+        if in_rect(mx, my, W / 2 - 92, H - 96, 184, 32)
+            s["cam"] = 0
+            sfx("cam")
+        return true
+    if in_rect(mx, my, 251, 297, 36, 46)
+        toggle_door(cv, s, 0)
+    if in_rect(mx, my, 251, 350, 36, 46)
+        toggle_light(cv, s, 0)
+    if in_rect(mx, my, 673, 297, 36, 46)
+        toggle_door(cv, s, 1)
+    if in_rect(mx, my, 673, 350, 36, 46)
+        toggle_light(cv, s, 1)
+    if in_rect(mx, my, W / 2 - 92, H - 96, 184, 32)
+        s["cam"] = 1
+        sfx("cam")
+    return true
+
+// ---------- 对局分数（胜利计入夜次 + 剩余电量，失败记 0） ----------
+def score_of()
+    if ST["state"] == 1
+        return ST["night"] * 100 + int(ST["power"])
+    return 0
+
+// ---------- 对局更新（外壳 PLAY 态驱动） ----------
+def play_update(dt)
+    ST["t"] = ST["t"] + dt
+    if ST["msg_t"] > 0.0
+        ST["msg_t"] = ST["msg_t"] - dt
+    handle_keys(SC, ST)
+    handle_mouse(SC, ST)
+    var d = 0
+    while d < 2
+        var tgt = 0.0
+        if ST["door"][d] == 1
+            tgt = 1.0
+        var an = ST["danim"][d]
+        if an < tgt
+            an = an + dt * 2.4
+            if an > 1.0
+                an = 1.0
+        if an > tgt
+            an = an - dt * 2.0
+            if an < 0.0
+                an = 0.0
+        ST["danim"][d] = an
+        d = d + 1
+    upd_ai(ST, dt)
+    upd_power(ST, dt)
+    // BGM 循环重播
+    ST["music_t"] = ST["music_t"] - dt
+    if ST["music_t"] <= 0.0
+        sfx("bgm")
+        ST["music_t"] = BGM_LEN
+    if ST["t"] >= NIGHT_LEN
+        ST["t"] = NIGHT_LEN
+        ST["state"] = 1
+        sfx("win")
+        iscene.end(SC, score_of())
+        isave.set_max("night", "night", ST["night"])
+        isave.set_max("night", "time", int(round(ST["t"])))
+        isave.set_max("night", "power", int(round(ST["power"])))
+    if ST["power"] < 12.0
+        if ST["blink"] <= 0.0
+            ST["blink"] = 1.6
+            sfx("alarm")
+    if ST["blink"] > 0.0
+        ST["blink"] = ST["blink"] - dt
+    // 惊吓动画走完再结算失败
+    if ST["state"] == 2
+        ST["scare_t"] = ST["scare_t"] + dt
+        if ST["scare_t"] >= 2.6
+            iscene.end(SC, 0)
+            isave.set_max("night", "night", ST["night"])
+            isave.set_max("night", "time", int(round(ST["t"])))
+    return true
+
+// ---------- 对局画面（办公室 / 监视器 / 惊吓 / HUD 缓存） ----------
+def draw_play(cv)
+    if ST["state"] == 2
+        if ST["scare_t"] < 2.6
+            draw_scare(cv, ST)
+        else
+            draw_end(cv, ST, false)
+        return true
+    if ST["cam"] == 1
+        var ms = map_sign(ST)
+        if SIG_MAP != ms
+            SIG_MAP = ms
+            draw_map(MMSC, ST)
+        draw_cam(cv, ST, ROOMS, MMSC)
+    else
+        draw_office(cv, ST, OFF, DOORD, DOORL, SCR)
+    var bs = hud_sign(ST)
+    if SIG_BOT != bs
+        SIG_BOT = bs
+        draw_hud_bottom(HBD, ST)
+    if SIG_TOP != bs
+        SIG_TOP = bs
+        draw_hud_top(HBT, ST)
+    igfx.blit(cv, HBT, 0, 0)
+    igfx.blit(cv, HBD, 0, H - 56)
+    if ST["msg_t"] > 0.0
+        igfx.text_c(cv, W / 2.0, H - 84, ST["msg"], 15, 0, igfx.rgb(210, 208, 196))
+    return true
+
+// ---------- 主循环（iscene 外壳样板） ----------
+def main()
+    var spec = {
+        "w": W, "h": H, "title": "Impor的午夜后宫", "id": "night", "name": "Impor的午夜后宫",
+        "help": HELP
+    }
+    var S = iscene.create(spec)
+    SC = S
+    if iscene.cv(S) == none
+        print("窗口创建失败")
+        return 0
+    var cv = iscene.cv(S)
+    var ok = build_sfx()
+    isave.touch("night")
+    OFF = igfx.sub(W, H)
+    build_office(OFF)
+    ROOMS = []
+    var r = 0
+    while r < 9
+        var rc = igfx.sub(560, 420)
+        build_room(rc, r)
+        ROOMS.append(rc)
+        r = r + 1
+    DOORD = []
+    DOORL = []
+    SCR = []
+    var dd = 0
+    while dd < 2
+        var da = igfx.sub(200, 268)
+        paint_door(da, 0)
+        var db = igfx.sub(200, 268)
+        paint_door(db, 1)
+        DOORD.append(da)
+        DOORL.append(db)
+        SCR.append(igfx.sub(200, 268))
+        dd = dd + 1
+    HBD = igfx.sub(W, 56)
+    HBT = igfx.sub(W, 56)
+    MMSC = igfx.sub(196, 424)
+    print("音频:", ok, " 房间底图:", len(ROOMS))
+    while iscene.begin(S)
+        var act = iscene.input(S)
+        if act == "start" or act == "restart"
+            if iscene.title(S)
+                new_night(1)
+            else
+                var nn = ST["night"]
+                if ST["state"] == 1
+                    nn = ST["night"] + 1
+                    if nn > 5
+                        nn = 1
+                new_night(nn)
+            iscene.start(S)
+        if iscene.playing(S)
+            play_update(iscene.dt(S))
+        if iscene.title(S)
+            draw_title(cv, ST)
+        elif iscene.over(S)
+            draw_end(cv, ST, ST["state"] == 1)
+        else
+            draw_play(cv)
+        iscene.render(S)
+    iscene.finish(S)
+    print("结束")
+    return 0
+
+main()

@@ -1,0 +1,58 @@
+// 拆解 igfx 各图元单次成本（画进离屏画布，不刷屏）
+import igfx
+
+var cv = igfx.init(600, 660, "bench prim")
+if cv == none
+    print("窗口创建失败")
+    return 0
+var s = igfx.sub(600, 660)
+var c = igfx.rgb(200, 200, 200)
+
+// 预热缓存
+var i = 0
+while i < 20
+    igfx.text(s, 10, 10, "预热文本预热文本", 17, 1, c)
+    igfx.rect(s, 10, 10, 100, 20, c)
+    igfx.measure(s, "预热文本预热文本", 17, 1)
+    i = i + 1
+
+var N = 400
+
+var t0 = clock()
+i = 0
+while i < N
+    igfx.text(s, 10 + (i % 100), 10, "Impor的午夜后宫 守夜生存 · 盯紧摄像头与门口", 17, 1, c)
+    i = i + 1
+var t1 = clock()
+
+i = 0
+while i < N
+    igfx.rect(s, 10 + (i % 100), 40, 100, 20, c)
+    i = i + 1
+var t2 = clock()
+
+i = 0
+while i < N
+    igfx.measure(s, "Impor的午夜后宫 守夜生存 · 盯紧摄像头与门口", 17, 1)
+    i = i + 1
+var t3 = clock()
+
+i = 0
+while i < N
+    igfx.blit(s, s, 5, 5)
+    i = i + 1
+var t4 = clock()
+
+i = 0
+while i < N
+    igfx.text_c(s, 300, 60, "雨夜擂台", 15, 1, c)
+    i = i + 1
+var t5 = clock()
+
+igfx.close(cv)
+
+print("text 长串  " + to_str(int((t1 - t0) / N * 1000000.0)) + " us")
+print("rect      " + to_str(int((t2 - t1) / N * 1000000.0)) + " us")
+print("measure   " + to_str(int((t3 - t2) / N * 1000000.0)) + " us")
+print("blit 600x660 " + to_str(int((t4 - t3) / N * 1000000.0)) + " us")
+print("text_c 短 " + to_str(int((t5 - t4) / N * 1000000.0)) + " us")

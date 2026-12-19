@@ -1,0 +1,2 @@
+from mod import add, base
+print(add(1, base))

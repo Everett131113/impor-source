@@ -1,0 +1,807 @@
+// ============================================================
+// 《雨夜电台》 Rain Radio
+// ------------------------------------------------------------
+// 凌晨三点，城南半个城区跳了闸。
+// 你一个人守着一台还剩六格电的发射机。
+// 今晚会有七通电话打进来 —— 你说的话，他们听得见。
+//
+// 这一作没有跑动，没有时间条，也没有配乐：
+// 只有雨、话筒，和"要不要开口"。
+// 每开口一次，电池少一格；电用完了，你只能听。
+//
+// 纯 Impor 写的 · igfx
+// ============================================================
+
+import igfx
+import imath as math
+var W = 960
+var H = 620
+
+// ---------- 版式 ----------
+var TX = 54
+var TY = 96
+var TLINE = 28
+
+var WINX = 642
+var WINY = 60
+var WINW = 286
+var WINH = 322
+
+var DESK_Y = 400
+var OPT_Y0 = 236
+var OPT_DY = 46
+
+// ---------- 颜色 ----------
+var C_TEXT = 0
+var C_SAY = 0
+var C_REP = 0
+var C_DIM = 0
+
+def col3(r, g, b)
+    var rr = r
+    var gg = g
+    var bb = b
+    if rr < 0
+        rr = 0
+    if rr > 255
+        rr = 255
+    if gg < 0
+        gg = 0
+    if gg > 255
+        gg = 255
+    if bb < 0
+        bb = 0
+    if bb > 255
+        bb = 255
+    return igfx.rgb(rr, gg, bb)
+
+def rf()
+    return randi(0, 10000) * 0.0001
+
+// ---------- 状态 ----------
+var ST = {
+    "state": "title", "t": 0.0, "ci": 0, "ph": 0,
+    "shown": 0.0, "wait": 0.0, "opt_i": 0,
+    "power": 6, "say": [], "rep": [], "flags": { },
+    "end_t": 0.0, "endl": [], "hint": "", "hint_t": 0.0,
+    "vu": 0.0
+}
+
+var CALLS = []
+var ROOM = none
+var WINS = []
+
+// ---------- 台词 ----------
+// 每通电话：in = 对方的话；opt = 你能说的（c 是花掉几格电）
+def build_calls()
+    CALLS = []
+
+    CALLS.append({
+        "t": "03:07", "who": "城南三号楼 · 六楼 · 陈秀兰",
+        "in": ["……喂。还开着啊。", "我姓陈。我们这栋从十一点就黑了，六楼，就我一个。", "冰箱里有胰岛素，得一直冷着。冰快化了。"],
+        "opt": [
+            { "k": "把药包进毛巾，搁到阳台上。", "c": 1,
+              "say": ["外面十度不到。毛巾裹两层，别让雨打进来。"],
+              "rep": ["……阳台。对。", "我老头子在的时候也这么干。你怎么会知道。"], "f": "chen", "v": 1 },
+            { "k": "下楼，去对面那栋，他们有电。", "c": 1,
+              "say": ["对面楼的便利店整夜开着。慢慢走，扶着栏杆。"],
+              "rep": ["六楼，没电梯。", "……我试试。要是我摔了，你明天还播吗。"], "f": "chen", "v": 2 },
+            { "k": "（不说话，听她把话说完）", "c": 0,
+              "say": ["（听筒里有雨，还有她拧毛巾的声音。）"],
+              "rep": ["……你还在吗。", "在就好。有人听着，我就当有人知道了。"], "f": "chen", "v": 3 }
+        ]
+    })
+
+    CALLS.append({
+        "t": "03:19", "who": "城北民安里 · 一个七岁的小孩",
+        "in": ["你是那个电台吗。", "我在数灯。对面楼亮着十一盏，我们这栋一盏都没有。", "我妈上夜班，她说天一黑就回来。"],
+        "opt": [
+            { "k": "那我这一盏，给你算上。第十二盏。", "c": 1,
+              "say": ["我这儿的灯从八点就亮着，一直没关过。"],
+              "rep": ["……你那边也亮着？", "那我数你一个。第十二个。"], "f": "kid", "v": 1 },
+            { "k": "把窗帘拉开，看闪电。", "c": 1,
+              "say": ["等一下就有一道。数到三再闭眼。"],
+              "rep": ["……我不敢。", "我把窗帘拉开一半了。"], "f": "kid", "v": 2 },
+            { "k": "下楼去找门卫，别一个人待着。", "c": 0,
+              "say": ["（他那边很久没声音。然后是拖鞋下楼的声音。）"],
+              "rep": ["门卫爷爷睡得很沉。我叫不醒。", "我在门口坐着。"], "f": "kid", "v": 3 }
+        ]
+    })
+
+    CALLS.append({
+        "t": "03:33", "who": "街口便利店 · 老周 · 电工",
+        "in": ["我姓周，做电的，二十六年。", "刚下夜班，看见半个城黑着，红绿灯都不亮。", "你指个地方，我这就过去。"],
+        "opt": [
+            { "k": "城南三号楼。六楼有个老人，等冰箱里的药。", "c": 1,
+              "say": ["三号楼，六楼，姓陈。她腿不好，下楼慢。"],
+              "rep": ["那栋的线老，我知道。", "二十分钟。你别断，给我照着路。"], "f": "zhou", "v": 1 },
+            { "k": "去变电站。全城比一个人要紧。", "c": 1,
+              "say": ["变电站。你能进去吗。"],
+              "rep": ["……能。", "你这话说得挺硬。行。"], "f": "zhou", "v": 2 },
+            { "k": "回家吧。今晚不该你管。", "c": 0,
+              "say": ["（雨砸在铁棚上。他没说话。）"],
+              "rep": ["我在雨里站了一会儿。", "行，我回去。你也早点关。"], "f": "zhou", "v": 3 }
+        ]
+    })
+
+    CALLS.append({
+        "t": "03:44", "who": "河堤 · 阿岚",
+        "in": ["我没别的事，就问一句。", "他说去河堤接人，到现在没回，电话不通。", "你能不能，在电台里喊一声他的名字。"],
+        "opt": [
+            { "k": "念。名字给我。全城都听得见。", "c": 2,
+              "say": ["推子推到顶了。你说名字。"],
+              "rep": ["他叫沈屿。", "沈屿，雨大，回家。"], "f": "alan", "v": 1 },
+            { "k": "别去河堤。你去了，就是两个人。", "c": 1,
+              "say": ["河堤现在没人守。你到了也是站着。"],
+              "rep": ["……那我就站在路口。", "他要是走着回来，总得有人接。"], "f": "alan", "v": 2 },
+            { "k": "名字留给我。天亮之前，我每小时念一次。", "c": 1,
+              "say": ["一小时一次，念到天亮。你先回去把门留着。"],
+              "rep": ["沈屿。屿是三点水一个千。", "别念错。"], "f": "alan", "v": 3 }
+        ]
+    })
+
+    CALLS.append({
+        "t": "03:56", "who": "街口便利店 · 小满 · 夜班",
+        "in": ["我这儿有电，灯还亮着。", "门口蹲着五六个人躲雨，谁都不说话。", "你能不能……开着话筒，让我们这儿有点人声。"],
+        "opt": [
+            { "k": "开着。我不说话，你们听着就行。", "c": 1,
+              "say": ["（你把话筒架到窗边。雨声，远处车过的声音。）"],
+              "rep": ["……行。", "我把音量调到最小，别吵醒门口睡着的。"], "f": "shop", "v": 1 },
+            { "k": "把收音机搬到门口，开大一点。", "c": 1,
+              "say": ["整条街都听得见。吵就吵一点。"],
+              "rep": ["对面楼的窗户都开了。", "有个男的在阳台上说：还有人播啊。"], "f": "shop", "v": 2 },
+            { "k": "（开着话筒，什么都不说）", "c": 0,
+              "say": ["（那边很安静。）"],
+              "rep": ["（有人咳嗽了一声，又没了。）", "（后来听见一句：还有人在播啊。）"], "f": "shop", "v": 3 }
+        ]
+    })
+
+    CALLS.append({
+        "t": "04:06", "who": "系统 · 备用电池",
+        "in": ["—— 备用电池 18%。", "—— 剩余可通话：两次。", "—— 建议：保留频段给紧急呼救。"],
+        "opt": [
+            { "k": "继续播。", "c": 0,
+              "say": ["（你把推子推回去。）"],
+              "rep": ["—— 已覆盖。预计续航：四十分钟。"], "f": "bat", "v": 1 },
+            { "k": "留一格给紧急频段。", "c": 1,
+              "say": ["（你把功率让出去一半。自己的声音立刻变薄了。）"],
+              "rep": ["—— 已让出。城市应急台接管主频。", "—— 你还听得见，但说不远了。"], "f": "bat", "v": 2 }
+        ]
+    })
+
+    CALLS.append({
+        "t": "04:21", "who": "最后一通 · 刚交班的护工",
+        "in": ["我是做护工的，刚交班，从医院走回来。", "一路走过来，就你这儿还亮着一点信号。", "我就想问一句——你一个人守着，谁跟你说话。"],
+        "opt": [
+            { "k": "（笑）你们。一通一通地说。", "c": 1,
+              "say": ["你们啊。这一个小时，说了不少。"],
+              "rep": ["……那我把你当同事了。", "早安。天要亮了。"], "f": "nurse", "v": 1 },
+            { "k": "没有人。一直都没有。", "c": 1,
+              "say": ["就我一个。习惯了。"],
+              "rep": ["……那这句我留下：", "我听见你了。"], "f": "nurse", "v": 2 },
+            { "k": "（放着话筒，让她听雨）", "c": 0,
+              "say": ["（她也没走。）"],
+              "rep": ["（两个人就这么听了一会儿雨。）"], "f": "nurse", "v": 3 }
+        ]
+    })
+    return true
+
+// ---------- 背景 ----------
+def bake_wall(c)
+    igfx.vgrad(c, 46, DESK_Y, col3(15, 16, 21), col3(23, 24, 30), 26)
+    igfx.rect(c, 0, 44, W, 2, col3(36, 33, 30))
+    igfx.rect(c, 0, DESK_Y - 6, W, 6, col3(28, 25, 23))
+    // 窗光落在墙上
+    igfx.circle(c, WINX + 40, 330, 120, col3(20, 22, 28))
+    igfx.circle(c, WINX + 40, 330, 80, col3(22, 24, 31))
+    // 台灯把一小片墙照暖
+    igfx.circle(c, 722, 330, 46, col3(30, 27, 24))
+    igfx.circle(c, 722, 330, 32, col3(38, 32, 25))
+    igfx.circle(c, 722, 330, 20, col3(50, 40, 28))
+    return true
+
+def bake_desk(c)
+    igfx.vgrad(c, DESK_Y, H, col3(31, 25, 20), col3(19, 16, 14), 24)
+    igfx.rect(c, 0, DESK_Y, W, 4, col3(58, 45, 30))
+    igfx.rect(c, 0, DESK_Y + 4, W, 8, col3(35, 28, 22))
+    // 台灯
+    igfx.rect(c, 719, 330, 6, 66, col3(46, 42, 40))
+    igfx.rect(c, 700, 392, 44, 7, col3(52, 47, 44))
+    igfx.circle(c, 722, 326, 27, col3(34, 29, 23))
+    igfx.circle(c, 722, 326, 17, col3(64, 50, 32))
+    igfx.circle(c, 722, 326, 9, col3(140, 110, 64))
+    igfx.circle(c, 722, 326, 4, col3(238, 208, 148))
+    // VU 表壳
+    igfx.rect(c, 38, 424, 172, 182, col3(30, 27, 24))
+    igfx.rect(c, 44, 430, 74, 160, col3(14, 14, 16))
+    igfx.rect(c, 130, 430, 74, 160, col3(14, 14, 16))
+    // 推子
+    var i = 0
+    while i < 3
+        var fx = 232 + i * 34
+        igfx.rect(c, fx, 442, 3, 118, col3(42, 39, 40))
+        igfx.rect(c, fx - 9, 470 + i * 12, 21, 11, col3(98, 84, 60))
+        igfx.rect(c, fx - 9, 474 + i * 12, 21, 2, col3(140, 118, 80))
+        i = i + 1
+    // 老电话机
+    igfx.rect(c, 452, 468, 128, 22, col3(40, 38, 36))
+    igfx.rect(c, 458, 486, 116, 56, col3(34, 32, 30))
+    igfx.rect(c, 452, 458, 30, 16, col3(44, 41, 38))
+    igfx.rect(c, 550, 458, 30, 16, col3(44, 41, 38))
+    igfx.rect(c, 476, 452, 80, 9, col3(50, 47, 43))
+    igfx.circle(c, 486, 512, 24, col3(26, 26, 28))
+    igfx.circle(c, 486, 512, 17, col3(38, 37, 38))
+    igfx.circle(c, 486, 512, 5, col3(20, 20, 22))
+    igfx.circle(c, 486, 494, 3, col3(20, 20, 22))
+    igfx.circle(c, 486, 530, 3, col3(20, 20, 22))
+    igfx.circle(c, 468, 512, 3, col3(20, 20, 22))
+    igfx.circle(c, 504, 512, 3, col3(20, 20, 22))
+    // 马克杯
+    igfx.rect(c, 614, 480, 34, 40, col3(48, 46, 44))
+    igfx.rect(c, 618, 474, 26, 8, col3(60, 56, 50))
+    igfx.rect(c, 646, 490, 9, 16, col3(48, 46, 44))
+    // 便签
+    igfx.rect(c, 776, 486, 58, 36, col3(74, 68, 54))
+    igfx.rect(c, 782, 492, 42, 2, col3(124, 110, 84))
+    igfx.rect(c, 782, 500, 30, 2, col3(124, 110, 84))
+    igfx.rect(c, 782, 508, 38, 2, col3(124, 110, 84))
+    // 话筒
+    igfx.rect(c, 858, 434, 6, 90, col3(50, 48, 50))
+    igfx.rect(c, 828, 520, 68, 6, col3(50, 48, 50))
+    igfx.circle(c, 861, 418, 20, col3(38, 37, 40))
+    igfx.circle(c, 861, 418, 13, col3(58, 56, 58))
+    igfx.circle(c, 861, 418, 5, col3(28, 28, 30))
+    // 耳机
+    igfx.circle(c, 924, 470, 14, col3(30, 29, 32))
+    igfx.circle(c, 924, 470, 7, col3(20, 20, 22))
+    return true
+
+def bake_room()
+    var c = igfx.sub(W, H)
+    igfx.rect(c, 0, 0, W, H, col3(13, 14, 19))
+    igfx.rect(c, 0, 0, W, 46, col3(18, 19, 25))
+    bake_wall(c)
+    bake_desk(c)
+    // 窗框
+    igfx.rect(c, WINX - 10, WINY - 10, WINW + 20, WINH + 20, col3(24, 23, 26))
+    igfx.rect(c, WINX - 5, WINY - 5, WINW + 10, WINH + 10, col3(38, 34, 30))
+    igfx.rect(c, WINX + int(WINW / 2) - 2, WINY, 4, WINH, col3(27, 25, 24))
+    igfx.rect(c, WINX, WINY + int(WINH / 2) - 2, WINW, 4, col3(27, 25, 24))
+    igfx.rect(c, WINX - 18, WINY + WINH + 8, WINW + 36, 9, col3(46, 38, 30))
+    return c
+
+def bake_win(ph)
+    var c = igfx.sub(WINW, WINH)
+    igfx.vgrad(c, 0, WINH - 16, col3(11, 14, 21), col3(74, 82, 98), 34)
+    igfx.rect(c, 0, WINH - 150, WINW, 150, col3(44, 50, 62))
+    var i = 0
+    while i < 13
+        var bw = 18 +((i * 7) % 16)
+        var bx = i * 25 - 12
+        var bh = 44 +((i * 37) % 60)
+        igfx.rect(c, bx, WINH - 16 - bh, bw, bh, col3(38, 43, 54))
+        igfx.rect(c, bx, WINH - 16 - bh, bw, 1, col3(50, 56, 68))
+        i = i + 1
+    // 塔吊
+    igfx.rect(c, 214, 30, 2, 98, col3(46, 51, 62))
+    igfx.rect(c, 132, 34, 164, 2, col3(46, 51, 62))
+    igfx.rect(c, 276, 36, 2, 26, col3(46, 51, 62))
+    // 近处那一层楼：跳了闸的那半座城
+    i = 0
+    while i < 8
+        var bw2 = 22 +((i * 13) % 18)
+        var bx2 = i * 38 +((i * 17) % 11) - 8
+        var bh2 = 74 +((i * 53) % 92)
+        var tone = 17 +((i * 5) % 10)
+        var by2 = WINH - 16 - bh2
+        igfx.rect(c, bx2, by2, bw2, bh2, col3(tone, tone + 2, tone + 8))
+        igfx.rect(c, bx2, by2, bw2, 2, col3(72, 80, 96))
+        igfx.rect(c, bx2, by2, 1, bh2, col3(34, 39, 49))
+        igfx.rect(c, bx2 + bw2 - 1, by2, 1, bh2, col3(20, 23, 30))
+        // 三扇窗，一律画（不判断）
+        igfx.rect(c, bx2 + 6, by2 + 16, 5, 6, col3(212, 166, 98))
+        igfx.rect(c, bx2 + 6, by2 + 40, 5, 6, col3(150, 118, 74))
+        igfx.rect(c, bx2 + 6, by2 + 64, 5, 6, col3(206, 160, 94))
+        i = i + 1
+    // 楼下的街
+    igfx.rect(c, 0, WINH - 16, WINW, 16, col3(24, 27, 34))
+    igfx.rect(c, 0, WINH - 16, WINW, 1, col3(64, 70, 84))
+    // 两盏还亮着的路灯
+    igfx.rect(c, 62, WINH - 42, 2, 28, col3(22, 24, 29))
+    igfx.circle(c, 64, WINH - 14, 17, col3(52, 47, 36))
+    igfx.circle(c, 64, WINH - 14, 8, col3(110, 90, 54))
+    igfx.circle(c, 64, WINH - 14, 3, col3(226, 194, 126))
+    igfx.rect(c, 214, WINH - 36, 2, 22, col3(22, 24, 29))
+    igfx.circle(c, 216, WINH - 14, 12, col3(46, 43, 34))
+    igfx.circle(c, 216, WINH - 14, 5, col3(100, 84, 52))
+    igfx.circle(c, 216, WINH - 14, 2, col3(204, 172, 110))
+    // 灯在水里的反光
+    igfx.rect(c, 60, WINH - 12, 8, 10, col3(96, 80, 48))
+    igfx.rect(c, 213, WINH - 11, 6, 9, col3(88, 74, 46))
+    // 雨
+    i = 0
+    while i < 160
+        var rx =(i * 59 + ph * 13) % WINW
+        var ry =(i * 97 + ph * 41) % WINH
+        var rl = 9 +(i % 14)
+        igfx.rect(c, rx, ry, 1, rl, col3(78, 88, 106))
+        igfx.rect(c,(rx + 130) % WINW,(ry + 90) % WINH, 1, rl - 3, col3(58, 66, 82))
+        i = i + 1
+    // 玻璃上的水痕
+    i = 0
+    while i < 14
+        var gx =(i * 23 + 7) % WINW
+        igfx.rect(c, gx, 0, 1, 24 +(i * 31) % 120, col3(24, 29, 38))
+        i = i + 1
+    return c
+
+def build_assets()
+    C_TEXT = col3(212, 214, 220)
+    C_SAY = col3(234, 198, 142)
+    C_REP = col3(178, 186, 198)
+    C_DIM = col3(126, 130, 140)
+    ROOM = bake_room()
+    WINS = []
+    var i = 0
+    while i < 4
+        WINS.append(bake_win(i))
+        i = i + 1
+    return true
+
+// ---------- 流程 ----------
+def reset_game()
+    ST["state"] = "title"
+    ST["t"] = 0.0
+    ST["ci"] = 0
+    ST["ph"] = 0
+    ST["shown"] = 0.0
+    ST["wait"] = 0.0
+    ST["opt_i"] = 0
+    ST["power"] = 6
+    ST["say"] = []
+    ST["rep"] = []
+    ST["flags"] = { }
+    ST["end_t"] = 0.0
+    ST["endl"] = []
+    ST["hint"] = ""
+    ST["hint_t"] = 0.0
+    ST["vu"] = 0.0
+    return true
+
+def begin_call()
+    if ST["ci"] >= len(CALLS)
+        finish()
+        return false
+    ST["ph"] = 0
+    ST["shown"] = 0.0
+    ST["wait"] = 0.0
+    ST["opt_i"] = 0
+    ST["say"] = []
+    ST["rep"] = []
+    return true
+
+def opt_ok(o)
+    if ST["power"] >= o["c"]
+        return true
+    return false
+
+def first_ok()
+    var ops = CALLS[ST["ci"]]["opt"]
+    var i = 0
+    while i < len(ops)
+        if opt_ok(ops[i])
+            return i
+        i = i + 1
+    return 0
+
+def move_opt(dir)
+    var ops = CALLS[ST["ci"]]["opt"]
+    var n = len(ops)
+    var i = ST["opt_i"]
+    var k = 0
+    while k < n
+        i = i + dir
+        if i < 0
+            i = n - 1
+        if i >= n
+            i = 0
+        if opt_ok(ops[i])
+            ST["opt_i"] = i
+            return true
+        k = k + 1
+    return false
+
+def choose()
+    var ops = CALLS[ST["ci"]]["opt"]
+    var o = ops[ST["opt_i"]]
+    if opt_ok(o) == false
+        ST["hint"] = "电不够了。这句话你说不出去。"
+        ST["hint_t"] = 2.2
+        return false
+    ST["power"] = ST["power"] - o["c"]
+    ST["flags"][o["f"]] = o["v"]
+    ST["say"] = o["say"]
+    ST["rep"] = o["rep"]
+    ST["ph"] = 2
+    ST["shown"] = 0.0
+    ST["wait"] = 0.0
+    return true
+
+def flag_of(k)
+    var v = ST["flags"].get(k)
+    if v == none
+        return 0
+    return v
+
+def finish()
+    ST["state"] = "end"
+    ST["end_t"] = 0.0
+    var L = []
+    L.append("04:52　雨小了一点")
+    L.append("")
+    var heard = 0
+    var f = flag_of("chen")
+    if f > 0
+        heard = heard + 1
+        if f == 1
+            L.append("三号楼六楼：药裹着毛巾，晾在阳台上。")
+        elif f == 2
+            L.append("三号楼六楼：她扶着栏杆下来了，一层一层。")
+        else
+            L.append("三号楼六楼：她把话说完，你也一直在听。")
+    else
+        L.append("三号楼六楼：天亮了也没人接。")
+    f = flag_of("kid")
+    if f > 0
+        heard = heard + 1
+        if f == 1
+            L.append("民安里：小孩数到第十二个就睡了。")
+        elif f == 2
+            L.append("民安里：窗帘拉开一半，他没敢看闪电。")
+        else
+            L.append("民安里：小孩坐在门卫室门口，等天亮。")
+    else
+        L.append("民安里：那栋楼一直黑着。")
+    f = flag_of("zhou")
+    if f > 0
+        heard = heard + 1
+        if f == 1
+            L.append("三号楼的线接上了。有人在天台上抽烟。")
+        elif f == 2
+            L.append("变电站的门开了。四点半，半城的灯回来。")
+        else
+            L.append("老周回家了。工具包还挂在门后。")
+    else
+        L.append("老周没等到回话，自己走了。")
+    f = flag_of("alan")
+    if f > 0
+        heard = heard + 1
+        if f == 1
+            L.append("河堤：有人听见自己的名字，回头了。")
+        elif f == 2
+            L.append("河堤：阿岚站在路口，站到天亮。")
+        else
+            L.append("你念了第六次：沈屿，雨大，回家。")
+    else
+        L.append("阿岚没打通第二次。")
+    f = flag_of("shop")
+    if f > 0
+        heard = heard + 1
+        if f == 1
+            L.append("小满把收音机放门口，音量调到最小。")
+        elif f == 2
+            L.append("整条街都听见了。两扇窗户亮着，没关。")
+        else
+            L.append("门口有人说了句：还有人在播啊。")
+    else
+        L.append("便利店的门关了一半。")
+    f = flag_of("nurse")
+    if f > 0
+        heard = heard + 1
+        if f == 1
+            L.append("护工说，那我把你当同事了。早安。")
+        elif f == 2
+            L.append("她说：我听见你了。然后走进雨里。")
+        else
+            L.append("最后那通没人挂，两个人一起听雨。")
+    else
+        L.append("最后一通没接上。")
+    L.append("")
+    if heard >= 6
+        L.append("六个人，你都回了话。电池见底了。")
+    elif heard >= 4
+        L.append("有几句话你没说完。电不够，夜也不够。")
+    else
+        L.append("大部分时候，你只是听着。")
+    L.append("天亮了，你把推子拉到底。")
+    ST["endl"] = L
+    return true
+
+// ---------- 输入 ----------
+def read_move()
+    var ok = false
+    if igfx.pressed(38)
+        ok = true
+    if igfx.pressed(87)
+        ok = true
+    if ok
+        move_opt(-1)
+        return true
+    ok = false
+    if igfx.pressed(40)
+        ok = true
+    if igfx.pressed(83)
+        ok = true
+    if ok
+        move_opt(1)
+        return true
+    return false
+
+def update(dt)
+    ST["t"] = ST["t"] + dt
+    if ST["hint_t"] > 0.0
+        ST["hint_t"] = ST["hint_t"] - dt
+    var want = 0.1
+    if ST["ph"] == 1
+        want = 0.3 + 0.28 *(0.5 + 0.5 * math.sin(ST["t"] * 2.3))
+    if ST["ph"] == 2
+        want = 0.68 + 0.2 * math.sin(ST["t"] * 8.0)
+    if ST["state"] == "title"
+        want = 0.09
+    ST["vu"] = ST["vu"] +(want - ST["vu"]) * dt * 6.0
+
+    if ST["state"] == "title"
+        if igfx.pressed(32)
+            ST["state"] = "call"
+            begin_call()
+        return true
+
+    if ST["state"] == "end"
+        ST["end_t"] = ST["end_t"] + dt
+        if igfx.pressed(82)
+            reset_game()
+        return true
+
+    if ST["ph"] == 0
+        ST["wait"] = ST["wait"] + dt
+        var n = len(CALLS[ST["ci"]]["in"])
+        var step = 0.42
+        var w2 = int(ST["wait"] / step) + 1
+        if w2 > n
+            w2 = n
+        ST["shown"] = w2
+        if ST["wait"] > n * step + 0.45
+            ST["ph"] = 1
+            ST["opt_i"] = first_ok()
+            ST["wait"] = 0.0
+        return true
+
+    if ST["ph"] == 1
+        if igfx.pressed(49)
+            if opt_ok(CALLS[ST["ci"]]["opt"][0])
+                ST["opt_i"] = 0
+                choose()
+            return true
+        if igfx.pressed(50)
+            if len(CALLS[ST["ci"]]["opt"]) > 1
+                if opt_ok(CALLS[ST["ci"]]["opt"][1])
+                    ST["opt_i"] = 1
+                    choose()
+            return true
+        if igfx.pressed(51)
+            var ops = CALLS[ST["ci"]]["opt"]
+            if len(ops) > 2
+                if opt_ok(ops[2])
+                    ST["opt_i"] = 2
+                    choose()
+            return true
+        read_move()
+        if igfx.pressed(32)
+            choose()
+        if igfx.pressed(13)
+            choose()
+        return true
+
+    ST["wait"] = ST["wait"] + dt
+    var tot = len(ST["say"]) + len(ST["rep"])
+    var got = int(ST["wait"] / 0.5) + 1
+    if got > tot
+        got = tot
+    ST["shown"] = got
+    if ST["wait"] > tot * 0.5 + 1.1
+        ST["ci"] = ST["ci"] + 1
+        begin_call()
+    return true
+
+// ---------- 画面 ----------
+def draw_top(cv)
+    igfx.text(cv, TX - 2, 13, "FM 91.3　雨夜电台", 15, 1, col3(206, 176, 124))
+    var tt = "03:00"
+    if ST["state"] == "end"
+        tt = "04:52"
+    if ST["state"] == "call"
+        if ST["ci"] < len(CALLS)
+            tt = CALLS[ST["ci"]]["t"]
+    igfx.text(cv, 320, 13, tt, 15, 0, col3(150, 152, 160))
+    igfx.text(cv, 424, 14, "城南 · 半个城区停电", 12, 0, col3(96, 100, 110))
+    igfx.circle(cv, 654, 22, 4, col3(172, 66, 50))
+    igfx.text(cv, 664, 14, "ON AIR", 11, 1, col3(158, 88, 74))
+    igfx.text(cv, W - 218, 14, "电", 12, 0, col3(120, 112, 96))
+    var i = 0
+    while i < 8
+        var px = W - 196 + i * 22
+        if i < ST["power"]
+            igfx.rect(cv, px, 16, 16, 8, col3(206, 168, 96))
+        else
+            igfx.rect(cv, px, 16, 16, 8, col3(48, 44, 40))
+        i = i + 1
+    return true
+
+def draw_window(cv, tt)
+    var ph = int(tt * 7.0) % 4
+    igfx.blit_part(cv, WINS[ph], WINX, WINY, WINW, WINH, 0, 0)
+    return true
+
+def draw_vu(cv)
+    var i = 0
+    while i < 2
+        var bx = 44 + i * 86
+        var seg = int(ST["vu"] * 12.0)
+        var k = 0
+        while k < 12
+            var yy = 578 - k * 12
+            var cc = col3(26, 28, 32)
+            if k < seg
+                if k > 9
+                    cc = col3(204, 92, 70)
+                elif k > 7
+                    cc = col3(198, 162, 88)
+                else
+                    cc = col3(104, 166, 130)
+            igfx.rect(cv, bx + 6, yy, 62, 8, cc)
+            k = k + 1
+        var top = 570 - int(ST["vu"] * 128.0)
+        igfx.line(cv, bx + 37, 578, bx + 37, top, col3(238, 224, 196))
+        i = i + 1
+    return true
+
+def draw_call(cv)
+    var c = CALLS[ST["ci"]]
+    igfx.text(cv, TX, 56, c["who"], 13, 0, col3(140, 148, 160))
+    igfx.rect(cv, TX, 78, 470, 1, col3(44, 42, 44))
+
+    var nin = len(c["in"])
+    var toff = TY
+    if ST["ph"] == 2
+        toff = TY + nin * TLINE + 10
+    var i = 0
+    while i < nin
+        var inc = C_TEXT
+        if ST["ph"] == 2
+            inc = col3(112, 116, 126)
+        if ST["ph"] == 0
+            if i < ST["shown"]
+                igfx.text(cv, TX, TY + i * TLINE, c["in"][i], 18, 0, inc)
+        else
+            igfx.text(cv, TX, TY + i * TLINE, c["in"][i], 18, 0, inc)
+        i = i + 1
+
+    if ST["ph"] == 1
+        var ops = c["opt"]
+        i = 0
+        while i < len(ops)
+            var o = ops[i]
+            var oy = OPT_Y0 + i * OPT_DY
+            var sel = 0
+            if i == ST["opt_i"]
+                sel = 1
+            var bg = col3(25, 26, 32)
+            if sel == 1
+                bg = col3(40, 35, 27)
+            igfx.rect(cv, TX - 12, oy - 8, 578, 36, bg)
+            if sel == 1
+                igfx.rect(cv, TX - 12, oy - 8, 3, 36, col3(206, 168, 96))
+            var tx = C_DIM
+            if sel == 1
+                tx = C_SAY
+            if opt_ok(o) == false
+                tx = col3(78, 76, 74)
+            igfx.text(cv, TX, oy, o["k"], 15, 0, tx)
+            igfx.rect(cv, TX - 12, oy + 28, 578, 1, col3(38, 39, 46))
+            if o["c"] > 0
+                igfx.text(cv, TX + 548, oy + 2, "-" + to_str(o["c"]), 11, 0, col3(124, 106, 78))
+            i = i + 1
+        igfx.text(cv, TX, OPT_Y0 + OPT_DY * 3 - 2, "↑↓ 选　空格 说　每开口一次，电池少一格", 12, 0, col3(86, 90, 98))
+        if ST["hint_t"] > 0.0
+            igfx.text(cv, TX, OPT_Y0 + OPT_DY * 3 + 22, ST["hint"], 13, 0, col3(198, 110, 92))
+        return true
+
+    var t1 = len(ST["say"])
+    var t2 = len(ST["rep"])
+    var lim = t1 + t2
+    if ST["shown"] > lim
+        ST["shown"] = lim
+    var k = 0
+    var line_y = toff
+    while k < ST["shown"]
+        if k < t1
+            igfx.text(cv, TX, line_y, "你　" + ST["say"][k], 18, 0, C_SAY)
+        elif k - t1 < t2
+            igfx.text(cv, TX, line_y, ST["rep"][k - t1], 18, 0, C_REP)
+        line_y = line_y + TLINE
+        k = k + 1
+    return true
+
+def draw_title(cv)
+    igfx.text_c(cv, W / 2.0, 112, "雨夜电台", 54, 1, col3(232, 214, 178))
+    igfx.text_c(cv, W / 2.0, 184, "Rain Radio · 03:00 · FM 91.3", 14, 0, col3(132, 138, 150))
+    igfx.text_c(cv, W / 2.0, 220, "城南半个城区跳了闸。", 18, 0, col3(200, 202, 208))
+    igfx.text_c(cv, W / 2.0, 248, "你一个人守着一台还剩六格电的发射机。", 18, 0, col3(200, 202, 208))
+    igfx.text_c(cv, W / 2.0, 282, "七通电话会打进来。你说的话，他们听得见。", 15, 0, col3(154, 158, 168))
+    igfx.text_c(cv, W / 2.0, 304, "每开口一次，电池少一格；电用完，只能听。", 15, 0, col3(154, 158, 168))
+    igfx.text_c(cv, W / 2.0, 326, "这一夜没有配乐，只有雨。", 14, 0, col3(132, 142, 152))
+    var bl = 0.5 + 0.5 * math.sin(ST["t"] * 2.6)
+    igfx.rect(cv, W / 2.0 - 138, 348, 276, 40, col3(40, 33, 24))
+    igfx.rect(cv, W / 2.0 - 138, 348, 3, 40, col3(150, 118, 66))
+    igfx.text_c(cv, W / 2.0, 357, "按 空格 戴上耳机", 19, 1, col3(int(190 + 54 * bl), int(162 + 44 * bl), 116))
+    igfx.text_c(cv, W / 2.0, 592, "空格 / Enter 说话　　↑↓ 选　　R 重来　　ESC 退出", 12, 0, col3(104, 106, 114))
+    return true
+
+def draw_end(cv)
+    var y = 92
+    var i = 0
+    while i < len(ST["endl"])
+        var s = ST["endl"][i]
+        if s != ""
+            var cc = col3(200, 202, 208)
+            if i == 0
+                cc = col3(228, 200, 152)
+            igfx.text(cv, TX + 10, y, s, 16, 0, cc)
+        y = y + 25
+        i = i + 1
+    if ST["end_t"] > 2.6
+        igfx.text(cv, TX + 10, y + 14, "R 再守一夜　·　ESC 退出", 13, 0, col3(104, 108, 118))
+    return true
+
+def draw(cv, tt)
+    igfx.blit(cv, ROOM, 0, 0)
+    draw_window(cv, tt)
+    draw_vu(cv)
+    draw_top(cv)
+    if ST["state"] == "title"
+        draw_title(cv)
+        return true
+    if ST["state"] == "end"
+        draw_end(cv)
+        return true
+    draw_call(cv)
+    return true
+
+// ---------- 主循环 ----------
+def main()
+    var cv = igfx.init(W, H, "雨夜电台 · Rain Radio")
+    if cv == none
+        print("窗口创建失败")
+        return 0
+    build_calls()
+    build_assets()
+    reset_game()
+    print("电台起好了 / 七通电话 / 没有配乐")
+    var last = clock()
+    var dt = 0.0
+    while igfx.quit(cv) == false
+        var now = clock()
+        dt = now - last
+        last = now
+        if dt > 0.12
+            dt = 0.12
+        update(dt)
+        draw(cv, ST["t"])
+        igfx.present(cv)
+        if igfx.pressed(27)
+            break
+    igfx.close(cv)
+    print("结束")
+    return 0
+
+main()

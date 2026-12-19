@@ -1,0 +1,8 @@
+var A = 0
+
+def setter(v)
+    global set A = v
+    return true
+
+setter(7)
+print("A =", A)

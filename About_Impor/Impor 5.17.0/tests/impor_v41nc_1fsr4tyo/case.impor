@@ -1,0 +1,16 @@
+def make_counter(start)
+    var count = start
+    def inc()
+        nonlocal count = count + 1
+        return count
+    return inc
+def make_counter_legacy(start)
+    var count = start
+    def inc2()
+        nonlocal set count = count + 1
+        return count
+    return inc2
+var c1 = make_counter(0)
+print("bare:", c1(), c1(), c1())
+var c2 = make_counter_legacy(100)
+print("legacy:", c2(), c2())

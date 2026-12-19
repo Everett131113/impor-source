@@ -1,0 +1,845 @@
+// ============================================================
+// 万世 —— 文明式 4X 回合策略
+//   主体：Impor 承担全部规则、AI、输入、UI 与文字渲染
+//   C 侧：zxciv64.dll 负责地形生成 + 整张底图预渲染，每帧仅一次缩放拷贝
+//   地图 72x46 格，单格 30 像素，地形位图 2160x1380
+// ============================================================
+import igfx
+
+var W = 960
+var H = 640
+var VPW = 700
+var VPH = 596
+var TS = 30
+var MW = 72
+var MH = 46
+
+var CIV = 0
+var KL = 0
+var GX = 0
+var GY = 0
+var CAMX = 0
+var CAMY = 0
+
+// 回合与经济
+var TURN = 1
+var GOLD = 0
+var SCI = 0
+var TECHP = 0
+var TLV = 0
+var WIN = 0
+
+// 选择与提示
+var SELU = -1
+var SELC = -1
+var MSGT = 0
+var MSGN = 0
+var HGX = 0
+var HGY = 0
+var HGT = 0
+var PREVON = 0
+var CLKX = 0
+var CLKY = 0
+
+// 单位池（24 槽）
+var UXX = [ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
+var UYY = [ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
+var UTT = [ -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 ]
+var UHP = [ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
+var UOW = [ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
+var UMV = [ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
+
+// 城市池（12 槽）
+var CTX = [ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
+var CTY = [ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
+var CPP = [ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
+var COW = [ -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 ]
+var CST = [ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
+var CBU = [ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
+var CPR = [ 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 ]
+var CNAM = [
+    "长安", "洛阳", "姑苏", "成都", "临淄", "邯郸",
+    "咸阳", "大梁", "郢都", "会稽", "蓟城", "寿春"
+]
+
+// 单位名
+var UNM = [ "战士", "开拓者", "工匠", "弓手" ]
+// 生产项名
+var BNM = [ "战士 20", "开拓者 25", "工匠 15", "纪念碑 12" ]
+var BCO = [ 20, 25, 15, 12 ]
+
+// 3x5 数字点阵，每行 3 bit，bit2 在左
+var DR = [
+    7, 5, 5, 5, 7,
+    2, 6, 2, 2, 7,
+    7, 1, 7, 4, 7,
+    7, 1, 7, 1, 7,
+    5, 5, 7, 1, 1,
+    7, 4, 7, 1, 7,
+    7, 4, 7, 5, 7,
+    7, 1, 2, 2, 2,
+    7, 5, 7, 5, 7,
+    7, 5, 7, 1, 7
+]
+
+def fc(r, g, b)
+    // 必须走 igfx.rgb（返回 COLORREF 整数）；语言内建 rgb() 返回 Color 对象，GDI 用不了
+    return igfx.rgb(r, g, b)
+
+// ------------------------------------------------------------ 数字
+
+def d1(cv, x, y, d, sc, col)
+    var row = 0
+    var seg = 0
+    while row < 5
+        seg = DR[d * 5 + row]
+        if seg >= 4
+            igfx.rect(cv, x, y + row * sc, sc, sc, col)
+            seg = seg - 4
+        if seg >= 2
+            igfx.rect(cv, x + sc, y + row * sc, sc, sc, col)
+            seg = seg - 2
+        if seg >= 1
+            igfx.rect(cv, x + 2 * sc, y + row * sc, sc, sc, col)
+        row = row + 1
+    return 3 * sc
+
+// 数字条缓存：一个数字 = 十几个小方块 = 十几次 GDI 调用（每次约 0.2ms），
+// 一屏十来个数字就是十几毫秒。同样的（数值/缩放/颜色）只在离屏画布上画一次，
+// 之后整条抠品红贴出来 —— 一屏十几毫秒压到一两次贴图。
+var NUMC = { }
+var NUMKEY = 0
+
+def nkey()
+    if NUMKEY == 0
+        NUMKEY = fc(255, 0, 255)
+    return NUMKEY
+
+def dnum(cv, x, y, val, sc, col)
+    var v = val
+    if v < 0
+        v = 0
+    var key = to_str(sc) + "#" + to_str(col) + "#" + to_str(v)
+    var h = NUMC.get(key)
+    if h != none
+        igfx.blit_key(cv, h["s"], x, y, nkey())
+        return x + h["w"] + sc
+    var n = 1
+    var t = v
+    while t >= 10
+        t = int(t / 10)
+        n = n + 1
+    var w = n * 4 * sc - sc
+    var s = igfx.sub(w, 5 * sc)
+    igfx.rect(s, 0, 0, w, 5 * sc, nkey())
+    var px = 0
+    var dv = 1
+    var d = 0
+    var i = 1
+    while i < n
+        dv = dv * 10
+        i = i + 1
+    i = 0
+    while i < n
+        d = int(v / dv) % 10
+        d1(s, px, 0, d, sc, col)
+        px = px + 4 * sc
+        dv = int(dv / 10)
+        i = i + 1
+    NUMC[key] = { "s": s, "w": w }
+    igfx.blit_key(cv, s, x, y, nkey())
+    return x + w + sc
+
+// ------------------------------------------------------------ 地形
+
+def terr(gx, gy)
+    return ffi_call(CIV, "zxciv_terr", [ gx, gy ], "int", [ "int", "int" ])
+
+def passable(t)
+    if t == 0
+        return false
+    if t == 1
+        return false
+    if t == 6
+        return false
+    return true
+
+def g2sx(gx)
+    return gx * TS - CAMX
+
+def g2sy(gy)
+    return gy * TS - CAMY + 44
+
+def s2gx(mx)
+    return int((mx + CAMX) / TS)
+
+def s2gy(my)
+    return int((my - 44 + CAMY) / TS)
+
+// ------------------------------------------------------------ 池操作
+
+def add_unit(t, x, y, own)
+    var i = 0
+    while i < 24
+        if UTT[i] < 0
+            UXX[i] = x
+            UYY[i] = y
+            UTT[i] = t
+            UHP[i] = 10
+            UOW[i] = own
+            UMV[i] = 1
+            return i
+        i = i + 1
+    return -1
+
+def add_city(x, y, own)
+    var i = 0
+    while i < 12
+        if COW[i] < 0
+            CTX[i] = x
+            CTY[i] = y
+            COW[i] = own
+            CPP[i] = 1
+            CST[i] = 0
+            CBU[i] = 0
+            CPR[i] = 1
+            return i
+        i = i + 1
+    return -1
+
+def unit_at(x, y)
+    var i = 0
+    while i < 24
+        if UTT[i] >= 0
+            if UXX[i] == x
+                if UYY[i] == y
+                    return i
+        i = i + 1
+    return -1
+
+// ------------------------------------------------------------ 战斗
+
+def atk(a, b)
+    var pw = 3
+    if UTT[a] == 3
+        pw = 4
+    UHP[b] = UHP[b] - pw
+    UHP[a] = UHP[a] - 2
+    if UHP[b] <= 0
+        UTT[b] = -1
+    if UHP[a] <= 0
+        UTT[a] = -1
+
+// ------------------------------------------------------------ 开局
+
+def scan_start(sx, sy)
+    var r = 0
+    var x = 0
+    var y = 0
+    var t = 0
+    while r < 14
+        if GX < 0
+            x = sx - r
+            while x <= sx + r
+                y = sy - r
+                while y <= sy + r
+                    if GX < 0
+                        t = terr(x, y)
+                        if t == 2
+                            global set GX = x
+                            global set GY = y
+                    y = y + 1
+                x = x + 1
+        r = r + 1
+    return true
+
+def new_game(dc, seed)
+    var ok = ffi_call(CIV, "zxciv_init", [ dc, seed ], "int", [ "int", "int" ])
+    global set TURN = 1
+    global set GOLD = 10
+    global set SCI = 0
+    global set TECHP = 0
+    global set TLV = 0
+    global set WIN = 0
+    global set SELU = -1
+    global set SELC = -1
+    global set GX = -1
+    global set GY = -1
+    scan_start(26, 20)
+    var i = 0
+    while i < 24
+        UTT[i] = -1
+        i = i + 1
+    i = 0
+    while i < 12
+        COW[i] = -1
+        i = i + 1
+    add_city(GX, GY, 0)
+    add_unit(0, GX + 1, GY, 0)
+    add_unit(0, GX, GY + 1, 0)
+    add_unit(1, GX - 1, GY, 0)
+    // 两个对手，落在地图两端
+    global set GX = -1
+    global set GY = -1
+    scan_start(54, 12)
+    add_city(GX, GY, 1)
+    add_unit(0, GX + 1, GY, 1)
+    add_unit(1, GX - 1, GY, 1)
+    global set GX = -1
+    global set GY = -1
+    scan_start(50, 34)
+    add_city(GX, GY, 2)
+    add_unit(0, GX - 1, GY, 2)
+    add_unit(1, GX + 1, GY, 2)
+    global set CAMX = GX * TS
+    global set CAMY = GY * TS
+    return ok
+
+// ------------------------------------------------------------ 回合
+
+def prod_cost(b)
+    return BCO[b]
+
+def end_turn()
+    var i = 0
+    var j = 0
+    var inc = 0
+    var p = 0
+    // 城市生产与产出
+    i = 0
+    while i < 12
+        if COW[i] >= 0
+            if COW[i] == 0
+                p = CPR[i]
+                CST[i] = CST[i] + 2 + p
+                global set GOLD = GOLD + 1 + p
+                if CST[i] >= prod_cost(CBU[i])
+                    CST[i] = 0
+                    if CBU[i] == 0
+                        add_unit(0, CTX[i] + 1, CTY[i], 0)
+                    if CBU[i] == 1
+                        add_unit(1, CTX[i] + 1, CTY[i], 0)
+                    if CBU[i] == 2
+                        add_unit(2, CTX[i] + 1, CTY[i], 0)
+                    if CBU[i] == 3
+                        CPR[i] = CPR[i] + 1
+            else
+                CST[i] = CST[i] + 2 + CPR[i]
+                if CST[i] >= prod_cost(CBU[i])
+                    CST[i] = 0
+                    add_unit(0, CTX[i] + 1, CTY[i], COW[i])
+        i = i + 1
+    // 科技
+    inc = 1
+    i = 0
+    while i < 12
+        if COW[i] == 0
+            inc = inc + 1
+        i = i + 1
+    global set TECHP = TECHP + inc
+    global set SCI = SCI + inc
+    if TECHP >= 30 + TLV * 18
+        global set TECHP = 0
+        global set TLV = TLV + 1
+        if TLV >= 12
+            global set WIN = 1
+    // AI 行动
+    ai_turn()
+    // 恢复移动力
+    i = 0
+    while i < 24
+        UMV[i] = 1
+        i = i + 1
+    global set TURN = TURN + 1
+    return true
+
+def ai_turn()
+    var i = 0
+    while i < 24
+        if UTT[i] >= 0
+            if UOW[i] > 0
+                ai_one(i)
+        i = i + 1
+    return true
+
+def ai_one(k)
+    // 找最近的敌方目标（玩家单位或城市）
+    var best = -1
+    var bd = 9999
+    var i = 0
+    var d = 0
+    var dx = 0
+    var dy = 0
+    i = 0
+    while i < 24
+        if UTT[i] >= 0
+            if UOW[i] == 0
+                dx = UXX[i] - UXX[k]
+                dy = UYY[i] - UYY[k]
+                if dx < 0
+                    dx = 0 - dx
+                if dy < 0
+                    dy = 0 - dy
+                d = dx + dy
+                if d < bd
+                    bd = d
+                    best = i
+        i = i + 1
+    if best < 0
+        return false
+    // 相邻则攻击
+    dx = UXX[best] - UXX[k]
+    dy = UYY[best] - UYY[k]
+    if dx < 0
+        dx = 0 - dx
+    if dy < 0
+        dy = 0 - dy
+    if dx + dy <= 1
+        atk(k, best)
+        return true
+    // 否则朝目标挪一格
+    var nx = UXX[k]
+    var ny = UYY[k]
+    if dx > dy
+        if UXX[best] > UXX[k]
+            nx = UXX[k] + 1
+        else
+            nx = UXX[k] - 1
+    else
+        if UYY[best] > UYY[k]
+            ny = UYY[k] + 1
+        else
+            ny = UYY[k] - 1
+    var t = terr(nx, ny)
+    if passable(t)
+        if unit_at(nx, ny) < 0
+            UXX[k] = nx
+            UYY[k] = ny
+    return true
+
+// ------------------------------------------------------------ 绘制
+
+def frame_box(cv, x, y, w, h, col)
+    igfx.rect(cv, x, y, w, 1, col)
+    igfx.rect(cv, x, y + h - 1, w, 1, col)
+    igfx.rect(cv, x, y, 1, h, col)
+    igfx.rect(cv, x + w - 1, y, 1, h, col)
+
+def own_col(o)
+    if o == 0
+        return fc(214, 178, 92)
+    if o == 1
+        return fc(186, 86, 74)
+    return fc(96, 132, 186)
+
+def draw_unit(cv, i, sx, sy)
+    var oc = own_col(UOW[i])
+    var t = UTT[i]
+    if t == 0
+        igfx.circle(cv, sx, sy, 11, fc(38, 26, 26))
+        igfx.circle(cv, sx, sy, 9, oc)
+        igfx.rect(cv, sx - 1, sy - 6, 2, 12, fc(30, 22, 18))
+        igfx.rect(cv, sx - 5, sy - 2, 10, 2, fc(30, 22, 18))
+    if t == 1
+        igfx.rect(cv, sx - 10, sy + 3, 20, 8, fc(34, 30, 26))
+        igfx.rect(cv, sx - 8, sy - 1, 16, 5, fc(224, 220, 208))
+        igfx.rect(cv, sx - 5, sy - 6, 10, 6, fc(238, 236, 226))
+        igfx.rect(cv, sx - 2, sy - 10, 4, 5, oc)
+    if t == 2
+        igfx.rect(cv, sx - 8, sy - 8, 16, 16, fc(32, 28, 24))
+        igfx.rect(cv, sx - 6, sy - 6, 12, 12, fc(196, 168, 74))
+        igfx.rect(cv, sx - 1, sy - 4, 3, 9, fc(40, 34, 26))
+    if t == 3
+        igfx.circle(cv, sx, sy, 11, fc(26, 34, 28))
+        igfx.circle(cv, sx, sy, 9, fc(78, 148, 96))
+        igfx.rect(cv, sx - 7, sy - 1, 14, 3, oc)
+        igfx.rect(cv, sx - 1, sy - 7, 2, 14, fc(230, 230, 220))
+    // 血条
+    if UHP[i] < 10
+        igfx.rect(cv, sx - 10, sy - 14, 20, 3, fc(28, 20, 20))
+        igfx.rect(cv, sx - 10, sy - 14, int(20 * UHP[i] / 10), 3, fc(196, 74, 62))
+
+def draw_units(cv)
+    var i = 0
+    var sx = 0
+    var sy = 0
+    while i < 24
+        if UTT[i] >= 0
+            sx = g2sx(UXX[i]) + 15
+            sy = g2sy(UYY[i]) + 15
+            if sx > -24
+                if sx < VPW + 24
+                    if sy > 40
+                        if sy < 664
+                            draw_unit(cv, i, sx, sy)
+        i = i + 1
+    return true
+
+def draw_cities(cv)
+    var i = 0
+    var sx = 0
+    var sy = 0
+    while i < 12
+        if COW[i] >= 0
+            sx = g2sx(CTX[i]) + 15
+            sy = g2sy(CTY[i]) + 15
+            if sx > -40
+                if sx < VPW + 40
+                    if sy > 40
+                        if sy < 680
+                            igfx.circle(cv, sx, sy, 15, fc(22, 18, 16))
+                            igfx.circle(cv, sx, sy, 13, fc(74, 60, 46))
+                            igfx.circle(cv, sx, sy, 10, own_col(COW[i]))
+                            igfx.rect(cv, sx - 3, sy - 4, 6, 8, fc(50, 40, 32))
+                            igfx.text(cv, sx, sy - 24, CNAM[i], 12, 1, fc(228, 224, 210))
+        i = i + 1
+    return true
+
+def draw_sel(cv)
+    var sx = 0
+    var sy = 0
+    if SELU >= 0
+        if UTT[SELU] >= 0
+            sx = g2sx(UXX[SELU])
+            sy = g2sy(UYY[SELU])
+            frame_box(cv, sx, sy, TS, TS, fc(248, 226, 140))
+            frame_box(cv, sx - 1, sy - 1, TS + 2, TS + 2, fc(120, 96, 40))
+    if SELC >= 0
+        if COW[SELC] >= 0
+            sx = g2sx(CTX[SELC])
+            sy = g2sy(CTY[SELC])
+            frame_box(cv, sx, sy, TS, TS, fc(248, 226, 140))
+    // 悬停格
+    if HGX >= 0
+        if HGY >= 0
+            if HGT >= 0
+                sx = g2sx(HGX)
+                sy = g2sy(HGY)
+                frame_box(cv, sx, sy, TS, TS, fc(90, 104, 120))
+    return true
+
+// 侧栏与顶条的静态部分：整幅离屏画一次，之后每帧只贴两块
+var UI = { "surf": none, "key": "" }
+
+def ui_build(cv)
+    var bx = 700
+    var s = igfx.sub(W, H)
+    // 侧栏底
+    igfx.rect(s, bx, 0, 260, H, fc(18, 21, 28))
+    igfx.rect(s, bx, 0, 1, H, fc(52, 58, 70))
+    igfx.text(s, bx + 22, 18, "万世", 22, 0, fc(216, 198, 150))
+    igfx.text(s, bx + 22, 50, "回合", 12, 0, fc(120, 128, 142))
+    igfx.text(s, bx + 22, 74, "金", 12, 0, fc(196, 168, 88))
+    igfx.text(s, bx + 22, 100, "明", 12, 0, fc(120, 156, 196))
+    igfx.rect(s, bx + 96, 100, 140, 8, fc(30, 38, 50))
+    igfx.rect(s, bx + 20, 128, 220, 1, fc(44, 50, 62))
+    igfx.text(s, bx + 22, 196, "城", 12, 0, fc(140, 132, 112))
+    igfx.rect(s, bx + 44, 202, 196, 1, fc(40, 46, 56))
+    igfx.rect(s, bx + 20, 580, 220, 42, fc(52, 62, 46))
+    frame_box(s, bx + 20, 580, 220, 42, fc(112, 130, 88))
+    igfx.text(s, bx + 130, 592, "结束回合", 15, 1, fc(224, 232, 206))
+    igfx.text(s, bx + 22, 552, "空格 / 方向键 / WASD", 10, 0, fc(84, 90, 102))
+    // 顶条
+    igfx.rect(s, 0, 0, VPW, 44, fc(16, 19, 26))
+    igfx.rect(s, 0, 43, VPW, 1, fc(46, 52, 64))
+    igfx.text(s, 14, 14, "万世", 16, 0, fc(210, 194, 148))
+    igfx.text(s, 86, 16, "文明纪元", 12, 0, fc(104, 112, 126))
+    igfx.text(s, 200, 16, "回合", 11, 0, fc(104, 112, 126))
+    igfx.text(s, 300, 16, "金", 11, 0, fc(150, 134, 92))
+    igfx.text(s, 390, 16, "明", 11, 0, fc(110, 140, 172))
+    UI["surf"] = s
+    UI["key"] = to_str(cv["sw"]) + "x" + to_str(cv["sh"])
+    return true
+
+def ui_draw(cv)
+    var k = to_str(cv["sw"]) + "x" + to_str(cv["sh"])
+    if UI["surf"] == none
+        ui_build(cv)
+    else
+        if UI["key"] != k
+            ui_build(cv)
+    igfx.blit_part(cv, UI["surf"], 700, 0, 260, H, 700, 0)
+    igfx.blit_part(cv, UI["surf"], 0, 0, VPW, 44, 0, 0)
+    return true
+
+def draw_panel(cv)
+    var bx = 700
+    // 数字（静态底已在 ui_build 里）
+    dnum(cv, bx + 62, 48, TURN, 2, fc(226, 226, 220))
+    dnum(cv, bx + 46, 72, GOLD, 2, fc(226, 206, 140))
+    dnum(cv, bx + 46, 98, TLV, 2, fc(180, 204, 236))
+    // 科技进度填充
+    igfx.rect(cv, bx + 96, 100, int(140 * TECHP / (30 + TLV * 18)), 8, fc(84, 128, 180))
+    // 选中单位
+    if SELU >= 0
+        if UTT[SELU] >= 0
+            igfx.text(cv, bx + 22, 142, UNM[UTT[SELU]], 14, 0, fc(230, 226, 214))
+            igfx.text(cv, bx + 22, 168, "力", 11, 0, fc(150, 150, 150))
+            dnum(cv, bx + 44, 166, UHP[SELU], 2, fc(206, 120, 108))
+            if UTT[SELU] == 1
+                igfx.text(cv, bx + 96, 165, "空格建城", 11, 0, fc(150, 190, 150))
+        else
+            igfx.text(cv, bx + 22, 142, "无选中", 13, 0, fc(110, 116, 128))
+    else
+        igfx.text(cv, bx + 22, 142, "点选一支部队", 13, 0, fc(110, 116, 128))
+    // 城市列表
+    var i = 0
+    var yy = 212
+    while i < 12
+        if COW[i] == 0
+            igfx.text(cv, bx + 22, yy, CNAM[i], 13, 0, fc(222, 218, 206))
+            dnum(cv, bx + 84, yy + 1, CPR[i], 2, fc(170, 200, 170))
+            igfx.rect(cv, bx + 112, yy + 4, 96, 7, fc(30, 36, 44))
+            igfx.rect(cv, bx + 112, yy + 4, int(96 * CST[i] / prod_cost(CBU[i])), 7, fc(150, 130, 70))
+            yy = yy + 30
+        i = i + 1
+    // 生产按钮（选中城市时）
+    if SELC >= 0
+        if COW[SELC] >= 0
+            if COW[SELC] == 0
+                var b = 0
+                while b < 4
+                    igfx.rect(cv, bx + 20, 430 + b * 32, 220, 27, fc(34, 40, 50))
+                    frame_box(cv, bx + 20, 430 + b * 32, 220, 27, fc(62, 72, 86))
+                    if CBU[SELC] == b
+                        frame_box(cv, bx + 19, 429 + b * 32, 222, 29, fc(200, 176, 100))
+                    igfx.text(cv, bx + 34, 437 + b * 32, BNM[b], 13, 0, fc(220, 218, 208))
+                    b = b + 1
+    return true
+
+def draw_top(cv)
+    dnum(cv, 232, 14, TURN, 2, fc(214, 214, 208))
+    dnum(cv, 320, 14, GOLD, 2, fc(206, 190, 130))
+    dnum(cv, 410, 14, TLV, 2, fc(168, 194, 224))
+    if MSGT > 0
+        igfx.text(cv, 500, 15, "·", 12, 0, fc(120, 120, 120))
+    return true
+
+// ------------------------------------------------------------ 输入
+
+def click_map(cv)
+    var mx = CLKX
+    var my = CLKY
+    if my < 44
+        return false
+    if mx > VPW
+        return false
+    global set HGX = s2gx(mx)
+    global set HGY = s2gy(my)
+    var u = unit_at(HGX, HGY)
+    if u >= 0
+        if UOW[u] == 0
+            global set SELU = u
+            global set SELC = -1
+            return true
+    // 点城市
+    var c = 0
+    while c < 12
+        if COW[c] >= 0
+            if CTX[c] == HGX
+                if CTY[c] == HGY
+                    global set SELC = c
+                    global set SELU = -1
+                    return true
+        c = c + 1
+    // 移动选中单位
+    if SELU >= 0
+        if UTT[SELU] >= 0
+            if UMV[SELU] > 0
+                var t = terr(HGX, HGY)
+                if passable(t)
+                    if unit_at(HGX, HGY) < 0
+                        var dx = HGX - UXX[SELU]
+                        var dy = HGY - UYY[SELU]
+                        if dx < 0
+                            dx = 0 - dx
+                        if dy < 0
+                            dy = 0 - dy
+                        if dx + dy <= 1 + UMV[SELU]
+                            UXX[SELU] = HGX
+                            UYY[SELU] = HGY
+                            UMV[SELU] = 0
+                            global set SELC = -1
+    return true
+
+def click_side(cv)
+    var mx = CLKX
+    var my = CLKY
+    // 结束回合
+    if mx > 720
+        if mx < 940
+            if my > 580
+                if my < 622
+                    end_turn()
+                    return true
+    // 生产按钮
+    if SELC >= 0
+        if COW[SELC] == 0
+            if mx > 720
+                if mx < 940
+                    var b = 0
+                    while b < 4
+                        if my > 430 + b * 32
+                            if my < 457 + b * 32
+                                CBU[SELC] = b
+                        b = b + 1
+    return true
+
+def handle_keys(cv)
+    var sp = 18
+    if igfx.pressed(38)
+        global set CAMY = CAMY - sp
+    if igfx.pressed(40)
+        global set CAMY = CAMY + sp
+    if igfx.pressed(37)
+        global set CAMX = CAMX - sp
+    if igfx.pressed(39)
+        global set CAMX = CAMX + sp
+    if igfx.pressed(87)
+        global set CAMY = CAMY - sp
+    if igfx.pressed(83)
+        global set CAMY = CAMY + sp
+    if igfx.pressed(65)
+        global set CAMX = CAMX - sp
+    if igfx.pressed(68)
+        global set CAMX = CAMX + sp
+    // 空格：有开拓者则建城，否则结束回合
+    if igfx.pressed(32)
+        var built = false
+        if SELU >= 0
+            if UTT[SELU] == 1
+                var c = add_city(UXX[SELU], UYY[SELU], 0)
+                if c >= 0
+                    UTT[SELU] = -1
+                    global set SELC = c
+                    global set SELU = -1
+                    built = true
+        if built == false
+            end_turn()
+    if CAMX < 0
+        global set CAMX = 0
+    if CAMY < 0
+        global set CAMY = 0
+    if CAMX > MW * TS - VPW
+        global set CAMX = MW * TS - VPW
+    if CAMY > MH * TS - VPH
+        global set CAMY = MH * TS - VPH
+    return true
+
+def edge_scroll(cv)
+    var mx = CLKX
+    var my = CLKY
+    if mx > VPW
+        return false
+    if my < 44
+        return false
+    if mx < 12
+        global set CAMX = CAMX - 10
+    if mx > VPW - 12
+        global set CAMX = CAMX + 10
+    if my < 56
+        global set CAMY = CAMY - 10
+    if my > 628
+        global set CAMY = CAMY + 10
+    if CAMX < 0
+        global set CAMX = 0
+    if CAMY < 0
+        global set CAMY = 0
+    if CAMX > MW * TS - VPW
+        global set CAMX = MW * TS - VPW
+    if CAMY > MH * TS - VPH
+        global set CAMY = MH * TS - VPH
+    return true
+
+// ------------------------------------------------------------ 主循环
+
+// 脏帧判定：把「影响画面的全部输入」串成一个签名，签名没变就不重画。
+// 万世是回合制，绝大多数帧画面完全不动 —— 之前每帧都在重画地图和侧栏。
+var FRK = ""
+var IDLE = 0
+
+def scene_key(cv)
+    var s = to_str(cv["sw"]) + "/" + to_str(CAMX) + "/" + to_str(CAMY)
+    s = s + "/" + to_str(HGX) + "/" + to_str(HGY) + "/" + to_str(SELU) + "/" + to_str(SELC)
+    s = s + "/" + to_str(TURN) + "/" + to_str(GOLD) + "/" + to_str(TLV) + "/" + to_str(TECHP) + "/" + to_str(MSGT)
+    var i = 0
+    while i < 24
+        if UTT[i] >= 0
+            s = s + "/" + to_str(UXX[i]) + "," + to_str(UYY[i]) + "," + to_str(UTT[i]) + "," + to_str(UHP[i]) + "," + to_str(UOW[i])
+        i = i + 1
+    i = 0
+    while i < 12
+        if COW[i] >= 0
+            s = s + "/" + to_str(COW[i]) + "," + to_str(CPR[i]) + "," + to_str(CST[i]) + "," + to_str(CBU[i])
+        i = i + 1
+    return s
+
+def main()
+    var cv = igfx.init(W, H, "万世")
+    global set CIV = ffi_open("C:/Users/41482/Desktop/Impor_Master_Files/Igame/zxciv64.dll")
+    global set KL = ffi_open("C:/Windows/System32/kernel32.dll")
+    new_game(cv["mem"], 20261212)
+    var mm = { }
+    var on = 0
+    var nap = 1
+    while igfx.quit(cv) == false
+        mm = igfx.mouse(cv)
+        global set CLKX = mm["x"]
+        global set CLKY = mm["y"]
+        on = mm["on"]
+        global set HGX = s2gx(CLKX)
+        global set HGY = s2gy(CLKY)
+        if HGX >= 0
+            if HGX < MW
+                if HGY >= 0
+                    if HGY < MH
+                        global set HGT = terr(HGX, HGY)
+                    else
+                        global set HGT = -1
+                else
+                    global set HGT = -1
+            else
+                global set HGT = -1
+        else
+            global set HGT = -1
+
+        handle_keys(cv)
+        edge_scroll(cv)
+
+        if on == 1
+            if PREVON == 0
+                if CLKX > VPW
+                    click_side(cv)
+                else
+                    click_map(cv)
+        global set PREVON = on
+
+        var sk = scene_key(cv)
+        var need = 0
+        if sk != FRK
+            need = 1
+        if IDLE > 40
+            need = 1
+        if need == 1
+            global set FRK = sk
+            global set IDLE = 0
+            igfx.clear(cv, fc(8, 10, 14))
+            ffi_call(CIV, "zxciv_frame", [ cv["mem"], cv["sw"], cv["sh"], CAMX, CAMY ], "int", [ "int", "int", "int", "int", "int" ])
+            draw_cities(cv)
+            draw_units(cv)
+            draw_sel(cv)
+            ui_draw(cv)
+            draw_top(cv)
+            draw_panel(cv)
+            igfx.present(cv)
+        else
+            global set IDLE = IDLE + 1
+
+        if igfx.pressed(27)
+            break
+        // 限帧
+        ffi_call(KL, "Sleep", [ nap ], "int", [ "int" ])
+    igfx.close(cv)
+    return 1
+
+main()

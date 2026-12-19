@@ -1,0 +1,85 @@
+// ============================================================
+// Igame 核心 · istate（统一场景状态机，纯 Impor）
+// ------------------------------------------------------------
+// 标准四态：title（标题）/ play（对战）/ pause（暂停）/ over（结算）。
+// 游戏只需把自己的状态字典交给这里流转，不再每款各写一套分支。
+//
+// 用法：
+//     import istate
+//     var st = istate.new()
+//     istate.start(st)
+//     if istate.is(st, "pause")
+//         ...
+// ============================================================
+
+var TITLE = "title"
+var PLAY = "play"
+var PAUSE = "pause"
+var OVER = "over"
+
+def create()
+    return { "state": TITLE, "score": 0, "best": 0, "wave": 1, "paused": false }
+
+def to(s, st)
+    s["state"] = st
+    if st == PLAY
+        s["paused"] = false
+    return true
+
+def is(s, st)
+    if s["state"] == st
+        return true
+    return false
+
+def start(s)
+    s["state"] = PLAY
+    s["score"] = 0
+    s["paused"] = false
+    return true
+
+def pause(s)
+    if s["state"] == PLAY
+        s["state"] = PAUSE
+        s["paused"] = true
+    return true
+
+def resume(s)
+    if s["state"] == PAUSE
+        s["state"] = PLAY
+        s["paused"] = false
+    return true
+
+def toggle_pause(s)
+    if s["state"] == PLAY
+        pause(s)
+    else
+        if s["state"] == PAUSE
+            resume(s)
+    return true
+
+def is_paused(s)
+    return s["paused"]
+
+def game_over(s)
+    s["state"] = OVER
+    s["paused"] = false
+    return true
+
+def restart(s)
+    start(s)
+    return true
+
+export TITLE
+export PLAY
+export PAUSE
+export OVER
+export create
+export to
+export is
+export start
+export pause
+export resume
+export toggle_pause
+export is_paused
+export game_over
+export restart

@@ -1,0 +1,10 @@
+[project]
+name = "igame"
+version = "0.1.0"
+entry = "games/lifetree/game.impor"
+sandbox_default = false
+
+[module_search_paths]
+paths = ["./games", "..", "./"]
+
+[dependencies]

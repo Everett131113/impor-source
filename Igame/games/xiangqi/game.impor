@@ -1,0 +1,1049 @@
+// ============================================================
+// 中国象棋 · 楚河汉界
+// ------------------------------------------------------------
+// 九路十行，红黑对坐。点一子，再点去处。
+// 车走直、马走日、象走田、炮隔山、兵过河。
+// 右侧可悔棋、重开，也能切成人人对下。
+//
+// 依赖：igfx（Win32 + GDI 双缓冲 / 离屏位图）
+// ============================================================
+
+import igfx
+
+// ---------- 画面尺寸 ----------
+var W = 880
+var H = 620
+var CELL = 50
+var BX = 52
+var BY = 54
+var PR = 21
+var PD = 56
+
+// ---------- 局面 ----------
+// 0 空；1..7 红（帅仕相马车炮兵）；11..17 黑（将士象马车炮卒）
+var B = []
+var SEL = -1
+var TURN = 1
+var OVER = 0
+var MSG = ""
+var PVE = 1
+var HIST = []
+var LASTF = -1
+var LASTT = -1
+
+var NR = ["", "帅", "仕", "相", "马", "车", "炮", "兵"]
+var NB = ["", "将", "士", "象", "马", "车", "炮", "卒"]
+
+var INIT = [
+    15, 14, 13, 12, 11, 12, 13, 14, 15,
+    0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 16, 0, 0, 0, 0, 0, 16, 0,
+    17, 0, 17, 0, 17, 0, 17, 0, 17,
+    0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0,
+    7, 0, 7, 0, 7, 0, 7, 0, 7,
+    0, 6, 0, 0, 0, 0, 0, 6, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0,
+    5, 4, 3, 2, 1, 2, 3, 4, 5
+]
+
+var BG = none
+var PC = { }
+var MOVES = []
+var CLK = 0
+
+// ---------- 小工具 ----------
+def fc(r, g, b)
+    return igfx.rgb(r, g, b)
+
+def iabs(v)
+    if v < 0
+        return 0 - v
+    return v
+
+def pside(p)
+    if p == 0
+        return 0
+    if p < 10
+        return 1
+    return 2
+
+def ptype(p)
+    if p < 10
+        return p
+    return p - 10
+
+def inbox(r, c)
+    // 九宫：红 r7..9，黑 r0..2，列 3..5
+    if c < 3
+        return false
+    if c > 5
+        return false
+    if r < 3
+        return true
+    if r > 6
+        return true
+    return false
+
+def clear_line(b, f, t)
+    var fr = int(f / 9)
+    var fc2 = f % 9
+    var tr = int(t / 9)
+    var tc = t % 9
+    if fr == tr
+        var lo = fc2
+        var hi = tc
+        if lo > hi
+            lo = tc
+            hi = fc2
+        var i = lo + 1
+        while i < hi
+            if b[fr * 9 + i] != 0
+                return false
+            i = i + 1
+        return true
+    if fc2 == tc
+        var lo2 = fr
+        var hi2 = tr
+        if lo2 > hi2
+            lo2 = tr
+            hi2 = fr
+        var j = lo2 + 1
+        while j < hi2
+            if b[j * 9 + fc2] != 0
+                return false
+            j = j + 1
+        return true
+    return false
+
+def count_line(b, f, t)
+    // 两点之间（不含两端）的棋子数
+    var fr = int(f / 9)
+    var fc2 = f % 9
+    var tr = int(t / 9)
+    var tc = t % 9
+    var n = 0
+    if fr == tr
+        var lo = fc2
+        var hi = tc
+        if lo > hi
+            lo = tc
+            hi = fc2
+        var i = lo + 1
+        while i < hi
+            if b[fr * 9 + i] != 0
+                n = n + 1
+            i = i + 1
+    if fc2 == tc
+        var lo2 = fr
+        var hi2 = tr
+        if lo2 > hi2
+            lo2 = tr
+            hi2 = fr
+        var j = lo2 + 1
+        while j < hi2
+            if b[j * 9 + fc2] != 0
+                n = n + 1
+            j = j + 1
+    return n
+
+// ---------- 走法 ----------
+def mv_ok(b, f, t)
+    if f == t
+        return false
+    var p = b[f]
+    if p == 0
+        return false
+    var q = b[t]
+    if q != 0
+        if pside(q) == pside(p)
+            return false
+    var fr = int(f / 9)
+    var fc2 = f % 9
+    var tr = int(t / 9)
+    var tc = t % 9
+    var dr = tr - fr
+    var dc = tc - fc2
+    var ty = ptype(p)
+    var sd = pside(p)
+    // 帅 / 将
+    if ty == 1
+        if inbox(tr, tc) == false
+            return false
+        if iabs(dr) + iabs(dc) == 1
+            return true
+        return false
+    // 仕 / 士
+    if ty == 2
+        if inbox(tr, tc) == false
+            return false
+        if iabs(dr) == 1
+            if iabs(dc) == 1
+                return true
+        return false
+    // 相 / 象
+    if ty == 3
+        if iabs(dr) == 2
+            if iabs(dc) == 2
+                var er = fr + int(dr / 2)
+                var ec = fc2 + int(dc / 2)
+                if b[er * 9 + ec] != 0
+                    return false
+                if sd == 1
+                    if tr < 5
+                        return false
+                    return true
+                if tr > 4
+                    return false
+                return true
+        return false
+    // 马
+    if ty == 4
+        if iabs(dr) == 2
+            if iabs(dc) == 1
+                var lr = fr + int(dr / 2)
+                if b[lr * 9 + fc2] != 0
+                    return false
+                return true
+        if iabs(dr) == 1
+            if iabs(dc) == 2
+                var lc = fc2 + int(dc / 2)
+                if b[fr * 9 + lc] != 0
+                    return false
+                return true
+        return false
+    // 车
+    if ty == 5
+        if dr == 0
+            return clear_line(b, f, t)
+        if dc == 0
+            return clear_line(b, f, t)
+        return false
+    // 炮
+    if ty == 6
+        if dr == 0
+            if q == 0
+                if count_line(b, f, t) == 0
+                    return true
+                return false
+            if count_line(b, f, t) == 1
+                return true
+            return false
+        if dc == 0
+            if q == 0
+                if count_line(b, f, t) == 0
+                    return true
+                return false
+            if count_line(b, f, t) == 1
+                return true
+            return false
+        return false
+    // 兵 / 卒
+    if sd == 1
+        if dr == 0 - 1
+            if dc == 0
+                return true
+        if fr <= 4
+            if dr == 0
+                if iabs(dc) == 1
+                    return true
+        return false
+    if dr == 1
+        if dc == 0
+            return true
+    if fr >= 5
+        if dr == 0
+            if iabs(dc) == 1
+                return true
+    return false
+
+// 将帅照面（同列、中间无子）
+def face_off(b)
+    var kr = -1
+    var kc = -1
+    var br = -1
+    var bc = -1
+    var i = 0
+    while i < 90
+        if b[i] == 1
+            kr = int(i / 9)
+            kc = i % 9
+        if b[i] == 11
+            br = int(i / 9)
+            bc = i % 9
+        i = i + 1
+    if kr < 0
+        return false
+    if br < 0
+        return false
+    if kc != bc
+        return false
+    var lo = kr
+    var hi = br
+    if lo > hi
+        lo = br
+        hi = kr
+    var j = lo + 1
+    while j < hi
+        if b[j * 9 + kc] != 0
+            return false
+        j = j + 1
+    return true
+
+// 某方是否被将
+def in_check(b, sd)
+    if face_off(b)
+        return true
+    var king = 1
+    if sd == 2
+        king = 11
+    var kp = -1
+    var i = 0
+    while i < 90
+        if b[i] == king
+            kp = i
+        i = i + 1
+    if kp < 0
+        return true
+    var other = 3 - sd
+    i = 0
+    while i < 90
+        var p = b[i]
+        if p != 0
+            if pside(p) == other
+                if mv_ok(b, i, kp)
+                    return true
+        i = i + 1
+    return false
+
+// 走这步会不会把自己走死
+def safe_move(b, f, t, sd)
+    var cap = b[t]
+    b[t] = b[f]
+    b[f] = 0
+    var ok = true
+    if in_check(b, sd)
+        ok = false
+    b[f] = b[t]
+    b[t] = cap
+    return ok
+
+// 生成某方所有合法走法：扁平 [f0,t0, f1,t1, ...]
+def gen_moves(b, sd)
+    var out = []
+    var i = 0
+    while i < 90
+        var p = b[i]
+        if p != 0
+            if pside(p) == sd
+                var j = 0
+                while j < 90
+                    if j != i
+                        if mv_ok(b, i, j)
+                            if safe_move(b, i, j, sd)
+                                out.append(i)
+                                out.append(j)
+                    j = j + 1
+        i = i + 1
+    return out
+
+// 快问：这方还有没有任何一步符合走法（不含自杀检查）
+def any_mv(b, sd)
+    var mv = gen_moves_fast(b, sd)
+    if len(mv) > 0
+        return true
+    return false
+
+// 单个候选点：越界直接跳过，否则交给 mv_ok
+def cand(out, b, f, tr, tc)
+    if tr < 0
+        return true
+    if tr > 9
+        return true
+    if tc < 0
+        return true
+    if tc > 8
+        return true
+    var t = tr * 9 + tc
+    if mv_ok(b, f, t)
+        out.append(f)
+        out.append(t)
+    return true
+
+// 生成某方走法：按棋子类型只算可能的落点，不再 90 格全扫。
+// Impor 每次函数调用开销偏大，全扫一局要上万次调用，会卡好几秒。
+def gen_moves_fast(b, sd)
+    var out = []
+    var i = 0
+    while i < 90
+        var p = b[i]
+        if p != 0
+            if pside(p) == sd
+                var r = int(i / 9)
+                var c = i % 9
+                var ty = ptype(p)
+                if ty == 5
+                    var k = 0
+                    while k < 9
+                        cand(out, b, i, r, k)
+                        k = k + 1
+                    var k2 = 0
+                    while k2 < 10
+                        cand(out, b, i, k2, c)
+                        k2 = k2 + 1
+                elif ty == 6
+                    var k3 = 0
+                    while k3 < 9
+                        cand(out, b, i, r, k3)
+                        k3 = k3 + 1
+                    var k4 = 0
+                    while k4 < 10
+                        cand(out, b, i, k4, c)
+                        k4 = k4 + 1
+                elif ty == 4
+                    cand(out, b, i, r - 2, c - 1)
+                    cand(out, b, i, r - 2, c + 1)
+                    cand(out, b, i, r + 2, c - 1)
+                    cand(out, b, i, r + 2, c + 1)
+                    cand(out, b, i, r - 1, c - 2)
+                    cand(out, b, i, r + 1, c - 2)
+                    cand(out, b, i, r - 1, c + 2)
+                    cand(out, b, i, r + 1, c + 2)
+                elif ty == 3
+                    cand(out, b, i, r - 2, c - 2)
+                    cand(out, b, i, r - 2, c + 2)
+                    cand(out, b, i, r + 2, c - 2)
+                    cand(out, b, i, r + 2, c + 2)
+                elif ty == 2
+                    cand(out, b, i, r - 1, c - 1)
+                    cand(out, b, i, r - 1, c + 1)
+                    cand(out, b, i, r + 1, c - 1)
+                    cand(out, b, i, r + 1, c + 1)
+                elif ty == 1
+                    cand(out, b, i, r - 1, c)
+                    cand(out, b, i, r + 1, c)
+                    cand(out, b, i, r, c - 1)
+                    cand(out, b, i, r, c + 1)
+                else
+                    if sd == 1
+                        cand(out, b, i, r - 1, c)
+                        if r <= 4
+                            cand(out, b, i, r, c - 1)
+                            cand(out, b, i, r, c + 1)
+                    else
+                        cand(out, b, i, r + 1, c)
+                        if r >= 5
+                            cand(out, b, i, r, c - 1)
+                            cand(out, b, i, r, c + 1)
+        i = i + 1
+    return out
+
+// 选中棋子的可走格，缓存起来，避免每帧重算
+def recalc_moves()
+    var out = []
+    if SEL >= 0
+        var p = B[SEL]
+        var r = int(SEL / 9)
+        var c = SEL % 9
+        var ty = ptype(p)
+        var scl = TURN
+        var chk = in_check(B, scl)
+        var raw = []
+        if ty == 5
+            var k = 0
+            while k < 9
+                cand(raw, B, SEL, r, k)
+                k = k + 1
+            var k2 = 0
+            while k2 < 10
+                cand(raw, B, SEL, k2, c)
+                k2 = k2 + 1
+        elif ty == 6
+            var k3 = 0
+            while k3 < 9
+                cand(raw, B, SEL, r, k3)
+                k3 = k3 + 1
+            var k4 = 0
+            while k4 < 10
+                cand(raw, B, SEL, k4, c)
+                k4 = k4 + 1
+        elif ty == 4
+            cand(raw, B, SEL, r - 2, c - 1)
+            cand(raw, B, SEL, r - 2, c + 1)
+            cand(raw, B, SEL, r + 2, c - 1)
+            cand(raw, B, SEL, r + 2, c + 1)
+            cand(raw, B, SEL, r - 1, c - 2)
+            cand(raw, B, SEL, r + 1, c - 2)
+            cand(raw, B, SEL, r - 1, c + 2)
+            cand(raw, B, SEL, r + 1, c + 2)
+        elif ty == 3
+            cand(raw, B, SEL, r - 2, c - 2)
+            cand(raw, B, SEL, r - 2, c + 2)
+            cand(raw, B, SEL, r + 2, c - 2)
+            cand(raw, B, SEL, r + 2, c + 2)
+        elif ty == 2
+            cand(raw, B, SEL, r - 1, c - 1)
+            cand(raw, B, SEL, r - 1, c + 1)
+            cand(raw, B, SEL, r + 1, c - 1)
+            cand(raw, B, SEL, r + 1, c + 1)
+        elif ty == 1
+            cand(raw, B, SEL, r - 1, c)
+            cand(raw, B, SEL, r + 1, c)
+            cand(raw, B, SEL, r, c - 1)
+            cand(raw, B, SEL, r, c + 1)
+        else
+            if TURN == 1
+                cand(raw, B, SEL, r - 1, c)
+                if r <= 4
+                    cand(raw, B, SEL, r, c - 1)
+                    cand(raw, B, SEL, r, c + 1)
+            else
+                cand(raw, B, SEL, r + 1, c)
+                if r >= 5
+                    cand(raw, B, SEL, r, c - 1)
+                    cand(raw, B, SEL, r, c + 1)
+        var need = chk
+        if ty == 1
+            need = true
+        var t = 0
+        while t < len(raw)
+            var j = raw[t]
+            var ok = true
+            if need
+                ok = safe_move(B, SEL, j, scl)
+            if ok
+                out.append(j)
+            t = t + 1
+    global set MOVES = out
+    return true
+
+// ---------- 估值 ----------
+def pval(p, idx)
+    var ty = ptype(p)
+    if ty == 1
+        return 100000
+    if ty == 5
+        return 900
+    if ty == 6
+        return 450
+    if ty == 4
+        return 420
+    if ty == 2
+        return 190
+    if ty == 3
+        return 190
+    var r = int(idx / 9)
+    if pside(p) == 1
+        if r <= 4
+            return 200
+        return 100
+    if r >= 5
+        return 200
+    return 100
+
+def board_score(sd)
+    var s = 0
+    var i = 0
+    while i < 90
+        var p = B[i]
+        if p != 0
+            if pside(p) == sd
+                s = s + pval(p, i)
+            else
+                s = s - pval(p, i)
+        i = i + 1
+    return s
+
+// 电脑走一步：吃得大、往前压，然后校验这一步不自杀
+def ai_pick(sd)
+    var mv = gen_moves_fast(B, sd)
+    if len(mv) < 2
+        return []
+    var best = -999999
+    var bi = 0
+    var i = 0
+    while i < len(mv)
+        var t = mv[i + 1]
+        var cap = B[t]
+        var sc = 0
+        if cap != 0
+            sc = sc + pval(cap, t) * 10
+        var tr = int(t / 9)
+        if sd == 2
+            if tr >= 5
+                sc = sc + 12
+            sc = sc + tr * 2
+        else
+            if tr <= 4
+                sc = sc + 12
+            sc = sc + (9 - tr) * 2
+        sc = sc + (i * 37 + 11) % 13
+        if sc > best
+            best = sc
+            bi = i
+        i = i + 2
+    if safe_move(B, mv[bi], mv[bi + 1], sd)
+        return [mv[bi], mv[bi + 1]]
+    // 首选步会自曝，再找个合法的
+    i = 0
+    while i < len(mv)
+        if i != bi
+            if safe_move(B, mv[i], mv[i + 1], sd)
+                return [mv[i], mv[i + 1]]
+        i = i + 2
+    return []
+
+// ---------- 走子 ----------
+def do_move(f, t)
+    var cap = B[t]
+    HIST.append(f)
+    HIST.append(t)
+    HIST.append(cap)
+    B[t] = B[f]
+    B[f] = 0
+    global set LASTF = f
+    global set LASTT = t
+    global set SEL = -1
+    global set MSG = ""
+    global set MOVES = []
+    var nxt = 3 - TURN
+    global set TURN = nxt
+    if any_mv(B, TURN) == false
+        if TURN == 1
+            global set OVER = 2
+            global set MSG = "红方无子可走，黑方胜"
+        else
+            global set OVER = 1
+            global set MSG = "黑方无子可走，红方胜"
+        return true
+    if in_check(B, TURN)
+        var mv = gen_moves(B, TURN)
+        if len(mv) == 0
+            if TURN == 1
+                global set OVER = 2
+                global set MSG = "红方被将死，黑方胜"
+            else
+                global set OVER = 1
+                global set MSG = "黑方被将死，红方胜"
+            return true
+        if TURN == 1
+            global set MSG = "将军！红方被将"
+        else
+            global set MSG = "将军！黑方被将"
+    return true
+
+def undo()
+    if len(HIST) < 3
+        return false
+    var cap = HIST[len(HIST) - 1]
+    var t = HIST[len(HIST) - 2]
+    var f = HIST[len(HIST) - 3]
+    var nh = []
+    var k = 0
+    while k < len(HIST) - 3
+        nh.append(HIST[k])
+        k = k + 1
+    global set HIST = nh
+    B[f] = B[t]
+    B[t] = cap
+    global set TURN = 3 - TURN
+    global set SEL = -1
+    global set OVER = 0
+    global set MSG = ""
+    global set LASTF = -1
+    global set LASTT = -1
+    global set MOVES = []
+    return true
+
+def new_game()
+    global set B = []
+    var i = 0
+    while i < 90
+        B.append(INIT[i])
+        i = i + 1
+    global set SEL = -1
+    global set TURN = 1
+    global set OVER = 0
+    global set MSG = ""
+    global set HIST = []
+    global set LASTF = -1
+    global set LASTT = -1
+    global set MOVES = []
+    return true
+
+// ---------- 美术 ----------
+def piece_img(ch, red)
+    var key = ch + "_" + to_str(red)
+    var got = PC.get(key)
+    if got != none
+        return got
+    var sc = igfx.sub(PD, PD)
+    igfx.clear(sc, 0)
+    var c = PD / 2.0
+    var rr = PR * 1.0
+    // 影子
+    igfx.circle(sc, c + 1.0, c + 4.0, rr + 0.4, fc(18, 13, 10))
+    // 侧面（饼的厚度）
+    var k = 4
+    while k >= 1
+        igfx.circle(sc, c, c + k * 0.85, rr, fc(146, 122, 88))
+        k = k - 1
+    // 顶面
+    igfx.circle(sc, c, c, rr, fc(222, 203, 168))
+    igfx.circle(sc, c - 1.2, c - 1.8, rr - 1.6, fc(238, 223, 194))
+    // 内圈刻线
+    igfx.circle(sc, c, c, rr - 4.6, fc(198, 176, 138))
+    igfx.circle(sc, c, c, rr - 6.0, fc(240, 227, 198))
+    var tc = fc(32, 30, 28)
+    if red == 1
+        tc = fc(178, 44, 36)
+    igfx.text_c(sc, c, c - 12.0, ch, 21, 1, tc)
+    PC[key] = sc
+    return sc
+
+def build_bg()
+    var sc = igfx.sub(W, H)
+    // 桌面
+    igfx.vgrad(sc, 0, H, fc(32, 25, 19), fc(15, 11, 8), 30)
+    var x0 = BX - 30
+    var y0 = BY - 30
+    var bw = 8 * CELL + 60
+    var bh = 9 * CELL + 60
+    // 棋盘投影
+    igfx.rect(sc, x0 + 4, y0 + 6, bw, bh, fc(9, 7, 5))
+    // 木面：十几条竖向渐变 + 细纹
+    var n = 14
+    var i = 0
+    while i < n
+        var t0 = i * 1.0 / n
+        var t1 =(i + 1) * 1.0 / n
+        var ya = y0 + int(bh * t0)
+        var yb = y0 + int(bh * t1)
+        var v = ((i * 37) % 15) - 7
+        var c = fc(198 + v, 160 + v, 112 + v)
+        igfx.rect(sc, x0, ya, bw, yb - ya + 1, c)
+        i = i + 1
+    // 木纹细线
+    i = 0
+    while i < 46
+        var yy = y0 + 8 + i * 11
+        var wv = ((i * 53) % 45) - 22
+        igfx.linew(sc, x0 + 4, yy, x0 + bw - 4, yy + 2, fc(176 + wv, 140 + wv, 96 + wv), 1)
+        i = i + 1
+    // 内阴影（四周压暗）
+    igfx.linew(sc, x0, y0, x0 + bw, y0, fc(140, 106, 70), 3)
+    igfx.linew(sc, x0, y0 + bh, x0 + bw, y0 + bh, fc(230, 196, 146), 3)
+    // 棋线
+    var lc = fc(88, 58, 30)
+    var r = 0
+    while r < 10
+        igfx.linew(sc, BX, BY + r * CELL, BX + 8 * CELL, BY + r * CELL, lc, 2)
+        r = r + 1
+    var c2 = 0
+    while c2 < 9
+        if c2 == 0
+            igfx.linew(sc, BX, BY, BX, BY + 9 * CELL, lc, 2)
+        elif c2 == 8
+            igfx.linew(sc, BX + 8 * CELL, BY, BX + 8 * CELL, BY + 9 * CELL, lc, 2)
+        else
+            igfx.linew(sc, BX + c2 * CELL, BY, BX + c2 * CELL, BY + 4 * CELL, lc, 2)
+            igfx.linew(sc, BX + c2 * CELL, BY + 5 * CELL, BX + c2 * CELL, BY + 9 * CELL, lc, 2)
+        c2 = c2 + 1
+    // 九宫
+    igfx.linew(sc, BX + 3 * CELL, BY, BX + 5 * CELL, BY + 2 * CELL, lc, 2)
+    igfx.linew(sc, BX + 5 * CELL, BY, BX + 3 * CELL, BY + 2 * CELL, lc, 2)
+    igfx.linew(sc, BX + 3 * CELL, BY + 7 * CELL, BX + 5 * CELL, BY + 9 * CELL, lc, 2)
+    igfx.linew(sc, BX + 5 * CELL, BY + 7 * CELL, BX + 3 * CELL, BY + 9 * CELL, lc, 2)
+    // 外框
+    igfx.linew(sc, BX - 8, BY - 8, BX + 8 * CELL + 8, BY - 8, lc, 3)
+    igfx.linew(sc, BX - 8, BY + 9 * CELL + 8, BX + 8 * CELL + 8, BY + 9 * CELL + 8, lc, 3)
+    igfx.linew(sc, BX - 8, BY - 8, BX - 8, BY + 9 * CELL + 8, lc, 3)
+    igfx.linew(sc, BX + 8 * CELL + 8, BY - 8, BX + 8 * CELL + 8, BY + 9 * CELL + 8, lc, 3)
+    // 楚河汉界
+    igfx.text_c(sc, BX + 2 * CELL, BY + 4 * CELL + 12, "楚 河", 20, 1, fc(122, 82, 42))
+    igfx.text_c(sc, BX + 6 * CELL, BY + 4 * CELL + 12, "汉 界", 20, 1, fc(122, 82, 42))
+    // 兵炮位小标记
+    var mrk = fc(104, 70, 36)
+    igfx.circle(sc, BX + 1 * CELL, BY + 2 * CELL, 3, mrk)
+    igfx.circle(sc, BX + 7 * CELL, BY + 2 * CELL, 3, mrk)
+    igfx.circle(sc, BX + 1 * CELL, BY + 7 * CELL, 3, mrk)
+    igfx.circle(sc, BX + 7 * CELL, BY + 7 * CELL, 3, mrk)
+    // 右侧面板
+    igfx.rect(sc, 486, 40, 366, 540, fc(23, 18, 14))
+    igfx.linew(sc, 486, 40, 486 + 366, 40, fc(56, 44, 32), 1)
+    igfx.linew(sc, 486, 580, 486 + 366, 580, fc(56, 44, 32), 1)
+    global set BG = sc
+    return true
+
+// ---------- 绘制 ----------
+def draw_marker(cv, idx, col, rad)
+    var r = int(idx / 9)
+    var c = idx % 9
+    var x = BX + c * CELL
+    var y = BY + r * CELL
+    igfx.circle(cv, x, y, rad, col)
+    return true
+
+def draw_ring(cv, idx, col)
+    var r = int(idx / 9)
+    var c = idx % 9
+    var x = BX + c * CELL
+    var y = BY + r * CELL
+    igfx.circle(cv, x, y, PR + 4, col)
+    return true
+
+def draw_board(cv)
+    igfx.blit(cv, BG, 0, 0)
+    // 上一步：起点终点各一圈淡金
+    if LASTF >= 0
+        draw_ring(cv, LASTF, fc(96, 74, 44))
+        draw_ring(cv, LASTT, fc(132, 100, 52))
+    // 选中
+    if SEL >= 0
+        draw_ring(cv, SEL, fc(214, 164, 66))
+    // 可走位置提示（走法已缓存）
+    var t = 0
+    while t < len(MOVES)
+        var mj = MOVES[t]
+        if B[mj] == 0
+            draw_marker(cv, mj, fc(150, 112, 54), 5)
+        else
+            draw_ring(cv, mj, fc(196, 88, 62))
+        t = t + 1
+    // 棋子
+    var i = 0
+    while i < 90
+        var p = B[i]
+        if p != 0
+            var rr = int(i / 9)
+            var cc = i % 9
+            var ch = ""
+            var red = 0
+            if p < 10
+                ch = NR[ptype(p)]
+                red = 1
+            else
+                ch = NB[ptype(p)]
+            var img = piece_img(ch, red)
+            igfx.blit_key(cv, img, BX + cc * CELL - PD / 2, BY + rr * CELL - PD / 2, 0)
+        i = i + 1
+    return true
+
+def draw_panel(cv)
+    var px = 506
+    igfx.text(cv, px, 54, "中国象棋", 27, 1, fc(238, 214, 170))
+    igfx.text(cv, px, 92, "楚河 · 汉界", 13, 0, fc(136, 108, 74))
+    igfx.linew(cv, px, 116, px + 326, 116, fc(58, 46, 34), 1)
+    igfx.text(cv, px, 130, "当前行棋", 12, 0, fc(116, 92, 66))
+    var tt = "红方"
+    var tc = fc(224, 96, 78)
+    if TURN == 2
+        tt = "黑方"
+        tc = fc(158, 168, 184)
+    if OVER == 1
+        tt = "红方胜"
+        tc = fc(232, 186, 92)
+    if OVER == 2
+        tt = "黑方胜"
+        tc = fc(232, 186, 92)
+    igfx.text(cv, px, 150, tt, 24, 1, tc)
+    if len(MSG) > 0
+        igfx.text(cv, px, 190, MSG, 14, 1, fc(236, 176, 90))
+    // 双方子力
+    var red = 0
+    var blk = 0
+    var i = 0
+    while i < 90
+        if B[i] != 0
+            if B[i] < 10
+                red = red + 1
+            else
+                blk = blk + 1
+        i = i + 1
+    igfx.text(cv, px, 220, "红 " + to_str(red) + " 子", 13, 0, fc(196, 120, 104))
+    igfx.text(cv, px + 110, 220, "黑 " + to_str(blk) + " 子", 13, 0, fc(150, 158, 172))
+    // 按钮
+    var by = 264
+    var bw = 158
+    button(cv, px, by, bw, 40, "悔棋", "U")
+    button(cv, px + 168, by, bw, 40, "重开", "N")
+    var mode = "人机对战"
+    if PVE == 0
+        mode = "两人对下"
+    button(cv, px, by + 52, 326, 38, mode, "M")
+    // 说明
+    igfx.linew(cv, px, 400, px + 326, 400, fc(52, 42, 31), 1)
+    igfx.text(cv, px, 414, "点一子，再点去处", 12, 0, fc(110, 88, 64))
+    igfx.text(cv, px, 436, "Esc 退出 · U 悔棋 · N 重开", 12, 0, fc(96, 78, 58))
+    igfx.text(cv, px, 470, "车行直路　马踏斜日", 13, 0, fc(132, 104, 74))
+    igfx.text(cv, px, 492, "象飞田字　炮打隔山", 13, 0, fc(132, 104, 74))
+    igfx.text(cv, px, 514, "兵卒过河　不可回头", 13, 0, fc(132, 104, 74))
+    // 底部署名
+    igfx.text(cv, px, 552, "Impor · 纯 Impor 写的象棋", 11, 0, fc(78, 64, 48))
+    // 上一步提示（固定文案，避免每帧生成新字符串）
+    if LASTT >= 0
+        igfx.text(cv, px, 574, "上一步已在盘上标记", 11, 0, fc(88, 72, 54))
+    // 调试探针：会随环形缓冲复用，不占 FFI 缓存
+    var mm2 = igfx.mouse(cv)
+    igfx.text(cv, px, 598, "clk" + to_str(CLK) + " m" + to_str(mm2["x"]) + "," + to_str(mm2["y"]) + " sel" + to_str(SEL), 11, 0, fc(150, 120, 88))
+    return true
+
+var BTN = [ ]
+
+def button(cv, x, y, w, h, label, code)
+    var m = igfx.mouse(cv)
+    var hot = false
+    if m["x"] >= x
+        if m["x"] <= x + w
+            if m["y"] >= y
+                if m["y"] <= y + h
+                    hot = true
+    var fill = fc(38, 30, 23)
+    var edge = fc(62, 50, 37)
+    var tc = fc(214, 192, 158)
+    if hot
+        fill = fc(58, 44, 30)
+        edge = fc(196, 152, 78)
+        tc = fc(246, 230, 202)
+    igfx.rect(cv, x, y, w, h, edge)
+    igfx.rect(cv, x + 1, y + 1, w - 2, h - 2, fill)
+    igfx.text_c(cv, x + w / 2.0, y + h / 2.0 - 9.0, label, 14, 1, tc)
+    BTN.append(x)
+    BTN.append(y)
+    BTN.append(w)
+    BTN.append(h)
+    BTN.append(code)
+    return true
+
+def in_rect(mx, my, x, y, w, h)
+    if mx < x
+        return false
+    if my < y
+        return false
+    if mx > x + w
+        return false
+    if my > y + h
+        return false
+    return true
+
+def cell_at(mx, my)
+    var c = int((mx - BX) * 1.0 / CELL + 0.5)
+    var r = int((my - BY) * 1.0 / CELL + 0.5)
+    if c < 0
+        c = 0
+    if c > 8
+        c = 8
+    if r < 0
+        r = 0
+    if r > 9
+        r = 9
+    var dx = mx - (BX + c * CELL)
+    var dy = my - (BY + r * CELL)
+    if dx * dx + dy * dy > 42 * 42
+        return -1
+    return r * 9 + c
+
+// ---------- 交互 ----------
+def on_click(cv, mx, my)
+    // 先看按钮
+    var i = 0
+    while i < len(BTN)
+        if in_rect(mx, my, BTN[i], BTN[i + 1], BTN[i + 2], BTN[i + 3])
+            var code = BTN[i + 4]
+            if code == "U"
+                undo()
+                return true
+            if code == "N"
+                new_game()
+                return true
+            if code == "M"
+                if PVE == 1
+                    global set PVE = 0
+                    global set MSG = "已切到两人对下"
+                else
+                    global set PVE = 1
+                    global set MSG = "已切到人机对战"
+                return true
+        i = i + 5
+    if OVER != 0
+        return false
+    var idx = cell_at(mx, my)
+    if idx < 0
+        return false
+    if PVE == 1
+        if TURN == 2
+            return false
+    if SEL < 0
+        if B[idx] != 0
+            if pside(B[idx]) == TURN
+                global set SEL = idx
+                recalc_moves()
+        return true
+    if idx == SEL
+        global set SEL = -1
+        global set MOVES = []
+        return true
+    var p = B[SEL]
+    if B[idx] != 0
+        if pside(B[idx]) == TURN
+            global set SEL = idx
+            recalc_moves()
+            return true
+    if mv_ok(B, SEL, idx)
+        if safe_move(B, SEL, idx, TURN)
+            do_move(SEL, idx)
+            return true
+    global set MSG = "这步走不了"
+    return false
+
+def ai_turn()
+    if PVE == 0
+        return false
+    if TURN != 2
+        return false
+    if OVER != 0
+        return false
+    var m = ai_pick(TURN)
+    if len(m) < 2
+        global set OVER = 1
+        global set MSG = "黑方无子可走，红方胜"
+        return true
+    do_move(m[0], m[1])
+    return true
+
+def main()
+    var cv = igfx.init(W, H, "中国象棋")
+    if cv == none
+        print("窗口没建起来")
+        return 0
+    build_bg()
+    new_game()
+    var waitAI = 0
+    while igfx.quit(cv) == false
+        global set BTN = []
+        draw_board(cv)
+        draw_panel(cv)
+        igfx.present(cv)
+        // 输入
+        if igfx.click(cv)
+            global set CLK = CLK + 1
+            var m = igfx.mouse(cv)
+            on_click(cv, m["x"], m["y"])
+        if igfx.pressed(27)
+            break
+        // 人机：轮到黑方就走
+        if PVE == 1
+            if TURN == 2
+                if OVER == 0
+                    waitAI = waitAI + 1
+                    if waitAI > 18
+                        waitAI = 0
+                        ai_turn()
+                else
+                    waitAI = 0
+            else
+                waitAI = 0
+    igfx.close(cv)
+    return 1
+
+main()

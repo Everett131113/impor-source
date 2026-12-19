@@ -1,0 +1,5 @@
+// 别名包："观星" -> tianwen
+// 用法：import 观星  或者双击同名的 玩《观星》.bat
+import launcher as lch
+
+lch.play_game("tianwen")

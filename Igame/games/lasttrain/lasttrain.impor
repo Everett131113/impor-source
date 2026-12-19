@@ -1,0 +1,424 @@
+// ============================================================
+// 《末班车》 The Last Train
+// ------------------------------------------------------------
+// 一节地铁车厢，窗外是雨夜的城市。
+// 你能做的事只有一件：在哪一站下车。
+// 3D 内景由 native/rain3d.c 的「车厢模式」画；
+// Impor 管站序、闪回文字、上下车的选择与结局。
+//
+// 操作：W/S 前后 · A/D 横移 · ←/→ 转身 · ↑/↓ 抬头
+//       E 下车 · R 再坐一次 · ESC 退出
+// BGM：wav/rainwalk_bgm.wav（循环）
+// ====================================
+
+import igfx
+import iaudio
+import iwav
+import imath as math
+var W = 900
+var H = 600
+var CARL = 15.0
+var CARW = 2.55
+var CARH = 2.30
+var EYE = 1.55
+var FOV = 1.05
+var BGM = "rainwalk_bgm"
+var DLL = "C:/Users/41482/Desktop/Impor_Master_Files/Igame/native/rain3d.dll"
+
+var RUN_T = 26.0
+var STOP_T = 9.0
+var CRUISE = 11.0
+
+var NAMES = ["长乐路", "佑民寺", "抚河桥", "半边街", "无名终点"]
+var LINES = [
+    "长乐路。你在这里接过她一次，伞是她的。",
+    "佑民寺。下雨天，她会在站台躲到最后一刻。",
+    "抚河桥。桥那头的灯，一直没人关。",
+    "半边街。卷帘门全拉下来了。",
+    "终点站没有名字，广播也不报。"
+]
+
+var SIL = [
+    "门开了。你没有站起来。",
+    "脚步声从背后下去，很快就没有了。",
+    "门缝里灌进来的风是凉的。你把手插得更深。",
+    "报站说这是最后一班。你早就知道。",
+    "终点。可你没有站起来。"
+]
+
+var END_A = [
+    "你没有再往前走，也没有回头。",
+    "站台很空。雨从敞开的车门泼进来，把鞋面打湿。",
+    "后来你想起那天，只记得灯是黄的，人是一个。"
+]
+var END_B = [
+    "车门开了很久。没有人上来，也没有人下去。",
+    "车厢里从头到尾只有你一个人，可你总觉得斜对面坐着谁。",
+    "你才明白——你一直在等的，是那个下车的人。"
+]
+
+var LIB = none
+var RSW = 0
+var RSH = 0
+
+var ST = {
+    "px": 0.0, "py": 4.0, "yaw": 0.0, "pitch":- 0.04,
+    "run": 0.0, "seg": 0, "ph": "run", "t": 0.0,
+    "stopP": 0.0, "spd": 0.0,
+    "dbgk":-1, "walk": 0.0, "bob": 0.0,
+    "line_t": 0.0, "shown":- 1, "fade": 0.0,
+    "sil": 0, "sil_t": 0.0, "sil_go": 0.0,
+    "end_k": 0, "end_t": 0.0, "quit": false,
+    "ms": 16.0, "frames": 0, "acc": 0.0, "tc": 0.0, "tp": 0.0
+}
+
+// ---------- 原生层 ----------
+def r3_open()
+    LIB = ffi_open(DLL)
+    return true
+
+def r3_init(w, h)
+    if LIB == none
+        return false
+    var r = ffi_call(LIB, "r3_init",[w, h], "int",["int", "int"])
+    if r != 1
+        return false
+    ffi_call(LIB, "r3_car",[1, CARL, CARW, CARH], "void",["int", "float", "float", "float"])
+    return true
+
+def r3_open_()
+    return true
+
+// ---------- 音频 ----------
+def start_bgm()
+    if iwav.adopt(BGM) == none
+        return false
+    if iaudio.init() == false
+        return false
+    if iaudio.play(BGM, true) == false
+        return false
+    iaudio.set_track_volume(BGM, 620)
+    return true
+
+// ---------- 时间与站序 ----------
+def now_clock()
+    var m = 23 * 60 + 41 + int(ST["run"] * 0.02)
+    var hh = int(m / 60) % 24
+    var mm = m % 60
+    var s = to_str(hh)
+    if mm < 10
+        s = s + ":0" + to_str(mm)
+    else
+        s = s + ":" + to_str(mm)
+    return s
+
+def reset_trip()
+    ST["px"] = 0.0
+    ST["py"] = 4.0
+    ST["yaw"] = 0.0
+    ST["pitch"] =- 0.04
+    ST["run"] = 0.0
+    ST["seg"] = 0
+    ST["ph"] = "run"
+    ST["t"] = 0.0
+    ST["stopP"] = 0.0
+    ST["spd"] = CRUISE
+    ST["line_t"] = 0.0
+    ST["sil"] = 0
+    ST["sil_t"] = 0.0
+    ST["sil_go"] = 0.0
+    ST["shown"] =- 1
+    ST["end_k"] = 0
+    ST["end_t"] = 0.0
+    return true
+
+def end_trip(kind, si)
+    ST["ph"] = "end"
+    ST["end_k"] = kind
+    ST["end_t"] = 0.0
+    ST["end_si"] = si
+    return true
+
+def next_station()
+    if ST["seg"] >= 4
+        end_trip(2, ST["seg"])
+    else
+        ST["seg"] = ST["seg"] + 1
+        ST["ph"] = "run"
+        ST["t"] = 0.0
+        ST["stopP"] = 0.0
+        ST["spd"] = CRUISE
+    return true
+
+// ---------- 每帧推进 ----------
+def step(dt)
+    var mv = 0.0
+    var fw = 0.0
+    var sd = 0.0
+    var sf = math.sin(ST["yaw"])
+    var cf = math.cos(ST["yaw"])
+    var sp = 1.45
+
+    if ST["ph"] == "end"
+        ST["end_t"] = ST["end_t"] + dt
+        if igfx.pressed(82)
+            reset_trip()
+        if igfx.pressed(27)
+            ST["quit"] = true
+        return true
+
+    // 走两步看看，车厢就这么长
+    if igfx.key(87)
+        fw = 1.0
+    if igfx.key(83)
+        fw =- 1.0
+    if igfx.key(68)
+        sd = 1.0
+    if igfx.key(65)
+        sd =- 1.0
+    mv = math.sqrt(fw * fw + sd * sd)
+    if mv > 0.1
+        ST["px"] = ST["px"] +(fw * sf + sd * cf) * sp * dt
+        ST["py"] = ST["py"] +(fw * cf - sd * sf) * sp * dt
+        ST["walk"] = ST["walk"] + dt * 9.0
+        ST["bob"] = 0.014 * math.sin(ST["walk"])
+    else
+        ST["bob"] = ST["bob"] * 0.90
+
+    if igfx.key(37)
+        ST["yaw"] = ST["yaw"] - dt * 1.5
+    if igfx.key(39)
+        ST["yaw"] = ST["yaw"] + dt * 1.5
+    if igfx.key(38)
+        ST["pitch"] = ST["pitch"] + dt * 1.1
+    if igfx.key(40)
+        ST["pitch"] = ST["pitch"] - dt * 1.1
+    if ST["pitch"] > 1.05
+        ST["pitch"] = 1.05
+    if ST["pitch"] <- 1.05
+        ST["pitch"] =- 1.05
+    if ST["px"] > 0.86
+        ST["px"] = 0.86
+    if ST["px"] <- 0.86
+        ST["px"] =- 0.86
+    if ST["py"] < 1.1
+        ST["py"] = 1.1
+    if ST["py"] > CARL - 1.1
+        ST["py"] = CARL - 1.1
+    ST["yaw"] = ST["yaw"] % 6.283185307
+
+    ST["t"] = ST["t"] + dt
+    if ST["ph"] == "run"
+        var prog = ST["t"] / RUN_T
+        if prog > 0.80
+            ST["spd"] = CRUISE *(1.0 -(prog - 0.80) / 0.20)
+        else
+            ST["spd"] = CRUISE
+        if ST["spd"] < 0.25
+            ST["spd"] = 0.0
+        if prog > 0.86
+            ST["stopP"] =(prog - 0.86) / 0.10
+            if ST["stopP"] > 1.0
+                ST["stopP"] = 1.0
+        else
+            ST["stopP"] = ST["stopP"] * 0.82
+        if prog > 0.50 and ST["shown"] != ST["seg"]
+            ST["line_t"] = 5.0
+            ST["shown"] = ST["seg"]
+        if ST["t"] >= RUN_T
+            ST["ph"] = "stop"
+            ST["t"] = 0.0
+            ST["spd"] = 0.0
+            ST["stopP"] = 1.0
+    elif ST["ph"] == "stop"
+        ST["spd"] = 0.0
+        ST["stopP"] = 1.0
+        if igfx.pressed(69)
+            end_trip(1, ST["seg"])
+        if igfx.pressed(81)
+            if ST["sil_t"] <= 0.0
+                ST["sil"] = ST["sil"] + 1
+                ST["sil_t"] = 6.0
+                ST["sil_go"] = 2.9
+        if ST["sil_go"] > 0.0
+            ST["sil_go"] = ST["sil_go"] - dt
+            if ST["sil_go"] <= 0.0
+                next_station()
+        if ST["ph"] == "stop"
+            if ST["t"] >= STOP_T
+                next_station()
+    ST["run"] = ST["run"] + ST["spd"] * dt
+    if ST["line_t"] > 0.0
+        ST["line_t"] = ST["line_t"] - dt
+    if ST["sil_t"] > 0.0
+        ST["sil_t"] = ST["sil_t"] - dt
+    return true
+
+// ---------- 画面 ----------
+def r3_frame()
+    var sway = 0.030 * math.sin(ST["run"] * 1.7 + ST["t"] * 0.9)
+    var swy = 0.008 * math.sin(ST["t"] * 6.1)
+    var cy = EYE + swy + ST["bob"]
+    var cp = ST["pitch"] + 0.004 * math.sin(ST["t"] * 2.3)
+    var op = ST["stopP"]
+    var stfl = 0
+    if op > 0.02
+        stfl = 1
+    ffi_call(LIB, "r3_sta",[ST["seg"]], "void",["int"])
+    ffi_call(LIB, "r3_car_move",[ST["run"], stfl, op], "void",["float", "int", "float"])
+    ffi_call(LIB, "r3_cam",[ST["px"] + sway, cy, ST["py"], ST["yaw"], cp, FOV], "void",["float", "float", "float", "float", "float", "float"])
+    ffi_call(LIB, "r3_glow_clear",[], "void",[])
+    if op > 0.3
+        var gp = op * 0.5
+        ffi_call(LIB, "r3_glow",[- 1.05, 1.55, ST["py"] + 0.9, 0.34, 0.86 * gp, 0.90 * gp, 1.00 * gp], "void",["float", "float", "float", "float", "float", "float", "float"])
+        ffi_call(LIB, "r3_glow",[1.05, 1.55, ST["py"] - 0.6, 0.34, 0.86 * gp, 0.90 * gp, 1.00 * gp], "void",["float", "float", "float", "float", "float", "float", "float"])
+        if ST["seg"] == 1
+            ffi_call(LIB, "r3_glow",[-5.10, 1.80, ST["py"] + 3.4, 0.52, 1.05 * gp, 0.34 * gp, 0.20 * gp], "void",["float", "float", "float", "float", "float", "float", "float"])
+            ffi_call(LIB, "r3_glow",[5.10, 1.80, ST["py"] + 1.2, 0.46, 0.94 * gp, 0.32 * gp, 0.18 * gp], "void",["float", "float", "float", "float", "float", "float", "float"])
+        if ST["seg"] == 4
+            ffi_call(LIB, "r3_glow",[-4.40, 2.30, ST["py"] + 3.0, 0.60, 0.62 * gp, 0.66 * gp, 0.72 * gp], "void",["float", "float", "float", "float", "float", "float", "float"])
+    ffi_call(LIB, "r3_render",[ST["run"]], "void",["float"])
+    return true
+
+def r3_show(cv_v)
+    ffi_call(LIB, "r3_present",[cv_v, RSW, RSH], "void",["int", "int", "int"])
+    return true
+
+def draw_hud(cv)
+    var seg = ST["seg"]
+    var prog = ST["t"] / RUN_T
+    var title = "行驶中"
+    var hint = ""
+    if ST["ph"] == "stop"
+        title = "现在 · " + NAMES[seg]
+        hint = "E　下车"
+    elif prog > 0.55
+        title = "下一站 · " + NAMES[seg]
+    igfx.text(cv, 84, 46, title, 20, 0, igfx.rgb(214, 218, 226))
+    igfx.text(cv, W - 200, 48, now_clock(), 16, 0, igfx.rgb(120, 132, 146))
+
+    // 闪回：越到后面越淡
+    if ST["line_t"] > 0.0
+        var k = ST["line_t"]
+        if k > 4.0
+            k = 4.0
+        k = k / 4.0
+        if k > 0.92
+            k = 0.92
+        igfx.text(cv, 84, H - 132, LINES[seg], 16, 0, igfx.rgb(int(52 + 176 * k), int(52 + 168 * k), int(58 + 150 * k)))
+
+    if ST["ph"] == "stop"
+        var pl = 0.55 + 0.45 * math.sin(ST["t"] * 3.4)
+        igfx.text(cv, 84, H - 92, hint, 18, 0, igfx.rgb(int(150 + 90 * pl), int(126 + 76 * pl), int(80 + 40 * pl)))
+        igfx.text(cv, 230, H - 92, "Q　坐着不动", 18, 0, igfx.rgb(118, 124, 138))
+
+    if ST["sil_t"] > 0.0
+        var sk = ST["sil_t"]
+        if sk > 5.0
+            sk = 5.0
+        sk = sk / 5.0
+        igfx.text(cv, 84, H - 172, SIL[seg], 17, 0, igfx.rgb(int(44 + 122 * sk), int(46 + 120 * sk), int(56 + 112 * sk)))
+
+    igfx.text(cv, 84, H - 46, "W/S 前后　A/D 横移　←/→ 转身　↑/↓ 抬头　E 下车　Q 不动", 12, 0, igfx.rgb(96, 104, 118))
+    return true
+
+def draw_end(cv)
+    igfx.rect(cv, 0, 0, W, H, igfx.rgb(5, 6, 9))
+    var t = ST["end_t"]
+    var k = t / 1.6
+    if k > 1.0
+        k = 1.0
+    var c1 = igfx.rgb(int(6 + 208 * k), int(7 + 210 * k), int(11 + 212 * k))
+    var c2 = igfx.rgb(int(5 + 150 * k), int(6 + 154 * k), int(9 + 162 * k))
+    var i = 0
+    var y = 120
+    var tx = 84
+    if ST["end_k"] == 1
+        igfx.text(cv, tx, y, "你在「" + NAMES[ST["end_si"]] + "」下了车。", 26, 0, c1)
+    else
+        igfx.text(cv, tx, y, "终点站。", 26, 0, c1)
+    y = y + 66
+    i = 0
+    while i < 3
+        if ST["end_t"] > 1.2 + i * 2.2
+            if ST["end_k"] == 1
+                igfx.text(cv, tx, y, END_A[i], 17, 0, c2)
+            else
+                igfx.text(cv, tx, y, END_B[i], 17, 0, c2)
+        y = y + 42
+        i = i + 1
+    var c3 = igfx.rgb(int(4 + 108 * k), int(5 + 112 * k), int(8 + 118 * k))
+    if ST["end_t"] > 1.2 + 3 * 2.2
+        if ST["sil"] > 0
+            if ST["end_k"] == 1
+                igfx.text(cv, tx, y, "这一路，你有 " + to_str(ST["sil"]) + " 次没有站起来。", 15, 0, c3)
+            else
+                igfx.text(cv, tx, y, to_str(ST["sil"]) + " 次门开着，你都选择了坐着。", 15, 0, c3)
+        else
+            igfx.text(cv, tx, y, "每一次门开，你都在等别人先站起来。", 15, 0, c3)
+    if ST["end_t"] > 8.6
+        var pk = 0.5 + 0.5 * math.sin(t * 2.0)
+        igfx.text(cv, tx, H - 78, "R　再坐一次　·　ESC　退出", 14, 0, igfx.rgb(int(70 + 60 * pk), int(74 + 60 * pk), int(84 + 60 * pk)))
+    return true
+
+def draw(cv)
+    ST["frames"] = ST["frames"] + 1
+    if ST["ph"] == "end"
+        r3_frame()
+        r3_show(cv["mem"])
+        draw_end(cv)
+    else
+        r3_frame()
+        r3_show(cv["mem"])
+        draw_hud(cv)
+    igfx.present(cv)
+    return true
+
+// ---------- 主循环 ----------
+def main()
+    var cv = igfx.init(W, H, "末班车 · 雨夜")
+    if cv == none
+        print("窗口创建失败")
+        return 0
+    var pw = cv["sw"]
+    var ph = cv["sh"]
+    var budget = 430000
+    var rw = pw
+    var rh = ph
+    if pw * ph > budget
+        var sc = math.sqrt(budget /(pw * ph))
+        rw = int(pw * sc)
+        rh = int(ph * sc)
+    print("窗口 " + to_str(cv["w"]) + "x" + to_str(cv["h"]) + " / 渲染 " + to_str(rw) + "x" + to_str(rh))
+    if r3_open() == false
+        print("找不到 native/rain3d.dll")
+        igfx.close(cv)
+        return 1
+    if r3_init(rw, rh) == false
+        print("渲染器初始化失败")
+        igfx.close(cv)
+        return 1
+    RSW = pw
+    RSH = ph
+    reset_trip()
+    print("BGM: " + to_str(start_bgm()))
+    var last = clock()
+    var now = 0.0
+    var dt = 0.0
+    while igfx.quit(cv) == false and ST["quit"] == false
+        now = clock()
+        dt = now - last
+        last = now
+        if dt > 0.08
+            dt = 0.08
+        step(dt)
+        draw(cv)
+        iaudio.tick()
+        sleep(0.001)
+    iaudio.stop_all()
+    ffi_call(LIB, "r3_free",[], "void",[])
+    igfx.close(cv)
+    print("末班车到站了。")
+    return 0
+
+main()

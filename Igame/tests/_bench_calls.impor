@@ -1,0 +1,55 @@
+// 临时探针：单次绘制调用成本（跑完删）
+import igfx
+
+var cv = igfx.init(600, 560, "调用成本")
+if cv == none
+    print("无窗口")
+    exit()
+var t0 = clock()
+var i = 0
+while i < 300
+    igfx.rect(cv, 10 + i % 20, 10 + i % 15, 20, 20, igfx.rgb(30, 34, 44))
+    i = i + 1
+var t1 = clock()
+print("rect 300: " + to_str(int((t1 - t0) * 1000000)) + "us total, " + to_str(int((t1 - t0) * 1000000 / 300)) + "us each")
+
+var t2 = clock()
+i = 0
+while i < 300
+    igfx.line(cv, 10, 10 + i % 300, 500, 10 + i % 300, igfx.rgb(90, 90, 90))
+    i = i + 1
+var t3 = clock()
+print("line 300: " + to_str(int((t3 - t2) * 1000000)) + "us total, " + to_str(int((t3 - t2) * 1000000 / 300)) + "us each")
+
+var t4 = clock()
+i = 0
+while i < 100
+    igfx.text(cv, 10, 10 + i, "深度 1", 15, 1, igfx.rgb(150, 196, 186))
+    i = i + 1
+var t5 = clock()
+print("text 100: " + to_str(int((t5 - t4) * 1000000)) + "us total, " + to_str(int((t5 - t4) * 1000000 / 100)) + "us each")
+
+var t6 = clock()
+i = 0
+while i < 100
+    igfx.circle(cv, 100 + i, 100, 10, igfx.rgb(200, 84, 96))
+    i = i + 1
+var t7 = clock()
+print("circle 100: " + to_str(int((t7 - t6) * 1000000)) + "us total, " + to_str(int((t7 - t6) * 1000000 / 100)) + "us each")
+
+var t8 = clock()
+i = 0
+while i < 100
+    igfx.rgb(30, 34, 44)
+    i = i + 1
+var t9 = clock()
+print("rgb 100: " + to_str(int((t9 - t8) * 1000000)) + "us total, " + to_str(int((t9 - t8) * 1000000 / 100)) + "us each")
+
+var ta = clock()
+i = 0
+while i < 60
+    igfx.vgrad(cv, 0, 560, igfx.rgb(16, 18, 26), igfx.rgb(8, 9, 13), 12)
+    i = i + 1
+var tb = clock()
+print("vgrad 60: " + to_str(int((tb - ta) * 1000000)) + "us total, " + to_str(int((tb - ta) * 1000000 / 60)) + "us each")
+igfx.close(cv)

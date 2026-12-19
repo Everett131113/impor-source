@@ -1,0 +1,45 @@
+// 临时探针：编译路径里普通内建调用成本（跑完删）
+def bench_len(n)
+    var t0 = clock()
+    var i = 0
+    var acc = 0
+    while i < n
+        acc = len("abcdef")
+        i = i + 1
+    var t1 = clock()
+    return int((t1 - t0) * 1000000)
+
+def bench_int(n)
+    var t0 = clock()
+    var i = 0
+    var acc = 0
+    while i < n
+        acc = int(3.7)
+        i = i + 1
+    var t1 = clock()
+    return int((t1 - t0) * 1000000)
+
+def bench_clock(n)
+    var t0 = clock()
+    var i = 0
+    var acc = 0.0
+    while i < n
+        acc = clock()
+        i = i + 1
+    var t1 = clock()
+    return int((t1 - t0) * 1000000)
+
+def bench_arith(n)
+    var t0 = clock()
+    var i = 0
+    var acc = 0
+    while i < n
+        acc = acc + i * 2
+        i = i + 1
+    var t1 = clock()
+    return int((t1 - t0) * 1000000)
+
+print("len 100: " + to_str(bench_len(100)) + "us")
+print("int 100: " + to_str(bench_int(100)) + "us")
+print("clock 100: " + to_str(bench_clock(100)) + "us")
+print("arith 100: " + to_str(bench_arith(100)) + "us")

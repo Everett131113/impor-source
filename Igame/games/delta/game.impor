@@ -1,0 +1,1441 @@
+// ============================================================
+// 《雨夜行动 · 城西封锁区》 Rain Raid
+// ------------------------------------------------------------
+//   三角洲那套循环，做在 Impor 的 2D 图形层上：
+//   装备 → 潜入 → 搜刮 → 撤离。带走的东西才是你的，死了全丢。
+//
+//   WASD 移动      鼠标瞄准      左键开火
+//   R 换弹         H 用医疗包     F 长按搜刮
+//   站进撤离点 6 秒带走物资        ESC 退出
+//
+//   纯 Impor · igfx（无音频、无 BGM）
+// ============================================================
+
+import igfx
+import imath as math
+var W = 1024
+var H = 640
+
+// 世界：2680 × 1740，六列四行的街区，中间是 80 宽的街
+var WW = 2680
+var WH = 1740
+
+var CV = none
+var BG = none
+var MM = none
+var LOB = none
+var TOPBAR = none
+var PLB = none
+var PRB = none
+var RAIN1 = none
+var RAIN2 = none
+var SP_PL = none
+var SP_EN = none
+var SP_EL = none
+var SP_CRATE = none
+var KEYC = 0
+
+var CXI = 0
+var CYI = 0
+var CAMX = 0.0
+var CAMY = 0.0
+var OX = 0
+var OY = 0
+
+var WALLS = []
+var CRATES = []
+var EXTS = []
+var ENS = []
+var TRACERS = []
+var SPARKS = []
+var DIGS = []
+
+var PL = { }
+var ST = { }
+
+// 武器：n 名 / t 类 / dmg 单发 / rate 间隔 / mag 弹匣 / res 备弹
+//       spread 散布(弧度) / rng 射程 / pellet 弹丸数
+var WEAPONS = [
+    { "n": "QBZ-95", "t": "突击步枪", "dmg": 26, "rate": 0.086, "mag": 30, "res": 120, "spread": 0.05, "rng": 640.0, "pellet": 1 },
+    { "n": "M250", "t": "轻机枪", "dmg": 19, "rate": 0.072, "mag": 75, "res": 225, "spread": 0.085, "rng": 560.0, "pellet": 1 },
+    { "n": "AWM", "t": "狙击枪", "dmg": 124, "rate": 1.05, "mag": 5, "res": 25, "spread": 0.007, "rng": 960.0, "pellet": 1 },
+    { "n": "M870", "t": "霰弹枪", "dmg": 12, "rate": 0.82, "mag": 6, "res": 36, "spread": 0.17, "rng": 320.0, "pellet": 9 }
+]
+
+var AMMOPEN = [0.0, 0.0, 0.0, 0.50, 0.66, 0.80, 0.92]
+var AMMONAME = ["", "", "", "3级弹", "4级弹", "5级弹", "6级弹"]
+var ARMORL = [0, 140, 200, 260]
+var ARMORABS = [0.0, 0.42, 0.60, 0.76]
+var ARMORNAME = ["裸装", "2级甲", "4级甲", "6级甲"]
+
+var C_TXT = 0
+var C_DIM = 0
+var C_ACC = 0
+var C_WARN = 0
+var C_OK = 0
+var C_PANEL = 0
+var C_LINE = 0
+
+def setup_colors()
+    C_TXT = igfx.rgb(216, 226, 238)
+    C_DIM = igfx.rgb(120, 137, 158)
+    C_ACC = igfx.rgb(96, 214, 196)
+    C_WARN = igfx.rgb(228, 138, 92)
+    C_OK = igfx.rgb(126, 206, 156)
+    C_PANEL = igfx.rgb(16, 20, 27)
+    C_LINE = igfx.rgb(48, 58, 72)
+    KEYC = igfx.rgb(255, 0, 255)
+    return true
+
+// ---------- 小工具 ----------
+def clampf(v, lo, hi)
+    if v < lo
+        return lo
+    if v > hi
+        return hi
+    return v
+
+def dist2(x0, y0, x1, y1)
+    var dx = x1 - x0
+    var dy = y1 - y0
+    return dx * dx + dy * dy
+
+def angto(x0, y0, x1, y1)
+    return math.atan2(y1 - y0, x1 - x0)
+
+def hashv(s)
+    var v =(s * 1103515245 + 12345) % 2147483647
+    if v < 0
+        v = 0 - v
+    return v
+
+// 视线：从 a 到 b 中间有没有墙（只看距离内）
+def sight(x0, y0, x1, y1, maxd)
+    var dx = x1 - x0
+    var dy = y1 - y0
+    var d = math.sqrt(dx * dx + dy * dy)
+    if d > maxd
+        return false
+    if d < 1.0
+        return true
+    var ux = dx / d
+    var uy = dy / d
+    var i = 0
+    while i < len(WALLS)
+        var w = WALLS[i]
+        var t = ray_box(x0, y0, ux, uy, w)
+        if t >= 0.0
+            if t < d
+                return false
+        i = i + 1
+    return true
+
+// 射线与矩形求交（slab 法），返回进入距离，未命中返回 -1
+def ray_box(x0, y0, ux, uy, w)
+    var tmin = -100000.0
+    var tmax = 100000.0
+    var x1 = w["x"]
+    var x2 = w["x"] + w["w"]
+    var y1 = w["y"]
+    var y2 = w["y"] + w["h"]
+    if ux == 0.0
+        if x0 < x1 or x0 > x2
+            return -1.0
+    else
+        var a1 =(x1 - x0) / ux
+        var a2 =(x2 - x0) / ux
+        if a1 > a2
+            var tmp = a1
+            a1 = a2
+            a2 = tmp
+        if a1 > tmin
+            tmin = a1
+        if a2 < tmax
+            tmax = a2
+    if uy == 0.0
+        if y0 < y1 or y0 > y2
+            return -1.0
+    else
+        var b1 =(y1 - y0) / uy
+        var b2 =(y2 - y0) / uy
+        if b1 > b2
+            var tm2 = b1
+            b1 = b2
+            b2 = tm2
+        if b1 > tmin
+            tmin = b1
+        if b2 < tmax
+            tmax = b2
+    if tmax < tmin
+        return -1.0
+    if tmax < 0.0
+        return -1.0
+    if tmin < 0.0
+        return 0.0
+    return tmin
+
+// ---------- 地图烘焙 ----------
+def draw_building(x, y, w, h, seed)
+    igfx.rect(BG, x + 9, y + 11, w, h, igfx.rgb(8, 10, 15))
+    igfx.rect(BG, x, y, w, h, igfx.rgb(21, 26, 34))
+    igfx.rect(BG, x + 4, y + 4, w - 8, h - 8, igfx.rgb(26, 31, 40))
+    igfx.rect(BG, x, y, w, 2, igfx.rgb(52, 60, 74))
+    igfx.rect(BG, x, y, 2, h, igfx.rgb(42, 49, 61))
+    igfx.rect(BG, x, y + h - 2, w, 2, igfx.rgb(11, 14, 19))
+    // 窗格
+    var cols = int((w - 22) / 26)
+    var rows = int((h - 26) / 24)
+    var r = 0
+    while r < rows
+        var c = 0
+        while c < cols
+            var wx = x + 14 + c * 26
+            var wy = y + 14 + r * 24
+            var k =(seed * 17 + r * 5 + c * 31) % 11
+            if k == 0
+                igfx.rect(BG, wx - 3, wy - 3, 16, 18, igfx.rgb(50, 45, 34))
+                igfx.rect(BG, wx, wy, 10, 12, igfx.rgb(176, 150, 96))
+            elif k == 4
+                igfx.rect(BG, wx - 3, wy - 3, 16, 18, igfx.rgb(30, 41, 55))
+                igfx.rect(BG, wx, wy, 10, 12, igfx.rgb(92, 118, 146))
+            else
+                igfx.rect(BG, wx, wy, 10, 12, igfx.rgb(17, 21, 28))
+            c = c + 1
+        r = r + 1
+    // 屋顶：水箱 / 通风口 / 天线
+    var s3 = seed % 3
+    if s3 == 0
+        igfx.rect(BG, x + 18, y + 18, 26, 20, igfx.rgb(30, 36, 46))
+        igfx.rect(BG, x + 18, y + 18, 26, 3, igfx.rgb(52, 62, 78))
+    if s3 == 1
+        igfx.rect(BG, x + w - 46, y + 20, 22, 16, igfx.rgb(24, 29, 37))
+        igfx.rect(BG, x + w - 46, y + 20, 22, 2, igfx.rgb(46, 54, 68))
+    if s3 == 2
+        igfx.rect(BG, x + 20, y + h - 40, 4, 22, igfx.rgb(34, 40, 50))
+        igfx.rect(BG, x + 18, y + h - 44, 8, 5, igfx.rgb(168, 62, 58))
+    // 门廊灯：墙根的一点暖光，聊胜于无
+    igfx.rect(BG, x + 6, y + h - 4, w - 12, 3, igfx.rgb(20, 24, 31))
+    return true
+
+def add_wall(x, y, w, h, seed)
+    arrappend(WALLS, { "x": x, "y": y, "w": w, "h": h })
+    draw_building(x, y, w, h, seed)
+    return true
+
+def gen_cell(cx, cy, p, seed)
+    if p == 0
+        add_wall(cx, cy, 300, 260, seed)
+    elif p == 1
+        add_wall(cx, cy, 132, 260, seed)
+        add_wall(cx + 168, cy, 132, 260, seed + 3)
+    elif p == 2
+        add_wall(cx, cy, 300, 116, seed)
+        add_wall(cx, cy + 156, 124, 104, seed + 5)
+    elif p == 3
+        add_wall(cx + 66, cy + 46, 168, 168, seed)
+    elif p == 4
+        add_wall(cx, cy, 148, 128, seed)
+        add_wall(cx + 180, cy + 132, 120, 128, seed + 7)
+    else
+        // 空院子：只有几块矮墙和几个箱子
+        igfx.rect(BG, cx + 20, cy + 40, 34, 110, igfx.rgb(24, 29, 37))
+        igfx.rect(BG, cx + 240, cy + 150, 40, 90, igfx.rgb(24, 29, 37))
+    return true
+
+def bake_rain(oy)
+    var cv = igfx.sub(W, H)
+    igfx.rect(cv, 0, 0, W, H, KEYC)
+    var i = 0
+    while i < 150
+        var x =(i * 151 + 17) % W
+        var y =(i * 83 + oy * 41) % H
+        var ln = 9 +(i * 5) % 9
+        var cc = igfx.rgb(38, 47, 60)
+        var m5 = i % 5
+        if m5 == 0
+            cc = igfx.rgb(80, 96, 118)
+        if m5 == 2
+            cc = igfx.rgb(54, 66, 84)
+        igfx.line(cv, x, y, x + 2, y + ln, cc)
+        i = i + 1
+    return cv
+
+def bake_map()
+    BG = igfx.sub(WW, WH)
+    igfx.rect(BG, 0, 0, WW, WH, igfx.rgb(13, 16, 22))
+    // 路面颗粒
+    var i = 0
+    while i < 460
+        var px =(i * 271) %(WW - 60)
+        var py =(i * 197) %(WH - 40)
+        var pw = 40 +(i * 29) % 130
+        igfx.rect(BG, px, py, pw, 2, igfx.rgb(19, 23, 30))
+        i = i + 1
+    // 竖向车道
+    i = 0
+    while i < 6
+        var rx = 380 + i * 380
+        igfx.rect(BG, rx - 26, 0, 52, WH, igfx.rgb(22, 26, 34))
+        var k = 0
+        while k < 56
+            igfx.rect(BG, rx - 1, 6 + k * 31, 3, 15, igfx.rgb(70, 66, 55))
+            k = k + 1
+        i = i + 1
+    // 横向车道
+    i = 0
+    while i < 5
+        var ry = 320 + i * 340
+        igfx.rect(BG, 0, ry - 24, WW, 48, igfx.rgb(22, 26, 34))
+        var m = 0
+        while m < 66
+            igfx.rect(BG, 6 + m * 41, ry - 1, 18, 3, igfx.rgb(70, 66, 55))
+            m = m + 1
+        i = i + 1
+    // 路灯与积水
+    i = 0
+    while i < 34
+        var lx =(i * 337 + 90) %(WW - 80)
+        var ly =(i * 211 + 60) %(WH - 80)
+        igfx.rect(BG, lx - 26, ly - 6, 52, 16, igfx.rgb(36, 35, 30))
+        igfx.rect(BG, lx - 12, ly - 3, 24, 8, igfx.rgb(48, 45, 35))
+        igfx.rect(BG, lx - 2, ly - 3, 4, 3, igfx.rgb(120, 106, 72))
+        i = i + 1
+    i = 0
+    while i < 60
+        var qx =(i * 191 + 40) %(WW - 70)
+        var qy =(i * 263 + 30) %(WH - 60)
+        var qw = 24 +(i * 17) % 56
+        igfx.rect(BG, qx, qy, qw, 10, igfx.rgb(26, 31, 39))
+        igfx.rect(BG, qx + 4, qy + 1, qw - 12, 3, igfx.rgb(32, 38, 48))
+        i = i + 1
+    // 街区
+    var gx = 0
+    while gx < 6
+        var gy = 0
+        while gy < 5
+            var cx = 40 + gx * 380
+            var cy = 40 + gy * 340
+            var p =(gx * 7 + gy * 11) % 6
+            gen_cell(cx, cy, p, gx + gy * 6 + 1)
+            gy = gy + 1
+        gx = gx + 1
+    // 地图边界
+    igfx.rect(BG, 0, 0, WW, 14, igfx.rgb(7, 9, 13))
+    igfx.rect(BG, 0, WH - 14, WW, 14, igfx.rgb(7, 9, 13))
+    igfx.rect(BG, 0, 0, 14, WH, igfx.rgb(7, 9, 13))
+    igfx.rect(BG, WW - 14, 0, 14, WH, igfx.rgb(7, 9, 13))
+    return true
+
+// 箱子与撤离点：先定位置，再烘进底图
+def bake_props()
+    var i = 0
+    while i < 16
+        var c = make_crate_at(i)
+        arrappend(CRATES, c)
+        draw_crate_baked(c)
+        i = i + 1
+    EXTS = []
+    arrappend(EXTS, { "x": 132, "y": 128, "r": 62, "n": "A" })
+    arrappend(EXTS, { "x": 2548, "y": 1612, "r": 62, "n": "B" })
+    var e = 0
+    while e < len(EXTS)
+        var z = EXTS[e]
+        igfx.rect(BG, z["x"] - 62, z["y"] - 62, 124, 124, igfx.rgb(18, 34, 32))
+        igfx.rect(BG, z["x"] - 56, z["y"] - 56, 112, 112, igfx.rgb(22, 44, 40))
+        igfx.rect(BG, z["x"] - 48, z["y"] - 48, 96, 96, igfx.rgb(26, 56, 50))
+        igfx.rect(BG, z["x"] - 6, z["y"] - 52, 12, 104, igfx.rgb(64, 168, 150))
+        igfx.rect(BG, z["x"] - 52, z["y"] - 6, 104, 12, igfx.rgb(64, 168, 150))
+        igfx.rect(BG, z["x"] - 20, z["y"] - 20, 40, 40, igfx.rgb(38, 92, 82))
+        e = e + 1
+    return true
+
+def make_crate_at(i)
+    var gx =(i * 5) % 6
+    var gy =(i * 3) % 5
+    var cx = 40 + gx * 380
+    var cy = 40 + gy * 340
+    var x = cx + 330
+    var y = cy + 60 + ((i * 47) % 160)
+    var kind = i % 3
+    var val = 0
+    if kind == 2
+        val = 6000 +(i * 2311) % 26000
+    return { "x": x, "y": y, "kind": kind, "v": val, "open": false }
+
+def draw_crate_baked(c)
+    var x = c["x"]
+    var y = c["y"]
+    var col = igfx.rgb(46, 54, 42)
+    if c["kind"] == 0
+        col = igfx.rgb(52, 48, 38)
+    if c["kind"] == 2
+        col = igfx.rgb(44, 56, 62)
+    igfx.rect(BG, x + 3, y + 4, 28, 22, igfx.rgb(9, 11, 15))
+    igfx.rect(BG, x, y, 28, 22, col)
+    igfx.rect(BG, x, y, 28, 2, igfx.rgb(92, 100, 88))
+    igfx.rect(BG, x + 3, y + 9, 22, 2, igfx.rgb(30, 34, 30))
+    igfx.rect(BG, x + 12, y + 4, 4, 14, igfx.rgb(120, 116, 92))
+    return true
+
+def bake_mm()
+    MM = igfx.sub(176, 120)
+    igfx.rect(MM, 0, 0, 176, 120, igfx.rgb(10, 13, 18))
+    var sx = 176.0 / WW
+    var sy = 120.0 / WH
+    var i = 0
+    while i < len(WALLS)
+        var w = WALLS[i]
+        var x = int(w["x"] * sx)
+        var y = int(w["y"] * sy)
+        var ww = int(w["w"] * sx)
+        var hh = int(w["h"] * sy)
+        if ww < 1
+            ww = 1
+        if hh < 1
+            hh = 1
+        igfx.rect(MM, x, y, ww, hh, igfx.rgb(38, 46, 58))
+        i = i + 1
+    var e = 0
+    while e < len(EXTS)
+        var z = EXTS[e]
+        igfx.rect(MM, int(z["x"] * sx) - 2, int(z["y"] * sy) - 2, 5, 5, igfx.rgb(86, 224, 196))
+        e = e + 1
+    return true
+
+// ---------- 精灵 ----------
+def bake_sprites()
+    // 玩家：深蓝雨披 + 头灯
+    var cv = igfx.sub(32, 32)
+    igfx.rect(cv, 0, 0, 32, 32, KEYC)
+    igfx.circle(cv, 16, 17, 11, igfx.rgb(12, 15, 21))
+    igfx.circle(cv, 16, 16, 10, igfx.rgb(38, 54, 78))
+    igfx.circle(cv, 16, 15, 7, igfx.rgb(46, 66, 94))
+    igfx.circle(cv, 14, 13, 3, igfx.rgb(126, 158, 196))
+    igfx.rect(cv, 13, 22, 6, 4, igfx.rgb(24, 32, 44))
+    SP_PL = cv
+    // 敌人
+    var ev = igfx.sub(30, 30)
+    igfx.rect(ev, 0, 0, 30, 30, KEYC)
+    igfx.circle(ev, 15, 16, 10, igfx.rgb(10, 12, 17))
+    igfx.circle(ev, 15, 15, 9, igfx.rgb(58, 40, 42))
+    igfx.circle(ev, 15, 14, 6, igfx.rgb(78, 52, 54))
+    igfx.circle(ev, 13, 12, 2, igfx.rgb(178, 128, 118))
+    SP_EN = ev
+    // 精英
+    var lv = igfx.sub(36, 36)
+    igfx.rect(lv, 0, 0, 36, 36, KEYC)
+    igfx.circle(lv, 18, 19, 13, igfx.rgb(10, 12, 17))
+    igfx.circle(lv, 18, 18, 12, igfx.rgb(62, 38, 44))
+    igfx.circle(lv, 18, 17, 8, igfx.rgb(94, 58, 62))
+    igfx.circle(lv, 15, 14, 3, igfx.rgb(214, 150, 128))
+    igfx.rect(lv, 6, 26, 24, 3, igfx.rgb(168, 96, 84))
+    SP_EL = lv
+    // 收起来的箱子（开箱后盖住的图）
+    var cr = igfx.sub(28, 24)
+    igfx.rect(cr, 0, 0, 28, 24, KEYC)
+    igfx.rect(cr, 0, 0, 28, 24, igfx.rgb(20, 24, 20))
+    igfx.rect(cr, 2, 3, 24, 3, igfx.rgb(38, 44, 38))
+    SP_CRATE = cr
+    return true
+
+def bake_hud()
+    TOPBAR = igfx.sub(W, 46)
+    igfx.rect(TOPBAR, 0, 0, W, 46, igfx.rgb(11, 14, 19))
+    igfx.rect(TOPBAR, 0, 44, W, 2, igfx.rgb(52, 66, 82))
+    igfx.rect(TOPBAR, 0, 0, 5, 46, C_ACC)
+    igfx.text(TOPBAR, 18, 15, "雨夜行动 · 城西封锁区", 15, true, C_TXT)
+    igfx.text(TOPBAR, 18, 31, "RAIN RAID / 撤离行动", 10, false, C_DIM)
+    igfx.text(TOPBAR, 860, 15, "CASE 0417", 11, false, C_DIM)
+    PLB = igfx.sub(300, 96)
+    igfx.rect(PLB, 0, 0, 300, 96, igfx.rgb(11, 14, 19))
+    igfx.rect(PLB, 0, 0, 300, 2, igfx.rgb(52, 66, 82))
+    igfx.text(PLB, 14, 12, "干员 04 · 雨披", 12, true, C_TXT)
+    igfx.text(PLB, 14, 34, "生命", 10, false, C_DIM)
+    igfx.text(PLB, 14, 54, "护甲", 10, false, C_DIM)
+    igfx.text(PLB, 14, 74, "医疗包 F1", 10, false, C_DIM)
+    PRB = igfx.sub(320, 96)
+    igfx.rect(PRB, 0, 0, 320, 96, igfx.rgb(11, 14, 19))
+    igfx.rect(PRB, 0, 0, 320, 2, igfx.rgb(52, 66, 82))
+    igfx.text(PRB, 150, 16, "弹匣", 10, false, C_DIM)
+    igfx.text(PRB, 150, 78, "备弹", 10, false, C_DIM)
+    return true
+
+// ---------- 大厅 ----------
+def bake_lobby()
+    LOB = igfx.sub(W, H)
+    // 背景
+    igfx.rect(LOB, 0, 0, W, H, igfx.rgb(10, 13, 18))
+    var i = 0
+    while i < 16
+        var bx = i * 78 - 20
+        var bh = 200 +(i * 37) % 260
+        igfx.rect(LOB, bx, H - bh, 66, bh, igfx.rgb(15, 19, 26))
+        var r = 0
+        while r < int(bh / 26)
+            var c = 0
+            while c < 2
+                var k =(i * 13 + r * 7 + c * 5) % 9
+                if k == 0
+                    igfx.rect(LOB, bx + 12 + c * 24, H - bh + 14 + r * 26, 8, 10, igfx.rgb(120, 104, 68))
+                else
+                    igfx.rect(LOB, bx + 12 + c * 24, H - bh + 14 + r * 26, 8, 10, igfx.rgb(22, 27, 35))
+                c = c + 1
+            r = r + 1
+        i = i + 1
+    igfx.rect(LOB, 0, 0, W, H, igfx.rgb(10, 13, 18))
+    i = 0
+    while i < 120
+        var rx =(i * 137) % W
+        var ry =(i * 89) % H
+        igfx.line(LOB, rx, ry, rx + 2, ry + 12, igfx.rgb(30, 38, 50))
+        i = i + 1
+    // 标题
+    igfx.rect(LOB, 60, 52, 6, 58, C_ACC)
+    igfx.text(LOB, 84, 52, "雨夜行动", 40, true, C_TXT)
+    igfx.text(LOB, 86, 100, "RAIN RAID · 城西封锁区", 13, false, C_ACC)
+    igfx.text(LOB, 84, 124, "带出去的东西才是你的，死了全丢。", 12, false, C_DIM)
+    // 武器卡
+    var w = 0
+    while w < 4
+        var x = 60 + w * 238
+        igfx.rect(LOB, x, 176, 218, 210, C_PANEL)
+        igfx.rect(LOB, x, 176, 218, 2, C_LINE)
+        igfx.rect(LOB, x, 384, 218, 2, igfx.rgb(28, 34, 44))
+        var wp = WEAPONS[w]
+        igfx.text(LOB, x + 14, 194, wp["n"], 19, true, C_TXT)
+        igfx.text(LOB, x + 14, 218, wp["t"], 11, false, C_ACC)
+        igfx.text(LOB, x + 14, 246, "单发伤害 " + to_str(wp["dmg"]), 11, false, C_DIM)
+        igfx.text(LOB, x + 14, 266, "弹匣 " + to_str(wp["mag"]) + " / 备弹 " + to_str(wp["res"]), 11, false, C_DIM)
+        igfx.text(LOB, x + 14, 286, "射程 " + to_str(int(wp["rng"])) + " 米", 11, false, C_DIM)
+        igfx.text(LOB, x + 14, 306, "散布 " + to_str(int(wp["spread"] * 1000.0)) + " 密位", 11, false, C_DIM)
+        if wp["pellet"] > 1
+            igfx.text(LOB, x + 14, 326, "一次 9 颗弹丸", 11, false, C_WARN)
+        else
+            igfx.text(LOB, x + 14, 326, "单发点射", 11, false, C_DIM)
+        igfx.text(LOB, x + 14, 360, "按 " + to_str(w + 1) + " 选择", 11, false, C_DIM)
+        w = w + 1
+    // 弹药与护甲
+    igfx.text(LOB, 60, 420, "弹药等级（穿透）", 12, true, C_TXT)
+    igfx.text(LOB, 60, 500, "护甲等级（减伤）", 12, true, C_TXT)
+    igfx.text(LOB, 640, 420, "装备估值", 12, true, C_TXT)
+    igfx.rect(LOB, 60, 560, 470, 44, C_PANEL)
+    igfx.rect(LOB, 60, 560, 470, 2, C_LINE)
+    igfx.text(LOB, 74, 572, "点「开始行动」或按空格潜入封锁区", 13, false, C_TXT)
+    igfx.text(LOB, 60, 620, "WASD 走 · 鼠标瞄准 · 左键开火 · R 换弹 · H 医疗包 · F 搜刮 · ESC 退出", 11, false, C_DIM)
+    return true
+
+// ---------- 开局 ----------
+def make_enemy(x, y, elite)
+    var hp = 100
+    var arm = 60
+    if elite
+        hp = 170
+        arm = 120
+    return { "x": x, "y": y, "hp": hp, "max": hp, "arm": arm, "armmax": arm, "ang": 0.0, "cd": 0.6, "st": 0, "tx": x, "ty": y, "alive": true, "elite": elite, "hit": 0.0 }
+
+def spawn_enemies()
+    ENS = []
+    var i = 0
+    while i < 11
+        var gx =(i * 5 + 2) % 6
+        var gy =(i * 3 + 1) % 5
+        var x = 40 + gx * 380 + 340
+        var y = 40 + gy * 340 + 130 + ((i * 53) % 120)
+        if i == 6
+            x = 1330
+            y = 260
+        arrappend(ENS, make_enemy(x, y, false))
+        i = i + 1
+    arrappend(ENS, make_enemy(2360, 420, true))
+    return true
+
+def reset_raid()
+    var wp = WEAPONS[ST["wpn"]]
+    var ai = ST["armor"]
+    PL["x"] = 1340.0
+    PL["y"] = 1690.0
+    PL["ang"] = -1.5707963
+    PL["hp"] = 100.0
+    PL["maxhp"] = 100.0
+    PL["arm"] = ARMORL[ai]
+    PL["armmax"] = ARMORL[ai]
+    PL["abs"] = ARMORABS[ai]
+    PL["mag"] = wp["mag"]
+    PL["res"] = wp["res"]
+    PL["firecd"] = 0.0
+    PL["reload"] = 0.0
+    PL["meds"] = 2
+    PL["value"] = 0
+    PL["kills"] = 0
+    PL["shots"] = 0
+    PL["hits"] = 0
+    PL["dmg"] = 0
+    ST["t"] = 0.0
+    ST["left"] = 480.0
+    ST["phase"] = "raid"
+    ST["msg"] = ""
+    ST["msgT"] = 0.0
+    ST["hold"] = 0.0
+    ST["holdc"] = none
+    ST["exhold"] = 0.0
+    ST["exi"] = -1
+    ST["result"] = 0
+    ST["payout"] = 0
+    TRACERS = []
+    SPARKS = []
+    spawn_enemies()
+    CAMX = PL["x"] - W * 0.5
+    CAMY = PL["y"] - H * 0.5
+    if CAMX < 0.0
+        CAMX = 0.0
+    if CAMY < 0.0
+        CAMY = 0.0
+    if CAMX > WW - W
+        CAMX = WW - W
+    if CAMY > WH - H
+        CAMY = WH - H
+    CXI = int(CAMX)
+    CYI = int(CAMY)
+    return true
+
+def say(s)
+    ST["msg"] = s
+    ST["msgT"] = 2.2
+    return true
+
+// ---------- 碰撞 ----------
+def collide_x(px, nx, y, r)
+    var out = nx
+    var i = 0
+    while i < len(WALLS)
+        var w = WALLS[i]
+        var y0 = w["y"] - r
+        var y1 = w["y"] + w["h"] + r
+        if y > y0
+            if y < y1
+                var x0 = w["x"] - r
+                var x1 = w["x"] + w["w"] + r
+                if out > x0
+                    if out < x1
+                        if px <= x0
+                            out = x0
+                        elif px >= x1
+                            out = x1
+                        else
+                            if out < (w["x"] + w["w"] * 0.5)
+                                out = x0
+                            else
+                                out = x1
+        i = i + 1
+    return out
+
+def collide_y(px_x, py, ny, r)
+    var out = ny
+    var i = 0
+    while i < len(WALLS)
+        var w = WALLS[i]
+        var x0 = w["x"] - r
+        var x1 = w["x"] + w["w"] + r
+        if px_x > x0
+            if px_x < x1
+                var y0 = w["y"] - r
+                var y1 = w["y"] + w["h"] + r
+                if out > y0
+                    if out < y1
+                        if py <= y0
+                            out = y0
+                        elif py >= y1
+                            out = y1
+                        else
+                            if out < (w["y"] + w["h"] * 0.5)
+                                out = y0
+                            else
+                                out = y1
+        i = i + 1
+    return out
+
+// ---------- 战斗 ----------
+def add_tracer(x0, y0, x1, y1, hot)
+    if len(TRACERS) > 8
+        arrpop(TRACERS)
+    var col = igfx.rgb(228, 214, 168)
+    if hot
+        col = igfx.rgb(238, 132, 108)
+    arrappend(TRACERS, { "x0": x0, "y0": y0, "x1": x1, "y1": y1, "t": 0.07, "c": col })
+    return true
+
+def add_spark(x, y, col)
+    if len(SPARKS) > 10
+        arrpop(SPARKS)
+    arrappend(SPARKS, { "x": x, "y": y, "t": 0.16, "c": col })
+    return true
+
+// 一发子弹：命中最近的敌人或墙
+def shoot_ray(x0, y0, ang, spread, rng, dmg, pen, from_player)
+    var a = ang + (hashv(int(PL["shots"] * 7 + len(TRACERS) * 13)) % 1000 - 500) / 500.0 * spread
+    var ux = math.cos(a)
+    var uy = math.sin(a)
+    // 墙
+    var tw = rng
+    var i = 0
+    while i < len(WALLS)
+        var w = WALLS[i]
+        var t = ray_box(x0, y0, ux, uy, w)
+        if t >= 0.0
+            if t < tw
+                tw = t
+        i = i + 1
+    // 敌
+    var te = rng
+    var hit = -1
+    if from_player
+        i = 0
+        while i < len(ENS)
+            var e = ENS[i]
+            if e["alive"]
+                var t2 = ray_circle(x0, y0, ux, uy, e["x"], e["y"], 15.0)
+                if t2 >= 0.0
+                    if t2 < te
+                        te = t2
+                        hit = i
+            i = i + 1
+    var endx = x0 + ux * tw
+    var endy = y0 + uy * tw
+    if hit >= 0
+        if te < tw
+            endx = x0 + ux * te
+            endy = y0 + uy * te
+            var e2 = ENS[hit]
+            hurt_enemy(e2, dmg, pen)
+    add_tracer(x0, y0, endx, endy, from_player == false)
+    if hit < 0
+        add_spark(endx, endy, igfx.rgb(150, 168, 196))
+    return true
+
+def ray_circle(x0, y0, ux, uy, cx, cy, r)
+    var lx = cx - x0
+    var ly = cy - y0
+    var proj = lx * ux + ly * uy
+    if proj < 0.0
+        return -1.0
+    var perp = lx * ux - ly * uy
+    if perp < 0.0
+        perp = 0.0 - perp
+    if perp > r
+        return -1.0
+    return proj
+
+def hurt_enemy(e, dmg, pen)
+    if e["alive"] == false
+        return false
+    var real = dmg
+    if e["arm"] > 0.0
+        real = dmg * (pen + (1.0 - pen) * (1.0 - 0.55))
+        e["arm"] = e["arm"] - dmg * 0.8
+    e["hp"] = e["hp"] - real
+    e["hit"] = 0.12
+    e["st"] = 1
+    PL["hits"] = PL["hits"] + 1
+    PL["dmg"] = PL["dmg"] + real
+    add_spark(e["x"], e["y"], igfx.rgb(226, 150, 130))
+    if e["hp"] <= 0.0
+        e["alive"] = false
+        PL["kills"] = PL["kills"] + 1
+        var val = 2200
+        if e["elite"]
+            val = 14000
+        arrappend(CRATES, { "x": e["x"], "y": e["y"], "kind": 2, "v": val, "open": false })
+        say("清除一名敌人")
+    return true
+
+def hurt_player(dmg)
+    var real = dmg
+    if PL["arm"] > 0.0
+        real = dmg * (1.0 - PL["abs"])
+        PL["arm"] = PL["arm"] - dmg * 0.9
+        if PL["arm"] < 0.0
+            PL["arm"] = 0.0
+    PL["hp"] = PL["hp"] - real
+    add_spark(PL["x"], PL["y"], igfx.rgb(232, 108, 96))
+    if PL["hp"] <= 0.0
+        PL["hp"] = 0.0
+        end_raid(0)
+    return true
+
+def end_raid(win)
+    ST["phase"] = "over"
+    ST["result"] = win
+    if win
+        ST["payout"] = PL["value"] + 5000
+    else
+        ST["payout"] = 0
+    return true
+
+// ---------- 更新 ----------
+def fire_weapon(dt)
+    if PL["reload"] > 0.0
+        PL["reload"] = PL["reload"] - dt
+        if PL["reload"] <= 0.0
+            var need = WEAPONS[ST["wpn"]]["mag"] - PL["mag"]
+            if need > PL["res"]
+                need = PL["res"]
+            PL["mag"] = PL["mag"] + need
+            PL["res"] = PL["res"] - need
+        return false
+    if PL["firecd"] > 0.0
+        PL["firecd"] = PL["firecd"] - dt
+    if igfx.down(CV) == false
+        return false
+    if PL["firecd"] > 0.0
+        return false
+    var wp = WEAPONS[ST["wpn"]]
+    if PL["mag"] <= 0
+        try_reload()
+        return false
+    PL["mag"] = PL["mag"] - 1
+    PL["firecd"] = wp["rate"]
+    PL["shots"] = PL["shots"] + 1
+    var pen = AMMOPEN[ST["ammo"]]
+    var pel = wp["pellet"]
+    var k = 0
+    while k < pel
+        shoot_ray(PL["x"], PL["y"], PL["ang"], wp["spread"], wp["rng"], wp["dmg"], pen, true)
+        k = k + 1
+    return true
+
+def try_reload()
+    if PL["reload"] > 0.0
+        return false
+    if PL["mag"] >= WEAPONS[ST["wpn"]]["mag"]
+        return false
+    if PL["res"] <= 0
+        say("没有备弹了")
+        return false
+    PL["reload"] = 1.6
+    return true
+
+def player_update(dt)
+    var spd = 208.0
+    var dx = 0.0
+    var dy = 0.0
+    if igfx.key(87)
+        dy = dy - 1.0
+    if igfx.key(83)
+        dy = dy + 1.0
+    if igfx.key(65)
+        dx = dx - 1.0
+    if igfx.key(68)
+        dx = dx + 1.0
+    var mv = 0.0
+    if dx != 0.0 or dy != 0.0
+        var l = math.sqrt(dx * dx + dy * dy)
+        dx = dx / l
+        dy = dy / l
+        mv = 1.0
+    if igfx.key(16)
+        spd = 300.0
+    var nx = PL["x"] + dx * spd * dt
+    var ny = PL["y"] + dy * spd * dt
+    nx = collide_x(PL["x"], nx, PL["y"], 13.0)
+    PL["x"] = clampf(nx, 20.0, WW - 20.0)
+    ny = collide_y(PL["x"], PL["y"], ny, 13.0)
+    PL["y"] = clampf(ny, 20.0, WH - 20.0)
+    // 朝向鼠标
+    var mx = ST["mx"] + CXI
+    var my = ST["my"] + CYI
+    PL["ang"] = angto(PL["x"], PL["y"], mx, my)
+    fire_weapon(dt)
+    if igfx.pressed(82)
+        try_reload()
+    if igfx.pressed(72)
+        if PL["meds"] > 0
+            if PL["hp"] < PL["maxhp"]
+                PL["meds"] = PL["meds"] - 1
+                PL["hp"] = PL["hp"] + 45.0
+                if PL["hp"] > PL["maxhp"]
+                    PL["hp"] = PL["maxhp"]
+                say("注射止痛剂")
+            else
+                say("不用了")
+        else
+            say("医疗包用完了")
+    return mv
+
+def enemy_fire(e)
+    var d = math.sqrt(dist2(e["x"], e["y"], PL["x"], PL["y"]))
+    var acc = 0.86 - d / 1100.0
+    if acc < 0.16
+        acc = 0.16
+    var roll =(hashv(int(ST["t"] * 1013 + e["x"])) % 1000) / 1000.0
+    var a = e["ang"] +(roll - 0.5) * 0.14
+    var ex = e["x"] + math.cos(a) * 520.0
+    var ey = e["y"] + math.sin(a) * 520.0
+    add_tracer(e["x"], e["y"], ex, ey, true)
+    if roll < acc
+        var dmg = 11.0
+        if e["elite"]
+            dmg = 19.0
+        hurt_player(dmg)
+    return true
+
+def enemy_update(e, dt)
+    if e["alive"] == false
+        return false
+    if e["hit"] > 0.0
+        e["hit"] = e["hit"] - dt
+    var d = math.sqrt(dist2(e["x"], e["y"], PL["x"], PL["y"]))
+    var see = sight(e["x"], e["y"], PL["x"], PL["y"], 560.0)
+    if see
+        e["st"] = 1
+        e["tx"] = PL["x"]
+        e["ty"] = PL["y"]
+    if e["st"] == 1
+        var a = angto(e["x"], e["y"], e["tx"], e["ty"])
+        e["ang"] = a
+        var mv = 0.0
+        if see
+            if d > 250.0
+                mv = 1.0
+            elif d < 130.0
+                mv = -0.7
+        else
+            if d > 60.0
+                mv = 1.0
+            else
+                e["st"] = 0
+        var spd = 118.0
+        if e["elite"]
+            spd = 142.0
+        if e["hit"] > 0.0
+            spd = spd * 0.4
+        var nx = e["x"] + math.cos(a) * spd * mv * dt
+        var ny = e["y"] + math.sin(a) * spd * mv * dt
+        nx = collide_x(e["x"], nx, e["y"], 12.0)
+        e["x"] = clampf(nx, 20.0, WW - 20.0)
+        ny = collide_y(e["x"], e["y"], ny, 12.0)
+        e["y"] = clampf(ny, 20.0, WH - 20.0)
+        if see
+            e["cd"] = e["cd"] - dt
+            if e["cd"] <= 0.0
+                e["cd"] = 0.44
+                enemy_fire(e)
+                return true
+    else
+        // 巡逻
+        if dist2(e["x"], e["y"], e["tx"], e["ty"]) < 300.0
+            var h = hashv(int(e["x"] * 7 + e["y"] * 13 + ST["t"]))
+            e["tx"] = clampf(e["x"] + (h % 400) - 200.0, 60.0, WW - 60.0)
+            e["ty"] = clampf(e["y"] + (h / 7 % 400) - 200.0, 60.0, WH - 60.0)
+        var a2 = angto(e["x"], e["y"], e["tx"], e["ty"])
+        e["ang"] = a2
+        var nx2 = e["x"] + math.cos(a2) * 84.0 * dt
+        var ny2 = e["y"] + math.sin(a2) * 84.0 * dt
+        nx2 = collide_x(e["x"], nx2, e["y"], 12.0)
+        e["x"] = clampf(nx2, 20.0, WW - 20.0)
+        ny2 = collide_y(e["x"], e["y"], ny2, 12.0)
+        e["y"] = clampf(ny2, 20.0, WH - 20.0)
+    return true
+
+def crate_update(dt)
+    var best = none
+    var bd = 52.0 * 52.0
+    var i = 0
+    while i < len(CRATES)
+        var c = CRATES[i]
+        if c["open"] == false
+            var d = dist2(PL["x"], PL["y"], c["x"], c["y"])
+            if d < bd
+                bd = d
+                best = c
+        i = i + 1
+    ST["holdc"] = best
+    if best == none
+        ST["hold"] = 0.0
+        return false
+    if igfx.key(70)
+        ST["hold"] = ST["hold"] + dt
+        if ST["hold"] >= 0.9
+            open_crate(best)
+            ST["hold"] = 0.0
+    else
+        ST["hold"] = 0.0
+    return true
+
+def open_crate(c)
+    c["open"] = true
+    if c["kind"] == 0
+        PL["res"] = PL["res"] + 30
+        say("搜到 30 发备弹")
+    elif c["kind"] == 1
+        PL["meds"] = PL["meds"] + 1
+        say("搜到一支医疗包")
+    else
+        PL["value"] = PL["value"] + c["v"]
+        say("搜到物资 · 估值 " + to_str(c["v"]))
+    return true
+
+def ext_update(dt)
+    var i = 0
+    var inside = -1
+    while i < len(EXTS)
+        var z = EXTS[i]
+        var d = dist2(PL["x"], PL["y"], z["x"], z["y"])
+        if d < z["r"] * z["r"]
+            inside = i
+        i = i + 1
+    ST["exi"] = inside
+    if inside < 0
+        ST["exhold"] = 0.0
+        return false
+    ST["exhold"] = ST["exhold"] + dt
+    if ST["exhold"] >= 6.0
+        end_raid(1)
+    return true
+
+def cam_update(dt)
+    var tx = PL["x"] + math.cos(PL["ang"]) * 70.0 - W * 0.5
+    var ty = PL["y"] + math.sin(PL["ang"]) * 70.0 - H * 0.5
+    tx = clampf(tx, 0.0, WW - W)
+    ty = clampf(ty, 0.0, WH - H)
+    CAMX = CAMX +(tx - CAMX) * 0.18
+    CAMY = CAMY +(ty - CAMY) * 0.18
+    CXI = int(CAMX)
+    CYI = int(CAMY)
+    OX = 0 - CXI
+    OY = 0 - CYI
+    return true
+
+def update(dt)
+    // 雨帧
+    ST["roff"] = ST["roff"] + dt
+    if ST["roff"] > 0.085
+        ST["roff"] = 0.0
+        if ST["rframe"] == 0
+            ST["rframe"] = 1
+        else
+            ST["rframe"] = 0
+    // 特效衰减
+    var i = len(TRACERS) - 1
+    while i >= 0
+        var t = TRACERS[i]
+        t["t"] = t["t"] - dt
+        if t["t"] <= 0.0
+            arrremove(TRACERS, t)
+        i = i - 1
+    i = len(SPARKS) - 1
+    while i >= 0
+        var s = SPARKS[i]
+        s["t"] = s["t"] - dt
+        if s["t"] <= 0.0
+            arrremove(SPARKS, s)
+        i = i - 1
+    if ST["phase"] != "raid"
+        return false
+    ST["t"] = ST["t"] + dt
+    ST["left"] = ST["left"] - dt
+    if ST["msgT"] > 0.0
+        ST["msgT"] = ST["msgT"] - dt
+    player_update(dt)
+    i = 0
+    while i < len(ENS)
+        enemy_update(ENS[i], dt)
+        i = i + 1
+    crate_update(dt)
+    ext_update(dt)
+    cam_update(dt)
+    if ST["left"] <= 0.0
+        say("封锁区封死了 · 撤离失败")
+        end_raid(0)
+    return true
+
+// ---------- 绘制 ----------
+def draw_world(cv)
+    igfx.blit_part(cv, BG, 0, 0, W, H, CXI, CYI)
+    return true
+
+def draw_props(cv)
+    var i = 0
+    while i < len(CRATES)
+        var c = CRATES[i]
+        if c["open"]
+            var sx = c["x"] + OX
+            var sy = c["y"] + OY
+            if sx > -40
+                if sx < W + 40
+                    if sy > -40
+                        if sy < H + 40
+                            igfx.blit_key(cv, SP_CRATE, sx, sy, KEYC)
+        i = i + 1
+    return true
+
+def draw_units(cv)
+    var i = 0
+    while i < len(ENS)
+        var e = ENS[i]
+        if e["alive"]
+            var sx = int(e["x"]) + OX
+            var sy = int(e["y"]) + OY
+            if sx > -60
+                if sx < W + 60
+                    if sy > -60
+                        if sy < H + 60
+                            var vis = sight(PL["x"], PL["y"], e["x"], e["y"], 620.0)
+                            if dist2(PL["x"], PL["y"], e["x"], e["y"]) < 200.0 * 200.0
+                                vis = true
+                            if vis
+                                var sp = SP_EN
+                                if e["elite"]
+                                    sp = SP_EL
+                                igfx.blit_key(cv, sp, sx - 15, sy - 15, KEYC)
+                                igfx.linew(cv, sx, sy, sx + int(math.cos(e["ang"]) * 20.0), sy + int(math.sin(e["ang"]) * 20.0), igfx.rgb(196, 150, 132), 2)
+                                if e["hp"] < e["max"]
+                                    igfx.rect(cv, sx - 13, sy - 24, 26, 3, igfx.rgb(18, 12, 14))
+                                    var w = int(26.0 * e["hp"] / e["max"])
+                                    if w > 0
+                                        igfx.rect(cv, sx - 13, sy - 24, w, 3, igfx.rgb(206, 96, 84))
+        i = i + 1
+    // 玩家
+    var px = int(PL["x"]) + OX
+    var py = int(PL["y"]) + OY
+    igfx.blit_key(cv, SP_PL, px - 16, py - 16, KEYC)
+    var gx = px + int(math.cos(PL["ang"]) * 26.0)
+    var gy = py + int(math.sin(PL["ang"]) * 26.0)
+    igfx.linew(cv, px, py, gx, gy, igfx.rgb(178, 198, 226), 3)
+    igfx.circle(cv, gx, gy, 2, igfx.rgb(236, 240, 248))
+    // 准星
+    var mx = ST["mx"]
+    var my = ST["my"]
+    igfx.linew(cv, mx - 7, my, mx - 2, my, C_ACC, 1)
+    igfx.linew(cv, mx + 2, my, mx + 7, my, C_ACC, 1)
+    igfx.linew(cv, mx, my - 7, mx, my - 2, C_ACC, 1)
+    igfx.linew(cv, mx, my + 2, mx, my + 7, C_ACC, 1)
+    return true
+
+def draw_fx(cv)
+    var i = 0
+    while i < len(TRACERS)
+        var t = TRACERS[i]
+        igfx.linew(cv, int(t["x0"]) + OX, int(t["y0"]) + OY, int(t["x1"]) + OX, int(t["y1"]) + OY, t["c"], 2)
+        i = i + 1
+    i = 0
+    while i < len(SPARKS)
+        var s = SPARKS[i]
+        igfx.circle(cv, int(s["x"]) + OX, int(s["y"]) + OY, 4, s["c"])
+        i = i + 1
+    return true
+
+def draw_rain(cv)
+    if ST["rframe"] == 0
+        igfx.blit_key(cv, RAIN1, 0, 0, KEYC)
+    else
+        igfx.blit_key(cv, RAIN2, 0, 0, KEYC)
+    return true
+
+def draw_minimap(cv)
+    var x0 = W - 200
+    var y0 = 56
+    igfx.rect(cv, x0 - 4, y0 - 4, 184, 128, igfx.rgb(9, 12, 17))
+    igfx.rect(cv, x0 - 4, y0 - 4, 184, 2, C_LINE)
+    igfx.blit(cv, MM, x0, y0)
+    var sx = 176.0 / WW
+    var sy = 120.0 / WH
+    var i = 0
+    while i < len(EXTS)
+        var z = EXTS[i]
+        var ex = x0 + int(z["x"] * sx)
+        var ey = y0 + int(z["y"] * sy)
+        igfx.rect(cv, ex - 3, ey - 3, 6, 6, igfx.rgb(90, 232, 200))
+        i = i + 1
+    var i2 = 0
+    while i2 < len(ENS)
+        var e = ENS[i2]
+        if e["alive"]
+            if e["st"] == 1
+                igfx.rect(cv, x0 + int(e["x"] * sx) - 1, y0 + int(e["y"] * sy) - 1, 3, 3, igfx.rgb(216, 92, 82))
+        i2 = i2 + 1
+    igfx.rect(cv, x0 + int(PL["x"] * sx) - 2, y0 + int(PL["y"] * sy) - 2, 5, 5, C_ACC)
+    return true
+
+def draw_hud(cv)
+    igfx.blit(cv, TOPBAR, 0, 0)
+    // 倒计时
+    var left = int(ST["left"])
+    var mm = int(left / 60)
+    var ss = left - mm * 60
+    var ts = to_str(mm) + ":"
+    if ss < 10
+        ts = ts + "0"
+    ts = ts + to_str(ss)
+    var col = C_TXT
+    if left < 60
+        col = C_WARN
+    igfx.text_c(cv, W * 0.5, 12, ts, 20, true, col)
+    // 左下面板
+    igfx.blit(cv, PLB, 12, H - 108)
+    igfx.rect(cv, 62, 42 + H - 108, 230, 10, igfx.rgb(28, 20, 22))
+    var hw = int(230.0 * PL["hp"] / PL["maxhp"])
+    if hw > 0
+        igfx.rect(cv, 62, 42 + H - 108, hw, 10, igfx.rgb(196, 92, 82))
+    igfx.rect(cv, 62, 62 + H - 108, 230, 7, igfx.rgb(22, 26, 32))
+    var aw = 0
+    if PL["armmax"] > 0.0
+        aw = int(230.0 * PL["arm"] / PL["armmax"])
+    if aw > 0
+        igfx.rect(cv, 62, 62 + H - 108, aw, 7, igfx.rgb(96, 156, 208))
+    igfx.text(cv, 62, 46 + H - 108, to_str(int(PL["hp"])) + " / 100", 10, false, igfx.rgb(236, 226, 226))
+    igfx.text(cv, 200, 46 + H - 108, ARMORNAME[ST["armor"]], 10, false, igfx.rgb(180, 208, 236))
+    igfx.text(cv, 62, 74 + H - 108, "医疗包 × " + to_str(PL["meds"]) + "    击杀 " + to_str(PL["kills"]), 10, false, C_DIM)
+    // 右下弹药
+    igfx.blit(cv, PRB, W - 332, H - 108)
+    igfx.text(cv, W - 178, H - 96, to_str(PL["mag"]), 34, true, C_TXT)
+    igfx.text(cv, W - 150, H - 66, "/ " + to_str(PL["res"]), 13, false, C_DIM)
+    igfx.text(cv, W - 320, H - 26, WEAPONS[ST["wpn"]]["n"] + " · " + AMMONAME[ST["ammo"]], 11, false, C_ACC)
+    // 换弹进度
+    if PL["reload"] > 0.0
+        var rw = int(300.0 * (1.6 - PL["reload"]) / 1.6)
+        igfx.rect(cv, W * 0.5 - 150, H * 0.5 + 40, 300, 4, igfx.rgb(22, 26, 32))
+        igfx.rect(cv, W * 0.5 - 150, H * 0.5 + 40, rw, 4, C_ACC)
+    // 小地图
+    draw_minimap(cv)
+    // 交互提示
+    if ST["holdc"] != none
+        igfx.text_c(cv, W * 0.5, H - 150, "按住 F 搜刮", 14, true, C_TXT)
+        igfx.rect(cv, W * 0.5 - 60, H - 128, 120, 5, igfx.rgb(24, 30, 38))
+        var pw = int(120.0 * ST["hold"] / 0.9)
+        if pw > 0
+            igfx.rect(cv, W * 0.5 - 60, H - 128, pw, 5, C_ACC)
+    if ST["exi"] >= 0
+        var z = EXTS[ST["exi"]]
+        igfx.text_c(cv, W * 0.5, 92, "撤离点 " + z["n"] + " · 保持站位", 16, true, igfx.rgb(120, 232, 208))
+        igfx.rect(cv, W * 0.5 - 110, 116, 220, 6, igfx.rgb(20, 34, 32))
+        var ew = int(220.0 * ST["exhold"] / 6.0)
+        if ew > 0
+            igfx.rect(cv, W * 0.5 - 110, 116, ew, 6, igfx.rgb(86, 224, 196))
+    // 消息
+    if ST["msgT"] > 0.0
+        igfx.text_c(cv, W * 0.5, H - 190, ST["msg"], 14, false, C_TXT)
+    // 物资
+    igfx.text(cv, W - 200, 196, "背包估值 " + to_str(PL["value"]), 11, false, igfx.rgb(226, 206, 150))
+    return true
+
+def draw_lobby(cv)
+    igfx.blit(cv, LOB, 0, 0)
+    // 选中武器卡描边
+    var x = 60 + ST["wpn"] * 238
+    igfx.rect(cv, x, 176, 218, 2, C_ACC)
+    igfx.rect(cv, x, 384, 218, 2, C_ACC)
+    igfx.rect(cv, x, 176, 2, 210, C_ACC)
+    igfx.rect(cv, x + 216, 176, 2, 210, C_ACC)
+    igfx.text(cv, x + 14, 344, "已装备", 11, true, C_ACC)
+    // 弹药档位
+    var a = 0
+    while a < 4
+        var bx = 60 + a * 118
+        var tier = a + 3
+        var on = false
+        if tier == ST["ammo"]
+            on = true
+        igfx.rect(cv, bx, 442, 108, 42, igfx.rgb(20, 25, 33))
+        if on
+            igfx.rect(cv, bx, 442, 108, 3, C_ACC)
+            igfx.rect(cv, bx, 442, 3, 42, C_ACC)
+        igfx.text(cv, bx + 12, 454, AMMONAME[tier], 13, true, C_TXT)
+        igfx.text(cv, bx + 12, 470, "穿透 " + to_str(int(AMMOPEN[tier] * 100.0)) + "%", 10, false, C_DIM)
+        a = a + 1
+    // 护甲档位
+    var b = 0
+    while b < 4
+        var bx2 = 60 + b * 118
+        var lv = b
+        var on2 = false
+        if lv == ST["armor"]
+            on2 = true
+        igfx.rect(cv, bx2, 522, 108, 30, igfx.rgb(20, 25, 33))
+        if on2
+            igfx.rect(cv, bx2, 522, 108, 3, igfx.rgb(96, 156, 208))
+        igfx.text(cv, bx2 + 12, 530, ARMORNAME[lv], 12, true, C_TXT)
+        b = b + 1
+    // 估值与键位提示
+    var load = 20000 + ST["wpn"] * 15000 + ST["ammo"] * 6000 + ST["armor"] * 9000
+    igfx.text(cv, 640, 448, "¥ " + to_str(load), 26, true, igfx.rgb(226, 206, 150))
+    igfx.text(cv, 640, 486, "阵亡即损失全部带入装备", 11, false, C_WARN)
+    igfx.text(cv, 640, 520, "Q / E 换弹药 · [ / ] 换护甲", 11, false, C_DIM)
+    return true
+
+def draw_over(cv)
+    draw_world(cv)
+    draw_props(cv)
+    draw_units(cv)
+    draw_fx(cv)
+    draw_rain(cv)
+    igfx.rect(cv, 0, 0, W, H, igfx.rgb(9, 11, 16))
+    igfx.rect(cv, 300, 150, 424, 340, igfx.rgb(14, 18, 25))
+    igfx.rect(cv, 300, 150, 424, 2, C_LINE)
+    var head = "行动结束"
+    var col = C_WARN
+    var sub = "你没能走出去"
+    if ST["result"] == 1
+        head = "撤离成功"
+        col = C_ACC
+        sub = "物资已入库"
+    igfx.text(cv, 328, 174, head, 30, true, col)
+    igfx.text(cv, 328, 216, sub, 12, false, C_DIM)
+    igfx.rect(cv, 328, 246, 368, 1, C_LINE)
+    var acc = 0
+    if PL["shots"] > 0
+        acc = int(PL["hits"] * 100 / PL["shots"])
+    igfx.text(cv, 328, 264, "击杀　　" + to_str(PL["kills"]), 14, false, C_TXT)
+    igfx.text(cv, 328, 292, "命中率　" + to_str(acc) + "%", 14, false, C_TXT)
+    igfx.text(cv, 328, 320, "搜刮估值　¥ " + to_str(PL["value"]), 14, false, igfx.rgb(226, 206, 150))
+    igfx.text(cv, 328, 348, "行动时长　" + to_str(int(480 - ST["left"])) + " 秒", 14, false, C_TXT)
+    igfx.text(cv, 328, 376, "结算入账　¥ " + to_str(ST["payout"]), 18, true, col)
+    igfx.text(cv, 328, 442, "按 R 再打一局 · ESC 退出", 12, false, C_DIM)
+    return true
+
+def draw(cv)
+    if ST["phase"] == "lobby"
+        draw_lobby(cv)
+        return true
+    draw_world(cv)
+    draw_props(cv)
+    draw_fx(cv)
+    draw_units(cv)
+    draw_rain(cv)
+    if ST["phase"] == "raid"
+        draw_hud(cv)
+    else
+        draw_over(cv)
+    return true
+
+// ---------- 大厅输入 ----------
+def lobby_input()
+    var w = 0
+    while w < 4
+        if igfx.pressed(49 + w)
+            ST["wpn"] = w
+        w = w + 1
+    if igfx.pressed(81)
+        ST["ammo"] = ST["ammo"] - 1
+        if ST["ammo"] < 3
+            ST["ammo"] = 6
+    if igfx.pressed(69)
+        ST["ammo"] = ST["ammo"] + 1
+        if ST["ammo"] > 6
+            ST["ammo"] = 3
+    if igfx.pressed(219)
+        ST["armor"] = ST["armor"] + 1
+        if ST["armor"] > 3
+            ST["armor"] = 0
+    if igfx.pressed(221)
+        ST["armor"] = ST["armor"] - 1
+        if ST["armor"] < 0
+            ST["armor"] = 3
+    // 鼠标点卡片
+    if igfx.click(CV)
+        var mx = ST["mx"]
+        var my = ST["my"]
+        if my > 176
+            if my < 386
+                var i = int((mx - 60) / 238)
+                if i >= 0
+                    if i < 4
+                        ST["wpn"] = i
+        if my > 442
+            if my < 484
+                var k = int((mx - 60) / 118)
+                if k >= 0
+                    if k < 4
+                        ST["ammo"] = k + 3
+        if my > 522
+            if my < 552
+                var m = int((mx - 60) / 118)
+                if m >= 0
+                    if m < 4
+                        ST["armor"] = m
+        if mx > 60
+            if mx < 530
+                if my > 560
+                    if my < 604
+                        reset_raid()
+    if igfx.pressed(32)
+        reset_raid()
+    return true
+
+def main()
+    CV = igfx.init(W, H, "雨夜行动 · 城西封锁区")
+    if CV == none
+        print("窗口创建失败")
+        return 0
+    setup_colors()
+    bake_map()
+    bake_props()
+    bake_mm()
+    bake_sprites()
+    bake_hud()
+    bake_lobby()
+    RAIN1 = bake_rain(0)
+    RAIN2 = bake_rain(11)
+    ST["phase"] = "lobby"
+    ST["wpn"] = 0
+    ST["ammo"] = 4
+    ST["armor"] = 1
+    ST["mx"] = 512
+    ST["my"] = 320
+    ST["t"] = 0.0
+    ST["left"] = 480.0
+    ST["msg"] = ""
+    ST["msgT"] = 0.0
+    ST["hold"] = 0.0
+    ST["holdc"] = none
+    ST["exhold"] = 0.0
+    ST["exi"] = -1
+    ST["result"] = 0
+    ST["payout"] = 0
+    ST["roff"] = 0.0
+    ST["rframe"] = 0
+    PL["hp"] = 100.0
+    PL["maxhp"] = 100.0
+    PL["value"] = 0
+    PL["kills"] = 0
+    PL["shots"] = 0
+    PL["hits"] = 0
+    PL["meds"] = 2
+    PL["arm"] = 0.0
+    PL["armmax"] = 1.0
+    PL["mag"] = 0
+    PL["res"] = 0
+    PL["reload"] = 0.0
+    PL["firecd"] = 0.0
+    PL["x"] = 1340.0
+    PL["y"] = 1690.0
+    PL["ang"] = -1.5707963
+    var last = clock()
+    while igfx.quit(CV) == false
+        var now = clock()
+        var dt = now - last
+        last = now
+        if dt > 0.06
+            dt = 0.06
+        var m = igfx.mouse(CV)
+        ST["mx"] = m["x"]
+        ST["my"] = m["y"]
+        if ST["phase"] == "lobby"
+            lobby_input()
+            update(dt)
+        elif ST["phase"] == "raid"
+            update(dt)
+        else
+            if igfx.pressed(82)
+                reset_raid()
+            if igfx.pressed(27)
+                ST["phase"] = "lobby"
+        draw(CV)
+        igfx.present(CV)
+        if igfx.pressed(27)
+            if ST["phase"] == "raid"
+                ST["phase"] = "lobby"
+    igfx.close(CV)
+    print("结束")
+    return 0
+
+main()

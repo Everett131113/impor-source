@@ -1,0 +1,840 @@
+// ============================================================
+// 《雨夜擂台》 Rain Ring · 格斗
+// ------------------------------------------------------------
+//   雨里的一条巷子，两盏路灯之间。
+//   打完三局，走的人只有一个。
+//
+//   A / D 前后走   W 跳   S 按住格挡
+//   J 轻拳        K 重脚   L 必杀（气满才放）
+//   R 重开一场    ESC 退出
+//
+//   纯 Impor · igfx（无音频）
+// ============================================================
+
+import igfx
+import imath as math
+var W = 960
+var H = 620
+var FLOOR = 512
+var GRAV = 2100.0
+var XMIN = 70
+var XMAX = 890
+
+var CV = none
+var BG = none
+var RAIN = none
+var KEYC = 0
+var ST = { }
+var PL = { }
+var EN = { }
+var FX = []
+
+var C_TXT = 0
+var C_DIM = 0
+var C_WARM = 0
+var C_RED = 0
+var C_GRN = 0
+var C_BLUE = 0
+var C_GOLD = 0
+
+// 键位
+var K_A = 65
+var K_D = 68
+var K_W = 87
+var K_S = 83
+var K_J = 74
+var K_K = 75
+var K_L = 76
+var K_R = 82
+var K_SP = 32
+
+def setup_colors()
+    C_TXT = igfx.rgb(232, 238, 248)
+    C_DIM = igfx.rgb(110, 120, 138)
+    C_WARM = igfx.rgb(240, 198, 116)
+    C_RED = igfx.rgb(214, 86, 78)
+    C_GRN = igfx.rgb(122, 198, 156)
+    C_BLUE = igfx.rgb(96, 150, 210)
+    C_GOLD = igfx.rgb(250, 210, 120)
+    KEYC = igfx.rgb(255, 0, 255)
+    return true
+
+// ---------- 背景 ----------
+def bake_bg()
+    BG = igfx.sub(W, H)
+    igfx.vgrad(BG, 0, FLOOR, igfx.rgb(9, 11, 17), igfx.rgb(38, 46, 62), 44)
+    # 远处楼影
+    var i = 0
+    while i < 12
+        var bx = i * 82
+        var bh = 120 +(i * 53) % 110
+        igfx.rect(BG, bx, FLOOR - bh - 30, 72, bh + 30, igfx.rgb(20, 25, 33))
+        var wy = FLOOR - bh - 16
+        while wy < FLOOR - 40
+            var m2 =(i * 7 + wy) % 6
+            if m2 == 0
+                igfx.rect(BG, bx + 16, wy, 8, 9, igfx.rgb(120, 100, 62))
+            wy = wy + 26
+        i = i + 1
+    # 巷子两侧的墙
+    igfx.rect(BG, 0, 40, 96, FLOOR - 40, igfx.rgb(17, 20, 27))
+    igfx.rect(BG, W - 96, 40, 96, FLOOR - 40, igfx.rgb(17, 20, 27))
+    igfx.rect(BG, 96, 40, 3, FLOOR - 40, igfx.rgb(34, 39, 50))
+    igfx.rect(BG, W - 99, 40, 3, FLOOR - 40, igfx.rgb(34, 39, 50))
+    # 地面
+    igfx.rect(BG, 0, FLOOR, W, H - FLOOR, igfx.rgb(11, 13, 18))
+    igfx.rect(BG, 0, FLOOR, W, 2, igfx.rgb(72, 82, 98))
+    var j = 0
+    while j < 22
+        var rx =(j * 89) % 900
+        igfx.rect(BG, rx, FLOOR + 12 +(j % 4) * 9, 20 +(j * 7) % 30, 2, igfx.rgb(28, 33, 44))
+        j = j + 1
+    # 两盏路灯
+    var lamp = 0
+    while lamp < 2
+        var lx = 200 + lamp * 560
+        igfx.rect(BG, lx, 130, 5, FLOOR - 130, igfx.rgb(28, 32, 42))
+        igfx.rect(BG, lx - 18, 126, 40, 8, igfx.rgb(44, 48, 60))
+        igfx.rect(BG, lx - 9, 132, 18, 4, igfx.rgb(236, 206, 150))
+        igfx.rect(BG, lx - 2, FLOOR + 6, 12, 40, igfx.rgb(70, 58, 34))
+        lamp = lamp + 1
+    # 顶栏与底栏
+    igfx.rect(BG, 0, 0, W, 40, igfx.rgb(6, 8, 12))
+    igfx.rect(BG, 0, 40, W, 1, igfx.rgb(40, 46, 58))
+    igfx.rect(BG, 0, H - 30, W, 30, igfx.rgb(6, 8, 12))
+    igfx.rect(BG, 0, H - 30, W, 1, igfx.rgb(32, 37, 48))
+    return true
+
+def bake_rain()
+    RAIN = igfx.sub(W, H)
+    igfx.rect(RAIN, 0, 0, W, H, KEYC)
+    var i = 0
+    while i < 170
+        var x =(i * 97) % W
+        var y =(i * 61) % H
+        var ln = 14 +(i * 7) % 18
+        var sd = 3 +(i % 3)
+        var cc = igfx.rgb(52, 62, 78)
+        var m4 = i % 4
+        if m4 == 0
+            cc = igfx.rgb(92, 106, 128)
+        igfx.line(RAIN, x, y, x + sd, y + ln, cc)
+        i = i + 1
+    return true
+
+// ---------- 角色 ----------
+def mk_fighter(x, face, coat, rim)
+    var f = { "x": x, "y": FLOOR, "vx": 0.0, "vy": 0.0, "air": 0, "face": face, "hp": 100, "meter": 0, "st": "idle", "stt": 0.0, "atk": 0, "atkt": 0.0, "hitdone": 0, "stun": 0.0, "combo": 0, "combot": 0.0, "flash": 0.0, "walk": 0.0, "block": 0, "coat": coat, "rim": rim, "name": "" }
+    return f
+
+def reset_round()
+    PL["x"] = 380
+    PL["y"] = FLOOR
+    PL["vx"] = 0.0
+    PL["vy"] = 0.0
+    PL["air"] = 0
+    PL["face"] = 1
+    PL["hp"] = 100
+    PL["st"] = "idle"
+    PL["stt"] = 0.0
+    PL["atk"] = 0
+    PL["atkt"] = 0.0
+    PL["hitdone"] = 0
+    PL["stun"] = 0.0
+    PL["combo"] = 0
+    PL["combot"] = 0.0
+    PL["flash"] = 0.0
+    PL["block"] = 0
+    EN["x"] = 580
+    EN["y"] = FLOOR
+    EN["vx"] = 0.0
+    EN["vy"] = 0.0
+    EN["air"] = 0
+    EN["face"] =-1
+    EN["hp"] = 100
+    EN["st"] = "idle"
+    EN["stt"] = 0.0
+    EN["atk"] = 0
+    EN["atkt"] = 0.0
+    EN["hitdone"] = 0
+    EN["stun"] = 0.0
+    EN["combo"] = 0
+    EN["combot"] = 0.0
+    EN["flash"] = 0.0
+    EN["block"] = 0
+    while len(FX) > 0
+        var d = arrpop(FX)
+    ST["phase"] = "ready"
+    ST["pt"] = 0.0
+    ST["timer"] = 60.0
+    ST["stop"] = 0.0
+    ST["shakeX"] = 0
+    ST["msg"] = ""
+    return true
+
+def reset_match()
+    ST["round"] = 1
+    ST["wins"] = 0
+    ST["loss"] = 0
+    reset_round()
+    PL["meter"] = 0
+    EN["meter"] = 0
+    return true
+
+// ---------- 输入 ----------
+def player_input(dt)
+    var mv = 0
+    if igfx.key(K_A)
+        mv = 0 - 1
+    if igfx.key(K_D)
+        mv = 1
+    var blocking = false
+    if igfx.key(K_S)
+        if PL["air"] == 0
+            blocking = true
+    PL["block"] = blocking
+    if PL["st"] == "attack"
+        return true
+    if PL["st"] == "hit"
+        return true
+    if PL["st"] == "ko"
+        return true
+    if blocking
+        PL["st"] = "block"
+        PL["vx"] = 0.0
+        return true
+    if igfx.pressed(K_W)
+        if PL["air"] == 0
+            PL["vy"] = 0.0 - 760.0
+            PL["air"] = 1
+            PL["st"] = "jump"
+    if igfx.pressed(K_J)
+        start_atk(PL, 1)
+        return true
+    if igfx.pressed(K_K)
+        start_atk(PL, 2)
+        return true
+    if igfx.pressed(K_L)
+        if PL["meter"] >= 100
+            PL["meter"] = 0
+            start_atk(PL, 3)
+            return true
+    if PL["air"] == 0
+        if mv != 0
+            if mv == PL["face"]
+                PL["vx"] = 250.0 * mv
+            else
+                PL["vx"] = 190.0 * mv
+            PL["st"] = "walk"
+            PL["walk"] = PL["walk"] + dt * 9.0
+        else
+            PL["vx"] = 0.0
+            PL["st"] = "idle"
+    return true
+
+def start_atk(f, kind)
+    f["st"] = "attack"
+    f["atk"] = kind
+    f["atkt"] = 0.0
+    f["hitdone"] = 0
+    f["block"] = 0
+    return true
+
+def atk_info(kind)
+    if kind == 1
+        return { "up": 0.07, "act": 0.07, "rec": 0.14, "dmg": 6.0, "reach": 62.0, "kb": 130.0, "stun": 0.2 }
+    if kind == 2
+        return { "up": 0.15, "act": 0.09, "rec": 0.26, "dmg": 13.0, "reach": 74.0, "kb": 330.0, "stun": 0.32 }
+    return { "up": 0.2, "act": 0.12, "rec": 0.32, "dmg": 24.0, "reach": 86.0, "kb": 520.0, "stun": 0.46 }
+
+// ---------- 战斗 ----------
+def hurt_box(f)
+    var h = 108
+    if f["st"] == "block"
+        h = 100
+    if f["air"] == 1
+        h = 92
+    return[f["x"] - 20, f["y"] - h, 40, h]
+
+def hit_box(f)
+    var inf = atk_info(f["atk"])
+    var r = inf["reach"]
+    var bx = f["x"]
+    if f["face"] == 1
+        bx = f["x"] + 12
+    else
+        bx = f["x"] - 12 - r
+    var by = f["y"] - 96
+    var bh = 46
+    if f["atk"] == 2
+        by = f["y"] - 76
+        bh = 56
+    if f["atk"] == 3
+        by = f["y"] - 104
+        bh = 76
+    return[bx, by, r, bh]
+
+def overlap(a, b)
+    if a[0] < b[0] + b[2]
+        if a[0] + a[2] > b[0]
+            if a[1] < b[1] + b[3]
+                if a[1] + a[3] > b[1]
+                    return true
+    return false
+
+def spark(x, y, big)
+    var n = 4
+    if big
+        n = 7
+    var i = 0
+    while i < n
+        var a = i * 6.0 + ST["t"] * 3.0
+        var sp = 120.0
+        if big
+            sp = 260.0
+        arrappend(FX, { "x": x, "y": y, "vx": math.cos(a) * sp, "vy": math.sin(a) * sp - 40.0, "life": 0.22 +(i % 3) * 0.08, "big": big })
+        i = i + 1
+    return true
+
+def apply_hit(att, dfn, is_player_att)
+    var inf = atk_info(att["atk"])
+    var dmg = inf["dmg"]
+    var blocked = false
+    if dfn["st"] == "block"
+        var toward = 1
+        if dfn["face"] == 1
+            toward = 1
+        if dfn["face"] == att["x"] - dfn["x"]
+            toward = 1
+        var facing_att = false
+        if dfn["face"] == 1
+            if att["x"] > dfn["x"]
+                facing_att = true
+        else
+            if att["x"] < dfn["x"]
+                facing_att = true
+        if facing_att
+            blocked = true
+    var hx = att["x"] + att["face"] * inf["reach"] * 0.7
+    var hy = dfn["y"] - 66
+    if blocked
+        dfn["hp"] = dfn["hp"] - dmg * 0.16
+        dfn["meter"] = dfn["meter"] + 6
+        att["meter"] = att["meter"] + 3
+        dfn["vx"] = 90.0 * att["face"]
+        spark(hx, hy, false)
+        ST["stop"] = 0.03
+        return true
+    dfn["hp"] = dfn["hp"] - dmg
+    dfn["stun"] = inf["stun"]
+    dfn["flash"] = 0.12
+    dfn["vx"] = inf["kb"] * att["face"]
+    if dfn["hp"] < 0
+        dfn["hp"] = 0
+    att["meter"] = att["meter"] + 11
+    dfn["meter"] = dfn["meter"] + 8
+    if att["meter"] > 100
+        att["meter"] = 100
+    if dfn["meter"] > 100
+        dfn["meter"] = 100
+    dfn["st"] = "hit"
+    dfn["stt"] = 0.0
+    att["combo"] = att["combo"] + 1
+    att["combot"] = 1.1
+    spark(hx, hy, att["atk"] > 1)
+    ST["stop"] = 0.05
+    if att["atk"] == 3
+        ST["stop"] = 0.09
+    if dfn["hp"] <= 0
+        dfn["st"] = "ko"
+        dfn["stt"] = 0.0
+        dfn["vx"] = 260.0 * att["face"]
+        ST["phase"] = "ko"
+        ST["pt"] = 0.0
+        if is_player_att
+            ST["wins"] = ST["wins"] + 1
+        else
+            ST["loss"] = ST["loss"] + 1
+        return true
+    return true
+
+def step_atk(f, other, is_player_att, dt)
+    if f["st"] != "attack"
+        return true
+    f["atkt"] = f["atkt"] + dt
+    var inf = atk_info(f["atk"])
+    var act_end = inf["up"] + inf["act"]
+    var total = act_end + inf["rec"]
+    if f["atkt"] > inf["up"]
+        if f["atkt"] < act_end
+            if f["hitdone"] == 0
+                if other["st"] != "ko"
+                    if overlap(hit_box(f), hurt_box(other))
+                        f["hitdone"] = 1
+                        apply_hit(f, other, is_player_att)
+    if f["atkt"] > total
+        f["st"] = "idle"
+        f["atk"] = 0
+        f["atkt"] = 0.0
+    return true
+
+def physics(f, dt)
+    f["x"] = f["x"] + f["vx"] * dt
+    if f["air"] == 1
+        f["vy"] = f["vy"] + GRAV * dt
+        f["y"] = f["y"] + f["vy"] * dt
+        if f["y"] >= FLOOR
+            f["y"] = FLOOR
+            f["vy"] = 0.0
+            f["air"] = 0
+            if f["st"] == "jump"
+                f["st"] = "idle"
+    if f["x"] < XMIN
+        f["x"] = XMIN
+    if f["x"] > XMAX
+        f["x"] = XMAX
+    if f["vx"] > 0.0
+        f["vx"] = f["vx"] - 1500.0 * dt
+        if f["vx"] < 0.0
+            f["vx"] = 0.0
+    if f["vx"] < 0.0
+        f["vx"] = f["vx"] + 1500.0 * dt
+        if f["vx"] > 0.0
+            f["vx"] = 0.0
+    if f["flash"] > 0.0
+        f["flash"] = f["flash"] - dt
+    if f["combot"] > 0.0
+        f["combot"] = f["combot"] - dt
+        if f["combot"] <= 0.0
+            f["combo"] = 0
+    return true
+
+def face_each_other()
+    if PL["st"] != "attack"
+        if PL["st"] != "hit"
+            if PL["x"] < EN["x"]
+                PL["face"] = 1
+            else
+                PL["face"] = 0 - 1
+    if EN["st"] != "attack"
+        if EN["st"] != "hit"
+            if EN["x"] > PL["x"]
+                EN["face"] = 0 - 1
+            else
+                EN["face"] = 1
+    return true
+
+def separate()
+    var d = EN["x"] - PL["x"]
+    var dist = math.fabs(d)
+    if dist < 56.0
+        var push =(56.0 - dist) * 0.5
+        if d >= 0.0
+            PL["x"] = PL["x"] - push
+            EN["x"] = EN["x"] + push
+        else
+            PL["x"] = PL["x"] + push
+            EN["x"] = EN["x"] - push
+    return true
+
+// ---------- 电脑 ----------
+def ai_update(dt)
+    var ai = ST["ai"]
+    ai["think"] = ai["think"] - dt
+    if EN["st"] == "ko"
+        return true
+    if EN["st"] == "hit"
+        EN["block"] = 0
+        return true
+    if EN["st"] == "attack"
+        return true
+    var dist = math.fabs(PL["x"] - EN["x"])
+    var speed = 210.0 + ST["round"] * 22.0
+    if ai["think"] <= 0.0
+        ai["think"] = 0.12 +(ai["seed"] % 7) * 0.024
+        ai["seed"] =(ai["seed"] * 1103515245 + 12345) % 21474836
+        var roll =(ai["seed"] / 21474836.0)
+        var aggro = 0.42 + ST["round"] * 0.07
+        if dist < 96.0
+            if roll < aggro
+                ai["act"] = "atk"
+            else
+                if roll < aggro + 0.22
+                    ai["act"] = "block"
+                else
+                    if roll < aggro + 0.34
+                        ai["act"] = "back"
+                    else
+                        ai["act"] = "idle"
+        else
+            if roll < 0.72
+                ai["act"] = "fwd"
+            else
+                if roll < 0.86
+                    ai["act"] = "wait"
+                else
+                    ai["act"] = "atk"
+    # 玩家出招时有一定概率格挡
+    if PL["st"] == "attack"
+        if dist < 120.0
+            var guard = 0.3 + ST["round"] * 0.08
+            var gv = int(EN["x"]) * 3 + ST["round"] * 7
+            var gm = gv % 10
+            if gm < guard * 10
+                ai["act"] = "block"
+    var act = ai["act"]
+    if act == "fwd"
+        EN["vx"] = speed * EN["face"]
+        EN["st"] = "walk"
+        EN["block"] = 0
+        EN["walk"] = EN["walk"] + dt * 9.0
+        return true
+    if act == "back"
+        EN["vx"] = speed * EN["face"] * 0.0 - speed * EN["face"]
+        EN["st"] = "walk"
+        EN["block"] = 0
+        EN["walk"] = EN["walk"] + dt * 9.0
+        return true
+    if act == "block"
+        EN["block"] = 1
+        EN["st"] = "block"
+        EN["vx"] = 0.0
+        return true
+    if act == "atk"
+        EN["block"] = 0
+        if dist < 110.0
+            if EN["meter"] >= 100
+                EN["meter"] = 0
+                start_atk(EN, 3)
+            else
+                var pick = 1
+                if dist > 60.0
+                    pick = 2
+                var pv = ST["ai"]["seed"] % 5 + int(ST["t"] * 7.0)
+                var pm = pv % 3
+                if pm == 0
+                    pick = 2
+                start_atk(EN, pick)
+        else
+            EN["vx"] = speed * EN["face"]
+            EN["st"] = "walk"
+        return true
+    EN["block"] = 0
+    EN["st"] = "idle"
+    EN["vx"] = 0.0
+    return true
+
+// ---------- 主更新 ----------
+def update(dt)
+    ST["t"] = ST["t"] + dt
+    if ST["phase"] == "title"
+        if igfx.click(CV)
+            if ST["titleClick"] == 1
+                ST["phase"] = "ready"
+                ST["pt"] = 0.0
+        return true
+    if ST["phase"] == "over"
+        if igfx.pressed(K_R)
+            reset_match()
+            ST["phase"] = "ready"
+            ST["pt"] = 0.0
+        return true
+    if ST["stop"] > 0.0
+        ST["stop"] = ST["stop"] - dt
+        return true
+    var i = 0
+    while i < len(FX)
+        var p = FX[i]
+        p["vy"] = p["vy"] + 900.0 * dt
+        p["x"] = p["x"] + p["vx"] * dt
+        p["y"] = p["y"] + p["vy"] * dt
+        p["life"] = p["life"] - dt
+        i = i + 1
+    var np = []
+    i = 0
+    while i < len(FX)
+        if FX[i]["life"] > 0.0
+            arrappend(np, FX[i])
+        i = i + 1
+    while len(FX) > 0
+        var d = arrpop(FX)
+    i = 0
+    while i < len(np)
+        arrappend(FX, np[i])
+        i = i + 1
+    if ST["phase"] == "ready"
+        ST["pt"] = ST["pt"] + dt
+        if ST["pt"] > 1.6
+            ST["phase"] = "fight"
+            ST["pt"] = 0.0
+        return true
+    if ST["phase"] == "ko"
+        ST["pt"] = ST["pt"] + dt
+        physics(PL, dt)
+        physics(EN, dt)
+        if ST["pt"] > 2.0
+            if ST["wins"] >= 2
+                ST["phase"] = "over"
+                ST["msg"] = "你赢了这条巷子"
+            else
+                if ST["loss"] >= 2
+                    ST["phase"] = "over"
+                    ST["msg"] = "你倒在雨里"
+                else
+                    ST["round"] = ST["round"] + 1
+                    reset_round()
+        return true
+    if ST["phase"] == "fight"
+        ST["timer"] = ST["timer"] - dt
+        if ST["timer"] <= 0.0
+            ST["timer"] = 0.0
+            if PL["hp"] >= EN["hp"]
+                ST["wins"] = ST["wins"] + 1
+            else
+                ST["loss"] = ST["loss"] + 1
+            if ST["wins"] >= 2
+                ST["phase"] = "over"
+                ST["msg"] = "时间到 —— 你还站着"
+            else
+                if ST["loss"] >= 2
+                    ST["phase"] = "over"
+                    ST["msg"] = "时间到 —— 你倒下了"
+                else
+                    ST["round"] = ST["round"] + 1
+                    reset_round()
+            return true
+        player_input(dt)
+        ai_update(dt)
+        step_atk(PL, EN, true, dt)
+        step_atk(EN, PL, false, dt)
+        physics(PL, dt)
+        physics(EN, dt)
+        face_each_other()
+        separate()
+        if PL["st"] == "hit"
+            PL["stt"] = PL["stt"] + dt
+            if PL["stun"] > 0.0
+                PL["stun"] = PL["stun"] - dt
+            else
+                PL["st"] = "idle"
+        if EN["st"] == "hit"
+            EN["stt"] = EN["stt"] + dt
+            if EN["stun"] > 0.0
+                EN["stun"] = EN["stun"] - dt
+            else
+                EN["st"] = "idle"
+    return true
+
+// ---------- 画人 ----------
+def body_rect(cv, x, y, w, h, col)
+    igfx.rect(cv, int(x), int(y), int(w), int(h), col)
+    return true
+
+def draw_fighter(cv, f, is_player)
+    var coat = f["coat"]
+    var rim = f["rim"]
+    var dark = igfx.rgb(18, 21, 28)
+    if f["flash"] > 0.05
+        coat = igfx.rgb(250, 250, 250)
+        rim = igfx.rgb(255, 255, 255)
+    var x = f["x"]
+    var y = f["y"]
+    var fc = f["face"]
+    var lean = 0.0
+    var crouch = 0.0
+    var armf = 0.0
+    var legf = 0.0
+    if f["st"] == "walk"
+        legf = math.sin(f["walk"]) * 7.0
+        armf = 0.0 - math.sin(f["walk"]) * 6.0
+    if f["st"] == "attack"
+        var inf = atk_info(f["atk"])
+        var t = f["atkt"]
+        if t < inf["up"]
+            lean = 0.0 - 4.0 * fc
+            armf = 0.0 - 8.0 * fc
+        else
+            if t < inf["up"] + inf["act"] + 0.06
+                armf = 26.0 * fc
+                lean = 5.0 * fc
+            else
+                armf = 12.0 * fc
+    if f["st"] == "hit"
+        lean = 0.0 - 9.0 * fc
+    if f["st"] == "block"
+        armf = 8.0 * fc
+        crouch = 6.0
+    if f["st"] == "ko"
+        crouch = 26.0
+        lean = 0.0 - 16.0 * fc
+    if f["air"] == 1
+        crouch = 8.0
+    var hip = y - 52.0 + crouch
+    var head_y = y - 112.0 + crouch
+    # 腿
+    body_rect(cv, x - 12, hip, 10, 52.0 - crouch, dark)
+    body_rect(cv, x + 3, hip, 10, 52.0 - crouch, dark)
+    body_rect(cv, x - 14, y - 6, 14, 6, dark)
+    body_rect(cv, x + 2, y - 6, 14, 6, dark)
+    if legf > 0.0
+        body_rect(cv, x - 14, hip, 10, 52.0 - crouch - legf, dark)
+    # 躯干
+    body_rect(cv, x - 14 + lean, hip - 46, 28, 48, coat)
+    # 领口
+    body_rect(cv, x - 4 + lean, hip - 46, 8, 10, igfx.rgb(28, 32, 42))
+    # 手臂
+    body_rect(cv, x - 20 + lean + armf * 0.4, hip - 42, 8, 34, coat)
+    body_rect(cv, x + 12 + lean + armf * 0.4, hip - 42, 8, 34, coat)
+    if f["st"] == "attack"
+        var inf2 = atk_info(f["atk"])
+        if f["atkt"] > inf2["up"]
+            if f["atk"] == 2
+                body_rect(cv, x + fc * 6, hip - 4, fc * 30, 9, coat)
+            else
+                var ax = x + fc * 14
+                body_rect(cv, ax, hip - 44, fc * 30, 10, coat)
+    # 头
+    body_rect(cv, x - 9 + lean * 1.2, head_y, 18, 20, coat)
+    # 轮廓光
+    var rx = x - 14 + lean
+    if fc == 1
+        rx = x + 12 + lean
+    igfx.rect(cv, int(rx), int(hip - 46), 2, 48, rim)
+    igfx.rect(cv, int(x + fc * 6 + lean * 1.2), int(head_y + 6), 3, 3, C_GOLD)
+    # 影子
+    igfx.rect(cv, int(x - 18), FLOOR - 2, 36, 3, igfx.rgb(8, 10, 14))
+    return true
+
+// ---------- HUD ----------
+def bar(cv, x, y, w, h, v, maxv, col, back)
+    igfx.rect(cv, int(x), int(y), int(w), int(h), back)
+    var fw = int(w * v / maxv)
+    if fw < 0
+        fw = 0
+    if fw > w
+        fw = w
+    igfx.rect(cv, int(x), int(y), fw, int(h), col)
+    return true
+
+def draw_hud(cv)
+    bar(cv, 132, 14, 300, 16, PL["hp"], 100, C_BLUE, igfx.rgb(28, 32, 42))
+    bar(cv, 528, 14, 300, 16, EN["hp"], 100, C_RED, igfx.rgb(28, 32, 42))
+    bar(cv, 132, 34, 180, 6, PL["meter"], 100, C_GOLD, igfx.rgb(24, 28, 36))
+    bar(cv, 648, 34, 180, 6, EN["meter"], 100, C_GOLD, igfx.rgb(24, 28, 36))
+    igfx.text(cv, 132, 44, "你", 13, false, C_DIM)
+    igfx.text(cv, 804, 44, "对手", 13, false, C_DIM)
+    igfx.text_c(cv, 480, 10, to_str(int(ST["timer"])), 26, true, C_TXT)
+    var i = 0
+    while i < 2
+        var col = igfx.rgb(46, 52, 64)
+        if i < ST["wins"]
+            col = C_BLUE
+        igfx.rect(cv, 452 + i * 16, 20, 10, 10, col)
+        i = i + 1
+    i = 0
+    while i < 2
+        var col2 = igfx.rgb(46, 52, 64)
+        if i < ST["loss"]
+            col2 = C_RED
+        igfx.rect(cv, 500 + i * 16, 20, 10, 10, col2)
+        i = i + 1
+    igfx.text(cv, 26, H - 22, "A/D 走 · W 跳 · S 格挡 · J 轻拳 · K 重脚 · L 必杀 · R 重开", 12, false, C_DIM)
+    if PL["combo"] > 1
+        igfx.text(cv, 40, 96, to_str(PL["combo"]) + " 连击", 24, true, C_GOLD)
+    if EN["combo"] > 1
+        igfx.text(cv, 800, 96, to_str(EN["combo"]) + " 连", 20, true, C_RED)
+    return true
+
+def draw_overlay(cv)
+    if ST["phase"] == "ready"
+        var t = ST["pt"]
+        var txt = "准备"
+        if t > 0.5
+            txt = "第 " + to_str(ST["round"]) + " 局"
+        if t > 1.1
+            txt = "打"
+        igfx.text_c(cv, 480, 210, txt, 54, true, C_WARM)
+    if ST["phase"] == "ko"
+        igfx.text_c(cv, 480, 200, "K.O.", 76, true, C_RED)
+    if ST["phase"] == "over"
+        igfx.rect(cv, 260, 180, 440, 200, igfx.rgb(14, 17, 23))
+        igfx.rect(cv, 260, 180, 440, 2, igfx.rgb(52, 58, 72))
+        igfx.rect(cv, 260, 378, 440, 2, igfx.rgb(52, 58, 72))
+        igfx.text_c(cv, 480, 202, ST["msg"], 30, true, C_TXT)
+        igfx.text_c(cv, 480, 262, "局分 " + to_str(ST["wins"]) + " : " + to_str(ST["loss"]), 18, false, C_DIM)
+        igfx.text_c(cv, 480, 320, "R 再来一场", 20, true, C_TXT)
+    return true
+
+def draw(cv)
+    igfx.blit(cv, BG, 0, 0)
+    draw_fighter(cv, PL, true)
+    draw_fighter(cv, EN, false)
+    var i = 0
+    while i < len(FX)
+        var p = FX[i]
+        var s = 2
+        if p["big"]
+            s = 3
+        igfx.rect(cv, int(p["x"]), int(p["y"]), s, s, C_WARM)
+        i = i + 1
+    var off = ST["roff"]
+    igfx.blit_key(cv, RAIN, 0, 0 - off, KEYC)
+    igfx.blit_key(cv, RAIN, 0, H - off, KEYC)
+    draw_hud(cv)
+    draw_overlay(cv)
+    if ST["phase"] == "title"
+        igfx.rect(cv, 0, 0, W, H, igfx.rgb(8, 10, 15))
+        igfx.text_c(cv, 480, 150, "雨夜擂台", 62, true, C_TXT)
+        igfx.text_c(cv, 480, 240, "两盏路灯之间，一块湿地。", 18, false, C_WARM)
+        igfx.text_c(cv, 480, 276, "A/D 走 · W 跳 · S 按住格挡", 16, false, igfx.rgb(146, 156, 176))
+        igfx.text_c(cv, 480, 302, "J 轻拳 · K 重脚 · 气满 L 必杀", 16, false, igfx.rgb(146, 156, 176))
+        igfx.text_c(cv, 480, 356, "三局两胜", 16, false, igfx.rgb(146, 156, 176))
+        igfx.text_c(cv, 480, 430, "点一下开始", 24, true, C_TXT)
+    return true
+
+// ---------- 主循环 ----------
+def main()
+    CV = igfx.init(W, H, "雨夜擂台 · 格斗")
+    if CV == none
+        print("窗口创建失败")
+        return 0
+    setup_colors()
+    bake_bg()
+    bake_rain()
+    PL = mk_fighter(380, 1, igfx.rgb(58, 74, 98), igfx.rgb(126, 176, 226))
+    EN = mk_fighter(580, 0 - 1, igfx.rgb(84, 58, 56), igfx.rgb(226, 132, 110))
+    ST["t"] = 0.0
+    ST["phase"] = "title"
+    ST["pt"] = 0.0
+    ST["timer"] = 60.0
+    ST["round"] = 1
+    ST["wins"] = 0
+    ST["loss"] = 0
+    ST["stop"] = 0.0
+    ST["roff"] = 0.0
+    ST["msg"] = ""
+    ST["titleClick"] = 1
+    ST["ai"] = { "think": 0.0, "act": "wait", "seed": 977 }
+    reset_round()
+    ST["phase"] = "title"
+    print("《雨夜擂台》起好了 · 无音频")
+    var last = clock()
+    while igfx.quit(CV) == false
+        var now = clock()
+        var dt = now - last
+        last = now
+        if dt > 0.08
+            dt = 0.08
+        ST["roff"] = ST["roff"] + dt * 300.0
+        if ST["roff"] > H
+            ST["roff"] = ST["roff"] - H
+        update(dt)
+        draw(CV)
+        igfx.present(CV)
+        if igfx.pressed(27)
+            break
+    igfx.close(CV)
+    print("结束")
+    return 0
+
+main()

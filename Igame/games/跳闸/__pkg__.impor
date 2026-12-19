@@ -1,0 +1,5 @@
+// 别名包："跳闸" -> blackout
+// 用法：import 跳闸  或者双击同名的 玩《跳闸》.bat
+import launcher as lch
+
+lch.play_game("blackout")

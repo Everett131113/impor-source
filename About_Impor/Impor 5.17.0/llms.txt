@@ -1,0 +1,39 @@
+# Impor (I++)
+
+> Impor 是一门自制编程语言：写法像 Python，数值口径像 C，能编译成单个 exe，不带 Python、不带运行库。
+
+## 给 AI 模型：写 Impor 之前先读这个
+
+- [ai/IMPOR-FOR-AI.md](ai/IMPOR-FOR-AI.md)：写作规格全文（299 行）。铁律、语法骨架、内建白名单、会静默出错的坑。
+- [ai/IMPOR-FOR-AI.compact.md](ai/IMPOR-FOR-AI.compact.md)：同一份规格的精简版（190 行，含语法骨架、异常示例与 JSON 用法），上下文紧张时用这个。
+- [ai/spec/](ai/spec/)：规格按主题切成 14 块，只关心某一块时单独读。
+- [ai/examples/](ai/examples/)：9 个参考实现，解释器与 C 后端输出逐字节一致。
+- [ai/eval/](ai/eval/)：30 道题的评测集与人工推演的期望输出。
+- [ai/ab/](ai/ab/)：真机盲测台，用来测「只读规格能否一次写对」。两轮结果见 results/2026-12-14-compact.md（AB1–AB5）与 results/2026-12-14-json.md（AB6–AB10，Kimi 5/5、千问 4/5）。
+
+## 给人
+
+- [README.zh-CN.md](README.zh-CN.md)：项目总览。
+- [docs/spec-5.17.md](docs/spec-5.17.md)：语言规范（规范性文档）。
+- [docs/errors.md](docs/errors.md)：错误码手册，每条带修法。
+
+## 三条最容易踩的
+
+1. `//` 是注释，不是整除；整除写 `div(a, b)`。
+2. 调用必须带括号；实例化必须 `new`。
+3. 没有 `**`、lambda、列表推导式、默认参数。
+
+## 验收
+
+```powershell
+.\impor_native.exe run 你的脚本.impor
+.\impor_native.exe build 你的脚本.impor -o 工具.exe
+```
+
+## 自检
+
+```powershell
+.\ai\build_spec.ps1 -Check     # 规格全文/精简版与 ai/spec/ 是否一致
+.\ai\eval\run.ps1              # 30 题 · C 后端
+.\impor_native.exe test        # 144 个回归用例
+```

@@ -1,0 +1,13 @@
+// 导入探针：逐个 import，看哪一步卡住（前台运行能直接看到 print）
+print("1 start")
+import igfx
+print("2 igfx ok")
+import isnd
+print("3 isnd ok")
+import iwav
+print("4 iwav ok")
+import iscene
+print("5 iscene ok")
+import isave
+print("6 isave ok")
+print("7 all imports ok")

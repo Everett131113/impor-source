@@ -1,0 +1,387 @@
+// ============================================================
+// Igame 核心 · isave（本地持久化，纯 Impor 文本键值库）
+// ------------------------------------------------------------
+// 不引任何第三方库：数据落在 `save/igame.ini`（ini 风格 `key = value`）。
+// 覆盖：最高分、设置项、关卡解锁、存档槽、本地排行榜条目、游玩记录。
+// 所有数值读出时再转型；写入一律先转字符串。
+//
+// 容错：坏行（无 =、空键）跳过；数值解析失败回默认值；写盘先落 .tmp 再改名，
+// 避免写一半把存档写坏。
+//
+// 用法：
+//     import isave
+//     isave.set_best("lastdef", 120)
+//     var b = isave.best("lastdef")
+// ============================================================
+
+var ST = { "dir": "save", "path": "save/igame.ini", "bak": "save/igame.bak.ini", "cache": none }
+
+def _ensure_dir()
+    if fileexists(ST["dir"]) == false
+        filemkdir(ST["dir"])
+    return true
+
+def _key(game, field)
+    return game + "." + field
+
+def load_all()
+    if ST["cache"] != none
+        return ST["cache"]
+    var d = { }
+    try
+        if fileexists(ST["path"])
+            var text = fileread(ST["path"])
+            var lines = strlines(text)
+            var i = 0
+            while i < len(lines)
+                var s = trim(lines[i])
+                if len(s) > 0
+                    if s[0] != "#"
+                        var p = strfind(s, "=")
+                        if p > 0
+                            var k = trim(strcut(s, 0, p))
+                            var v = trim(strcut(s, p + 1, len(s)))
+                            if len(k) > 0
+                                d[k] = v
+                i = i + 1
+    catch err
+        d = { }
+    ST["cache"] = d
+    return d
+
+// 丢弃内存缓存重新读盘；存档被外部改坏时用来恢复
+def reload()
+    ST["cache"] = none
+    return load_all()
+
+// 坏档修复：重读并按干净键值回写（丢弃无法解析的行）
+def repair()
+    reload()
+    write_all(ST["cache"])
+    return true
+
+// 写盘：单次 filewrite 覆盖小 ini。覆盖前先把现有可读存档抄到 .bak.ini，
+// 作为坏档回滚点；写坏时可用 restore_backup() 还原上一份好档。
+def _backup_main()
+    if fileexists(ST["path"]) == false
+        return false
+    try
+        var t = fileread(ST["path"])
+        filewrite(ST["bak"], t)
+        return true
+    catch err
+        return false
+    return false
+
+// 回滚：从 .bak.ini 还原主存档（没有备份返回 false）
+def restore_backup()
+    if fileexists(ST["bak"]) == false
+        return false
+    try
+        var t = fileread(ST["bak"])
+        filewrite(ST["path"], t)
+        ST["cache"] = none
+        load_all()
+        return true
+    catch err
+        return false
+    return false
+
+def write_all(d)
+    _ensure_dir()
+    _backup_main()
+    if d == none
+        d = { }
+    var out = []
+    var keys = d.keys()
+    var i = 0
+    while i < len(keys)
+        arrappend(out, keys[i] + " = " + d[keys[i]])
+        i = i + 1
+    filewrite(ST["path"], strjoin(out, "\n"))
+    ST["cache"] = d
+    return true
+
+def get_str(game, field, fb)
+    var d = load_all()
+    var k = _key(game, field)
+    var v = d.get(k)
+    if v == none
+        return fb
+    return v
+
+def get_int(game, field, fb)
+    var v = get_str(game, field, "")
+    if len(v) == 0
+        return fb
+    try
+        return int(to_num(v))
+    catch err
+        return fb
+
+def get_float(game, field, fb)
+    var v = get_str(game, field, "")
+    if len(v) == 0
+        return fb
+    try
+        return to_num(v)
+    catch err
+        return fb
+
+def get_bool(game, field, fb)
+    var v = get_str(game, field, "")
+    if len(v) == 0
+        return fb
+    if v == "1"
+        return true
+    if v == "True"
+        return true
+    if v == "true"
+        return true
+    return false
+
+def put(game, field, val)
+    var d = load_all()
+    d[_key(game, field)] = to_str(val)
+    write_all(d)
+    return true
+
+def set_float(game, field, val)
+    put(game, field, to_num(val))
+    return true
+
+def set_bool(game, field, val)
+    if val == true
+        put(game, field, "1")
+    else
+        put(game, field, "0")
+    return true
+
+// ---------- 最高分 ----------
+def best(game)
+    return get_int(game, "best", 0)
+
+def set_best(game, score)
+    var b = best(game)
+    if score > b
+        put(game, "best", score)
+        return true
+    return false
+
+// ---------- 关卡解锁 ----------
+def is_unlocked(game, level)
+    return get_bool(game, "unlock_" + to_str(level), false)
+
+def unlock(game, level)
+    put(game, "unlock_" + to_str(level), "1")
+    return true
+
+// ---------- 存档槽（多档位 + 一步回滚）----------
+// 主槽 `slotN.*`；每次覆盖前把旧主槽快照到 `bakN.*`，主档丢失/损坏时自动回退。
+def _slot_base(game, slot)
+    return _key(game, "slot" + to_str(slot))
+
+def _bak_base(game, slot)
+    return _key(game, "bak" + to_str(slot))
+
+def _slot_keys(d, base)
+    var out = { }
+    var prefix = base + "."
+    var ks = d.keys()
+    var i = 0
+    while i < len(ks)
+        var k = ks[i]
+        if strcut(k, 0, len(prefix)) == prefix
+            out[strcut(k, len(prefix), len(k))] = d[k]
+        i = i + 1
+    return out
+
+def save_slot(game, slot, data)
+    var d = load_all()
+    var base = _slot_base(game, slot)
+    var bbase = _bak_base(game, slot)
+    // 先把旧主槽抄进备份槽（覆盖旧备份，只保留上一好档）
+    var old = _slot_keys(d, base)
+    var bks = d.keys()
+    var keep = { }
+    var bp = bbase + "."
+    var i = 0
+    while i < len(bks)
+        var k = bks[i]
+        if strcut(k, 0, len(bp)) != bp
+            keep[k] = d[k]
+        i = i + 1
+    var ok = old.keys()
+    i = 0
+    while i < len(ok)
+        keep[bbase + "." + ok[i]] = old[ok[i]]
+        i = i + 1
+    // 再写入新主槽
+    var keys = data.keys()
+    i = 0
+    while i < len(keys)
+        keep[base + "." + keys[i]] = to_str(data[keys[i]])
+        i = i + 1
+    write_all(keep)
+    return true
+
+def load_slot(game, slot)
+    var d = load_all()
+    var base = _slot_base(game, slot)
+    var out = _slot_keys(d, base)
+    if len(out) == 0
+        out = _slot_keys(d, _bak_base(game, slot))
+    return out
+
+def slot_exists(game, slot)
+    var d = load_all()
+    if len(_slot_keys(d, _slot_base(game, slot))) > 0
+        return true
+    if len(_slot_keys(d, _bak_base(game, slot))) > 0
+        return true
+    return false
+
+// 回滚：把上一好档（备份槽）还原回主槽；没有备份返回 false
+def restore_slot(game, slot)
+    var d = load_all()
+    var base = _slot_base(game, slot)
+    var bbase = _bak_base(game, slot)
+    var old = _slot_keys(d, bbase)
+    if len(old) == 0
+        return false
+    var keep = { }
+    var ks = d.keys()
+    var bp = base + "."
+    var i = 0
+    while i < len(ks)
+        var k = ks[i]
+        if strcut(k, 0, len(bp)) != bp
+            keep[k] = d[k]
+        i = i + 1
+    var ok = old.keys()
+    i = 0
+    while i < len(ok)
+        keep[base + "." + ok[i]] = old[ok[i]]
+        i = i + 1
+    write_all(keep)
+    return true
+
+def clear_slot(game, slot)
+    var d = load_all()
+    var base = _slot_base(game, slot)
+    var bbase = _bak_base(game, slot)
+    var keys = d.keys()
+    var keep = { }
+    var bp = base + "."
+    var bp2 = bbase + "."
+    var i = 0
+    while i < len(keys)
+        var k = keys[i]
+        if strcut(k, 0, len(bp)) != bp
+            if strcut(k, 0, len(bp2)) != bp2
+                keep[k] = d[k]
+        i = i + 1
+    write_all(keep)
+    return true
+
+// ---------- 本地统计（最高连击 / 存活波次 / 通关用时等，只记历史最大）----------
+// field: combo / wave / time 等；写入时只在超过历史值时落盘。
+def set_max(game, field, val)
+    var cur = get_int(game, "stat_" + field, 0)
+    if val > cur
+        put(game, "stat_" + field, val)
+        return true
+    return false
+
+def stat(game, field, fb)
+    return get_int(game, "stat_" + field, fb)
+
+// ---------- 关卡进度 / 游玩记录 ----------
+// level 存「已通关到第几关」，mark_level 自动顺手解锁下一关
+def level_max(game)
+    return get_int(game, "level", 0)
+
+def mark_level(game, level)
+    var cur = level_max(game)
+    if level > cur
+        put(game, "level", level)
+        unlock(game, level + 1)
+    return true
+
+// 进一次游戏记一次：plays +1，last 写当前时间
+def touch(game)
+    put(game, "plays", get_int(game, "plays", 0) + 1)
+    put(game, "last", now())
+    return true
+
+def plays(game)
+    return get_int(game, "plays", 0)
+
+def last_played(game)
+    return get_str(game, "last", "")
+
+// 上次游玩时间（数值版，排序/比较用；没玩过返回 0.0）
+def last_num(game)
+    return get_float(game, "last", 0.0)
+
+// ---------- 查询 / 重置 ----------
+// 列出某款游戏已存的字段名（不含 game. 前缀）
+def keys(game)
+    var d = load_all()
+    var out = []
+    var prefix = game + "."
+    var ks = d.keys()
+    var i = 0
+    while i < len(ks)
+        var k = ks[i]
+        if strcut(k, 0, len(prefix)) == prefix
+            arrappend(out, strcut(k, len(prefix), len(k)))
+        i = i + 1
+    return out
+
+// 清掉某款游戏的全部存档（最高分 / 进度 / 解锁 / 槽位 / 榜 / 记录）
+def reset_game(game)
+    var d = load_all()
+    var keep = { }
+    var prefix = game + "."
+    var ks = d.keys()
+    var i = 0
+    while i < len(ks)
+        var k = ks[i]
+        if strcut(k, 0, len(prefix)) != prefix
+            keep[k] = d[k]
+        i = i + 1
+    ST["cache"] = keep
+    write_all(keep)
+    return true
+
+export load_all
+export reload
+export repair
+export restore_backup
+export get_str
+export get_int
+export get_float
+export get_bool
+export put
+export set_float
+export set_bool
+export best
+export set_best
+export is_unlocked
+export unlock
+export level_max
+export mark_level
+export touch
+export plays
+export last_played
+export last_num
+export save_slot
+export load_slot
+export slot_exists
+export restore_slot
+export clear_slot
+export set_max
+export stat
+export keys
+export reset_game

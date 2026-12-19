@@ -1,0 +1,177 @@
+// ============================================================
+// Igame 扩展库 · gnet（局域网联机 / TCP 行协议）
+// ------------------------------------------------------------
+// 非阻塞 TCP，消息按「一行一条」传输（\n 分隔）。所有状态放在 dict 里，
+// 服务器 / 连接对象都是普通字典。
+//
+// 传输实现改挂纯 FFI 原生层 inet（ws2_32.dll），不再 import socket / select；
+// 行协议分帧、多连接管理仍在本模块。游戏只跟 isession 打交道。
+//
+// 典型用法（同一份脚本，两边参数不同）：
+//     import gnet
+//     var sv = gnet.server(50505)
+//     var cl = gnet.connect("192.168.1.8", 50505)
+//     while true
+//         var c = gnet.accept(sv)
+//         var lines = gnet.poll(c)
+//         ...
+//         gnet.send(c, "move 120 300")
+// ------------------------------------------------------------
+
+import inet
+
+var UDP_PORT = inet.UDP_PORT
+
+def server(port)
+    var s = inet.listen(port)
+    return { "kind": "server", "sock": s, "port": port, "conn": none, "err": "", "clients": [] }
+
+def connect(host, port)
+    var s = inet.connect(host, port)
+    var open = s != 0
+    return { "kind": "conn", "sock": s, "q": [], "buf": "", "open": open, "err": "" }
+
+// 清掉已关闭的连接，clients 只留活链；主连接 conn 指向第一条活链。
+def prune(sv)
+    var kept = []
+    var i = 0
+    while i < len(sv["clients"])
+        var c = sv["clients"][i]
+        if c["open"]
+            kept.append(c)
+        else
+            close(c)
+        i = i + 1
+    sv["clients"] = kept
+    if sv["conn"] != none
+        if sv["conn"]["open"] == false
+            sv["conn"] = none
+    if sv["conn"] == none
+        if len(kept) > 0
+            sv["conn"] = kept[0]
+    return len(kept)
+
+def accept(sv)
+    prune(sv)
+    var c = inet.accept(sv["sock"])
+    if c != 0
+        var conn = { "kind": "conn", "sock": c, "q": [], "buf": "", "open": true, "err": "", "peer": "" }
+        sv["clients"].append(conn)
+        if sv["conn"] == none
+            sv["conn"] = conn
+        return conn
+    return none
+
+def _drain(c)
+    if c == none
+        return 0
+    if c["open"] == false
+        return 0
+    var rd = inet.wait_read([c["sock"]], 0)
+    if len(rd) == 0
+        return 0
+    var data = inet.recv(c["sock"], 4096)
+    if data == ""
+        if inet.rx_state() == "would"
+            return 0
+        c["open"] = false
+        return 0
+    c["buf"] = c["buf"] + data
+    var parts = c["buf"].split("\n")
+    var i = 0
+    while i < len(parts) - 1
+        if len(parts[i]) > 0
+            c["q"].append(parts[i])
+        i = i + 1
+    c["buf"] = parts[len(parts) - 1]
+    return 1
+
+def poll(o)
+    if o == none
+        return[]
+    if o["kind"] == "server"
+        return[]
+    _drain(o)
+    var out = o["q"]
+    o["q"] = []
+    return out
+
+// 轮询全部已连客机，汇总各行消息；顺带清理死链。
+def poll_all(sv)
+    prune(sv)
+    var out = []
+    var i = 0
+    while i < len(sv["clients"])
+        var ls = poll(sv["clients"][i])
+        var j = 0
+        while j < len(ls)
+            out.append(ls[j])
+            j = j + 1
+        i = i + 1
+    return out
+
+def send(o, text)
+    if o == none
+        return false
+    var c = o
+    if o["kind"] == "server"
+        c = o["conn"]
+    if c == none
+        return false
+    if c["open"] == false
+        return false
+    var msg = text + "\n"
+    var n = inet.send(c["sock"], msg)
+    if n <= 0
+        c["open"] = false
+        return false
+    return true
+
+def broadcast(sv, text)
+    var n = 0
+    var i = 0
+    while i < len(sv["clients"])
+        if send(sv["clients"][i], text)
+            n = n + 1
+        i = i + 1
+    return n
+
+def is_open(o)
+    if o == none
+        return false
+    if o["kind"] == "server"
+        return true
+    return o["open"]
+
+def close(o)
+    if o == none
+        return false
+    if o["kind"] == "server"
+        inet.close(o["sock"])
+        o["conn"] = none
+        return true
+    inet.close(o["sock"])
+    o["open"] = false
+    return true
+
+// 本机局域网 IP：FFI 暂缺 hostent 解析原语，先回环兜底；
+// 跨机联调时由主机在标题页把 IP 告知客机。
+def local_ip()
+    return "127.0.0.1"
+
+def version()
+    return "gnet 1.2 / TCP line protocol · inet FFI backend · multi-seat"
+
+// -------------------- UDP 房间发现广播（委托 inet） --------------------
+
+def udp_listen(port)
+    return inet.udp_listen(port)
+
+def udp_announce(msg, target, port)
+    return inet.udp_announce(msg, target, port)
+
+def udp_poll(u)
+    return inet.udp_poll(u)
+
+def udp_close(u)
+    return inet.udp_close(u)

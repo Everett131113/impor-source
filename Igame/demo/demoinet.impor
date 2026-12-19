@@ -1,0 +1,38 @@
+// demoinet.impor —— 纯 Impor 回环回声测试（不 import socket / select）
+import inet
+
+print("=== inet 原生网络自测 ===")
+print("init: " + to_str(inet.init()))
+print("后端: " + inet.backend())
+print("127.0.0.1 打包: " + to_str(inet.ip2int("127.0.0.1")))
+print("端口 50999 网络序: " + to_str(inet.port_be(50999)))
+
+var PORT = 50999
+var srv = inet.listen(PORT)
+print("监听: " + to_str(srv) + "  错误: " + inet.last_err())
+
+var cli = inet.connect("127.0.0.1", PORT)
+print("连接: " + to_str(cli) + "  错误: " + inet.last_err())
+
+var ready1 = inet.wait_read([srv], 3000)
+print("服务器可读事件: " + to_str(len(ready1)))
+
+var peer = inet.accept(srv)
+print("接受连接: " + to_str(peer))
+
+inet.send(cli, "hello-impor")
+var ready2 = inet.wait_read([peer], 3000)
+print("对端可读事件: " + to_str(len(ready2)))
+var msg1 = inet.recv(peer, 256)
+print("服务器收到: [" + msg1 + "]")
+
+inet.send(peer, "pong")
+var ready3 = inet.wait_read([cli], 3000)
+print("客户端可读事件: " + to_str(len(ready3)))
+var msg2 = inet.recv(cli, 256)
+print("客户端收到: [" + msg2 + "]")
+
+inet.close(peer)
+inet.close(cli)
+inet.close(srv)
+print("=== 自测结束 ===")

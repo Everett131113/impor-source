@@ -1,0 +1,27 @@
+// 编译路径连通性测试：编译后调用 igfx 画一屏，并对比解释执行的每帧耗时
+import igfx
+
+def main()
+    var cv = igfx.init(600, 400, "compiled probe")
+    if cv == none
+        print("窗口创建失败")
+        return 1
+    var bg = igfx.rgb(10, 12, 18)
+    var c = igfx.rgb(210, 160, 90)
+    var c2 = igfx.rgb(90, 160, 210)
+    var t0 = clock()
+    var i = 0
+    while i < 300
+        igfx.rect(cv, 10 +(i % 200), 20 +(i % 150), 60, 24, c)
+        igfx.circle(cv, 300, 200, 30, c2)
+        igfx.text(cv, 20, 300, "编译路径连通性测试", 18, 1, c)
+        i = i + 1
+    var t1 = clock()
+    print("300 轮（rect+circle+text）:", int((t1 - t0) * 10000.0) / 10.0, "ms · 单轮", int((t1 - t0) * 1000000.0 / 300), "us")
+    igfx.text(cv, 20, 340, "编译产物运行中", 20, 1, c)
+    igfx.present(cv)
+    sleep(0.6)
+    igfx.close(cv)
+    return 0
+
+main()

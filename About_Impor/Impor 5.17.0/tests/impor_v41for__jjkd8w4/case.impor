@@ -1,0 +1,6 @@
+var s = 0
+for i in range(100)
+    if i >= 5
+        break
+    set s = s + i
+print(s)

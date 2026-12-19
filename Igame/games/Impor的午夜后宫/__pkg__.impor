@@ -1,0 +1,5 @@
+// 别名包："Impor的午夜后宫" -> night
+// 用法：import Impor的午夜后宫  或者双击同名的 玩《Impor的午夜后宫》.bat
+import launcher as lch
+
+lch.play_game("night")

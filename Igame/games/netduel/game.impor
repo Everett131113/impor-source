@@ -1,0 +1,300 @@
+// ============================================================
+// 《联机对决》 Net Duel · 局域网双人 Ping-Pong 演示（接入 iscene 外壳）
+// ------------------------------------------------------------
+// 主机左拍（W/S），客机右拍（上/下）。主机权威跑球物理与比分，
+// 每帧广播状态；客机只回传自己的拍位。验证 isession 联机同步与排行榜。
+//
+// 本演示走本机回环 127.0.0.1（两台机器联调时改 HOST_IP 为主机 IP）。
+// 全程只 import 自造核心模块，不碰 tkinter/math/wave/winsound。
+//
+// 操作：标题 H 建主 / J 加入 · 主机 W/S · 客机 ↑/↓ · R 重来 · ESC 退出
+// ============================================================
+
+import igfx
+import isession
+import irank
+import isync
+import iscene
+
+var W = 600
+var H = 400
+var PORT = 50606
+var HOST_IP = "127.0.0.1"
+var PADDLE_H = 80
+var PADDLE_W = 12
+var BALL = 8
+var WIN_SCORE = 5
+
+var ST = {
+    "role": "", "sess": none,
+    "pl": 160.0, "pr": 160.0, "bx": 300.0, "by": 200.0,
+    "vx": 170.0, "vy": 90.0, "sl": 0, "sr": 0, "winner": ""
+}
+var SC = none
+
+var HELP = [
+    "H：作为主机开局（左拍，W/S 上下移动）",
+    "J：加入主机（右拍，↑/↓ 上下移动，回环 " + HOST_IP + "）",
+    "主机权威计算球的反弹与比分，逐帧同步给客机",
+    "先得 " + to_str(WIN_SCORE) + " 分获胜；R 在结算页再来一局",
+    "两台机器联调时，把 HOST_IP 改为主机的局域网 IP"
+]
+
+// ---------- 网络 ----------
+def host_game()
+    ST["sess"] = isession.host(PORT)
+    if ST["sess"] == none
+        ST["role"] = ""
+        return false
+    ST["role"] = "host"
+    return true
+
+def join_game()
+    ST["sess"] = isession.join(HOST_IP, PORT)
+    if ST["sess"] == none
+        ST["role"] = ""
+        return false
+    ST["role"] = "guest"
+    return true
+
+def send_state()
+    var s = ST["sess"]
+    var msg = "state " + to_str(ST["bx"]) + " " + to_str(ST["by"]) + " " + to_str(ST["vx"]) + " " + to_str(ST["vy"]) + " " + to_str(ST["sl"]) + " " + to_str(ST["sr"]) + " " + to_str(ST["pl"])
+    isession.send(s, msg)
+    return true
+
+def send_paddle()
+    var s = ST["sess"]
+    isession.send(s, "paddle " + to_str(ST["pr"]))
+    return true
+
+def apply_state(msg)
+    var parts = strsplit(msg, " ")
+    if len(parts) < 7
+        return false
+    ST["bx"] = to_num(parts[1])
+    ST["by"] = to_num(parts[2])
+    ST["vx"] = to_num(parts[3])
+    ST["vy"] = to_num(parts[4])
+    ST["sl"] = int(parts[5])
+    ST["sr"] = int(parts[6])
+    ST["pl"] = to_num(parts[7])
+    return true
+
+def apply_paddle(msg)
+    var parts = strsplit(msg, " ")
+    if len(parts) < 2
+        return false
+    ST["pr"] = to_num(parts[1])
+    return true
+
+// ---------- 物理（仅主机） ----------
+def reset_ball(dir)
+    ST["bx"] = W / 2.0
+    ST["by"] = H / 2.0
+    ST["vx"] = 170.0 * dir
+    ST["vy"] = 90.0
+    return true
+
+def host_update(dt)
+    // 主机左拍
+    var mv = 0
+    if igfx.key(87)
+        mv = mv - 1
+    if igfx.key(83)
+        mv = mv + 1
+    ST["pl"] = ST["pl"] + mv * 260.0 * dt
+    if ST["pl"] < 10.0
+        ST["pl"] = 10.0
+    if ST["pl"] > H - 10.0 - PADDLE_H
+        ST["pl"] = H - 10.0 - PADDLE_H
+
+    // 收客机拍位与榜同步
+    var msgs = isession.drain(ST["sess"])
+    var i = 0
+    while i < len(msgs)
+        if isync.apply_message(msgs[i]) == false
+            if strcut(msgs[i], 0, 7) == "paddle"
+                apply_paddle(msgs[i])
+        i = i + 1
+
+    // 球移动
+    ST["bx"] = ST["bx"] + ST["vx"] * dt
+    ST["by"] = ST["by"] + ST["vy"] * dt
+    if ST["by"] < BALL
+        ST["by"] = BALL
+        ST["vy"] = 0.0 - ST["vy"]
+    if ST["by"] > H - BALL
+        ST["by"] = H - BALL
+        ST["vy"] = 0.0 - ST["vy"]
+
+    // 左拍反弹
+    if ST["bx"] < 20.0 + PADDLE_W
+        if ST["by"] > ST["pl"]
+            if ST["by"] < ST["pl"] + PADDLE_H
+                if ST["vx"] < 0.0
+                    ST["vx"] = 0.0 - ST["vx"] * 1.05
+                    ST["bx"] = 20.0 + PADDLE_W
+    // 右拍反弹
+    if ST["bx"] > W - 20.0 - PADDLE_W
+        if ST["by"] > ST["pr"]
+            if ST["by"] < ST["pr"] + PADDLE_H
+                if ST["vx"] > 0.0
+                    ST["vx"] = 0.0 - ST["vx"] * 1.05
+                    ST["bx"] = W - 20.0 - PADDLE_W
+
+    // 得分
+    if ST["bx"] < 0.0
+        ST["sr"] = ST["sr"] + 1
+        reset_ball(1)
+    if ST["bx"] > W
+        ST["sl"] = ST["sl"] + 1
+        reset_ball(0)
+
+    if ST["sl"] >= WIN_SCORE
+        ST["winner"] = "host"
+    if ST["sr"] >= WIN_SCORE
+        ST["winner"] = "guest"
+
+    send_state()
+    return true
+
+def guest_update(dt)
+    // 客机右拍
+    var mv = 0
+    if igfx.key(38)
+        mv = mv - 1
+    if igfx.key(40)
+        mv = mv + 1
+    ST["pr"] = ST["pr"] + mv * 260.0 * dt
+    if ST["pr"] < 10.0
+        ST["pr"] = 10.0
+    if ST["pr"] > H - 10.0 - PADDLE_H
+        ST["pr"] = H - 10.0 - PADDLE_H
+    send_paddle()
+
+    var msgs = isession.drain(ST["sess"])
+    var i = 0
+    while i < len(msgs)
+        if isync.apply_message(msgs[i]) == false
+            if strcut(msgs[i], 0, 5) == "state"
+                apply_state(msgs[i])
+        i = i + 1
+
+    if ST["sl"] >= WIN_SCORE
+        ST["winner"] = "host"
+    if ST["sr"] >= WIN_SCORE
+        ST["winner"] = "guest"
+    return true
+
+// ---------- 绘制 ----------
+def draw_arena(cv)
+    igfx.rect(cv, 0, 0, W, H, igfx.rgb(14, 16, 22))
+    var x = 20
+    while x < W - 20
+        igfx.rect(cv, x, H / 2.0 - 2, 6, 4, igfx.rgb(60, 64, 76))
+        x = x + 18
+    // 拍
+    igfx.rect(cv, 20, ST["pl"], PADDLE_W, PADDLE_H, igfx.rgb(96, 200, 190))
+    igfx.rect(cv, W - 20 - PADDLE_W, ST["pr"], PADDLE_W, PADDLE_H, igfx.rgb(226, 150, 110))
+    // 球
+    igfx.circle(cv, ST["bx"], ST["by"], BALL, igfx.rgb(255, 230, 176))
+    // 比分
+    igfx.text_c(cv, W / 2.0 - 80, 18, to_str(ST["sl"]), 28, 1, igfx.rgb(236, 239, 245))
+    igfx.text_c(cv, W / 2.0 + 80, 18, to_str(ST["sr"]), 28, 1, igfx.rgb(236, 239, 245))
+    return true
+
+def draw_title(cv)
+    igfx.vgrad(cv, 0, H, igfx.rgb(18, 18, 28), igfx.rgb(6, 6, 10), 12)
+    igfx.text_c(cv, W / 2.0, 100, "联机对决", 40, 1, igfx.rgb(238, 232, 214))
+    igfx.text_c(cv, W / 2.0, 150, "局域网双人 Ping-Pong · 先得 " + to_str(WIN_SCORE) + " 分获胜", 16, 0, igfx.rgb(180, 186, 196))
+    igfx.text_c(cv, W / 2.0, 220, "按 H 建主（左拍 W/S）", 18, 1, igfx.rgb(150, 210, 190))
+    igfx.text_c(cv, W / 2.0, 260, "按 J 加入（右拍 ↑/↓，回环 " + HOST_IP + "）", 18, 1, igfx.rgb(226, 170, 130))
+    igfx.text_c(cv, W / 2.0, 320, "本机 IP：" + isession.local_ip(), 13, 0, igfx.rgb(130, 136, 148))
+    return true
+
+def draw_over(cv)
+    var you_win = false
+    if ST["winner"] == ST["role"]
+        you_win = true
+    var title = "你赢了！"
+    var col = igfx.rgb(120, 220, 150)
+    if you_win == false
+        title = "你输了"
+        col = igfx.rgb(242, 134, 134)
+    igfx.rect(cv, 110, 130, 380, 150, igfx.rgb(24, 16, 18))
+    igfx.text_c(cv, W / 2.0, 160, title, 26, 1, col)
+    igfx.text_c(cv, W / 2.0, 206, "比分 " + to_str(ST["sl"]) + " : " + to_str(ST["sr"]), 17, 0, igfx.rgb(210, 200, 200))
+    igfx.text_c(cv, W / 2.0, 238, "按 R 再来 · ESC 退出", 15, 0, igfx.rgb(180, 170, 170))
+    return true
+
+def reset_match()
+    ST["pl"] = 160.0
+    ST["pr"] = 160.0
+    ST["sl"] = 0
+    ST["sr"] = 0
+    ST["winner"] = ""
+    reset_ball(1)
+    return true
+
+// ---------- 主循环（iscene 外壳） ----------
+def main()
+    var spec = {
+        "w": W, "h": H, "title": "联机对决", "id": "netduel", "name": "联机对决",
+        "help": HELP
+    }
+    var S = iscene.create(spec)
+    SC = S
+    if iscene.cv(S) == none
+        print("窗口创建失败")
+        return 0
+    var cv = iscene.cv(S)
+    print("联机就绪 · H 建主 / J 加入")
+    while iscene.begin(S)
+        var act = iscene.input(S)
+        if act == "restart"
+            reset_match()
+            iscene.start(SC)
+
+        // 会话存活时持续轮询收发，暂停期间也保持连接不积压
+        if ST["sess"] != none
+            isession.update(ST["sess"])
+
+        if iscene.title(S)
+            if igfx.pressed(72)
+                if host_game()
+                    reset_match()
+                    iscene.start(SC)
+            if igfx.pressed(74)
+                if join_game()
+                    reset_match()
+                    iscene.start(SC)
+            draw_title(cv)
+        elif iscene.playing(S)
+            var dt = iscene.dt(S)
+            if ST["role"] == "host"
+                host_update(dt)
+            else
+                guest_update(dt)
+            if len(ST["winner"]) > 0
+                var sc = ST["sl"]
+                if ST["role"] == "guest"
+                    sc = ST["sr"]
+                irank.add("netduel", ST["role"], sc)
+                isync.broadcast_rank(ST["sess"], "netduel")
+                iscene.end(SC, sc)
+            draw_arena(cv)
+        else
+            draw_arena(cv)
+            if iscene.over(S)
+                draw_over(cv)
+        iscene.render(S)
+
+    if ST["sess"] != none
+        if isession.is_open(ST["sess"])
+            isession.close(ST["sess"])
+    iscene.finish(S)
+    print("结束")
+    return 0
+
+main()

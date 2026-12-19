@@ -1,0 +1,131 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Impor (I++)",
+  "scopeName": "source.impor",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#numbers" },
+    { "include": "#keywords" },
+    { "include": "#builtins" },
+    { "include": "#types" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.documentation.impor",
+          "match": "^\\s*##.*$"
+        },
+        {
+          "name": "comment.line.number-sign.impor",
+          "match": "#.*$"
+        },
+        {
+          "name": "comment.line.double-slash.impor",
+          "match": "//.*$"
+        },
+        {
+          "name": "comment.block.impor",
+          "begin": "/\\*",
+          "end": "\\*/",
+          "patterns": [
+            { "name": "comment.block.documentation.impor", "match": "^\\s*\\*.*$" }
+          ]
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.triple.impor",
+          "begin": "(\"\"\"|''')",
+          "end": "\\1",
+          "patterns": [
+            { "name": "constant.character.escape.impor", "match": "\\\\." },
+            { "name": "variable.other.interpolated.impor", "match": "\\{[^{}]*\\}" }
+          ]
+        },
+        {
+          "name": "string.quoted.double.impor",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            { "name": "constant.character.escape.impor", "match": "\\\\." },
+            { "name": "variable.other.interpolated.impor", "match": "\\{[^{}]*\\}" }
+          ]
+        },
+        {
+          "name": "string.quoted.single.impor",
+          "begin": "'",
+          "end": "'",
+          "patterns": [
+            { "name": "constant.character.escape.impor", "match": "\\\\." },
+            { "name": "variable.other.interpolated.impor", "match": "\\{[^{}]*\\}" }
+          ]
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.float.impor",
+          "match": "(?<![\\w.])\\d+\\.\\d+"
+        },
+        {
+          "name": "constant.numeric.integer.impor",
+          "match": "(?<![\\w.])\\d+"
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.impor",
+          "match": "\\b(if|elif|else|elseif|while|for|in|break|continue|return|match|case|switch|until|try|catch|finally|raise|defer|yield|with)\\b"
+        },
+        {
+          "name": "keyword.declaration.impor",
+          "match": "\\b(def|var|set|const|class|interface|implements|abstract|override|sealed|namespace|public|private|protected|exception|global|nonlocal|new|super|cls|import|from|as|export|use|assert|exit)\\b"
+        },
+        {
+          "name": "constant.language.impor",
+          "match": "\\b(true|false|none|null|nil)\\b"
+        },
+        {
+          "name": "keyword.operator.word.impor",
+          "match": "\\b(and|or|not)\\b"
+        },
+        {
+          "name": "keyword.operator.type.impor",
+          "match": "\\b(have|default)\\b"
+        }
+      ]
+    },
+    "builtins": {
+      "patterns": [
+        {
+          "name": "support.function.builtin.impor",
+          "match": "\\b(abs|all|angle|any|args|arrappend|arrcount|arrdup|arrfill|arrfind|arrinsert|arrpop|arrremove|arrrev|arrsort|atomic_add|atomic_cas|atomic_exchange|atomic_load|atomic_new|atomic_store|atomic_sub|autogc|breakpoint|ceil|chr|clamp|clock|cond_new|cond_notify|cond_notify_all|cond_wait|cond_wait_ms|cpu_count|distance|div|enumerate|exedir|expect|ffi_alloc|ffi_alloc_str|ffi_buffer_size|ffi_buffers|ffi_call|ffi_open|ffi_read_f64|ffi_read_i64|ffi_read_str|ffi_read_str_at|ffi_write_f64|ffi_write_i64|ffi_write_str|filecat|fileexists|filelines|filelist|filemkdir|filemv|fileread|filesize|filewrite|filewritebytes|filter|floor|fps|frame|gc|hash|import_path|input|inputstr|int|json_decode|json_encode|len|lerp|list|lower|map|max|max_arr|mem|memstats|min|min_arr|mutex_lock|mutex_new|mutex_trylock|mutex_unlock|now|open|ord|pause|print|randi|randstr|range|readln|regex_find|regex_match|regex_replace|reload|remap|rgb|round|run_tasks|seed|shuffle|sign|sleep|snapshot|str|strcount|strcut|strend|strfind|strjoin|strlines|strpad|strreplace|strsplit|strstart|sum_arr|system|task_status|thread_alive|thread_id|thread_join|thread_spawn|to_num|to_str|trim|type|type_of|upper|vec2|wait|watch|writeln|zip)\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "storage.type.impor",
+          "match": "(?<=:\\s*)\\b(int|float|str|bool|list|dict|num|void)\\b"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.impor",
+          "match": "\\|>|==|!=|>=|<=|\\+=|-=|\\*=|/=|%=|->|\\*\\*|[-+*/%<>=!?:]"
+        }
+      ]
+    }
+  }
+}

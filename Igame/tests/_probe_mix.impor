@@ -1,0 +1,29 @@
+// 临时探针：走真实模块链（ibgm + isnd + gaudio），确认 BGM 与音效共存（跑完删）
+import iconfig
+import ibgm
+import isnd
+import gaudio
+
+var cfg = iconfig.defaults()
+print("cfg ok=" + to_str(cfg != none))
+print("snd backend=" + isnd.backend())
+var okbgm = ibgm.play_loop(cfg, "probe_bgm", "tri", 220.0, 1.0, 0.3)
+print("bgm start=" + to_str(okbgm) + " cur=" + ibgm.current())
+sleep(0.1)
+print("bgm playing=" + to_str(ibgm.playing()))
+isnd.hit()
+sleep(0.05)
+print("after hit, bgm playing=" + to_str(ibgm.playing()))
+gaudio.coin()
+sleep(0.05)
+print("after coin, bgm playing=" + to_str(ibgm.playing()))
+var i = 0
+while i < 80
+    ibgm.tick()
+    sleep(0.02)
+    i = i + 1
+print("after 1.6s, bgm playing=" + to_str(ibgm.playing()))
+ibgm.stop()
+print("stopped, playing=" + to_str(ibgm.playing()))
+isnd.stop_all()
+print("done")

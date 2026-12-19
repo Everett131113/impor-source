@@ -1,0 +1,37 @@
+// 临时探针：粒子池 update/draw 成本（跑完删）
+import igfx
+import ipart
+
+var cv = igfx.init(600, 560, "粒子成本")
+if cv == none
+    print("无窗口")
+    exit()
+var P = ipart.new_pool(600, 560)
+
+var t0 = clock()
+var i = 0
+while i < 60
+    ipart.update(P, 0.016)
+    i = i + 1
+var t1 = clock()
+print("update x60 (empty): " + to_str(int((t1 - t0) * 1000000 / 60)) + "us")
+
+ipart.flash(P, 300.0, 200.0)
+ipart.flash(P, 100.0, 100.0)
+t0 = clock()
+i = 0
+while i < 60
+    ipart.update(P, 0.016)
+    i = i + 1
+t1 = clock()
+print("update x60 (2 bursts): " + to_str(int((t1 - t0) * 1000000 / 60)) + "us")
+
+ipart.flash(P, 300.0, 200.0)
+t0 = clock()
+i = 0
+while i < 60
+    ipart.draw(P, cv)
+    i = i + 1
+t1 = clock()
+print("draw x60: " + to_str(int((t1 - t0) * 1000000 / 60)) + "us")
+igfx.close(cv)

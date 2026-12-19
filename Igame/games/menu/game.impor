@@ -1,0 +1,335 @@
+// ============================================================
+// Igame 游戏大厅 · menu
+// ------------------------------------------------------------
+// 图形启动菜单：全部游戏一屏列出，鼠标点或键盘选中即开局；
+// 内置设置面板、按游戏的帮助页（ihelp 折行分页）、排行榜视图、
+// 最近游玩标记、F3 帧率面板、大厅循环 BGM。
+// 启动优先 dist\<id>.exe（imporc 原生产物），没有才回落到解释器。
+// 全程只用 .impor 自造模块 + std.process，不碰 tkinter/math/wave。
+// ============================================================
+
+import igfx
+import iconfig
+import isetting
+import ihud
+import ihelp
+import ikeys
+import ibgm
+import isave
+import irank
+import igames
+import std.process as proc
+
+var W = 600
+var H = 660
+
+// 行布局
+var ROW_Y = 104
+var ROW_H = 46
+var ROW_W = 480
+var ROWS = 9
+
+var ST = { "view": "list", "sel": 0, "hover":-1, "msg": "", "msg_t": 0.0, "page": 0 }
+
+// 一页 9 行，翻页由 ST["page"] 管（31 款游戏共 4 页）
+def page_of(i)
+    return int(i / ROWS)
+
+def last_page()
+    return int((igames.count() - 1) / ROWS)
+
+def launch(i)
+    var id = igames.id_of(i)
+    var exe = "dist\\" + id + ".exe"
+    if fileexists(exe)
+        proc.run(exe)
+        return "已启动 " + igames.get(i)[1] + "（原生）"
+    var rel = igames.path_of(i)
+    proc.run("py -3.11 -X utf8 \"launch_game.py\" \"" + rel + "\"")
+    return "已启动 " + igames.get(i)[1]
+
+def row_of(m)
+    var slot = int((m["y"] - ROW_Y) / 50)
+    if slot < 0
+        return - 1
+    if slot >= ROWS
+        return - 1
+    var i = ST["page"] * ROWS + slot
+    if i >= igames.count()
+        return - 1
+    var y = ROW_Y + slot * 50
+    if m["x"] >= 60
+        if m["x"] <= 60 + ROW_W
+            if m["y"] >= y
+                if m["y"] <= y + ROW_H
+                    return i
+    return - 1
+
+def ago_text(t)
+    if t <= 0
+        return ""
+    var d = now() - t
+    if d < 3600
+        return "刚刚玩过"
+    if d < 86400
+        return "今天玩过"
+    return "之前玩过"
+
+def draw_rows(cv)
+    var i = ST["page"] * ROWS
+    var last = i + ROWS
+    if last > igames.count()
+        last = igames.count()
+    while i < last
+        var g = igames.get(i)
+        var y = ROW_Y +(i - ST["page"] * ROWS) * 50
+        var on = ST["sel"] == i
+        var bg = igfx.rgb(30, 34, 44)
+        if on
+            bg = igfx.rgb(54, 60, 78)
+        if on
+            igfx.rect(cv, 56, y, 4, ROW_H, igfx.rgb(120, 200, 176))
+        igfx.rect(cv, 60, y, ROW_W, ROW_H, bg)
+        igfx.text(cv, 78, y + 4, g[1], 17, 1, igfx.rgb(238, 232, 214))
+        igfx.text(cv, 78, y + 26, g[2], 12, 0, igfx.rgb(152, 160, 174))
+        // 右侧：标签 + 最高分
+        var tag = g[5]
+        var tw = igfx.measure(cv, tag, 11, 0) + 14
+        igfx.rect(cv, 60 + ROW_W - tw - 12, y + 6, tw, 18, igfx.rgb(46, 52, 66))
+        igfx.text_c(cv, 60 + ROW_W - tw - 12 + tw / 2.0, y + 9, tag, 11, 0, igfx.rgb(150, 190, 176))
+        var b = isave.best(g[0])
+        var rt = "最高 " + to_str(b)
+        if b <= 0
+            rt = "尚无记录"
+        igfx.text(cv, 60 + ROW_W - igfx.measure(cv, rt, 12, 0) - 14, y + 26, rt, 12, 0, igfx.rgb(136, 146, 160))
+        // 左侧状态点：玩过的游戏亮一点
+        var p = isave.plays(g[0])
+        if p > 0
+            igfx.rect(cv, 60 + ROW_W - tw - 26, y + 8, 6, 6, igfx.rgb(120, 200, 176))
+        i = i + 1
+    return true
+
+def draw_buttons(cv)
+    var bl = [["设置", 300, 100],["帮助", 408, 100],["排行", 516, 80]]
+    var i = 0
+    while i < len(bl)
+        igfx.rect(cv, bl[i][1], 20, bl[i][2], 32, igfx.rgb(30, 34, 44))
+        igfx.text_c(cv, bl[i][1] + bl[i][2] / 2.0, 27, bl[i][0], 15, 1, igfx.rgb(236, 239, 245))
+        i = i + 1
+    return true
+
+def draw_rank(cv)
+    var i = ST["sel"]
+    var g = igames.get(i)
+    var rows = irank.list_rows(g[0])
+    igfx.rect(cv, 50, 70, 500, 470, igfx.rgb(18, 20, 28))
+    igfx.text_c(cv, W / 2.0, 86, g[1] + " · 排行榜", 19, 1, igfx.rgb(238, 232, 214))
+    if len(rows) == 0
+        igfx.text_c(cv, W / 2.0, 240, "还没有成绩，先玩一局吧", 15, 0, igfx.rgb(150, 156, 168))
+    var k = 0
+    while k < len(rows)
+        var y = 130 + k * 40
+        var col = igfx.rgb(196, 202, 214)
+        if k == 0
+            col = igfx.rgb(240, 210, 130)
+        igfx.text(cv, 84, y, to_str(k + 1) + ".", 14, 0, col)
+        igfx.text(cv, 124, y, rows[k][0], 14, 0, col)
+        var sc = to_str(rows[k][1])
+        igfx.text(cv, 500 - igfx.measure(cv, sc, 14, 1), y, sc, 14, 1, col)
+        k = k + 1
+    igfx.text_c(cv, W / 2.0, 512, "R 清空该榜 · Esc / 点击 返回", 12, 0, igfx.rgb(130, 138, 150))
+    return true
+
+def draw_footer(cv)
+    var g = igames.get(ST["sel"])
+    var p = isave.plays(g[0])
+    var lt = isave.last_num(g[0])
+    var info = "未玩过"
+    if p > 0
+        info = "玩过 " + to_str(p) + " 次 · " + ago_text(lt)
+    igfx.text(cv, 60, 578, info, 12, 0, igfx.rgb(130, 150, 150))
+    var pn = "第 " + to_str(ST["page"] + 1) + " / " + to_str(last_page() + 1) + " 页 · 共 " + to_str(igames.count()) + " 款"
+    igfx.text(cv, 540 - igfx.measure(cv, pn, 12, 0), 578, pn, 12, 0, igfx.rgb(120, 140, 156))
+    igfx.text(cv, 60, 602, "↑↓ 选择 · PgUp/PgDn 翻页 · 回车 启动 · H 说明 · Tab 排行 · Esc 退出", 12, 0, igfx.rgb(140, 150, 160))
+    return true
+
+// ---- 静态层缓存 ----
+// 一页 9 行 + 标题 + 按钮 + 页脚，全是不随帧变的东西，但每帧重画要 21 ms。
+// 现在整页画进一张离屏画布，只在「页 / 选中项 / 数据」变化时重画，
+// 平时每帧只贴一次位图 + 悬停描边，帧成本降到 1~2 ms。
+var LSC = { "surf": none, "key": "" }
+
+def page_key()
+    return to_str(ST["page"]) + "|" + to_str(ST["sel"])
+
+def paint_all(s)
+    igfx.vgrad(s, 0, H, igfx.rgb(18, 18, 28), igfx.rgb(6, 6, 10), 14)
+    igfx.text(s, 60, 24, "Igame 游戏库", 26, 1, igfx.rgb(238, 232, 214))
+    draw_buttons(s)
+    draw_rows(s)
+    draw_footer(s)
+    return true
+
+def invalidate()
+    LSC["key"] = ""
+
+def ensure_page()
+    if LSC["surf"] == none
+        LSC["surf"] = igfx.sub(W, H)
+    var k = page_key()
+    if k == LSC["key"]
+        return false
+    paint_all(LSC["surf"])
+    LSC["key"] = k
+    return true
+
+def main()
+    var cfg = iconfig.load()
+    var cv = igfx.init(W, H, "Igame 游戏大厅")
+    if cv == none
+        print("窗口创建失败")
+        return 0
+    var sp = isetting.create(cfg)
+    isetting.close_panel(sp)
+    var kp = ikeys.create(cfg)
+    var hud = ihud.create()
+    var hp = ihelp.create("大厅操作说明", igames.help_of("menu"))
+    ibgm.play_loop(cfg, "menu_bgm", "tri", 196.0, 2.0, 0.16)
+    var lastvol = iconfig.volume(cfg) + iconfig.volume_gain(cfg)
+    // 默认选中上次玩过的那款
+    var last = ""
+    var i = 0
+    var lt = 0.0
+    while i < igames.count()
+        var t = isave.last_num(igames.id_of(i))
+        if t > lt
+            lt = t
+            last = igames.id_of(i)
+        i = i + 1
+    var li = igames.index_of(last)
+    if li >= 0
+        ST["sel"] = li
+        ST["page"] = page_of(li)
+    print("大厅就绪，共", igames.count(), "款")
+    if fileexists("_dev_state.txt")
+        var dv = trim(fileread("_dev_state.txt"))
+        if dv == "help"
+            ST["view"] = "help"
+        if dv == "rank"
+            ST["view"] = "rank"
+        if dv == "keys"
+            ST["view"] = "keys"
+        if dv == "set"
+            isetting.open_panel(sp)
+
+    while igfx.quit(cv) == false
+        var m = igfx.mouse(cv)
+        ST["hover"] = row_of(m)
+        ihud.hotkey(hud)
+
+        // ---- 输入 ----
+        if isetting.is_open(sp)
+            var act = isetting.handle(sp, cv)
+            if act == "keys"
+                ST["view"] = "keys"
+            var vol = iconfig.volume(cfg) + iconfig.volume_gain(cfg)
+            if vol != lastvol
+                lastvol = vol
+                ibgm.stop()
+                ibgm.play_loop(cfg, "menu_bgm", "tri", 196.0, 2.0, 0.16)
+        elif ST["view"] == "help"
+            if ihelp.handle(hp, cv)
+                ST["view"] = "list"
+        elif ST["view"] == "keys"
+            if ikeys.handle(kp, cv) == "close"
+                ST["view"] = "list"
+        elif ST["view"] == "rank"
+            if igfx.pressed(82)
+                irank.clear(igames.id_of(ST["sel"]))
+            if igfx.pressed(27) or igfx.click(cv)
+                ST["view"] = "list"
+        else
+            if igfx.pressed(40)
+                ST["sel"] =(ST["sel"] + 1) % igames.count()
+                ST["page"] = page_of(ST["sel"])
+            if igfx.pressed(38)
+                ST["sel"] =(ST["sel"] + igames.count() - 1) % igames.count()
+                ST["page"] = page_of(ST["sel"])
+            // PgDn / PgUp：整页翻，选中跟着落到新页第一行
+            if igfx.pressed(34)
+                var np = ST["page"] + 1
+                if np > last_page()
+                    np = 0
+                ST["page"] = np
+                ST["sel"] = np * ROWS
+            if igfx.pressed(33)
+                var pp = ST["page"] - 1
+                if pp < 0
+                    pp = last_page()
+                ST["page"] = pp
+                ST["sel"] = pp * ROWS
+                if ST["sel"] >= igames.count()
+                    ST["sel"] = igames.count() - 1
+            if igfx.pressed(13)
+                ST["msg"] = launch(ST["sel"])
+                ST["msg_t"] = clock()
+                invalidate()
+            if igfx.pressed(72)
+                hp = ihelp.create(igames.get(ST["sel"])[1] + " · 操作说明", igames.help_of(igames.id_of(ST["sel"])))
+                ST["view"] = "help"
+            if igfx.pressed(9)
+                ST["view"] = "rank"
+            if igfx.click(cv)
+                if m["x"] >= 300 and m["x"] <= 400 and m["y"] >= 20 and m["y"] <= 52
+                    isetting.open_panel(sp)
+                elif m["x"] >= 408 and m["x"] <= 508 and m["y"] >= 20 and m["y"] <= 52
+                    hp = ihelp.create("大厅操作说明", igames.help_of("menu"))
+                    ST["view"] = "help"
+                elif m["x"] >= 516 and m["x"] <= 596 and m["y"] >= 20 and m["y"] <= 52
+                    ST["view"] = "rank"
+                else
+                    var r = row_of(m)
+                    if r >= 0
+                        ST["sel"] = r
+                        ST["msg"] = launch(r)
+                        ST["msg_t"] = clock()
+                        invalidate()
+
+        // ---- 绘制 ----
+        // 静态页缓存：只有页 / 选中项变化才重画，平时一帧就一次 blit
+        ensure_page()
+        igfx.blit(cv, LSC["surf"], 0, 0)
+        // 悬停行画个描边（画在缓存上面，不重画整页）
+        var hv = ST["hover"]
+        if hv >= 0 and hv != ST["sel"] and ST["view"] == "list"
+            var hy = ROW_Y +(hv - ST["page"] * ROWS) * 50
+            var hc = igfx.rgb(70, 78, 98)
+            igfx.rect(cv, 60, hy, ROW_W, 1, hc)
+            igfx.rect(cv, 60, hy + ROW_H - 1, ROW_W, 1, hc)
+            igfx.rect(cv, 60, hy, 1, ROW_H, hc)
+            igfx.rect(cv, 60 + ROW_W - 1, hy, 1, ROW_H, hc)
+        if len(ST["msg"]) > 0
+            if clock() - ST["msg_t"] < 3.0
+                igfx.text(cv, 60, 626, ST["msg"], 12, 0, igfx.rgb(150, 190, 176))
+        if ST["view"] == "help"
+            ihelp.draw(hp, cv)
+        if ST["view"] == "rank"
+            draw_rank(cv)
+        if ST["view"] == "keys"
+            ikeys.draw(kp, cv)
+        isetting.draw(sp, cv)
+        ihud.draw(hud, cv)
+        igfx.present(cv)
+        ihud.tick(hud, cv)
+
+        if igfx.pressed(27) and ST["view"] == "list" and isetting.is_open(sp) == false
+            break
+        sleep(0.001)
+
+    ibgm.stop()
+    igfx.close(cv)
+    print("结束")
+    return 0
+
+main()
+

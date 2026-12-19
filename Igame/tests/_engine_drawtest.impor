@@ -1,0 +1,70 @@
+// ============================================================
+// _engine_drawtest.impor —— 引擎叠加层绘制冒烟（会开一个窗口，2 秒自关）
+//   用 5.6.0 解释器跑：py -3.11 "…About_Impor\Impor 5.6.0\Impor.py" run _engine_drawtest.impor
+// 把暂停菜单 / 设置 / 键位 / 帮助 / 帧率 / 粒子全部画一遍，
+// 抓 FFI 参数、字典取键、字符串测量这类运行期错误。
+// ============================================================
+
+import igfx
+import iscene
+import ipart
+import ianim
+import ihud
+import ipause
+import ihelp
+import ikeys
+import isetting
+import iconfig
+
+var HELP = [
+    "这是绘制冒烟测试用的说明页。",
+    "第二行：验证自动折行、分页、返回命中框。",
+    "第三行：粒子、暂停面板、设置面板、键位面板都在同一帧里画。",
+    "第四行：F3 面板在右上角，这里故意让它显示。",
+    "第五行：如果窗口 2 秒后自己关掉且没有报错，说明整条叠加链能跑。"
+]
+
+def main()
+    var S = iscene.create({
+        "w": 600, "h": 660, "title": "引擎绘制冒烟", "id": "drawtest",
+        "name": "引擎冒烟", "help": HELP,
+        "bgm": { "name": "smoke_bgm", "kind": "tri", "freq": 132.0, "dur": 2.0, "amp": 0.08 }
+    })
+    if iscene.cv(S) == none
+        print("窗口创建失败")
+        return 0
+    var cv = iscene.cv(S)
+    var fx = ipart.new_pool(600, 660)
+    ipart.clear(fx)
+    ipart.boom(fx, 300, 260)
+    ipart.debris(fx, 300, 260, [200, 200, 200])
+    ipart.coin(fx, 360, 300)
+    var frames = 0
+    while frames < 90
+        iscene.begin(S)
+        var ov = frames % 4
+        if ov == 0
+            S["overlay"] = "pause"
+            ipause.draw(S["pm"], cv, "最高分 128")
+        elif ov == 1
+            S["overlay"] = "set"
+            isetting.draw(S["set"], cv)
+        elif ov == 2
+            S["overlay"] = "keys"
+            ikeys.draw(S["kp"], cv)
+        else
+            S["overlay"] = "help"
+            ihelp.draw(S["hp"], cv)
+        ipart.update(fx, 0.016)
+        ipart.draw(fx, cv)
+        ihud.tick(S["hud"], cv)
+        ihud.show(S["hud"])
+        ihud.draw(S["hud"], cv)
+        igfx.present(cv)
+        frames = frames + 1
+        sleep(0.02)
+    iscene.finish(S)
+    print("绘制冒烟完成：", frames, "帧无异常")
+    return 0
+
+main()

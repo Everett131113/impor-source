@@ -1,0 +1,746 @@
+# ==============================================================
+#  《抢救生命线》Rescue Lifeline
+#  纯 Impor (I++) · igfx 即时模式渲染 · iscene 统一外壳 · 无第三方库
+#  画面 1440×900 · 心电监护仪视觉 · 逻辑固定 1/60 秒步长
+#  操作：空格 / 鼠标点击 = 除颤；R 重开；P / Esc 暂停
+# ==============================================================
+
+import igfx
+import imath
+import iscene
+import isave
+
+# -------------------- 尺寸与节奏 --------------------
+var W = 1440
+var H = 900
+var STEP = 1.0 / 60.0
+
+# -------------------- 监护仪排版 --------------------
+var PX0 = 118
+var PX1 = 1322
+var PY0 = 166
+var PY1 = 776
+var YB = 520
+var GATE_X = 372
+var WIN_HALF = 62
+var PERF_X = 26
+var SPAWN_X = 1362
+var SPEED0 = 250.0
+var LIFE_MAX = 100
+var REC_MAX = 100
+
+# -------------------- 配色（打包 rgb） --------------------
+var C_BG0 = igfx.rgb(4, 7, 13)
+var C_BG1 = igfx.rgb(10, 19, 30)
+var C_PANEL = igfx.rgb(6, 16, 25)
+var C_EDGE = igfx.rgb(19, 41, 60)
+var C_GRID_MIN = igfx.rgb(12, 32, 44)
+var C_GRID_MAX = igfx.rgb(18, 50, 69)
+var C_BASE = igfx.rgb(21, 58, 47)
+var C_TRACE = igfx.rgb(61, 255, 174)
+var C_GOLD = igfx.rgb(255, 203, 114)
+var C_CRIT = igfx.rgb(255, 106, 125)
+var C_TXT = igfx.rgb(232, 241, 248)
+var C_DIM = igfx.rgb(116, 137, 158)
+var C_SOFT = igfx.rgb(159, 179, 198)
+var C_GATE_FILL = igfx.rgb(12, 42, 34)
+var C_GATE_EDGE = igfx.rgb(47, 143, 110)
+var C_MISS = igfx.rgb(255, 84, 104)
+var C_OK = igfx.rgb(57, 217, 160)
+
+# 心搏波形相对基线的偏移（相对 x 偏移 / 相对 y 偏移）
+var DX = [-132,-116,-98,-84,-74,-64,-56,-48,-40,-34,-29,-23,-17,-11, 6, 20, 34, 46, 64, 84, 104, 124]
+var DY = [0, 0,-3,-5, 0, 0,-6, 0, 3, 14,-96, 34, 4, 0, 0,-14,-5, 0, 0,-3, 0, 0]
+
+# 渐变色带
+var PAL_TRACE = []
+var PAL_GOLD = []
+var PAL_CRIT = []
+
+# -------------------- 游戏状态 --------------------
+var rs = 20261129
+var SC = none
+
+var ST = { "state": "title", "life": 100, "recovery": 0.0, "score": 0, "combo": 0, "best_combo": 0, "hit_n": 0, "perf_n": 0, "miss_n": 0, "waste_n": 0, "wave": 1, "spawn_cd": 0.35, "run_time": 0.0, "beats": [], "parts": [], "rings": [], "floats": [], "flash_t": 0, "gate_flash": 0, "edge_ttl": 0, "banner_left": 0, "banner_txt": "", "ended": false }
+
+var HELP = [
+    "心电峰值滚进「除颤窗口」时，按 空格 或点击屏幕除颤",
+    "命中越靠近窗口中心判定越精准，得分与抢救进度越高",
+    "心搏漏过窗口生命线下降；窗口内乱按算「无效除颤」",
+    "抢救进度满 100% 即成功，生命线归零则失败；R 重开，P / Esc 暂停"
+]
+
+# ==================== 基础工具 ====================
+
+def rnd()
+    rs =(rs * 1103515245 + 12345) % 2147483648
+    return rs / 2147483648.0
+
+def clamp(v, lo, hi)
+    return imath.clampv(v, lo, hi)
+
+def unpack(c)
+    return[c % 256,(c % 65536 - c % 256) / 256, c / 65536]
+
+def ramp(a, b, n)
+    var ua = unpack(a)
+    var ub = unpack(b)
+    var out = []
+    var i = 0
+    while i < n
+        var t = i /(n - 1.0)
+        var r = int(ua[0] +(ub[0] - ua[0]) * t)
+        var g = int(ua[1] +(ub[1] - ua[1]) * t)
+        var bl = int(ua[2] +(ub[2] - ua[2]) * t)
+        arrappend(out, igfx.rgb(r, g, bl))
+        i = i + 1
+    return out
+
+def q(k, n)
+    var i = int(round(k *(n - 1)))
+    if i < 0
+        i = 0
+    if i > n - 1
+        i = n - 1
+    return i
+
+def str2(v)
+    return to_str(round(v * 10.0) / 10.0)
+
+def init_palettes()
+    PAL_TRACE = ramp(igfx.rgb(8, 22, 18), igfx.rgb(61, 255, 174), 32)
+    PAL_GOLD = ramp(igfx.rgb(18, 14, 8), igfx.rgb(255, 203, 114), 32)
+    PAL_CRIT = ramp(igfx.rgb(20, 8, 10), igfx.rgb(255, 106, 125), 32)
+    return true
+
+# ==================== 状态复位 ====================
+
+def reset_game()
+    ST["state"] = "play"
+    ST["life"] = LIFE_MAX
+    ST["recovery"] = 0.0
+    ST["score"] = 0
+    ST["combo"] = 0
+    ST["best_combo"] = 0
+    ST["hit_n"] = 0
+    ST["perf_n"] = 0
+    ST["miss_n"] = 0
+    ST["waste_n"] = 0
+    ST["wave"] = 1
+    ST["spawn_cd"] = 0.35
+    ST["run_time"] = 0.0
+    ST["beats"] = []
+    ST["parts"] = []
+    ST["rings"] = []
+    ST["floats"] = []
+    ST["flash_t"] = 0
+    ST["gate_flash"] = 0
+    ST["edge_ttl"] = 0
+    ST["banner_left"] = 0
+    ST["banner_txt"] = "抢救开始"
+    ST["ended"] = false
+    return true
+
+# ==================== 心搏 ====================
+
+def beat_kind()
+    var r = rnd()
+    if ST["wave"] >= 3 and r < 0.07
+        return 2
+    if r < 0.17
+        return 1
+    return 0
+
+def beat_color(kind)
+    if kind == 1
+        return C_GOLD
+    if kind == 2
+        return C_CRIT
+    return C_TRACE
+
+def beat_pal(kind)
+    if kind == 1
+        return PAL_GOLD
+    if kind == 2
+        return PAL_CRIT
+    return PAL_TRACE
+
+def spawn_beat(force_kind)
+    var k = force_kind
+    if k < 0
+        k = beat_kind()
+    var b = { "x": SPAWN_X, "sx": int(SPAWN_X), "kind": k, "alive": true, "hit": false, "missed": false, "flash": 0, "near": false }
+    arrappend(ST["beats"], b)
+    return b
+
+def beat_speed()
+    var sp = SPEED0 +(ST["wave"] - 1) * 26.0
+    if sp > 405.0
+        sp = 405.0
+    return sp
+
+def beat_gap()
+    var g = 0.92 -(ST["wave"] - 1) * 0.11
+    if ST["wave"] >= 4
+        g = 0.50
+    if g < 0.46
+        g = 0.46
+    return g
+
+# ==================== 特效 ====================
+
+def add_part(x, y, ci)
+    if len(ST["parts"]) > 110
+        return
+    var sp = 90.0 + rnd() * 300.0
+    var ang = rnd() * 360.0
+    var r = 1.6 + rnd() * 2.2
+    var p = { "x": x, "y": y, "vx": sp * imath.cos(imath.radians(ang)), "vy": sp * imath.sin(imath.radians(ang)) - 60.0, "ttl": 16 + int(rnd() * 16), "r": r, "ci": ci }
+    arrappend(ST["parts"], p)
+
+def burst(x, y, n, ci)
+    var i = 0
+    while i < n
+        var sp = 60.0 + rnd() * 340.0
+        var ang = rnd() * 360.0
+        var r = 1.2 + rnd() * 2.0
+        var p = { "x": x, "y": y, "vx": sp * imath.cos(imath.radians(ang)), "vy": sp * imath.sin(imath.radians(ang)) - 90.0, "ttl": 14 + int(rnd() * 18), "r": r, "ci": ci }
+        arrappend(ST["parts"], p)
+        i = i + 1
+
+def add_ring(x, y, kind)
+    var c = C_OK
+    if kind == 1
+        c = C_GOLD
+    if kind == 2
+        c = C_MISS
+    var rg = { "x": x, "y": y, "r": 12.0, "ttl": 18, "grow": 12.0, "kind": kind }
+    arrappend(ST["rings"], rg)
+
+def add_float(x, y, txt, kind)
+    if len(ST["floats"]) > 12
+        return
+    var f = { "x": x, "y": y, "ttl": 34, "txt": txt, "kind": kind }
+    arrappend(ST["floats"], f)
+
+def step_particles(dt)
+    var i = 0
+    while i < len(ST["parts"])
+        var p = ST["parts"][i]
+        p["x"] = p["x"] + p["vx"] * dt
+        p["y"] = p["y"] + p["vy"] * dt
+        p["vy"] = p["vy"] + 210.0 * dt
+        p["ttl"] = p["ttl"] - 1
+        i = i + 1
+    var keep = []
+    i = 0
+    while i < len(ST["parts"])
+        var p2 = ST["parts"][i]
+        if p2["ttl"] > 0 and p2["x"] > PX0 - 40 and p2["x"] < PX1 + 40 and p2["y"] < H
+            arrappend(keep, p2)
+        i = i + 1
+    ST["parts"] = keep
+
+def step_rings()
+    var i = 0
+    while i < len(ST["rings"])
+        var rg = ST["rings"][i]
+        rg["r"] = rg["r"] + rg["grow"]
+        rg["ttl"] = rg["ttl"] - 1
+        i = i + 1
+    var keep = []
+    i = 0
+    while i < len(ST["rings"])
+        var rg2 = ST["rings"][i]
+        if rg2["ttl"] > 0
+            arrappend(keep, rg2)
+        i = i + 1
+    ST["rings"] = keep
+
+def step_floats()
+    var i = 0
+    while i < len(ST["floats"])
+        var f = ST["floats"][i]
+        f["y"] = f["y"] - 1.6
+        f["ttl"] = f["ttl"] - 1
+        i = i + 1
+    var keep = []
+    i = 0
+    while i < len(ST["floats"])
+        var f2 = ST["floats"][i]
+        if f2["ttl"] > 0
+            arrappend(keep, f2)
+        i = i + 1
+    ST["floats"] = keep
+
+# ==================== 判定 ====================
+
+def show_banner(txt, life_frames)
+    ST["banner_txt"] = txt
+    ST["banner_left"] = life_frames
+
+def hit_beat(b, dist)
+    ST["combo"] = ST["combo"] + 1
+    if ST["combo"] > ST["best_combo"]
+        ST["best_combo"] = ST["combo"]
+    ST["hit_n"] = ST["hit_n"] + 1
+    var perfect = dist <= PERF_X
+    if perfect
+        ST["perf_n"] = ST["perf_n"] + 1
+    var cmb = ST["combo"]
+    if cmb > 12
+        cmb = 12
+    var mult = 1.0 + cmb * 0.16
+    if perfect
+        mult = mult * 1.6
+    var gain = 100.0 * mult
+    if b["kind"] == 1
+        gain = gain * 1.5
+    ST["score"] = ST["score"] + int(round(gain))
+    var rec = 2.3
+    if perfect
+        rec = 3.5
+    if b["kind"] == 1
+        rec = rec * 1.35
+    ST["recovery"] = ST["recovery"] + rec
+    if ST["recovery"] > REC_MAX
+        ST["recovery"] = REC_MAX
+    if ST["combo"] % 5 == 0
+        ST["life"] = ST["life"] + 4
+        if ST["life"] > LIFE_MAX
+            ST["life"] = LIFE_MAX
+        add_float(GATE_X, 300, "生命线 +4", 0)
+    b["hit"] = true
+    b["flash"] = 7
+    b["alive"] = false
+    ST["gate_flash"] = 9
+    ST["flash_t"] = 2
+    add_ring(GATE_X, YB - 26, 0)
+    add_ring(GATE_X, YB - 26, 0)
+    burst(GATE_X, YB - 40, 16, 0)
+    var txt = "有效 +" + to_str(int(round(gain)))
+    if perfect
+        txt = "精准 +" + to_str(int(round(gain)))
+    add_float(GATE_X, YB - 150, txt, 0)
+    if perfect and ST["combo"] >= 3
+        add_float(GATE_X, YB - 196, "连击 ×" + to_str(ST["combo"]), 1)
+
+def miss_beat(b)
+    b["missed"] = true
+    b["alive"] = false
+    ST["combo"] = 0
+    ST["miss_n"] = ST["miss_n"] + 1
+    var loss = 12
+    if b["kind"] == 2
+        loss = 20
+    ST["life"] = ST["life"] - loss
+    ST["edge_ttl"] = 14
+    ST["flash_t"] = 3
+    add_float(GATE_X + 40, YB + 96, "漏拍  -" + to_str(loss), 2)
+    add_ring(GATE_X + 40, YB + 40, 2)
+    burst(GATE_X + 40, YB, 8, 2)
+    if ST["life"] < 0
+        ST["life"] = 0
+
+def invalid_shock()
+    ST["combo"] = 0
+    ST["waste_n"] = ST["waste_n"] + 1
+    ST["life"] = ST["life"] - 6
+    if ST["life"] < 0
+        ST["life"] = 0
+    ST["edge_ttl"] = 10
+    add_float(GATE_X, YB + 120, "无效除颤  -6", 2)
+    add_ring(GATE_X, YB, 2)
+    burst(GATE_X, YB - 20, 6, 2)
+
+def shock()
+    if ST["state"] != "play"
+        return
+    var best = none
+    var bd = 9999.0
+    var i = 0
+    while i < len(ST["beats"])
+        var b = ST["beats"][i]
+        if b["hit"] == false and b["missed"] == false
+            var dx = imath.fabs(b["x"] - GATE_X)
+            if dx <= WIN_HALF and dx < bd
+                bd = dx
+                best = b
+        i = i + 1
+    if best == none
+        invalid_shock()
+    else
+        hit_beat(best, bd)
+
+# ==================== 逻辑推进 ====================
+
+def step_beats(dt)
+    var sp = beat_speed()
+    if ST["state"] == "title"
+        sp = 226.0
+    var i = 0
+    while i < len(ST["beats"])
+        var b = ST["beats"][i]
+        b["x"] = b["x"] - sp * dt
+        b["sx"] = int(round(b["x"]))
+        if b["flash"] > 0
+            b["flash"] = b["flash"] - 1
+        if b["near"] == false and b["x"] - GATE_X < 150.0 and b["hit"] == false and b["missed"] == false
+            b["near"] = true
+        if ST["state"] == "play"
+            if b["hit"] == false and b["missed"] == false and b["x"] < GATE_X - WIN_HALF
+                miss_beat(b)
+        i = i + 1
+
+def cull_beats()
+    var keep = []
+    var i = 0
+    while i < len(ST["beats"])
+        var b = ST["beats"][i]
+        var drop = b["x"] < PX0 - 30
+        if b["hit"] and b["flash"] <= 0
+            drop = true
+        if drop == false
+            arrappend(keep, b)
+        i = i + 1
+    ST["beats"] = keep
+
+def wave_name(w)
+    if w == 1
+        return "窦性心律"
+    if w == 2
+        return "心动过速"
+    if w == 3
+        return "房颤"
+    if w == 4
+        return "室性早搏"
+    return "室颤 · 危急"
+
+def step_play(dt)
+    ST["run_time"] = ST["run_time"] + dt
+    ST["spawn_cd"] = ST["spawn_cd"] - dt
+    if ST["spawn_cd"] <= 0.0
+        spawn_beat(-1)
+        ST["spawn_cd"] = beat_gap()
+    step_beats(dt)
+    cull_beats()
+    var want_wave = 1 + int(round(ST["recovery"] / 20.0))
+    if want_wave > 5
+        want_wave = 5
+    if want_wave > ST["wave"]
+        ST["wave"] = want_wave
+        show_banner("第 " + to_str(want_wave) + " 波 · " + wave_name(want_wave), 110)
+    if ST["recovery"] >= REC_MAX
+        ST["state"] = "win"
+    if ST["life"] <= 0
+        ST["state"] = "lose"
+
+def step_title(dt)
+    ST["spawn_cd"] = ST["spawn_cd"] - dt
+    if ST["spawn_cd"] <= 0.0
+        spawn_beat(-1)
+        ST["spawn_cd"] = 0.85
+    step_beats(dt)
+    cull_beats()
+    ST["run_time"] = ST["run_time"] + dt
+
+# ==================== 绘制 ====================
+
+def draw_panel(cv)
+    igfx.vgrad(cv, 0, H, C_BG0, C_BG1, 34)
+    igfx.rect(cv, PX0 - 10, PY0 - 10, PX1 - PX0 + 20, PY1 - PY0 + 20, C_EDGE)
+    igfx.rect(cv, PX0, PY0, PX1 - PX0, PY1 - PY0, C_PANEL)
+    var gx = PX0 + 6
+    while gx < PX1
+        var wcol = C_GRID_MIN
+        if(gx - PX0) % 240 == 0
+            wcol = C_GRID_MAX
+        igfx.line(cv, gx, PY0 + 4, gx, PY1 - 4, wcol)
+        gx = gx + 40
+    var gy = PY0 + 6
+    while gy < PY1
+        var wcol2 = C_GRID_MIN
+        if(gy - PY0) % 160 == 0
+            wcol2 = C_GRID_MAX
+        igfx.line(cv, PX0 + 4, gy, PX1 - 4, gy, wcol2)
+        gy = gy + 40
+    igfx.line(cv, PX0 + 4, YB, PX1 - 4, YB, C_BASE)
+    // 除颤窗口
+    igfx.rect(cv, GATE_X - WIN_HALF, 352, WIN_HALF * 2, 338, C_GATE_FILL)
+    igfx.line(cv, GATE_X - WIN_HALF, 352, GATE_X - WIN_HALF, 690, C_GATE_EDGE)
+    igfx.line(cv, GATE_X + WIN_HALF, 352, GATE_X + WIN_HALF, 690, C_GATE_EDGE)
+    igfx.line(cv, GATE_X - WIN_HALF - 16, 352, GATE_X + WIN_HALF + 16, 352, C_GATE_EDGE)
+    igfx.line(cv, GATE_X - WIN_HALF - 16, 690, GATE_X + WIN_HALF + 16, 690, C_GATE_EDGE)
+    igfx.linew(cv, GATE_X, 352, GATE_X, 690, C_GATE_EDGE, 2)
+    igfx.polyf(cv,[GATE_X - 9, 330, GATE_X + 9, 330, GATE_X, 348], C_GATE_EDGE)
+    igfx.text_c(cv, GATE_X, 320, "除颤窗口", 15, 0, C_DIM)
+    igfx.text_c(cv, GATE_X, 706, "在峰值穿过这条线时按下", 15, 0, C_DIM)
+    igfx.text(cv, PX0 + 22, PY0 + 18, "ECG  II", 16, 0, C_TRACE)
+    igfx.text(cv, PX1 - 22, PY0 + 18, "25 mm/s · 10 mm/mV", 14, 0, C_DIM)
+
+def draw_beat(cv, b)
+    var c = beat_color(b["kind"])
+    var i = 0
+    while i < len(DX)
+        var x0 = b["x"] + DX[i]
+        var y0 = YB + DY[i]
+        var nx = i + 1
+        if nx < len(DX)
+            var x1 = b["x"] + DX[nx]
+            var y1 = YB + DY[nx]
+            igfx.linew(cv, x0, y0, x1, y1, c, 3)
+        i = i + 1
+    igfx.circle(cv, b["x"], YB, 6, c)
+
+def draw_beats(cv)
+    var i = 0
+    while i < len(ST["beats"])
+        var b = ST["beats"][i]
+        if b["hit"] == false and b["missed"] == false
+            draw_beat(cv, b)
+        i = i + 1
+
+def draw_parts(cv)
+    var i = 0
+    while i < len(ST["parts"])
+        var p = ST["parts"][i]
+        var pal = PAL_TRACE
+        if p["ci"] == 1
+            pal = PAL_GOLD
+        if p["ci"] == 2
+            pal = PAL_CRIT
+        var col = pal[q(p["ttl"] / 30.0 * 0.7, 32)]
+        igfx.circle(cv, p["x"], p["y"], p["r"], col)
+        i = i + 1
+
+def draw_rings(cv)
+    var i = 0
+    while i < len(ST["rings"])
+        var rg = ST["rings"][i]
+        var f = rg["ttl"] / 18.0
+        var pal = PAL_TRACE
+        if rg["kind"] == 1
+            pal = PAL_GOLD
+        if rg["kind"] == 2
+            pal = PAL_CRIT
+        var col = pal[q(f * 0.9, 32)]
+        igfx.circle(cv, rg["x"], rg["y"], rg["r"], col)
+        i = i + 1
+
+def draw_floats(cv)
+    var i = 0
+    while i < len(ST["floats"])
+        var f = ST["floats"][i]
+        var k = f["ttl"] / 34.0
+        var pal = PAL_TRACE
+        if f["kind"] == 1
+            pal = PAL_GOLD
+        if f["kind"] == 2
+            pal = PAL_CRIT
+        var col = pal[q(k * 0.9, 32)]
+        igfx.text_c(cv, f["x"], f["y"], f["txt"], 22, 1, col)
+        i = i + 1
+
+def life_color(v)
+    if v > 62
+        return PAL_TRACE[28]
+    if v > 34
+        return PAL_GOLD[26]
+    return PAL_CRIT[26]
+
+def draw_hud(cv)
+    // 患者卡
+    igfx.rect(cv, 46, 26, 406, 114, igfx.rgb(8, 20, 31))
+    igfx.text(cv, 70, 44, "ICU · 03 床", 17, 0, C_DIM)
+    igfx.text(cv, 70, 68, "患者 林彦 · 47 岁", 16, 0, C_SOFT)
+    var hr = 96 + ST["miss_n"] * 5 + ST["wave"] * 5
+    if hr > 186
+        hr = 186
+    if ST["life"] < 45
+        hr = hr + 14
+    var hcol = C_OK
+    if ST["life"] < 62
+        hcol = C_GOLD
+    if ST["life"] < 34
+        hcol = C_CRIT
+    igfx.text(cv, 70, 96, to_str(hr), 40, 1, hcol)
+    igfx.text(cv, 178, 130, "bpm", 16, 0, C_DIM)
+    var spo = 99 - ST["miss_n"] * 2 - int(round((LIFE_MAX - ST["life"]) * 0.28))
+    if spo < 62
+        spo = 62
+    igfx.text(cv, 300, 66, "SpO₂ " + to_str(spo) + "%", 18, 0, C_SOFT)
+    igfx.text(cv, 300, 96, "血压 96/62", 16, 0, C_DIM)
+    // 得分 / 连击
+    igfx.text_c(cv, 700, 34, "得分", 17, 0, C_DIM)
+    igfx.text_c(cv, 700, 74, to_str(ST["score"]), 42, 1, C_TXT)
+    var ccol = C_DIM
+    if ST["combo"] >= 3
+        ccol = PAL_GOLD[30]
+    igfx.text_c(cv, 700, 122, "连击 ×" + to_str(ST["combo"]), 18, 0, ccol)
+    // 恢复度
+    var pct = int(round(ST["recovery"] * 100.0 / REC_MAX))
+    igfx.text(cv, 1394, 30, "抢救进度", 16, 0, C_DIM)
+    igfx.text(cv, 1394, 56, to_str(pct) + "%", 22, 1, C_OK)
+    igfx.rect(cv, 1074, 96, 320, 22, igfx.rgb(10, 26, 38))
+    var rw = 312.0 * ST["recovery"] / REC_MAX
+    if rw > 0.0
+        igfx.rect(cv, 1078, 100, rw, 14, C_OK)
+    igfx.text(cv, 1394, 120, "第 " + to_str(ST["wave"]) + " 波 · " + wave_name(ST["wave"]), 16, 0, C_SOFT)
+    // 生命线
+    igfx.text(cv, 46, 806, "生命线 " + to_str(int(round(ST["life"]))), 17, 0, C_SOFT)
+    igfx.text(cv, 1394, 806, "空格 / 点击 除颤 · R 重开 · P/Esc 暂停", 15, 0, C_DIM)
+    igfx.rect(cv, 46, 828, 1348, 28, igfx.rgb(10, 26, 38))
+    var lw = 1340.0 * ST["life"] / LIFE_MAX
+    if lw > 0.0
+        igfx.rect(cv, 50, 832, lw, 20, life_color(ST["life"]))
+
+def draw_fx(cv)
+    // 全屏闪光
+    if ST["flash_t"] > 0
+        var fc = igfx.rgb(13, 74, 56)
+        if ST["combo"] <= 0
+            fc = igfx.rgb(74, 15, 24)
+        igfx.rect(cv, 0, 0, W, H, fc)
+    // 边缘警示
+    if ST["edge_ttl"] > 0
+        var a = 0.45 + 0.55 * imath.fabs(imath.sin(ST["frame"] * 12.0))
+        var ec = PAL_CRIT[q(a * 0.85, 32)]
+        igfx.rect(cv, 0, 0, W, 8, ec)
+        igfx.rect(cv, 0, H - 8, W, H, ec)
+        igfx.rect(cv, 0, 0, 8, H, ec)
+        igfx.rect(cv, W - 8, 0, W, H, ec)
+    // 横幅
+    if ST["banner_left"] > 0
+        var bc = PAL_GOLD[q(ST["banner_left"] / 110.0 * 0.85 + 0.1, 32)]
+        igfx.text_c(cv, W / 2.0, 206, ST["banner_txt"], 34, 1, bc)
+
+def draw_field(cv)
+    draw_panel(cv)
+    draw_beats(cv)
+    draw_parts(cv)
+    draw_rings(cv)
+    draw_floats(cv)
+    draw_hud(cv)
+    draw_fx(cv)
+
+def draw_title(cv)
+    draw_field(cv)
+    igfx.rect(cv, 0, 0, W, H, igfx.rgb(3, 6, 10))
+    igfx.rect(cv, 248, 186, 944, 514, igfx.rgb(8, 19, 31))
+    igfx.text_c(cv, W / 2.0, 268, "抢救生命线", 84, 1, C_TXT)
+    igfx.text_c(cv, W / 2.0, 344, "在心跳越过抢救线之前，按下除颤", 27, 0, C_SOFT)
+    igfx.text_c(cv, W / 2.0, 392, "ICU · 03 床　患者 林彦 47 岁　室性心动过速", 17, 0, C_DIM)
+    igfx.text_c(cv, W / 2.0, 452, "心电峰值滚进「除颤窗口」时，按 空格 或点击屏幕", 20, 0, C_DIM)
+    igfx.text_c(cv, W / 2.0, 488, "命中越靠近窗口中心，判定越精准，得分与抢救进度越高", 20, 0, C_DIM)
+    igfx.text_c(cv, W / 2.0, 524, "心搏漏过窗口，生命线下降；窗口内乱按算「无效除颤」", 20, 0, C_DIM)
+    igfx.text_c(cv, W / 2.0, 560, "抢救进度满 100% 即抢救成功，生命线归零则抢救失败", 20, 0, C_DIM)
+    var a = 0.5 + 0.5 * imath.sin(ST["frame"] * 3.0)
+    var gcol = PAL_GOLD[q(0.35 + a * 0.6, 32)]
+    igfx.text_c(cv, W / 2.0, 640, "点击任意处开始抢救", 32, 1, gcol)
+
+def draw_end(cv)
+    var win = ST["state"] == "win"
+    var c = C_OK
+    var head = "抢救成功"
+    var sub = "生命体征恢复平稳"
+    if win == false
+        c = C_MISS
+        head = "生命线中断"
+        sub = "抢救失败，请再来一次"
+    igfx.rect(cv, 0, 0, W, H, igfx.rgb(4, 7, 13))
+    igfx.rect(cv, 320, 236, 800, 428, igfx.rgb(9, 21, 32))
+    igfx.text_c(cv, W / 2.0, 306, head, 72, 1, c)
+    igfx.text_c(cv, W / 2.0, 366, sub, 22, 0, C_SOFT)
+    igfx.text_c(cv, W / 2.0, 434, "得分　" + to_str(ST["score"]), 30, 1, C_TXT)
+    igfx.text_c(cv, W / 2.0, 486, "最高连击　×" + to_str(ST["best_combo"]) + "　　精准除颤　" + to_str(ST["perf_n"]) + " 次", 20, 0, C_SOFT)
+    igfx.text_c(cv, W / 2.0, 522, "成功除颤　" + to_str(ST["hit_n"]) + " 次　　漏拍　" + to_str(ST["miss_n"]) + " 次　　抢救进度　" + to_str(int(round(ST["recovery"]))) + "%", 20, 0, C_SOFT)
+    igfx.text_c(cv, W / 2.0, 558, "存活时间　" + str2(ST["run_time"]) + " 秒", 18, 0, C_DIM)
+    igfx.text_c(cv, W / 2.0, 616, "点击 / 按 R 再来一次　·　Esc 退出", 26, 1, PAL_GOLD[30])
+
+# ==================== 对局更新 ====================
+
+def play_update(dt)
+    ST["frame"] = ST["frame"] + 1
+    if ST["state"] == "play"
+        step_play(dt)
+    else
+        step_beats(dt)
+        cull_beats()
+        ST["run_time"] = ST["run_time"] + dt
+    step_particles(dt)
+    step_rings()
+    step_floats()
+    if ST["flash_t"] > 0
+        ST["flash_t"] = ST["flash_t"] - 1
+    if ST["gate_flash"] > 0
+        ST["gate_flash"] = ST["gate_flash"] - 1
+    if ST["edge_ttl"] > 0
+        ST["edge_ttl"] = ST["edge_ttl"] - 1
+    if ST["banner_left"] > 0
+        ST["banner_left"] = ST["banner_left"] - 1
+    // 除颤输入：点击或空格 / 回车
+    var clk = igfx.click(SC)
+    if clk == false
+        if igfx.pressed(32)
+            clk = true
+        else
+            if igfx.pressed(13)
+                clk = true
+    if clk
+        shock()
+    // 进入结算：写最高分 + 本地榜
+    if ST["state"] == "win" or ST["state"] == "lose"
+        if ST["ended"] == false
+            ST["ended"] = true
+            iscene.end(SC, ST["score"])
+            isave.set_max("lifeline", "combo", ST["best_combo"])
+            isave.set_max("lifeline", "wave", ST["wave"])
+            isave.set_max("lifeline", "time", int(ST["run_time"]))
+    return true
+
+# ==================== 主循环（iscene 外壳样板） ====================
+
+def main()
+    var spec = {
+        "w": W, "h": H, "title": "抢救生命线", "id": "lifeline", "name": "抢救生命线",
+        "help": HELP
+    }
+    var S = iscene.create(spec)
+    SC = S
+    if iscene.cv(S) == none
+        print("建窗失败：", igfx.libs())
+        return false
+    var cv = iscene.cv(S)
+    init_palettes()
+    ST["state"] = "title"
+    ST["beats"] = []
+    ST["parts"] = []
+    ST["rings"] = []
+    ST["floats"] = []
+    ST["frame"] = 0
+    ST["spawn_cd"] = 0.8
+    while iscene.begin(S)
+        var act = iscene.input(S)
+        if act == "start" or act == "restart"
+            reset_game()
+            iscene.start(S)
+        if iscene.playing(S)
+            play_update(iscene.dt(S))
+        elif iscene.title(S)
+            ST["frame"] = ST["frame"] + 1
+            step_title(STEP)
+            step_particles(STEP)
+            step_rings()
+            step_floats()
+        if iscene.title(S)
+            draw_title(cv)
+        elif iscene.over(S)
+            draw_end(cv)
+        else
+            draw_field(cv)
+        iscene.render(S)
+    iscene.finish(S)
+    print("结束")
+    return true
+
+main()

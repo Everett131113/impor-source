@@ -1,0 +1,2220 @@
+// ============================================================
+// 《雨夜峡谷 · 三路》 Rain Rift · 三线推塔
+// ------------------------------------------------------------
+//   雨夜里的都城被划成三条街：上路、中路、下路。
+//   街与街之间是楼和巷子（野区），谁都能从巷子里绕过去偷袭。
+//   两边各一座水晶，每条路上三座塔。
+//
+//   WASD 移动（上下就是上下）   鼠标瞄方向
+//   J 普攻（自动锁最近的敌人，没兵就砸塔）
+//   K / L 随流派而变
+//   空格 回泉水      R 重开      ESC 退出
+//
+//   纯 Impor · igfx（无音频）
+// ============================================================
+
+import igfx
+import imath as math
+var W = 960
+var H = 620
+var TOP = 58
+var BOT = 556
+
+// 世界：4800 × 2100，三条横街 + 五条纵巷
+var WW = 4800
+var WH = 2100
+var LANE1 = 430
+var LANE2 = 1050
+var LANE3 = 1670
+var LANES = [430, 1050, 1670]
+var TXS = [760, 1420, 2080, 2720, 3380, 4040]
+var BANDS = [40, 320, 540, 940, 1160, 1560, 1780, 2060]
+
+var CAMX = 0.0
+var CAMY = 0.0
+var CXI = 0
+var CYI = 0
+var OX = 0
+var OY = 0
+
+var ZONE = []
+var BLD = []
+var WC = none
+
+var CV = none
+var BG = none
+var RAIN = none
+var RAIN2 = none
+var KEYC = 0
+
+// 预烘精灵（key 色抠图）
+var SP_HB = none
+var SP_HR = none
+var SP_MB = none
+var SP_MR = none
+var SP_TB = none
+var SP_TR = none
+var SP_GB = none
+var SP_GR = none
+var SP_R1 = none
+var SP_R2 = none
+var SP_R3 = none
+var SP_GLOWB = none
+var SP_GLOWR = none
+var SP_ARC = none
+var SP_DSH = none
+var SP_SPL = none
+var SP_ZONE = none
+var SP_ZONE2 = none
+var SP_BURST = none
+var SP_SHIELD = none
+var BURST = []
+var MM = none
+var SKBG = none
+var HUDTOP = none
+var SPL = []
+var POP = []
+var SPARK = []
+
+var ST = { }
+var PL = { }
+var EN = { }
+var MN = []
+var PR = []
+var TOW = []
+var BAS = []
+
+var C_TXT = 0
+var C_DIM = 0
+var C_WARM = 0
+var C_RED = 0
+var C_BLUE = 0
+var C_GRN = 0
+
+var K_W = 87
+var K_A = 65
+var K_S = 83
+var K_D = 68
+var K_J = 74
+var K_K = 75
+var K_L = 76
+var K_R = 82
+var K_SP = 32
+
+def setup_colors()
+    C_TXT = igfx.rgb(232, 238, 248)
+    C_DIM = igfx.rgb(112, 122, 140)
+    C_WARM = igfx.rgb(240, 198, 116)
+    C_RED = igfx.rgb(214, 88, 80)
+    C_BLUE = igfx.rgb(96, 158, 226)
+    C_GRN = igfx.rgb(120, 200, 156)
+    KEYC = igfx.rgb(255, 0, 255)
+    return true
+
+// ---------- 流派 ----------
+// 0 伞客：快、脆、贴近了打
+// 1 铁壁：厚、慢、横扫范围大
+// 2 雨师：远程普攻、技能加成高、蓝多
+def build_name(b)
+    if b == 1
+        return "铁壁"
+    if b == 2
+        return "雨师"
+    return "伞客"
+
+def build_tag(b)
+    if b == 1
+        return "厚甲慢步，横扫把敌人推开"
+    if b == 2
+        return "远程点射，技能伤害更高"
+    return "极快普攻，突进冷却更短"
+
+def skill_k_name(b)
+    if b == 1
+        return "顶盾横扫"
+    if b == 2
+        return "落雷圈"
+    return "三连斩"
+
+def skill_l_name(b)
+    if b == 1
+        return "撞角"
+    if b == 2
+        return "雷步"
+    return "二段闪"
+
+def apply_build(h, b)
+    h["build"] = b
+    h["shield"] = 0.0
+    h["recast"] = 0.0
+    h["cdjmax"] = 0.5
+    h["cdkmax"] = 4.2
+    h["cdlmax"] = 7.0
+    h["rng"] = 210.0
+    h["swrad"] = 132.0
+    h["skmul"] = 1.0
+    h["armor"] = 0.0
+    h["hpgrow"] = 55
+    h["atkgrow"] = 4
+    h["mpre"] = 9.0
+    if b == 0
+        h["maxhp"] = 560
+        h["hp"] = 560
+        h["atk"] = 34
+        h["spd"] = 270.0
+        h["cdjmax"] = 0.32
+        h["cdlmax"] = 5.4
+        h["atkgrow"] = 5
+    if b == 1
+        h["maxhp"] = 880
+        h["hp"] = 880
+        h["maxmp"] = 220
+        h["mp"] = 220
+        h["atk"] = 26
+        h["spd"] = 200.0
+        h["cdkmax"] = 3.4
+        h["armor"] = 0.14
+        h["hpgrow"] = 88
+        h["mpre"] = 7.0
+    if b == 2
+        h["maxhp"] = 520
+        h["hp"] = 520
+        h["maxmp"] = 340
+        h["mp"] = 340
+        h["atk"] = 25
+        h["spd"] = 224.0
+        h["rng"] = 330.0
+        h["skmul"] = 1.34
+        h["mpre"] = 13.0
+        h["cdkmax"] = 4.6
+    return true
+
+// ---------- 地形：三条街 + 纵巷 + 楼群 ----------
+def strip_road(yc)
+    var y0 = yc - 96
+    igfx.rect(BG, 0, y0, WW, 192, igfx.rgb(29, 34, 43))
+    igfx.rect(BG, 0, y0, WW, 3, igfx.rgb(53, 61, 76))
+    igfx.rect(BG, 0, y0 + 189, WW, 3, igfx.rgb(53, 61, 76))
+    igfx.rect(BG, 0, yc - 46, WW, 92, igfx.rgb(33, 39, 49))
+    igfx.rect(BG, 0, yc - 30, WW, 60, igfx.rgb(35, 42, 53))
+    var i = 0
+    while i < 115
+        igfx.rect(BG, i * 42, yc - 1, 22, 3, igfx.rgb(78, 74, 60))
+        i = i + 1
+    // 湿地面反光与裂纹
+    i = 0
+    while i < 78
+        var wx =(i * 173 + yc * 7) %(WW - 220)
+        var wy = y0 + 8 +(i * 47) % 176
+        var ww2 = 50 +(i * 29) % 190
+        igfx.rect(BG, wx, wy, ww2, 1, igfx.rgb(43, 50, 63))
+        i = i + 1
+    i = 0
+    while i < 26
+        var ux =(i * 311 + yc * 3) %(WW - 40)
+        var uy = y0 + 14 +(i * 71) % 168
+        igfx.rect(BG, ux, uy, 18, 1, igfx.rgb(22, 26, 33))
+        igfx.rect(BG, ux + 6, uy + 3, 12, 1, igfx.rgb(24, 28, 35))
+        i = i + 1
+    return true
+
+def strip_vert(x0, x1)
+    var w = x1 - x0
+    igfx.rect(BG, x0, 300, w, 1520, igfx.rgb(29, 34, 43))
+    igfx.rect(BG, x0, 300, 3, 1520, igfx.rgb(53, 61, 76))
+    igfx.rect(BG, x1 - 3, 300, 3, 1520, igfx.rgb(53, 61, 76))
+    var cx = x0 + int(w * 0.5)
+    var i = 0
+    while i < 76
+        igfx.rect(BG, cx - 1, 320 + i * 20, 3, 10, igfx.rgb(76, 72, 58))
+        i = i + 1
+    // 巷子里堆的杂物与积水，别让野区是一片空黑
+    i = 0
+    while i < 26
+        var qx = x0 + 12 +(i * 53) %(w - 40)
+        var qy = 340 +(i * 137) % 1460
+        var qm = i % 4
+        if qm == 0
+            igfx.rect(BG, qx, qy, 18, 12, igfx.rgb(26, 30, 38))
+            igfx.rect(BG, qx, qy, 18, 2, igfx.rgb(46, 52, 64))
+        elif qm == 1
+            igfx.rect(BG, qx, qy, 26, 8, igfx.rgb(33, 40, 50))
+            igfx.rect(BG, qx + 3, qy + 1, 18, 3, igfx.rgb(48, 58, 72))
+        else
+            igfx.rect(BG, qx, qy, 12, 3, igfx.rgb(24, 28, 36))
+        i = i + 1
+    return true
+
+def draw_block(bx, by, bw, bh, seed)
+    igfx.rect(BG, bx + 10, by + 12, bw, bh, igfx.rgb(10, 13, 18))
+    igfx.rect(BG, bx, by, bw, bh, igfx.rgb(24, 28, 36))
+    igfx.rect(BG, bx, by, bw, 2, igfx.rgb(47, 54, 68))
+    igfx.rect(BG, bx, by, 2, bh, igfx.rgb(38, 44, 56))
+    igfx.rect(BG, bx, by + bh - 2, bw, 2, igfx.rgb(13, 16, 21))
+    igfx.rect(BG, bx + 12, by + 16, 24, 15, igfx.rgb(17, 21, 28))
+    igfx.rect(BG, bx + 12, by + 16, 24, 2, igfx.rgb(40, 47, 60))
+    igfx.rect(BG, bx + bw - 48, by + bh - 54, 32, 24, igfx.rgb(16, 20, 27))
+    igfx.rect(BG, bx + bw - 48, by + bh - 54, 32, 2, igfx.rgb(36, 42, 54))
+    var mx = bx + 24 +(seed * 31) % 70
+    var my = by + 42 +(seed * 17) % 90
+    igfx.rect(BG, mx, my, 3, 3, igfx.rgb(128, 108, 68))
+    igfx.rect(BG, bx + 34, by + bh - 34, 3, 3, igfx.rgb(96, 84, 56))
+    // 窗：整栋楼的窗格，少数亮着灯
+    var cols = int((bw - 26) / 22)
+    var rows = int((bh - 40) / 26)
+    var r = 0
+    while r < rows
+        var c = 0
+        while c < cols
+            var gx = bx + 14 + c * 22
+            var gy = by + 16 + r * 26
+            var k =(seed * 13 + r * 7 + c * 29) % 13
+            if k == 0
+                igfx.rect(BG, gx - 3, gy - 3, 18, 20, igfx.rgb(52, 46, 34))
+                igfx.rect(BG, gx, gy, 12, 14, igfx.rgb(178, 152, 98))
+            elif k == 6
+                igfx.rect(BG, gx - 3, gy - 3, 18, 20, igfx.rgb(34, 44, 58))
+                igfx.rect(BG, gx, gy, 12, 14, igfx.rgb(96, 120, 148))
+            elif k == 9
+                igfx.rect(BG, gx, gy, 12, 14, igfx.rgb(104, 92, 70))
+            else
+                igfx.rect(BG, gx, gy, 12, 14, igfx.rgb(30, 35, 44))
+                igfx.rect(BG, gx, gy, 12, 2, igfx.rgb(38, 44, 55))
+            c = c + 1
+        r = r + 1
+    // 楼顶天线与招牌
+    var s5 = seed % 5
+    if s5 == 0
+        igfx.rect(BG, bx + 30, by - 26, 2, 26, igfx.rgb(38, 43, 54))
+        igfx.rect(BG, bx + 28, by - 29, 6, 4, igfx.rgb(168, 62, 58))
+    var s4 = seed % 4
+    if s4 == 1
+        igfx.rect(BG, bx + 16, by + bh - 20, 46, 8, igfx.rgb(40, 26, 30))
+        igfx.rect(BG, bx + 18, by + bh - 18, 42, 4, igfx.rgb(148, 58, 66))
+    if s4 == 2
+        igfx.rect(BG, bx + bw - 22, by + 18, 6, 40, igfx.rgb(24, 40, 44))
+        igfx.rect(BG, bx + bw - 20, by + 20, 3, 36, igfx.rgb(64, 148, 140))
+    // 沿街店铺：底边一排橱窗与雨棚，让楼群读成街道
+    igfx.rect(BG, bx - 2, by + bh - 3, bw + 4, 3, igfx.rgb(16, 19, 25))
+    var sx = bx + 8
+    var sc = 0
+    var sn = int((bw - 16) / 30)
+    while sc < sn
+        var kk =(seed * 7 + sc * 5) % 7
+        var ux2 = sx + sc * 30
+        if kk == 0
+            igfx.rect(BG, ux2, by + bh - 34, 20, 16, igfx.rgb(142, 112, 66))
+            igfx.rect(BG, ux2 - 2, by + bh - 50, 24, 14, igfx.rgb(28, 30, 36))
+            igfx.rect(BG, ux2 - 2, by + bh - 50, 24, 3, igfx.rgb(96, 56, 54))
+        elif kk == 3
+            igfx.rect(BG, ux2, by + bh - 34, 20, 16, igfx.rgb(60, 82, 96))
+            igfx.rect(BG, ux2 - 2, by + bh - 50, 24, 14, igfx.rgb(26, 30, 36))
+            igfx.rect(BG, ux2 - 2, by + bh - 50, 24, 3, igfx.rgb(52, 92, 92))
+        elif kk == 5
+            igfx.rect(BG, ux2, by + bh - 34, 20, 16, igfx.rgb(112, 84, 54))
+            igfx.rect(BG, ux2 - 2, by + bh - 50, 24, 14, igfx.rgb(24, 26, 32))
+        else
+            igfx.rect(BG, ux2, by + bh - 34, 20, 14, igfx.rgb(15, 19, 25))
+            igfx.rect(BG, ux2, by + bh - 22, 20, 2, igfx.rgb(38, 44, 54))
+        sc = sc + 1
+    arrappend(BLD, { "x": bx, "y": by, "w": bw, "h": bh })
+    return true
+
+def bake_blocks()
+    var bi = 0
+    while bi < 4
+        var by0 = BANDS[bi * 2]
+        var by1 = BANDS[bi * 2 + 1]
+        var bh = by1 - by0 - 34
+        var i = 0
+        while i < 21
+            var bx = 470 + i * 192
+            var bw = 156 +(i * 37) % 24
+            var skip = false
+            if bx < 540
+                skip = true
+            if bx + bw > 4260
+                skip = true
+            var m9 = i % 9
+            if m9 == 4
+                skip = true
+            if m9 == 8
+                skip = true
+            if bx > 1440
+                if bx < 1690
+                    skip = true
+            if bx > 2220
+                if bx < 2470
+                    skip = true
+            if bx > 3100
+                if bx < 3350
+                    skip = true
+            if skip == false
+                draw_block(bx, by0 + 14, bw, bh, i + bi * 5)
+            i = i + 1
+        bi = bi + 1
+    return true
+
+def bake_road_fx()
+    var li = 0
+    while li < 3
+        var ly = LANES[li]
+        var i = 0
+        while i < 42
+            var px =(i * 137 + li * 61) %(WW - 90)
+            var py = ly - 74 +(i * 53) % 150
+            var pw = 30 +(i * 19) % 54
+            igfx.rect(BG, px, py, pw, 2, igfx.rgb(46, 55, 70))
+            igfx.rect(BG, px + 5, py - 2, pw - 12, 1, igfx.rgb(66, 78, 96))
+            i = i + 1
+        i = 0
+        while i < 19
+            var lx = 120 + i * 256
+            // 路灯杆 + 洒下来的暖光
+            igfx.rect(BG, lx - 1, ly - 92, 3, 40, igfx.rgb(28, 32, 39))
+            igfx.rect(BG, lx - 6, ly - 96, 13, 5, igfx.rgb(34, 38, 46))
+            igfx.rect(BG, lx - 5, ly - 92, 11, 3, igfx.rgb(150, 130, 82))
+            igfx.rect(BG, lx - 40, ly - 88, 80, 5, igfx.rgb(48, 45, 36))
+            igfx.rect(BG, lx - 30, ly - 83, 60, 5, igfx.rgb(62, 57, 42))
+            igfx.rect(BG, lx - 20, ly - 78, 40, 4, igfx.rgb(74, 68, 48))
+            // 湿路面上的灯影：一片光斑 + 几道细碎反光
+            igfx.rect(BG, lx - 26, ly - 8, 52, 18, igfx.rgb(40, 39, 33))
+            igfx.rect(BG, lx - 14, ly - 4, 28, 10, igfx.rgb(52, 49, 39))
+            igfx.rect(BG, lx - 3, ly - 34, 3, 30, igfx.rgb(58, 54, 42))
+            igfx.rect(BG, lx + 9, ly - 22, 2, 18, igfx.rgb(48, 45, 36))
+            igfx.rect(BG, lx - 13, ly - 18, 2, 14, igfx.rgb(46, 43, 35))
+            igfx.rect(BG, lx - 40, ly - 62, 80, 6, igfx.rgb(36, 38, 42))
+            igfx.rect(BG, lx - 28, ly - 61, 56, 5, igfx.rgb(43, 44, 46))
+            igfx.rect(BG, lx - 7, ly - 59, 14, 3, igfx.rgb(70, 66, 56))
+            i = i + 1
+        li = li + 1
+    return true
+
+def bake_bg()
+    BG = igfx.sub(WW, WH)
+    igfx.rect(BG, 0, 0, WW, WH, igfx.rgb(14, 17, 23))
+    var i = 0
+    while i < 720
+        var nx =(i * 271) %(WW - 6)
+        var ny =(i * 197) %(WH - 6)
+        igfx.rect(BG, nx, ny, 3, 2, igfx.rgb(19, 23, 30))
+        i = i + 1
+    strip_road(LANE1)
+    strip_road(LANE2)
+    strip_road(LANE3)
+    strip_vert(40, 470)
+    strip_vert(1480, 1660)
+    strip_vert(2260, 2440)
+    strip_vert(3140, 3320)
+    strip_vert(4330, 4760)
+    bake_blocks()
+    bake_road_fx()
+    igfx.rect(BG, 0, 0, WW, 60, igfx.rgb(6, 8, 12))
+    igfx.rect(BG, 0, WH - 40, WW, 40, igfx.rgb(6, 8, 12))
+    return true
+
+// 雨丝烘两帧，交替贴，像在下
+def bake_rain(oy)
+    var cv = igfx.sub(W, H)
+    igfx.rect(cv, 0, 0, W, H, KEYC)
+    var i = 0
+    while i < 180
+        var x =(i * 149) % W
+        var y =(i * 83 + oy * 37) % H
+        var ln = 8 +(i * 5) % 8
+        var sd = 2 +(i % 3)
+        var cc = igfx.rgb(36, 44, 56)
+        var m4 = i % 6
+        if m4 == 0
+            cc = igfx.rgb(74, 88, 108)
+        if m4 == 3
+            cc = igfx.rgb(50, 60, 76)
+        igfx.line(cv, x, y, x + sd, y + ln, cc)
+        i = i + 1
+    return cv
+
+// ---------- 精灵烘焙 ----------
+def bake_hero_sp(team)
+    var cv = igfx.sub(64, 80)
+    igfx.rect(cv, 0, 0, 64, 80, KEYC)
+    var coat = igfx.rgb(38, 54, 80)
+    var coat2 = igfx.rgb(24, 34, 50)
+    var skin = igfx.rgb(222, 210, 196)
+    var umb = igfx.rgb(54, 88, 128)
+    var umb2 = igfx.rgb(34, 56, 86)
+    var rim = igfx.rgb(118, 158, 206)
+    if team == 1
+        coat = igfx.rgb(84, 44, 48)
+        coat2 = igfx.rgb(54, 28, 32)
+        umb = igfx.rgb(126, 60, 60)
+        umb2 = igfx.rgb(82, 38, 40)
+        rim = igfx.rgb(210, 132, 118)
+    igfx.polyf(cv,[32, 75, 44, 71, 32, 68, 20, 71], igfx.rgb(9, 11, 16))
+    igfx.polyf(cv,[7, 22, 12, 13, 21, 6, 32, 4, 43, 6, 52, 13, 57, 22], umb)
+    igfx.line(cv, 7, 22, 57, 22, umb2)
+    igfx.line(cv, 32, 4, 32, 21, umb2)
+    igfx.line(cv, 16, 9, 16, 21, umb2)
+    igfx.line(cv, 48, 9, 48, 21, umb2)
+    igfx.line(cv, 30, 21, 36, 52, igfx.rgb(70, 74, 86))
+    igfx.rect(cv, 27, 60, 5, 11, coat2)
+    igfx.rect(cv, 34, 60, 5, 11, coat2)
+    igfx.polyf(cv,[24, 38, 40, 38, 44, 62, 20, 62], coat)
+    igfx.polyf(cv,[20, 62, 44, 62, 42, 66, 22, 66], coat2)
+    igfx.polyf(cv,[26, 38, 38, 38, 35, 45, 29, 45], coat2)
+    igfx.line(cv, 32, 45, 32, 62, coat2)
+    igfx.line(cv, 24, 40, 22, 60, rim)
+    igfx.polyf(cv,[39, 40, 45, 42, 43, 55, 38, 53], coat)
+    igfx.circle(cv, 32, 30, 8, skin)
+    igfx.polyf(cv,[24, 28, 40, 28, 38, 22, 26, 22], coat2)
+    igfx.rect(cv, 26, 29, 3, 2, igfx.rgb(24, 26, 32))
+    igfx.rect(cv, 36, 29, 3, 2, igfx.rgb(24, 26, 32))
+    igfx.line(cv, 24, 32, 24, 38, rim)
+    return cv
+
+def bake_minion_sp(team)
+    var cv = igfx.sub(28, 36)
+    igfx.rect(cv, 0, 0, 28, 36, KEYC)
+    var body = igfx.rgb(64, 106, 158)
+    var dark = igfx.rgb(30, 48, 74)
+    var helm = igfx.rgb(96, 148, 208)
+    if team == 1
+        body = igfx.rgb(158, 72, 68)
+        dark = igfx.rgb(80, 32, 34)
+        helm = igfx.rgb(206, 100, 92)
+    igfx.polyf(cv,[14, 33, 23, 30, 14, 27, 5, 30], igfx.rgb(9, 11, 16))
+    igfx.rect(cv, 10, 24, 3, 7, dark)
+    igfx.rect(cv, 15, 24, 3, 7, dark)
+    igfx.polyf(cv,[8, 16, 20, 16, 22, 27, 6, 27], body)
+    igfx.polyf(cv,[8, 16, 20, 16, 19, 20, 9, 20], dark)
+    igfx.circle(cv, 14, 13, 6, helm)
+    igfx.polyf(cv,[8, 11, 20, 11, 14, 4], dark)
+    igfx.line(cv, 20, 14, 24, 26, igfx.rgb(74, 78, 92))
+    igfx.line(cv, 8, 18, 6, 26, dark)
+    return cv
+
+def bake_tower_sp(team)
+    var cv = igfx.sub(76, 148)
+    igfx.rect(cv, 0, 0, 76, 148, KEYC)
+    var st = igfx.rgb(62, 74, 96)
+    var st2 = igfx.rgb(40, 48, 64)
+    var lamp = igfx.rgb(240, 198, 116)
+    if team == 1
+        st = igfx.rgb(96, 68, 64)
+        st2 = igfx.rgb(62, 42, 40)
+        lamp = igfx.rgb(240, 168, 116)
+    igfx.polyf(cv,[38, 146, 70, 138, 38, 130, 6, 138], igfx.rgb(8, 10, 15))
+    igfx.polyf(cv,[10, 142, 66, 142, 58, 126, 18, 126], st2)
+    igfx.rect(cv, 14, 126, 48, 3, st)
+    igfx.polyf(cv,[16, 128, 60, 128, 50, 54, 26, 54], st)
+    igfx.polyf(cv,[16, 128, 26, 126, 32, 56, 26, 54], st2)
+    igfx.rect(cv, 36, 56, 1, 70, st2)
+    igfx.rect(cv, 46, 58, 1, 68, st2)
+    igfx.rect(cv, 18, 108, 40, 3, st2)
+    igfx.rect(cv, 20, 88, 36, 3, st2)
+    igfx.rect(cv, 22, 70, 32, 2, st2)
+    igfx.polyf(cv,[18, 54, 58, 54, 50, 40, 26, 40], st2)
+    igfx.rect(cv, 24, 40, 28, 3, st)
+    igfx.circle(cv, 38, 34, 11, igfx.rgb(28, 25, 20))
+    igfx.circle(cv, 38, 34, 7, igfx.rgb(120, 96, 58))
+    igfx.circle(cv, 38, 34, 4, lamp)
+    igfx.circle(cv, 38, 34, 2, igfx.rgb(255, 244, 216))
+    igfx.line(cv, 40, 58, 40, 122, igfx.rgb(88, 100, 124))
+    return cv
+
+def bake_base_sp(team)
+    var cv = igfx.sub(100, 124)
+    igfx.rect(cv, 0, 0, 100, 124, KEYC)
+    var c1 = igfx.rgb(74, 138, 206)
+    var c2 = igfx.rgb(40, 84, 140)
+    var c3 = igfx.rgb(180, 216, 250)
+    if team == 1
+        c1 = igfx.rgb(206, 92, 84)
+        c2 = igfx.rgb(126, 48, 46)
+        c3 = igfx.rgb(252, 206, 194)
+    igfx.polyf(cv,[50, 122, 74, 112, 50, 102, 26, 112], igfx.rgb(8, 10, 15))
+    igfx.polyf(cv,[26, 114, 74, 114, 68, 104, 32, 104], igfx.rgb(34, 40, 54))
+    igfx.polyf(cv,[50, 78, 88, 108, 50, 116, 12, 108], c2)
+    igfx.polyf(cv,[50, 44, 76, 92, 50, 112, 24, 92], c1)
+    igfx.polyf(cv,[50, 44, 76, 92, 50, 112, 50, 44], c2)
+    igfx.polyf(cv,[50, 62, 62, 94, 50, 104, 38, 94], c3)
+    return cv
+
+def bake_glow(rad, r0, g0, b0)
+    var sz = rad * 2
+    var cv = igfx.sub(sz, sz)
+    igfx.rect(cv, 0, 0, sz, sz, KEYC)
+    var k = 0
+    while k < 10
+        var rr = rad - k * int(rad / 10)
+        if rr > 2
+            var f = k * 3
+            igfx.circle(cv, rad, rad, rr, igfx.rgb(r0 + f, g0 + f, b0 + f))
+        k = k + 1
+    return cv
+
+def bake_arc()
+    var cv = igfx.sub(76, 60)
+    igfx.rect(cv, 0, 0, 76, 60, KEYC)
+    var i = 0
+    var cy = 58.0
+    var r0 = 52.0
+    while i < 12
+        var a0 =-1.35 + i * 0.1
+        var a1 = a0 + 0.1
+        var c0 = math.sin(a0 + 1.5707963)
+        var s0 = math.sin(a0)
+        var c1 = math.sin(a1 + 1.5707963)
+        var s1 = math.sin(a1)
+        var x0 = 4 + r0 * c0
+        var y0 = cy + r0 * s0
+        var x1 = 4 + r0 * c1
+        var y1 = cy + r0 * s1
+        igfx.line(cv, int(x0), int(y0), int(x1), int(y1), igfx.rgb(210, 170, 108))
+        igfx.line(cv, int(x0), int(y0) - 2, int(x1), int(y1) - 2, igfx.rgb(250, 234, 192))
+        i = i + 1
+    return cv
+
+def bake_dash()
+    var cv = igfx.sub(96, 52)
+    igfx.rect(cv, 0, 0, 96, 52, KEYC)
+    var i = 0
+    while i < 8
+        var y = 6 + i * 6
+        var lx = 6 +(i % 3) * 9
+        igfx.line(cv, lx, y, lx + 34 +(i % 4) * 10, y, igfx.rgb(150, 190, 240))
+        i = i + 1
+    return cv
+
+def bake_splash()
+    var cv = igfx.sub(26, 14)
+    igfx.rect(cv, 0, 0, 26, 14, KEYC)
+    igfx.polyf(cv,[13, 7, 22, 10, 13, 12, 4, 10], igfx.rgb(74, 100, 134))
+    igfx.circle(cv, 4, 6, 2, igfx.rgb(116, 152, 192))
+    igfx.circle(cv, 22, 6, 2, igfx.rgb(116, 152, 192))
+    igfx.circle(cv, 13, 3, 2, igfx.rgb(140, 176, 214))
+    return cv
+
+def bake_zone_sp(rad, dots)
+    var sz = 240
+    var cv = igfx.sub(sz, sz)
+    igfx.rect(cv, 0, 0, sz, sz, KEYC)
+    var c = 120.0
+    var i = 0
+    while i < dots
+        var a = 6.2831853 * i / dots
+        var px = c + math.sin(a + 1.5707963) * rad
+        var py = c + math.sin(a) * rad * 0.52
+        var m3 = i % 3
+        if m3 == 0
+            igfx.circle(cv, int(px), int(py), 3, igfx.rgb(150, 176, 236))
+        else
+            igfx.circle(cv, int(px), int(py), 2, igfx.rgb(96, 120, 178))
+        i = i + 1
+    var j = 0
+    while j < 10
+        var a2 = 6.2831853 * j / 8
+        var qx = c + math.sin(a2 + 1.5707963) *(rad - 30)
+        var qy = c + math.sin(a2) *(rad - 30) * 0.52
+        igfx.line(cv, int(qx), int(qy) - 4, int(qx), int(qy) + 3, igfx.rgb(74, 94, 142))
+        j = j + 1
+    return cv
+
+def bake_ring(rad, dots)
+    var sz = 268
+    var cv = igfx.sub(sz, sz)
+    igfx.rect(cv, 0, 0, sz, sz, KEYC)
+    var c = 134.0
+    var i = 0
+    while i < dots
+        var a = 6.2831853 * i / dots
+        var px = c + math.sin(a + 1.5707963) * rad
+        var py = c + math.sin(a) * rad * 0.5
+        var m4 = i % 4
+        if m4 == 0
+            igfx.circle(cv, int(px), int(py), 2, igfx.rgb(124, 98, 58))
+        else
+            igfx.circle(cv, int(px), int(py), 3, igfx.rgb(238, 202, 130))
+        i = i + 1
+    var j = 0
+    while j < dots
+        var a2 = 6.2831853 * j / dots
+        var qx = c + math.sin(a2 + 1.5707963) *(rad - 18)
+        var qy = c + math.sin(a2) *(rad - 18) * 0.5
+        var m3 = j % 3
+        if m3 == 0
+            igfx.circle(cv, int(qx), int(qy), 3, igfx.rgb(186, 152, 96))
+        else
+            igfx.circle(cv, int(qx), int(qy), 2, igfx.rgb(120, 100, 66))
+        j = j + 1
+    return cv
+
+def bake_burst_sp()
+    var sz = 272
+    var cv = igfx.sub(sz, sz)
+    igfx.rect(cv, 0, 0, sz, sz, KEYC)
+    var c = 136.0
+    var i = 0
+    while i < 54
+        var a = 6.2831853 * i / 54
+        var px = c + math.sin(a + 1.5707963) * 128
+        var py = c + math.sin(a) * 128 * 0.5
+        var m3 = i % 3
+        if m3 == 0
+            igfx.circle(cv, int(px), int(py), 3, igfx.rgb(226, 238, 255))
+        else
+            igfx.circle(cv, int(px), int(py), 2, igfx.rgb(150, 188, 246))
+        i = i + 1
+    var j = 0
+    while j < 26
+        var a2 = 6.2831853 * j / 26
+        var qx = c + math.sin(a2 + 1.5707963) * 84
+        var qy = c + math.sin(a2) * 84 * 0.5
+        igfx.line(cv, int(qx), int(qy) - 6, int(qx), int(qy) + 4, igfx.rgb(196, 220, 255))
+        j = j + 1
+    return cv
+
+def bake_shield_sp()
+    var w = 108
+    var h = 74
+    var cv = igfx.sub(w, h)
+    igfx.rect(cv, 0, 0, w, h, KEYC)
+    var i = 0
+    while i < 22
+        var a = 3.1415927 * i / 21
+        var px = 54.0 - math.sin(a) * 48
+        var py = 62.0 - math.sin(a) * 50
+        igfx.circle(cv, int(px), int(py), 2, igfx.rgb(126, 150, 200))
+        i = i + 1
+    var j = 0
+    while j < 5
+        igfx.rect(cv, 14 + j * 20, h - 14, 12, 2, igfx.rgb(96, 118, 162))
+        j = j + 1
+    return cv
+
+// 整张峡谷的缩略图：三条街、五条巷、十八座塔
+def bake_mm()
+    var w = 140
+    var h = 44
+    var cv = igfx.sub(w, h)
+    igfx.rect(cv, 0, 0, w, h, igfx.rgb(11, 15, 21))
+    igfx.rect(cv, 0, 0, w, 1, igfx.rgb(46, 54, 70))
+    igfx.rect(cv, 0, h - 1, w, 1, igfx.rgb(46, 54, 70))
+    var i = 0
+    while i < 3
+        var ly = 2 + int(LANES[i] / WH * 40.0)
+        igfx.rect(cv, 3, ly, 134, 2, igfx.rgb(40, 47, 60))
+        i = i + 1
+    igfx.rect(cv, 3, 2, 8, 40, igfx.rgb(33, 40, 52))
+    igfx.rect(cv, 129, 2, 8, 40, igfx.rgb(33, 40, 52))
+    igfx.rect(cv, 44, 2, 5, 40, igfx.rgb(27, 33, 43))
+    igfx.rect(cv, 66, 2, 5, 40, igfx.rgb(27, 33, 43))
+    igfx.rect(cv, 90, 2, 5, 40, igfx.rgb(27, 33, 43))
+    igfx.rect(cv, 4, 18, 5, 8, igfx.rgb(120, 176, 226))
+    igfx.rect(cv, 131, 18, 5, 8, igfx.rgb(214, 118, 108))
+    var t = 0
+    while t < 18
+        var col = t % 6
+        var row = int(t / 6)
+        var mx = 3 + int(TXS[col] / WW * 134.0)
+        var my = 2 + int(LANES[row] / WH * 40.0)
+        if col < 3
+            igfx.rect(cv, mx, my, 2, 2, igfx.rgb(86, 116, 158))
+        else
+            igfx.rect(cv, mx, my, 2, 2, igfx.rgb(158, 90, 84))
+        t = t + 1
+    return cv
+
+// 顶栏：静态的东西烘一次，每帧只刷血条和数字
+def bake_hudtop()
+    HUDTOP = igfx.sub(W, TOP)
+    igfx.rect(HUDTOP, 0, 0, W, TOP, igfx.rgb(6, 8, 12))
+    igfx.rect(HUDTOP, 0, TOP - 1, W, 1, igfx.rgb(34, 40, 52))
+    igfx.text(HUDTOP, 16, 22, "我的水晶", 12, false, C_DIM)
+    igfx.text(HUDTOP, 870, 22, "敌方水晶", 12, false, C_DIM)
+    igfx.rect(HUDTOP, 62, 42, 160, 8, igfx.rgb(24, 28, 38))
+    igfx.rect(HUDTOP, 226, 42, 120, 8, igfx.rgb(24, 28, 38))
+    return true
+
+def bake_skillbar()
+    SKBG = igfx.sub(W, H - BOT)
+    igfx.rect(SKBG, 0, 0, W, H - BOT, igfx.rgb(8, 10, 15))
+    igfx.rect(SKBG, 0, 0, W, 1, igfx.rgb(40, 46, 60))
+    var i = 0
+    while i < 3
+        var x = 24 + i * 106
+        igfx.rect(SKBG, x, 7, 54, 50, igfx.rgb(17, 21, 29))
+        igfx.rect(SKBG, x, 7, 54, 1, igfx.rgb(62, 70, 90))
+        igfx.rect(SKBG, x, 56, 54, 1, igfx.rgb(32, 38, 50))
+        igfx.rect(SKBG, x, 7, 1, 50, igfx.rgb(40, 46, 60))
+        igfx.rect(SKBG, x + 53, 7, 1, 50, igfx.rgb(22, 26, 34))
+        i = i + 1
+    igfx.line(SKBG, 40, 50, 58, 18, igfx.rgb(206, 216, 236))
+    igfx.line(SKBG, 40, 50, 44, 54, igfx.rgb(140, 120, 88))
+    igfx.line(SKBG, 52, 22, 60, 26, igfx.rgb(160, 168, 190))
+    igfx.circle(SKBG, 151, 33, 15, igfx.rgb(226, 194, 124))
+    igfx.circle(SKBG, 151, 33, 11, igfx.rgb(17, 21, 29))
+    igfx.circle(SKBG, 151, 33, 6, igfx.rgb(226, 194, 124))
+    igfx.circle(SKBG, 151, 33, 3, igfx.rgb(17, 21, 29))
+    igfx.polyf(SKBG,[242, 33, 268, 21, 268, 45], igfx.rgb(150, 190, 240))
+    igfx.rect(SKBG, 232, 30, 12, 6, igfx.rgb(150, 190, 240))
+    var b = ST["build"]
+    igfx.text(SKBG, 320, 14, "WASD 走 · J 打 · K " + skill_k_name(b) + " · L " + skill_l_name(b), 12, false, C_DIM)
+    igfx.text(SKBG, 320, 36, "空格 回泉 · R 重开 · 三条路随你绕", 11, false, igfx.rgb(92, 102, 120))
+    igfx.text(SKBG, 700, 30, build_name(b), 13, true, C_WARM)
+    return true
+
+def bake_sprites()
+    SP_HB = bake_hero_sp(0)
+    SP_HR = bake_hero_sp(1)
+    SP_MB = bake_minion_sp(0)
+    SP_MR = bake_minion_sp(1)
+    SP_TB = bake_tower_sp(0)
+    SP_TR = bake_tower_sp(1)
+    SP_GB = bake_base_sp(0)
+    SP_GR = bake_base_sp(1)
+    SP_R1 = bake_ring(62, 26)
+    SP_R2 = bake_ring(98, 34)
+    SP_R3 = bake_ring(132, 44)
+    SP_GLOWB = bake_glow(42, 40, 46, 58)
+    SP_GLOWR = bake_glow(42, 56, 42, 42)
+    SP_ARC = bake_arc()
+    SP_DSH = bake_dash()
+    SP_SPL = bake_splash()
+    SP_ZONE = bake_zone_sp(100, 46)
+    SP_ZONE2 = bake_zone_sp(64, 30)
+    SP_BURST = bake_burst_sp()
+    SP_SHIELD = bake_shield_sp()
+    MM = bake_mm()
+    bake_hudtop()
+    return true
+
+// ---------- 单位 ----------
+def mk_hero(team, x, y)
+    var h = { "kind": "hero", "team": team, "x": x, "y": y, "hp": 620, "maxhp": 620, "mp": 260, "maxmp": 260, "atk": 30, "r": 15, "spd": 205.0, "lv": 1, "exp": 0, "need": 40, "cdj": 0.0, "cdk": 0.0, "cdl": 0.0, "dead": 0.0, "alive": true, "face": 1, "walk": 0.0, "dash": 0.0, "dvx": 0.0, "dvy": 0.0, "kspin": 0.0, "punch": 0.0, "step": 0.0, "hurt": 0.0, "shield": 0.0, "recast": 0.0 }
+    return h
+
+def mk_minion(team, x, lane, oy)
+    var y = LANES[lane] + oy * 22.0
+    var m = { "kind": "minion", "team": team, "x": x, "y": y, "lane": lane, "oy": oy, "hp": 92, "maxhp": 92, "atk": 11, "r": 9, "spd": 96.0, "cd": 0.0, "alive": true, "walk": 0.0, "hurt": 0.0 }
+    return m
+
+def mk_tower(team, x, y)
+    var t = { "kind": "tower", "team": team, "x": x, "y": y, "hp": 1100, "maxhp": 1100, "atk": 46, "r": 24, "cd": 0.0, "alive": true, "hurt": 0.0 }
+    return t
+
+def mk_base(team, x, y)
+    var b = { "kind": "base", "team": team, "x": x, "y": y, "hp": 2200, "maxhp": 2200, "atk": 44, "r": 34, "cd": 0.0, "alive": true, "hurt": 0.0 }
+    return b
+
+def reset_match()
+    PL = mk_hero(0, 210, LANE2)
+    EN = mk_hero(1, 4590, LANE2)
+    var b0 = 0
+    if ST["build"] == 0
+        b0 = 1
+    if ST["build"] == 1
+        b0 = 2
+    apply_build(PL, ST["build"])
+    apply_build(EN, b0)
+    while len(POP) > 0
+        var dp = arrpop(POP)
+    while len(SPARK) > 0
+        var ds = arrpop(SPARK)
+    while len(MN) > 0
+        var d = arrpop(MN)
+    while len(PR) > 0
+        var d2 = arrpop(PR)
+    while len(ZONE) > 0
+        var dz = arrpop(ZONE)
+    while len(BURST) > 0
+        var db = arrpop(BURST)
+    TOW = []
+    var ln = 0
+    while ln < 3
+        var ly = LANES[ln]
+        arrappend(TOW, mk_tower(0, 760, ly))
+        arrappend(TOW, mk_tower(0, 1420, ly))
+        arrappend(TOW, mk_tower(0, 2080, ly))
+        arrappend(TOW, mk_tower(1, 2720, ly))
+        arrappend(TOW, mk_tower(1, 3380, ly))
+        arrappend(TOW, mk_tower(1, 4040, ly))
+        ln = ln + 1
+    BAS = []
+    arrappend(BAS, mk_base(0, 150, LANE2))
+    arrappend(BAS, mk_base(1, 4650, LANE2))
+    ST["waveT"] = 5.0
+    ST["wave"] = 0
+    ST["t"] = 0.0
+    ST["result"] = 0
+    ST["phase"] = "fight"
+    ST["msg"] = ""
+    ST["kills"] = 0
+    ST["deaths"] = 0
+    ST["mx"] = 480
+    ST["my"] = 260
+    CAMX = PL["x"] - W * 0.5
+    if CAMX < 0.0
+        CAMX = 0.0
+    CAMY = PL["y"] - H * 0.5 + 40.0
+    if CAMY < 0.0
+        CAMY = 0.0
+    if CAMY > WH - H
+        CAMY = WH - H
+    CXI = int(CAMX)
+    CYI = int(CAMY)
+    bake_skillbar()
+    return true
+
+// ---------- 特效 ----------
+def add_spark(x, y, col)
+    if len(SPARK) > 36
+        var d0 = arrpop(SPARK)
+    arrappend(SPARK, { "x": x, "y": y, "r": 5.0, "col": col, "life": 0.16 })
+    return true
+
+def add_pop(x, y, txt, col)
+    if len(POP) > 10
+        var d1 = arrpop(POP)
+    var n = len(POP)
+    var ox = 0
+    var m7 = n % 5
+    if m7 == 1
+        ox = 14
+    if m7 == 2
+        ox =-14
+    if m7 == 3
+        ox = 7
+    if m7 == 4
+        ox =-7
+    var m5 = n % 3
+    var oy = m5 * 16
+    arrappend(POP, { "x": x + ox, "y": y - oy, "txt": txt, "col": col, "life": 0.72 })
+    return true
+
+def add_splash(x, y)
+    if len(SPL) > 9
+        var d2 = arrpop(SPL)
+    arrappend(SPL, { "x": x, "y": y, "life": 0.42 })
+    return true
+
+def fx_update(dt)
+    var i = 0
+    while i < len(SPARK)
+        SPARK[i]["life"] = SPARK[i]["life"] - dt
+        SPARK[i]["r"] = SPARK[i]["r"] + dt * 16.0
+        i = i + 1
+    var i2 = 0
+    while i2 < len(POP)
+        POP[i2]["life"] = POP[i2]["life"] - dt
+        POP[i2]["y"] = POP[i2]["y"] - dt * 26.0
+        i2 = i2 + 1
+    var i3 = 0
+    while i3 < len(SPL)
+        SPL[i3]["life"] = SPL[i3]["life"] - dt
+        i3 = i3 + 1
+    var i4 = 0
+    while i4 < len(BURST)
+        BURST[i4]["life"] = BURST[i4]["life"] - dt
+        i4 = i4 + 1
+    var keep2 = []
+    i4 = 0
+    while i4 < len(BURST)
+        if BURST[i4]["life"] > 0.0
+            arrappend(keep2, BURST[i4])
+        i4 = i4 + 1
+    if len(keep2) != len(BURST)
+        while len(BURST) > 0
+            var bb = arrpop(BURST)
+        i4 = 0
+        while i4 < len(keep2)
+            arrappend(BURST, keep2[i4])
+            i4 = i4 + 1
+    return true
+
+def damage(e, dmg, team, src)
+    if e == none
+        return true
+    if e["alive"] == false
+        return true
+    if e["kind"] == "hero"
+        if e["armor"] > 0.0
+            dmg = dmg *(1.0 - e["armor"])
+        if e["shield"] > 0.0
+            dmg = dmg * 0.55
+    e["hp"] = e["hp"] - dmg
+    e["hurt"] = 0.12
+    if e["kind"] == "hero"
+        add_spark(e["x"], e["y"] - 34, igfx.rgb(240, 226, 200))
+        add_pop(e["x"] + 12, e["y"] - 44, "-" + to_str(int(dmg)), igfx.rgb(238, 214, 190))
+    elif e["kind"] == "minion"
+        add_spark(e["x"], e["y"] - 20, igfx.rgb(200, 214, 236))
+    else
+        add_spark(e["x"], e["y"] - 20, igfx.rgb(210, 220, 240))
+        add_pop(e["x"], e["y"] - 60, "-" + to_str(int(dmg)), igfx.rgb(214, 226, 246))
+    if e["hp"] <= 0
+        e["hp"] = 0
+        if e["kind"] == "hero"
+            e["alive"] = false
+            e["dead"] = 4.5
+            if e["team"] == 1
+                ST["kills"] = ST["kills"] + 1
+                add_pop(e["x"], e["y"] - 42, "击杀", C_WARM)
+            else
+                ST["deaths"] = ST["deaths"] + 1
+                add_pop(e["x"], e["y"] - 42, "倒下", C_RED)
+            var q = 0
+            while q < 8
+                add_spark(e["x"] +(q - 4) * 10, e["y"] - 26 +(q % 3) * 10, C_WARM)
+                q = q + 1
+        else
+            e["alive"] = false
+            if e["kind"] == "minion"
+                if team == 0
+                    add_pop(e["x"], e["y"] - 18, "+12", igfx.rgb(198, 216, 244))
+                    PL["exp"] = PL["exp"] + 12
+                    if PL["exp"] >= PL["need"]
+                        PL["exp"] = PL["exp"] - PL["need"]
+                        PL["lv"] = PL["lv"] + 1
+                        PL["need"] = PL["need"] + 26
+                        PL["maxhp"] = PL["maxhp"] + PL["hpgrow"]
+                        PL["hp"] = PL["hp"] + PL["hpgrow"]
+                        PL["atk"] = PL["atk"] + PL["atkgrow"]
+                        add_pop(PL["x"], PL["y"] - 104, "升级", C_WARM)
+                else
+                    EN["exp"] = EN["exp"] + 12
+                    if EN["exp"] >= EN["need"]
+                        EN["exp"] = EN["exp"] - EN["need"]
+                        EN["lv"] = EN["lv"] + 1
+                        EN["need"] = EN["need"] + 26
+                        EN["maxhp"] = EN["maxhp"] + EN["hpgrow"]
+                        EN["hp"] = EN["hp"] + EN["hpgrow"]
+                        EN["atk"] = EN["atk"] + EN["atkgrow"]
+            if e["kind"] == "base"
+                if e["team"] == 1
+                    ST["phase"] = "over"
+                    ST["result"] = 1
+                    ST["msg"] = "对面的水晶碎了"
+                else
+                    ST["phase"] = "over"
+                    ST["result"] =-1
+                    ST["msg"] = "你的水晶碎了"
+    return true
+
+def shoot(team, x, y, tx, ty, dmg, spd, owner)
+    var dx = tx - x
+    var dy = ty - y
+    var ln = math.sqrt(dx * dx + dy * dy)
+    if ln < 0.001
+        ln = 1.0
+    arrappend(PR, { "x": x, "y": y, "vx": dx / ln * spd, "vy": dy / ln * spd, "dmg": dmg, "team": team, "life": 1.5, "owner": owner })
+    return true
+
+// ---------- 目标筛选 ----------
+def nearest_enemy(x, y, team, maxd, hero_ok)
+    var best = none
+    var bd = maxd
+    var i = 0
+    while i < len(MN)
+        var m = MN[i]
+        if m["alive"]
+            if m["team"] != team
+                var d = math.fabs(m["x"] - x) + math.fabs(m["y"] - y)
+                if d < bd
+                    bd = d
+                    best = m
+        i = i + 1
+    if hero_ok
+        var eh = PL
+        if team == 0
+            eh = EN
+        if eh["alive"]
+            var dh = math.fabs(eh["x"] - x) + math.fabs(eh["y"] - y)
+            if dh < bd * 0.8
+                best = eh
+    return best
+
+def nearest_struct(x, y, team)
+    var best = none
+    var bd = 9999.0
+    var i = 0
+    while i < len(TOW)
+        var t = TOW[i]
+        if t["alive"]
+            if t["team"] != team
+                var d = math.fabs(t["x"] - x) + math.fabs(t["y"] - y) * 2.0
+                if d < bd
+                    bd = d
+                    best = t
+        i = i + 1
+    if best == none
+        i = 0
+        while i < len(BAS)
+            var b = BAS[i]
+            if b["alive"]
+                if b["team"] != team
+                    var d2 = math.fabs(b["x"] - x) + math.fabs(b["y"] - y) * 2.0
+                    if d2 < bd
+                        bd = d2
+                        best = b
+            i = i + 1
+    return best
+
+// ---------- 移动与碰撞 ----------
+def collide(h)
+    var i = 0
+    var n = len(BLD)
+    while i < n
+        var b = BLD[i]
+        var bx = b["x"]
+        var by = b["y"]
+        var bw = b["w"]
+        var bh = b["h"]
+        var px = h["x"]
+        var py = h["y"]
+        var near = false
+        if px > bx - 20.0
+            if px < bx + bw + 20.0
+                if py > by - 16.0
+                    if py < by + bh + 16.0
+                        near = true
+        if near
+            var dl = px -(bx - 16.0)
+            var dr =(bx + bw + 16.0) - px
+            var du = py -(by - 12.0)
+            var dd =(by + bh + 12.0) - py
+            var mn = dl
+            if dr < mn
+                mn = dr
+            if du < mn
+                mn = du
+            if dd < mn
+                mn = dd
+            if mn == dl
+                h["x"] = bx - 16.0
+            elif mn == dr
+                h["x"] = bx + bw + 16.0
+            elif mn == du
+                h["y"] = by - 12.0
+            else
+                h["y"] = by + bh + 12.0
+        i = i + 1
+    return true
+
+def clamp_unit(h)
+    if h["x"] < 34
+        h["x"] = 34
+    if h["x"] > WW - 34
+        h["x"] = WW - 34
+    if h["y"] < 90
+        h["y"] = 90
+    if h["y"] > WH - 60
+        h["y"] = WH - 60
+    collide(h)
+    return true
+
+def hero_move(h, dx, dy, dt)
+    if h["dash"] > 0.0
+        h["x"] = h["x"] + h["dvx"] * dt
+        h["y"] = h["y"] + h["dvy"] * dt
+        h["dash"] = h["dash"] - dt
+        return true
+    var ln = math.sqrt(dx * dx + dy * dy)
+    if ln > 0.1
+        h["x"] = h["x"] + dx / ln * h["spd"] * dt
+        h["y"] = h["y"] + dy / ln * h["spd"] * dt
+        h["face"] = 1
+        if dx < 0.0
+            h["face"] = 0 - 1
+        h["walk"] = h["walk"] + dt * 10.0
+        h["step"] = h["step"] - dt
+        if h["step"] <= 0.0
+            h["step"] = 0.19
+            add_splash(h["x"], h["y"] + 3)
+    return true
+
+// ---------- 电圈 ----------
+def add_zone(x, y, t, rad, dmg, team)
+    if len(ZONE) > 7
+        var z0 = arrpop(ZONE)
+    if x < 40
+        x = 40
+    if x > WW - 40
+        x = WW - 40
+    if y < 80
+        y = 80
+    if y > WH - 60
+        y = WH - 60
+    arrappend(ZONE, { "x": x, "y": y, "t": t, "t0": t, "rad": rad, "dmg": dmg, "team": team })
+    return true
+
+def zone_tick(dt)
+    var i = 0
+    while i < len(ZONE)
+        var z = ZONE[i]
+        z["t"] = z["t"] - dt
+        if z["t"] <= 0.0
+            var j = 0
+            while j < len(MN)
+                var m = MN[j]
+                if m["alive"]
+                    if m["team"] != z["team"]
+                        var ddx = m["x"] - z["x"]
+                        var ddy = m["y"] - z["y"]
+                        if math.sqrt(ddx * ddx + ddy * ddy) < z["rad"]
+                            damage(m, z["dmg"], z["team"], "sk")
+                j = j + 1
+            var eh = EN
+            if z["team"] == 1
+                eh = PL
+            if eh["alive"]
+                var hdx = eh["x"] - z["x"]
+                var hdy = eh["y"] - z["y"]
+                if math.sqrt(hdx * hdx + hdy * hdy) < z["rad"]
+                    damage(eh, z["dmg"] * 0.9, z["team"], "sk")
+            add_spark(z["x"], z["y"], igfx.rgb(126, 148, 210))
+            add_spark(z["x"] + 12, z["y"] - 8, igfx.rgb(96, 116, 176))
+            if len(BURST) > 3
+                var bd = arrpop(BURST)
+            arrappend(BURST, { "x": z["x"], "y": z["y"], "life": 0.28 })
+            z["t"] =-1.0
+        i = i + 1
+    var keep = []
+    i = 0
+    while i < len(ZONE)
+        if ZONE[i]["t"] > 0.0
+            arrappend(keep, ZONE[i])
+        i = i + 1
+    if len(keep) != len(ZONE)
+        while len(ZONE) > 0
+            var dz0 = arrpop(ZONE)
+        i = 0
+        while i < len(keep)
+            arrappend(ZONE, keep[i])
+            i = i + 1
+    return true
+
+def hero_skills(h, dt, is_player)
+    if h["punch"] > 0.0
+        h["punch"] = h["punch"] - dt
+    if h["shield"] > 0.0
+        h["shield"] = h["shield"] - dt
+    if h["recast"] > 0.0
+        h["recast"] = h["recast"] - dt
+    if h["cdj"] > 0.0
+        h["cdj"] = h["cdj"] - dt
+    if h["cdk"] > 0.0
+        h["cdk"] = h["cdk"] - dt
+    if h["cdl"] > 0.0
+        h["cdl"] = h["cdl"] - dt
+    if h["mp"] < h["maxmp"]
+        h["mp"] = h["mp"] + h["mpre"] * dt
+        if h["mp"] > h["maxmp"]
+            h["mp"] = h["maxmp"]
+    return true
+
+def use_punch(h, is_player)
+    if h["cdj"] > 0.0
+        return true
+    var tgt = nearest_enemy(h["x"], h["y"], h["team"], h["rng"], true)
+    if tgt == none
+        # 身边没兵没英雄，就砸最近的塔或水晶
+        var st = none
+        var sd = h["rng"] + 90.0
+        var si = 0
+        while si < len(TOW)
+            var tt = TOW[si]
+            if tt["alive"]
+                if tt["team"] != h["team"]
+                    var d0 = math.fabs(tt["x"] - h["x"]) + math.fabs(tt["y"] - h["y"]) - tt["r"]
+                    if d0 < sd
+                        sd = d0
+                        st = tt
+            si = si + 1
+        var bi = 0
+        while bi < len(BAS)
+            var bb = BAS[bi]
+            if bb["alive"]
+                if bb["team"] != h["team"]
+                    var d1 = math.fabs(bb["x"] - h["x"]) + math.fabs(bb["y"] - h["y"]) - bb["r"]
+                    if d1 < sd
+                        sd = d1
+                        st = bb
+            bi = bi + 1
+        if st == none
+            return true
+        h["cdj"] = h["cdjmax"]
+        h["punch"] = 0.18
+        damage(st, h["atk"] + h["lv"] * 3, h["team"], "hero")
+        return true
+    h["cdj"] = h["cdjmax"]
+    h["punch"] = 0.18
+    var dmg = h["atk"] + h["lv"] * 3
+    var far = true
+    if h["rng"] < 260.0
+        far = false
+    if tgt["kind"] == "hero"
+        far = true
+    if far
+        shoot(h["team"], h["x"], h["y"] - 8, tgt["x"], tgt["y"], dmg, 760.0, "hero")
+    else
+        damage(tgt, dmg, h["team"], "hero")
+    return true
+
+def use_sweep(h)
+    if h["cdk"] > 0.0
+        return true
+    if h["mp"] < 34
+        return true
+    h["cdk"] = h["cdkmax"]
+    h["mp"] = h["mp"] - 34
+    var dmg =(34.0 + h["lv"] * 8) * h["skmul"]
+    var rad = h["swrad"]
+    if h["build"] == 2
+        h["kspin"] = 0.22
+        var zx = h["x"] + h["face"] * 96.0
+        add_zone(zx, h["y"], 0.5, 104.0, dmg * 1.3, h["team"])
+        return true
+    if h["build"] == 1
+        h["shield"] = 1.4
+        h["kspin"] = 0.30
+        sweep_hit(h, dmg, rad)
+        return true
+    h["kspin"] = 0.34
+    var r3 = 0
+    while r3 < 3
+        h["x"] = h["x"] + h["face"] * 14.0
+        sweep_hit(h, dmg * 0.5, rad)
+        r3 = r3 + 1
+    clamp_unit(h)
+    return true
+
+def sweep_hit(h, dmg, rad)
+    var i = 0
+    while i < len(MN)
+        var m = MN[i]
+        if m["alive"]
+            if m["team"] != h["team"]
+                var d = math.sqrt((m["x"] - h["x"]) *(m["x"] - h["x"]) +(m["y"] - h["y"]) *(m["y"] - h["y"]))
+                if d < rad
+                    damage(m, dmg, h["team"], "sk")
+        i = i + 1
+    var eh = EN
+    if h["team"] == 1
+        eh = PL
+    if eh["alive"]
+        var dh = math.sqrt((eh["x"] - h["x"]) *(eh["x"] - h["x"]) +(eh["y"] - h["y"]) *(eh["y"] - h["y"]))
+        if dh < rad
+            damage(eh, dmg * 0.85, h["team"], "sk")
+    var j = 0
+    while j < len(TOW)
+        var t = TOW[j]
+        if t["alive"]
+            if t["team"] != h["team"]
+                if math.fabs(t["x"] - h["x"]) < rad + 18.0
+                    if math.fabs(t["y"] - h["y"]) < rad + 30.0
+                        damage(t, dmg * 0.5, h["team"], "sk")
+        j = j + 1
+    if h["build"] == 1
+        var q2 = 0
+        while q2 < len(MN)
+            var mm = MN[q2]
+            if mm["alive"]
+                if mm["team"] != h["team"]
+                    var ddx = mm["x"] - h["x"]
+                    var ddy = mm["y"] - h["y"]
+                    var dd = math.sqrt(ddx * ddx + ddy * ddy)
+                    if dd < rad
+                        if dd < 1.0
+                            dd = 1.0
+                        mm["x"] = mm["x"] + ddx / dd * 40.0
+                        mm["y"] = mm["y"] + ddy / dd * 26.0
+            q2 = q2 + 1
+        if eh["alive"]
+            var ddx2 = eh["x"] - h["x"]
+            var ddy2 = eh["y"] - h["y"]
+            var dd2 = math.sqrt(ddx2 * ddx2 + ddy2 * ddy2)
+            if dd2 < rad
+                if dd2 < 1.0
+                    dd2 = 1.0
+                eh["x"] = eh["x"] + ddx2 / dd2 * 46.0
+                eh["y"] = eh["y"] + ddy2 / dd2 * 30.0
+                clamp_unit(eh)
+    return true
+
+def use_dash(h, tx, ty)
+    var free = false
+    if h["build"] == 0
+        if h["recast"] > 0.0
+            if h["cdl"] > 0.0
+                free = true
+    if free == false
+        if h["cdl"] > 0.0
+            return true
+        if h["mp"] < 48
+            return true
+        h["mp"] = h["mp"] - 48
+    h["cdl"] = h["cdlmax"]
+    if h["build"] == 0
+        if free
+            h["recast"] = 0.0
+        else
+            h["recast"] = 1.1
+    var dx = tx - h["x"]
+    var dy = ty - h["y"]
+    var ln = math.sqrt(dx * dx + dy * dy)
+    if ln < 1.0
+        ln = 1.0
+    h["dash"] = 0.22
+    h["dvx"] = dx / ln * 900.0
+    h["dvy"] = dy / ln * 900.0
+    var dmg =(40.0 + h["lv"] * 9) * h["skmul"]
+    var i = 0
+    while i < len(MN)
+        var m = MN[i]
+        if m["alive"]
+            if m["team"] != h["team"]
+                var d = math.sqrt((m["x"] - h["x"]) *(m["x"] - h["x"]) +(m["y"] - h["y"]) *(m["y"] - h["y"]))
+                if d < 150.0
+                    damage(m, dmg, h["team"], "sk")
+        i = i + 1
+    var eh = EN
+    if h["team"] == 1
+        eh = PL
+    if eh["alive"]
+        var dh = math.sqrt((eh["x"] - h["x"]) *(eh["x"] - h["x"]) +(eh["y"] - h["y"]) *(eh["y"] - h["y"]))
+        if dh < 150.0
+            damage(eh, dmg, h["team"], "sk")
+    if h["build"] == 1
+        var j = 0
+        while j < len(MN)
+            var mm = MN[j]
+            if mm["alive"]
+                if mm["team"] != h["team"]
+                    var kx = mm["x"] - h["x"]
+                    var ky = mm["y"] - h["y"]
+                    var kd = math.sqrt(kx * kx + ky * ky)
+                    if kd < 150.0
+                        if kd < 1.0
+                            kd = 1.0
+                        mm["x"] = mm["x"] + kx / kd * 46.0
+                        mm["y"] = mm["y"] + ky / kd * 28.0
+            j = j + 1
+    if h["build"] == 2
+        add_zone(h["x"] + h["dvx"] * 0.22, h["y"] + h["dvy"] * 0.22, 0.45, 96.0, dmg * 1.1, h["team"])
+    return true
+
+// ---------- 小兵与塔 ----------
+def alive_minions()
+    var n = 0
+    var i = 0
+    while i < len(MN)
+        if MN[i]["alive"]
+            n = n + 1
+        i = i + 1
+    return n
+
+def spawn_wave()
+    ST["wave"] = ST["wave"] + 1
+    var ln = 0
+    while ln < 3
+        if alive_minions() < 14
+            arrappend(MN, mk_minion(0, 470, ln,-1))
+            arrappend(MN, mk_minion(0, 470, ln, 1))
+            arrappend(MN, mk_minion(1, 4330, ln,-1))
+            arrappend(MN, mk_minion(1, 4330, ln, 1))
+        ln = ln + 1
+    var j = 0
+    while j < len(MN)
+        MN[j]["hp"] = 92 + ST["wave"] * 6
+        MN[j]["maxhp"] = 92 + ST["wave"] * 6
+        MN[j]["atk"] = 11 + ST["wave"]
+        j = j + 1
+    return true
+
+def lane_target(m)
+    var best = none
+    var bd = 900.0
+    var i = 0
+    while i < len(MN)
+        var o = MN[i]
+        if o["alive"]
+            if o["team"] != m["team"]
+                var d = math.fabs(o["x"] - m["x"]) + math.fabs(o["y"] - m["y"]) * 2.0
+                if d < bd
+                    bd = d
+                    best = o
+        i = i + 1
+    var eh = EN
+    if m["team"] == 1
+        eh = PL
+    if eh["alive"]
+        var dh = math.fabs(eh["x"] - m["x"]) + math.fabs(eh["y"] - m["y"]) * 2.0
+        if dh < bd
+            bd = dh
+            best = eh
+    if best != none
+        return best
+    var bt = none
+    var tbd = 9000.0
+    i = 0
+    while i < len(TOW)
+        var t = TOW[i]
+        if t["alive"]
+            if t["team"] != m["team"]
+                var d2 = math.fabs(t["x"] - m["x"]) + math.fabs(t["y"] - m["y"]) * 6.0
+                if d2 < tbd
+                    tbd = d2
+                    bt = t
+        i = i + 1
+    i = 0
+    while i < len(BAS)
+        var b2 = BAS[i]
+        if b2["alive"]
+            if b2["team"] != m["team"]
+                var d3 = math.fabs(b2["x"] - m["x"]) + math.fabs(b2["y"] - m["y"]) * 6.0
+                if d3 < tbd
+                    tbd = d3
+                    bt = b2
+        i = i + 1
+    return bt
+
+def minion_think(m, dt)
+    if m["cd"] > 0.0
+        m["cd"] = m["cd"] - dt
+    var tgt = lane_target(m)
+    if tgt == none
+        return true
+    var dx = tgt["x"] - m["x"]
+    var reach = 46.0
+    if tgt["kind"] == "minion"
+        reach = 34.0
+    # 快到自己家高地了，就往水晶那边拐
+    var bgx = 4650.0
+    if m["team"] == 1
+        bgx = 150.0
+    if math.fabs(m["x"] - bgx) < 300.0
+        var dyb = tgt["y"] - m["y"]
+        if math.fabs(dyb) > 10.0
+            var sy = 1.0
+            if dyb < 0.0
+                sy = 0.0 - 1.0
+            m["y"] = m["y"] + sy * m["spd"] * 0.75 * dt
+    if math.fabs(dx) > reach
+        var sx = 1.0
+        if dx < 0.0
+            sx = 0.0 - 1.0
+        m["x"] = m["x"] + sx * m["spd"] * dt
+        m["walk"] = m["walk"] + dt * 8.0
+    else
+        if m["cd"] <= 0.0
+            m["cd"] = 1.05
+            damage(tgt, m["atk"], m["team"], "minion")
+    return true
+
+def tower_think(t, dt)
+    if t["alive"] == false
+        return true
+    if t["cd"] > 0.0
+        t["cd"] = t["cd"] - dt
+        return true
+    var tgt = nearest_enemy(t["x"], t["y"], t["team"], 250.0, false)
+    if tgt == none
+        tgt = nearest_enemy(t["x"], t["y"], t["team"], 250.0, true)
+    if tgt == none
+        return true
+    t["cd"] = 1.15
+    var dmg = t["atk"]
+    if tgt["kind"] == "minion"
+        dmg = t["atk"] * 1.2
+    shoot(t["team"], t["x"], t["y"] - 10, tgt["x"], tgt["y"], dmg, 620.0, "tower")
+    add_spark(t["x"], t["y"] - 130, igfx.rgb(255, 236, 184))
+    return true
+
+def base_think(b, dt)
+    if b["alive"] == false
+        return true
+    if b["cd"] > 0.0
+        b["cd"] = b["cd"] - dt
+        return true
+    var tgt = nearest_enemy(b["x"], b["y"], b["team"], 230.0, false)
+    if tgt == none
+        tgt = nearest_enemy(b["x"], b["y"], b["team"], 230.0, true)
+    if tgt == none
+        return true
+    b["cd"] = 1.4
+    shoot(b["team"], b["x"], b["y"], tgt["x"], tgt["y"], b["atk"], 560.0, "base")
+    return true
+
+def resolve_proj(dt)
+    var i = 0
+    while i < len(PR)
+        var p = PR[i]
+        p["x"] = p["x"] + p["vx"] * dt
+        p["y"] = p["y"] + p["vy"] * dt
+        p["life"] = p["life"] - dt
+        i = i + 1
+    var np = []
+    i = 0
+    while i < len(PR)
+        var q = PR[i]
+        var keep = true
+        if q["life"] <= 0.0
+            keep = false
+        if q["x"] < 0.0
+            keep = false
+        if q["x"] > WW
+            keep = false
+        if q["y"] < 0.0
+            keep = false
+        if q["y"] > WH
+            keep = false
+        if keep
+            var j = 0
+            while j < len(MN)
+                var m = MN[j]
+                if m["alive"]
+                    if m["team"] != q["team"]
+                        var dx = m["x"] - q["x"]
+                        var dy = m["y"] - q["y"]
+                        if dx * dx + dy * dy < 320.0
+                            damage(m, q["dmg"], q["team"], "proj")
+                            keep = false
+                j = j + 1
+            if keep
+                var eh = EN
+                if q["team"] == 1
+                    eh = PL
+                if eh["alive"]
+                    var dx2 = eh["x"] - q["x"]
+                    var dy2 = eh["y"] - q["y"]
+                    if dx2 * dx2 + dy2 * dy2 < 460.0
+                        damage(eh, q["dmg"], q["team"], "proj")
+                        keep = false
+        if keep
+            arrappend(np, q)
+        i = i + 1
+    while len(PR) > 0
+        var d = arrpop(PR)
+    i = 0
+    while i < len(np)
+        arrappend(PR, np[i])
+        i = i + 1
+    return true
+
+// ---------- 玩家 ----------
+def player_update(dt)
+    if PL["alive"] == false
+        PL["dead"] = PL["dead"] - dt
+        if PL["dead"] <= 0.0
+            PL["alive"] = true
+            PL["hp"] = PL["maxhp"]
+            PL["mp"] = PL["maxmp"]
+            PL["x"] = 210
+            PL["y"] = LANE2
+            PL["dash"] = 0.0
+        return true
+    hero_skills(PL, dt, true)
+    if PL["kspin"] > 0.0
+        PL["kspin"] = PL["kspin"] - dt
+    var dx = 0
+    var dy = 0
+    if igfx.key(K_A)
+        dx = 0 - 1
+    if igfx.key(K_D)
+        dx = 1
+    if igfx.key(K_W)
+        dy = 0 - 1
+    if igfx.key(K_S)
+        dy = 1
+    hero_move(PL, dx, dy, dt)
+    clamp_unit(PL)
+    # 泉眼附近慢慢回血
+    var bdx = PL["x"] - BAS[0]["x"]
+    var bdy = PL["y"] - BAS[0]["y"]
+    if math.sqrt(bdx * bdx + bdy * bdy) < 150.0
+        if PL["hp"] < PL["maxhp"]
+            PL["hp"] = PL["hp"] + 26.0 * dt
+            if PL["hp"] > PL["maxhp"]
+                PL["hp"] = PL["maxhp"]
+    var m = igfx.mouse(CV)
+    ST["mx"] = m["x"] + CXI
+    ST["my"] = m["y"] + CYI
+    if igfx.pressed(K_J)
+        use_punch(PL, true)
+    if igfx.pressed(K_K)
+        use_sweep(PL)
+    if igfx.pressed(K_L)
+        use_dash(PL, ST["mx"], ST["my"])
+    if igfx.pressed(K_SP)
+        if PL["hp"] > 0.0
+            PL["x"] = 210
+            PL["y"] = LANE2
+            PL["hp"] = PL["hp"] + 90
+            if PL["hp"] > PL["maxhp"]
+                PL["hp"] = PL["maxhp"]
+    return true
+
+// ---------- 电脑英雄 ----------
+def lane_of(y)
+    var best = LANE2
+    var bd = math.fabs(y - LANE1)
+    best = LANE1
+    if math.fabs(y - LANE2) < bd
+        bd = math.fabs(y - LANE2)
+        best = LANE2
+    if math.fabs(y - LANE3) < bd
+        bd = math.fabs(y - LANE3)
+        best = LANE3
+    return best
+
+def ai_hero_update(dt)
+    if EN["alive"] == false
+        EN["dead"] = EN["dead"] - dt
+        if EN["dead"] <= 0.0
+            EN["alive"] = true
+            EN["hp"] = EN["maxhp"]
+            EN["mp"] = EN["maxmp"]
+            EN["x"] = 4590
+            EN["y"] = LANE2
+            EN["dash"] = 0.0
+        return true
+    hero_skills(EN, dt, false)
+    if EN["kspin"] > 0.0
+        EN["kspin"] = EN["kspin"] - dt
+    # 跟着玩家所在的那条路
+    var laneY = lane_of(PL["y"])
+    var front = 4400.0
+    var i = 0
+    while i < len(MN)
+        var m = MN[i]
+        if m["alive"]
+            if m["team"] == 1
+                if math.fabs(m["y"] - laneY) < 140.0
+                    if m["x"] < front
+                        front = m["x"]
+        i = i + 1
+    var want = front - 50.0
+    if want < 2620.0
+        want = 2620.0
+    if EN["hp"] < EN["maxhp"] * 0.28
+        want = 4560.0
+    var dx = want - EN["x"]
+    var dy = laneY - EN["y"]
+    var sx = 0.0
+    if math.fabs(dx) > 40.0
+        if dx > 0.0
+            sx = 1.0
+        else
+            sx = 0.0 - 1.0
+    var sy = 0.0
+    if math.fabs(dy) > 24.0
+        if dy > 0.0
+            sy = 1.0
+        else
+            sy = 0.0 - 1.0
+    hero_move(EN, sx, sy, dt)
+    clamp_unit(EN)
+    var tgt = nearest_enemy(EN["x"], EN["y"], 1, 240.0, true)
+    if tgt != none
+        if EN["cdj"] <= 0.0
+            EN["cdj"] = 0.55
+            var dmg = EN["atk"] + EN["lv"] * 3
+            if tgt["kind"] == "hero"
+                shoot(1, EN["x"], EN["y"], tgt["x"], tgt["y"], dmg, 700.0, "hero")
+            else
+                damage(tgt, dmg, 1, "hero")
+        var dh = math.fabs(EN["x"] - PL["x"]) + math.fabs(EN["y"] - PL["y"])
+        if dh < 140.0
+            if EN["cdk"] <= 0.0
+                if EN["mp"] > 60
+                    use_sweep(EN)
+        if dh < 120.0
+            if EN["cdl"] <= 0.0
+                if EN["mp"] > 120
+                    use_dash(EN, PL["x"], PL["y"])
+    return true
+
+// ---------- 主更新 ----------
+def cam_update(dt)
+    var tx = PL["x"] - W * 0.5
+    if tx < 0.0
+        tx = 0.0
+    if tx > WW - W
+        tx = WW - W
+    var ty = PL["y"] - H * 0.5 + 40.0
+    if ty < 0.0
+        ty = 0.0
+    if ty > WH - H
+        ty = WH - H
+    CAMX = CAMX +(tx - CAMX) * 0.16
+    CAMY = CAMY +(ty - CAMY) * 0.16
+    if CAMX < 0.0
+        CAMX = 0.0
+    if CAMX > WW - W
+        CAMX = WW - W
+    if CAMY < 0.0
+        CAMY = 0.0
+    if CAMY > WH - H
+        CAMY = WH - H
+    CXI = int(CAMX)
+    CYI = int(CAMY)
+    return true
+
+def update(dt)
+    ST["t"] = ST["t"] + dt
+    if ST["phase"] == "title"
+        if igfx.pressed(49)
+            ST["build"] = 0
+        if igfx.pressed(50)
+            ST["build"] = 1
+        if igfx.pressed(51)
+            ST["build"] = 2
+        if igfx.click(CV)
+            var ms = igfx.mouse(CV)
+            var mx = ms["x"]
+            var my = ms["y"]
+            if my > 206
+                if my < 356
+                    if mx < 362
+                        ST["build"] = 0
+                    elif mx < 622
+                        ST["build"] = 1
+                    elif mx < 882
+                        ST["build"] = 2
+                    return true
+            if my > 380
+                if my < 440
+                    reset_match()
+                    return true
+        if igfx.pressed(K_SP)
+            reset_match()
+        return true
+    if ST["phase"] == "over"
+        if igfx.pressed(K_R)
+            reset_match()
+        return true
+    ST["waveT"] = ST["waveT"] - dt
+    if ST["waveT"] <= 0.0
+        spawn_wave()
+        ST["waveT"] = 15.0
+    player_update(dt)
+    ai_hero_update(dt)
+    var i = 0
+    while i < len(MN)
+        var m = MN[i]
+        if m["alive"]
+            minion_think(m, dt)
+            if m["hurt"] > 0.0
+                m["hurt"] = m["hurt"] - dt
+        i = i + 1
+    i = 0
+    while i < len(TOW)
+        tower_think(TOW[i], dt)
+        if TOW[i]["hurt"] > 0.0
+            TOW[i]["hurt"] = TOW[i]["hurt"] - dt
+        i = i + 1
+    i = 0
+    while i < len(BAS)
+        base_think(BAS[i], dt)
+        if BAS[i]["hurt"] > 0.0
+            BAS[i]["hurt"] = BAS[i]["hurt"] - dt
+        i = i + 1
+    resolve_proj(dt)
+    zone_tick(dt)
+    fx_update(dt)
+    var alive = []
+    i = 0
+    while i < len(MN)
+        if MN[i]["alive"]
+            arrappend(alive, MN[i])
+        i = i + 1
+    if len(alive) != len(MN)
+        while len(MN) > 0
+            var d = arrpop(MN)
+        i = 0
+        while i < len(alive)
+            arrappend(MN, alive[i])
+            i = i + 1
+    if PL["hurt"] > 0.0
+        PL["hurt"] = PL["hurt"] - dt
+    if EN["hurt"] > 0.0
+        EN["hurt"] = EN["hurt"] - dt
+    cam_update(dt)
+    return true
+
+// ---------- 绘制 ----------
+def on_screen(x, y, pad)
+    if x < CXI - pad
+        return false
+    if x > CXI + W + pad
+        return false
+    if y < CYI - pad
+        return false
+    if y > CYI + H + pad
+        return false
+    return true
+
+def hp_bar(cv, x, y, w, v, maxv, col)
+    var fw = int(w * v / maxv)
+    if fw < 0
+        fw = 0
+    if fw > w
+        fw = w
+    if fw >= w
+        igfx.rect(cv, int(x), int(y) - 1, int(w), 3, col)
+        return true
+    if fw > 0
+        igfx.rect(cv, int(x) - 1, int(y) - 1, int(w) + 2, 4, igfx.rgb(11, 14, 20))
+        igfx.rect(cv, int(x), int(y), fw, 2, col)
+    return true
+
+def draw_minion(cv, m)
+    var sp = SP_MB
+    var hc = igfx.rgb(124, 202, 160)
+    if m["team"] == 1
+        sp = SP_MR
+        hc = igfx.rgb(232, 122, 112)
+    var mx = int(m["x"]) + OX
+    var my = int(m["y"]) + OY
+    igfx.blit_key(cv, sp, mx - 14, my - 30, KEYC)
+    if m["hurt"] > 0.0
+        igfx.line(cv, mx - 9, my - 28, mx - 2, my - 19, igfx.rgb(252, 240, 224))
+    hp_bar(cv, mx - 12, my - 38, 24, m["hp"], m["maxhp"], hc)
+    return true
+
+def draw_tower(cv, t)
+    var tx = int(t["x"]) + OX
+    var ty = int(t["y"]) + OY
+    if t["alive"] == false
+        igfx.rect(cv, tx - 26, ty - 14, 52, 14, igfx.rgb(26, 22, 22))
+        igfx.rect(cv, tx - 16, ty - 22, 32, 8, igfx.rgb(34, 28, 26))
+        return true
+    var sp = SP_TB
+    var hc = C_BLUE
+    if t["team"] == 1
+        sp = SP_TR
+        hc = C_RED
+    igfx.blit_key(cv, sp, tx - 38, ty - 138, KEYC)
+    if t["hurt"] > 0.0
+        igfx.line(cv, tx - 17, ty - 104, tx - 5, ty - 84, igfx.rgb(252, 240, 224))
+        igfx.line(cv, tx + 17, ty - 104, tx + 5, ty - 84, igfx.rgb(252, 240, 224))
+    hp_bar(cv, tx - 24, ty - 120, 48, t["hp"], t["maxhp"], hc)
+    return true
+
+def draw_base(cv, b)
+    var bx = int(b["x"]) + OX
+    var by = int(b["y"]) + OY
+    if b["alive"] == false
+        igfx.polyf(cv,[bx, by - 10, bx + 20, by, bx, by + 10, bx - 20, by], igfx.rgb(28, 24, 26))
+        return true
+    var sp = SP_GB
+    var col = C_BLUE
+    if b["team"] == 1
+        sp = SP_GR
+        col = C_RED
+    igfx.blit_key(cv, sp, bx - 50, by - 114, KEYC)
+    igfx.rect(cv, bx - 26, by - 2, 52, 4, igfx.rgb(64, 74, 94))
+    igfx.rect(cv, bx - 14, by + 1, 28, 3, igfx.rgb(96, 112, 140))
+    if b["hurt"] > 0.0
+        igfx.line(cv, bx - 22, by - 76, bx - 6, by - 52, igfx.rgb(252, 240, 224))
+        igfx.line(cv, bx + 22, by - 76, bx + 6, by - 52, igfx.rgb(252, 240, 224))
+    hp_bar(cv, bx - 30, by - 126, 60, b["hp"], b["maxhp"], col)
+    return true
+
+def draw_hero(cv, h, is_player)
+    if h["alive"] == false
+        return true
+    var sp = SP_HB
+    if is_player == false
+        sp = SP_HR
+    var hx = int(h["x"]) + OX
+    var hy = int(h["y"]) + OY
+    var bob = math.sin(h["walk"]) * 1.6
+    if h["kspin"] > 0.0
+        var prog = 1.0 - h["kspin"] / 0.34
+        var rc = SP_R1
+        if prog > 0.66
+            rc = SP_R3
+        elif prog > 0.33
+            rc = SP_R2
+        igfx.blit_key(cv, rc, hx - 134, hy - 134, KEYC)
+    if h["dash"] > 0.0
+        var dxs = int(h["dvx"] / 900.0 * 30.0)
+        igfx.blit_key(cv, SP_DSH, hx - 48 - dxs, hy - 30, KEYC)
+    igfx.blit_key(cv, sp, hx - 32, hy - 76 + int(bob), KEYC)
+    if h["shield"] > 0.0
+        igfx.blit_key(cv, SP_SHIELD, hx - 54, hy - 84, KEYC)
+    if h["punch"] > 0.0
+        igfx.blit_key(cv, SP_ARC, hx + h["face"] * 16 - 16, hy - 46, KEYC)
+    if h["hurt"] > 0.0
+        igfx.line(cv, hx - 13, hy - 66, hx - 3, hy - 52, igfx.rgb(252, 240, 224))
+        igfx.line(cv, hx + 13, hy - 66, hx + 3, hy - 52, igfx.rgb(252, 240, 224))
+    if is_player
+        igfx.polyf(cv,[hx, hy - 106, hx + 5, hy - 98, hx - 5, hy - 98], C_WARM)
+    hp_bar(cv, hx - 26, hy - 88, 52, h["hp"], h["maxhp"], igfx.rgb(126, 206, 156))
+    if h["mp"] < h["maxmp"]
+        igfx.rect(cv, hx - 26, hy - 81, 52, 2, igfx.rgb(20, 24, 32))
+        igfx.rect(cv, hx - 26, hy - 81, int(52 * h["mp"] / h["maxmp"]), 2, C_BLUE)
+    return true
+
+def draw_pop(cv)
+    var i = 0
+    while i < len(POP)
+        var p = POP[i]
+        if p["life"] > 0.0
+            igfx.text_c(cv, p["x"] + OX, p["y"] + OY, p["txt"], 14, true, p["col"])
+        i = i + 1
+    return true
+
+def draw_spark(cv)
+    var i = 0
+    while i < len(SPARK)
+        var s = SPARK[i]
+        if s["life"] > 0.0
+            var rr = int(s["r"])
+            if rr > 7
+                rr = 7
+            igfx.circle(cv, int(s["x"]) + OX, int(s["y"]) + OY, rr, s["col"])
+        i = i + 1
+    return true
+
+def draw_hud(cv)
+    igfx.blit(cv, HUDTOP, 0, 0)
+    var myb = BAS[0]
+    var enb = BAS[1]
+    hp_bar(cv, 16, 12, 210, myb["hp"], myb["maxhp"], C_BLUE)
+    hp_bar(cv, 734, 12, 210, enb["hp"], enb["maxhp"], C_RED)
+    igfx.text_c(cv, 480, 8, "第 " + to_str(ST["wave"]) + " 波", 16, true, C_TXT)
+    igfx.text_c(cv, 480, 30, to_str(ST["kills"]) + " 杀 / " + to_str(ST["deaths"]) + " 死", 13, false, C_DIM)
+    igfx.text(cv, 16, 40, "Lv." + to_str(PL["lv"]), 14, true, C_WARM)
+    igfx.rect(cv, 62, 42, int(160 * PL["hp"] / PL["maxhp"]), 8, C_GRN)
+    igfx.rect(cv, 226, 42, int(120 * PL["mp"] / PL["maxmp"]), 8, C_BLUE)
+    if PL["alive"] == false
+        igfx.text_c(cv, 480, 150, "复活 " + to_str(int(PL["dead"] + 1)), 40, true, C_RED)
+    return true
+
+# 峡谷缩略图：三条街、五条巷、十八座塔，还有你我
+def draw_mm(cv)
+    igfx.blit(cv, MM, 818, 566)
+    var i = 0
+    while i < len(TOW)
+        var t = TOW[i]
+        if t["alive"] == false
+            var mx2 = 821 + int(t["x"] / WW * 134.0)
+            var my2 = 568 + int(t["y"] / WH * 40.0)
+            igfx.rect(cv, mx2, my2, 2, 2, igfx.rgb(16, 20, 27))
+        i = i + 1
+    var pdx = 821 + int(PL["x"] / WW * 134.0)
+    var pdy = 568 + int(PL["y"] / WH * 40.0)
+    igfx.rect(cv, pdx - 1, pdy - 1, 4, 4, C_WARM)
+    var edx = 821 + int(EN["x"] / WW * 134.0)
+    var edy = 568 + int(EN["y"] / WH * 40.0)
+    igfx.rect(cv, edx - 1, edy - 1, 4, 4, C_RED)
+    return true
+
+def draw_skills(cv)
+    igfx.blit(cv, SKBG, 0, BOT)
+    var i = 0
+    var cds = [PL["cdj"], PL["cdk"], PL["cdl"]]
+    var mx = [PL["cdjmax"], PL["cdkmax"], PL["cdlmax"]]
+    while i < 3
+        var x = 24 + i * 106
+        var cdv = cds[i]
+        if cdv > 0.0
+            var hh = int(50 * cdv / mx[i])
+            if hh > 50
+                hh = 50
+            igfx.rect(cv, x, BOT + 7 +(50 - hh), 54, hh, igfx.rgb(11, 14, 20))
+            igfx.text_c(cv, x + 27, BOT + 20, to_str(int(cdv) + 1), 18, true, igfx.rgb(214, 222, 238))
+        i = i + 1
+    return true
+
+def draw_over(cv)
+    igfx.rect(cv, 250, 190, 460, 200, igfx.rgb(13, 16, 22))
+    igfx.rect(cv, 250, 190, 460, 2, igfx.rgb(52, 58, 72))
+    igfx.rect(cv, 250, 388, 460, 2, igfx.rgb(52, 58, 72))
+    var col = C_GRN
+    if ST["result"] < 0
+        col = C_RED
+    igfx.text_c(cv, 480, 214, ST["msg"], 30, true, col)
+    igfx.text_c(cv, 480, 274, "第 " + to_str(ST["wave"]) + " 波 · " + to_str(ST["kills"]) + " 杀 · Lv." + to_str(PL["lv"]), 16, false, C_DIM)
+    igfx.text_c(cv, 480, 330, "R 再来一局", 20, true, C_TXT)
+    return true
+
+def draw(cv)
+    var wc = cv
+    OX = 0 - CXI
+    OY = 0 - CYI
+    # 底图只贴镜头这一块，之后所有东西都按 OX/OY 平移画上去
+    igfx.blit_part(cv, BG, 0, 0, W, H, CXI, CYI)
+    var i = 0
+    while i < len(BAS)
+        draw_base(wc, BAS[i])
+        i = i + 1
+    i = 0
+    while i < len(TOW)
+        var tt = TOW[i]
+        if on_screen(tt["x"], tt["y"], 200)
+            draw_tower(wc, tt)
+        i = i + 1
+    i = 0
+    while i < len(MN)
+        var mm = MN[i]
+        if on_screen(mm["x"], mm["y"], 60)
+            draw_minion(wc, mm)
+        i = i + 1
+    i = 0
+    while i < len(ZONE)
+        var z = ZONE[i]
+        var zs = SP_ZONE
+        if z["t"] < 0.16
+            zs = SP_ZONE2
+        igfx.blit_key(wc, zs, int(z["x"]) - 120 + OX, int(z["y"]) - 120 + OY, KEYC)
+        i = i + 1
+    draw_spark(wc)
+    i = 0
+    while i < len(BURST)
+        var bu = BURST[i]
+        if bu["life"] > 0.0
+            igfx.blit_key(wc, SP_BURST, int(bu["x"]) - 136 + OX, int(bu["y"]) - 136 + OY, KEYC)
+        i = i + 1
+    draw_hero(wc, EN, false)
+    draw_hero(wc, PL, true)
+    i = 0
+    while i < len(PR)
+        var p = PR[i]
+        var pc = C_BLUE
+        if p["team"] == 1
+            pc = C_RED
+        igfx.circle(wc, int(p["x"]) + OX, int(p["y"]) + OY, 6, igfx.rgb(40, 46, 60))
+        igfx.circle(wc, int(p["x"]) + OX, int(p["y"]) + OY, 3, pc)
+        i = i + 1
+    i = 0
+    while i < len(SPL)
+        if SPL[i]["life"] > 0.0
+            igfx.blit_key(wc, SP_SPL, int(SPL[i]["x"]) - 13 + OX, int(SPL[i]["y"]) - 7 + OY, KEYC)
+        i = i + 1
+    draw_pop(wc)
+    var rn = RAIN
+    if ST["rframe"] == 1
+        rn = RAIN2
+    igfx.blit_key(cv, rn, 0, 0, KEYC)
+    draw_hud(cv)
+    draw_skills(cv)
+    draw_mm(cv)
+
+    if ST["phase"] == "over"
+        draw_over(cv)
+    if ST["phase"] == "title"
+        igfx.rect(cv, 0, 0, W, H, igfx.rgb(7, 9, 14))
+        igfx.text_c(cv, 480, 72, "雨夜峡谷", 54, true, C_TXT)
+        igfx.text_c(cv, 480, 140, "三条街，一座都城。中间是楼和巷子，能绕过去偷袭。", 17, false, C_WARM)
+        igfx.text_c(cv, 480, 172, "按 1 / 2 / 3 换流派，空格开局", 13, false, igfx.rgb(118, 128, 148))
+        var i = 0
+        while i < 3
+            var cx = 102 + i * 260
+            var sel = false
+            if ST["build"] == i
+                sel = true
+            igfx.rect(cv, cx, 206, 236, 148, igfx.rgb(15, 19, 27))
+            if sel
+                igfx.rect(cv, cx, 206, 236, 2, C_WARM)
+                igfx.rect(cv, cx, 352, 236, 2, C_WARM)
+                igfx.rect(cv, cx, 206, 2, 148, C_WARM)
+                igfx.rect(cv, cx + 234, 206, 2, 148, C_WARM)
+            else
+                igfx.rect(cv, cx, 206, 236, 1, igfx.rgb(44, 52, 68))
+                igfx.rect(cv, cx, 353, 236, 1, igfx.rgb(30, 36, 48))
+            var nc = igfx.rgb(196, 204, 220)
+            if sel
+                nc = C_TXT
+            igfx.text_c(cv, cx + 118, 226, build_name(i), 22, true, nc)
+            igfx.text_c(cv, cx + 118, 262, build_tag(i), 12, false, igfx.rgb(140, 150, 170))
+            var l1 = ""
+            var l2 = ""
+            var l3 = ""
+            if i == 0
+                l1 = "血 560 · 攻 34 · 速 270"
+                l2 = "K 三连斩 · L 二段闪"
+                l3 = "往前顶着打，两段位移咬人"
+            if i == 1
+                l1 = "血 880 · 攻 26 · 速 200"
+                l2 = "K 顶盾横扫 · L 撞角"
+                l3 = "顶盾减伤，横扫把人全推开"
+            if i == 2
+                l1 = "血 520 · 攻 25 · 蓝 340"
+                l2 = "K 落雷圈 · L 雷步"
+                l3 = "往前丢雷，别让人贴到身上"
+            igfx.text_c(cv, cx + 118, 292, l1, 12, false, igfx.rgb(150, 160, 180))
+            igfx.text_c(cv, cx + 118, 312, l2, 12, false, igfx.rgb(150, 160, 180))
+            igfx.text_c(cv, cx + 118, 334, l3, 11, false, igfx.rgb(104, 114, 132))
+            i = i + 1
+        igfx.rect(cv, 360, 386, 240, 46, igfx.rgb(22, 27, 37))
+        igfx.rect(cv, 360, 386, 240, 1, igfx.rgb(96, 108, 132))
+        igfx.text_c(cv, 480, 400, "点一下开局", 20, true, C_TXT)
+        igfx.text_c(cv, 480, 462, "WASD 三路自由走 · J 普攻 · K / L 随流派 · 空格 回泉 · R 重开", 12, false, igfx.rgb(110, 120, 138))
+    return true
+
+// ---------- 主循环 ----------
+def main()
+    CV = igfx.init(W, H, "雨夜峡谷 · 推塔")
+    if CV == none
+        print("窗口创建失败")
+        return 0
+    setup_colors()
+    bake_bg()
+    RAIN = bake_rain(0)
+    RAIN2 = bake_rain(9)
+    bake_sprites()
+    ST["build"] = 0
+    CAMX = 0.0
+    CAMY = 0.0
+    CXI = 0
+    CYI = 0
+    ST["t"] = 0.0
+    ST["phase"] = "title"
+    ST["waveT"] = 5.0
+    ST["wave"] = 0
+    ST["kills"] = 0
+    ST["deaths"] = 0
+    ST["result"] = 0
+    ST["msg"] = ""
+    ST["roff"] = 0.0
+    ST["rt"] = 0.0
+    ST["rframe"] = 0
+    ST["mx"] = 480
+    ST["my"] = 260
+    ST["build"] = 0
+    ST["dbg"] = 0
+    reset_match()
+    ST["phase"] = "title"
+    ST["result"] = 0
+    ST["msg"] = ""
+    print("《雨夜峡谷 · 三路》起好了 · 无音频")
+    var last = clock()
+    while igfx.quit(CV) == false
+        var now = clock()
+        var dt = now - last
+        last = now
+        if dt > 0.05
+            dt = 0.05
+        ST["roff"] = ST["roff"] + dt * 280.0
+        if ST["roff"] > H
+            ST["roff"] = ST["roff"] - H
+        ST["rt"] = ST["rt"] + dt
+        if ST["rt"] > 0.085
+            ST["rt"] = 0.0
+            if ST["rframe"] == 0
+                ST["rframe"] = 1
+            else
+                ST["rframe"] = 0
+        update(dt)
+        draw(CV)
+        igfx.present(CV)
+        if igfx.pressed(27)
+            break
+    igfx.close(CV)
+    print("结束")
+    return 0
+
+main()

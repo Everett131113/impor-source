@@ -1,0 +1,121 @@
+// ============================================================
+// g3d 演示 · 旋转神殿（纯 Impor + tkinter Canvas，不用 pygame/numpy）
+// 运行： Impor run demo3d.impor
+// 演示自动绕场景旋转；加 --smoke 跑 90 帧后自动退出（回归用）
+// ====================================
+
+import tkinter as tk
+import sys
+import time
+import math
+import g3d
+
+var W = 1440
+var H = 900
+var BG = "#080f12"
+
+var root = tk.Tk()
+root.title("g3d · 旋转神殿")
+root.geometry("1440x900")
+var cv = tk.Canvas(root, {"width": W, "height": H, "bg": BG, "highlightthickness": 0})
+cv.pack()
+
+// 天空渐变：静态画一次，30 条横向色带（从近黑到深青），画在 3D 图元之前
+var HEXD = "0123456789abcdef"
+
+def hx2(v)
+    var n = int(v)
+    if n < 0
+        n = 0
+    if n > 255
+        n = 255
+    var hi = int(n / 16.0)
+    var lo = n - hi * 16
+    return HEXD[hi] + HEXD[lo]
+
+def hxc(r, g, b)
+    return "#" + hx2(int(r)) + hx2(int(g)) + hx2(int(b))
+
+var band = 0
+while band < 30
+    var t = band / 29.0
+    var cr = 5.0 + 20.0 * t
+    var cg = 11.0 + 57.0 * t
+    var cb = 14.0 + 52.0 * t
+    var y0 = band * 30.0
+    var y1 = y0 + 31.0
+    cv.create_rectangle(0, y0, W, y1, {"fill": hxc(cr, cg, cb), "outline": hxc(cr, cg, cb)})
+    band = band + 1
+cv.create_rectangle(0, 690, W, 900, {"fill": "#0a1a1c", "outline": "#0a1a1c"})
+
+// 地面棋盘（5×5 = 25 面）
+var ground = g3d.mesh_checker(900.0, 5, 0.0, [34, 88, 78], [52, 124, 106])
+
+// 神殿主体：2 个盒子 + 1 个球 + 2 根柱子 = 12 + 18 + 12 = 42 面
+var base = g3d.mesh_box(150.0, 44.0, 150.0, [110, 220, 200])
+g3d.mesh_place(base, 0.0, 22.0, 0.0)
+
+var column = g3d.mesh_box(84.0, 150.0, 84.0, [130, 238, 214])
+g3d.mesh_place(column, 0.0, 119.0, 0.0)
+
+var cap = g3d.mesh_box(156.0, 34.0, 156.0, [252, 202, 108])
+g3d.mesh_place(cap, 0.0, 202.0, 0.0)
+
+var orb = g3d.mesh_sphere(40.0, 6, 3, [255, 238, 170])
+g3d.mesh_place(orb, 0.0, 274.0, 0.0)
+
+var p1 = g3d.mesh_box(34.0, 190.0, 34.0, [92, 166, 240])
+g3d.mesh_place(p1, 205.0, 95.0, 0.0)
+var p2 = g3d.mesh_box(34.0, 190.0, 34.0, [92, 166, 240])
+g3d.mesh_place(p2, -205.0, 95.0, 0.0)
+
+var scene = [ground, base, column, cap, orb, p1, p2]
+
+var cam = g3d.cam(0.0, 268.0, 520.0, 180.0, 12.0, 58.0, 6.0)
+
+cv.create_text(40, 34, {"text": "g3d · 旋转神殿", "anchor": "w", "fill": "#7ff0d2", "font": "{Microsoft YaHei} 24 bold"})
+cv.create_text(40, 70, {"text": "纯 Impor 软件渲染 · tkinter Canvas · 地面棋盘 + 神殿 + 球体 + 柱", "anchor": "w", "fill": "#4f7d78", "font": "{Microsoft YaHei} 13"})
+var hud = cv.create_text(W - 40, 34, {"text": "", "anchor": "e", "fill": "#6fb9ab", "font": "{Microsoft YaHei} 14"})
+
+var smoke = false
+var argi = 1
+while argi < len(sys.argv)
+    if sys.argv[argi] == "--smoke"
+        smoke = true
+    argi = argi + 1
+
+var deg = 210.0
+var frames = 0
+var running = true
+var sum_ms = 0.0
+
+while running
+    deg = deg + 2.4
+    cam["p"][0] = 520.0 * math.sin(math.radians(deg))
+    cam["p"][2] = 520.0 * math.cos(math.radians(deg))
+    cam["p"][1] = 268.0
+    cam["yaw"] = deg + 180.0
+    cam["pitch"] = 12.0
+    g3d.cam_look(cam, 0.0, 122.0, 0.0)
+    var n = g3d.draw(cv, cam, scene, W, H, "m3d")
+    var st = g3d.stats("m3d")
+    sum_ms = sum_ms + st["ms"]
+    frames = frames + 1
+    if frames % 10 == 0
+        cv.itemconfigure(hud, {"text": "面 " + to_str(n) + " · " + to_str(round(sum_ms / frames * 10.0) / 10.0) + " ms/帧"})
+    if smoke
+        if frames > 88
+            running = false
+    else
+        try
+            root.update()
+        catch err
+            running = false
+    time.sleep(0.012)
+
+print("frames:", frames, "avg ms:", to_str(round(sum_ms / frames * 10.0) / 10.0), "last:", g3d.stats("m3d"))
+try
+    root.destroy()
+catch err
+    var z = 0
+print("DEMO3D DONE")

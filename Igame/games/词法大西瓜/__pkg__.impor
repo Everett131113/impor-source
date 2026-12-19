@@ -1,0 +1,5 @@
+// 别名包："词法大西瓜" -> lexmelon
+// 用法：import 词法大西瓜  或者双击同名的 玩《词法大西瓜》.bat
+import launcher as lch
+
+lch.play_game("lexmelon")

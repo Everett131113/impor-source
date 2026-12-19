@@ -1,0 +1,962 @@
+// ============================================================
+// Igame 原生运行时 · igfx（纯 Impor 的 Win32 窗口 + GDI 画布）
+// ------------------------------------------------------------
+// 不 import tkinter：全部靠 ffi 直接调 user32/gdi32。
+//   * 窗口：CreateWindowExA（12 个参数，需要 Impor 的 FFI 参数上限 ≥ 12）
+//     类名借用系统已注册的 "STATIC"（带标题栏，可拖拽 / 最小化 / 关闭），客户区自己作画
+//   * 绘制：内存 DC + 兼容位图做双缓冲，每帧 BitBlt 一次性贴屏（不闪）
+//   * 图元：填充矩形 / 填充多边形 / 直线 / 文本（支持中文，UTF-16 自己拼）
+//   * 输入：GetAsyncKeyState 轮询（ESC 退出、方向键、字母键）
+//
+// 用法：
+//     import igfx
+//     var cv = igfx.init(1200, 700, "Igame")
+//     igfx.clear(cv, igfx.rgb(8, 14, 18))
+//     igfx.rect(cv, 10, 10, 80, 40, igfx.rgb(90, 220, 200))
+//     igfx.text(cv, 20, 20, "你好 Impor", 20, 0, igfx.rgb(255, 255, 255))
+//     igfx.present(cv)
+//     if igfx.quit(cv)
+//         ...
+// ============================================================
+
+var K32 = "C:/Windows/System32/kernel32.dll"
+var U32 = "C:/Windows/System32/user32.dll"
+var G32 = "C:/Windows/System32/gdi32.dll"
+var M32 = "C:/Windows/System32/msimg32.dll"
+
+var WS_POPUP = 2147483648
+var WS_VISIBLE = 268435456
+var WS_CAPTION = 12582912
+var WS_SYSMENU = 524288
+var WS_MINIMIZEBOX = 131072
+var SW_SHOW = 5
+var SRCCOPY = 13369376
+var TRANSPARENT = 1
+
+// zxwin.dll：把 12 参数的 CreateWindowExA 包成「塞槽位 + 无参调用」，
+// 绕开 FFI 6/8 参数上限（CreateWindowExA 12 参必须这样过）
+//
+// 路径口径：5.17 的 ffi_open 把相对路径解析成「入口脚本所在目录」，
+// 而游戏入口都在 games\<id>\ 下，写 "zxwin64.dll" 会去找 games\<id>\zxwin64.dll。
+// 所以这里统一用库根绝对路径（与 launcher.impor 的 SPAWN 同口径，搬目录时一起改）。
+var LIBROOT = "C:/Users/41482/Desktop/Impor_Master_Files/Igame"
+var ZDL = LIBROOT + "/zxwin64.dll"
+// zxwin 的参数暂存区：所有超参调用都先把值写进这里，再只传一个指针过去
+var ZAB = 0
+
+def _zab()
+    if ZAB == 0
+        ZAB = ffi_alloc(128)
+    return ZAB
+var LIBS = { "k": 0, "u": 0, "g": 0, "m": 0, "z": 0 }
+var ST = { "cv": none }
+// winmm：只用来把定时器精度提到 1ms（timeBeginPeriod），让 sleep(0.001) 真的只睡 1ms
+var WM64 = "C:/Windows/System32/winmm.dll"
+var TIMER_HI = false
+
+def _timer_1ms()
+    if TIMER_HI
+        return true
+    try
+        var wm = ffi_open(WM64)
+        if wm != 0
+            ffi_call(wm, "timeBeginPeriod",[1], "int",["int"])
+            TIMER_HI = true
+    catch err
+        TIMER_HI = false
+    return TIMER_HI
+// 强制缩放（1.0 = 跟随系统 DPI）。必须在 init 之前调，用于测试高 DPI 布局
+var FORCE_SC = 1.0
+
+def set_scale(s)
+    FORCE_SC = s
+    return FORCE_SC
+
+// ---------- 绘制缓存（全进程共享，跟具体画布无关） ----------
+// TBUF：字符串 -> [宽字符缓冲指针, 字数]，避免每次 text/measure 都逐字写一遍
+// MEAS：字符串+字号+粗体 -> 像素宽，text_c 每帧不用重复测宽
+// GRAD：渐变参数 -> 预渲染好的位图，每帧只 BitBlt 一次
+var TBUF = { }
+var MEAS = { }
+var GRAD = { }
+var SZBUF = 0
+// FFI 受控缓冲区全局只有 128 个槽，TBUF 缓存 + 环形池必须留在安全预算内，
+// 否则字符串种类一多（比如每帧变化的数值文本）就会用满 128 个槽直接崩。
+var TBUF_MAX = 60
+var MEAS_MAX = 300
+var GRAD_MAX = 4
+// 溢出用的定长环形池：只在缓存放不下时拿来周转，内容每次覆盖，不进 TBUF
+var RING = [ ]
+var RING_I = 0
+var RING_N = 30
+var RING_SZ = 512
+// 各热点缓存命中 [命中, 未命中]，供 cache_stats() 出命中率
+var STAT = { "tbuf": [0, 0], "meas": [0, 0], "grad": [0, 0] }
+
+def _ensure_buf()
+    if SZBUF == 0
+        SZBUF = ffi_alloc(8)
+    return true
+
+def _ring_pick(need)
+    if len(RING) == 0
+        var k = 0
+        while k < RING_N
+            RING.append(ffi_alloc(RING_SZ))
+            k = k + 1
+    var n = len(RING)
+    var b = RING[RING_I]
+    global set RING_I = (RING_I + 1) % n
+    if need > RING_SZ
+        b = ffi_alloc(need)
+    return b
+
+// 画布状态（字体 / 颜色）按 mem 句柄分开记，主画布和离屏画布互不干扰
+// 取（或首次构建）一个字符串的 UTF-16LE 缓冲
+def _tbuf(s)
+    var got = TBUF.get(s)
+    if got != none
+        STAT["tbuf"][0] = STAT["tbuf"][0] + 1
+        return got
+    STAT["tbuf"][1] = STAT["tbuf"][1] + 1
+    var n = len(s)
+    var need = (n + 4) * 2
+    var keep = false
+    var b = 0
+    if len(TBUF) < TBUF_MAX
+        b = ffi_alloc(need)
+        keep = true
+    else
+        b = _ring_pick(need)
+    var i = 0
+    while i < n
+        var c = ord(s[i])
+        if c > 65535
+            c = 63
+        ffi_write_i64(b, c, i * 2)
+        i = i + 1
+    if keep
+        TBUF[s] = [b, n]
+    return[b, n]
+
+def libs()
+    if LIBS["k"] == 0
+        LIBS["k"] = ffi_open(K32)
+        LIBS["u"] = ffi_open(U32)
+        LIBS["g"] = ffi_open(G32)
+        LIBS["m"] = ffi_open(M32)
+        LIBS["z"] = ffi_open(ZDL)
+    return LIBS
+
+def rgb(r, g, b)
+    var rr = int(r)
+    var gg = int(g)
+    var bb = int(b)
+    if rr < 0
+        rr = 0
+    if rr > 255
+        rr = 255
+    if gg < 0
+        gg = 0
+    if gg > 255
+        gg = 255
+    if bb < 0
+        bb = 0
+    if bb > 255
+        bb = 255
+    // COLORREF = 0x00BBGGRR
+    return rr + gg * 256 + bb * 65536
+
+// RGB 整数 → COLORREF（rgb() 已经算好 COLORREF，这里只做取整保护）
+def col(v)
+    return int(v)
+
+// 高分屏下把窗口客户区撑到 pw x ph 物理像素。
+// 原来走的 zxwin64.zx_resize 在这台机器上返回 1 却不改尺寸（125% 缩放下
+// 客户区仍是 600x660，画布却是 750x825，右侧和底部被切掉）。
+// 这里用 GetSystemMetrics 量出边框厚度，再用 SetWindowPos 一并补上。
+// （SWP_NOMOVE(2) | SWP_NOZORDER(4) | SWP_NOACTIVATE(16) = 22）
+def _fit_window(u, hwnd, pw, ph)
+    var pad = ffi_call(u, "GetSystemMetrics",[92], "int",["int"])
+    var fr = ffi_call(u, "GetSystemMetrics",[32], "int",["int"]) + 2 * pad
+    var fh = ffi_call(u, "GetSystemMetrics",[4], "int",["int"]) + ffi_call(u, "GetSystemMetrics",[33], "int",["int"]) + 2 * pad
+    if fr < 2
+        fr = 2
+    if fh < 30
+        fh = 30
+    // 量 → 补 → 再量，三轮足够收敛；系统主题的边框厚度和 GetSystemMetrics 常常差几像素
+    var pass = 0
+    while pass < 3
+        ffi_call(u, "SetWindowPos",[hwnd, 0, 0, 0, pw + fr, ph + fh, 22], "bool",["int","int","int","int","int","int","int"])
+        var cr = ffi_alloc(16)
+        ffi_call(u, "GetClientRect",[hwnd, cr], "bool",["int","ptr"])
+        var v = ffi_read_i64(cr, 8)
+        var cw = v - int(v * 1.0 / 4294967296.0) * 4294967296
+        var ch = int(v * 1.0 / 4294967296.0)
+        var dw = pw - cw
+        var dh = ph - ch
+        if dw > 64 or dw < 0 - 64
+            dw = 0
+        if dh > 64 or dh < 0 - 64
+            dh = 0
+        fr = fr + dw
+        fh = fh + dh
+        pass = pass + 1
+    return true
+
+def init(w, h, title)
+    libs()
+    var k = LIBS["k"]
+    var u = LIBS["u"]
+    var g = LIBS["g"]
+    // 把系统定时器精度提到 1ms（默认 15.6ms）。
+    // 默认精度下 sleep(0.001) 实际会睡满一个 15.6ms tick，
+    // 所有「做完一帧睡 1ms」的游戏都被硬压到 30fps 上下——这一行直接解锁帧率。
+    _timer_1ms()
+    // 关掉 DPI 虚拟化：像素 1:1，图形才锐利（必须在建窗前调用）
+    ffi_call(u, "SetProcessDPIAware",[], "bool",[])
+    var hinst = ffi_call(k, "GetModuleHandleA",[0], "int",["int"])
+    // 建窗整条链路交给 zxwin64.dll 的 zx_open：样式、AdjustWindowRectEx、
+    // CreateWindowExW、标题（UTF-8→UTF-16）、ShowWindow 全在 C 里做完。
+    // 这里只传 客户区宽、高、标题 三个参数，彻底绕开跨语言拼 RECT 的坑。
+    var z = LIBS["z"]
+    var hwnd = ffi_call(z, "zx_open",[w, h, ffi_alloc_str(title)], "int",["int", "int", "ptr"])
+    if hwnd == 0
+        ST["cv"] = none
+        return none
+    ffi_call(u, "SetForegroundWindow",[hwnd], "bool",["int"])
+    // ---------- DPI 缩放 ----------
+    // 高分屏（125% / 150%）上仍按逻辑坐标写游戏，物理像素自动放大，字更清晰。
+    // GetDpiForWindow 缺失（老系统）时退回 1.0，行为与旧版一致。
+    var sc = FORCE_SC
+    var dpi = 0
+    if sc == 1.0
+        try
+            dpi = ffi_call(u, "GetDpiForWindow",[hwnd], "int",["int"])
+        catch err
+            dpi = 96
+        if dpi > 96
+            sc = dpi * 1.0 / 96.0
+    // 屏幕装不下时缩小缩放比：宁可整体小一点，也不要把页脚切掉。
+    // 768 高的本子上 660 逻辑行 ×1.25 = 825 像素，加上标题栏就顶出屏幕了。
+    var scr_w = ffi_call(u, "GetSystemMetrics",[0], "int",["int"])
+    var scr_h = ffi_call(u, "GetSystemMetrics",[1], "int",["int"])
+    if scr_w > 0
+        var mx = (scr_w - 24) * 1.0 / w
+        if sc > mx
+            sc = mx
+    if scr_h > 0
+        var my = (scr_h - 96) * 1.0 / h
+        if sc > my
+            sc = my
+    if sc < 1.0
+        sc = 1.0
+    var pw = int(w * sc + 0.5)
+    var ph = int(h * sc + 0.5)
+    if sc != 1.0
+        _fit_window(u, hwnd, pw, ph)
+    var dc = ffi_call(u, "GetDC",[hwnd], "int",["int"])
+    var mem = ffi_call(g, "CreateCompatibleDC",[dc], "int",["int"])
+    var bmp = ffi_call(g, "CreateCompatibleBitmap",[dc, pw, ph], "int",["int", "int", "int"])
+    ffi_call(g, "SelectObject",[mem, bmp], "int",["int", "int"])
+    ffi_call(g, "SetBkMode",[mem, TRANSPARENT], "int",["int", "int"])
+    var msg = ffi_alloc(64)
+    var fonts = { }
+    var pens = { }
+    var brushes = { }
+    var cv = { "hwnd": hwnd, "dc": dc, "mem": mem, "bmp": bmp, "w": w, "h": h, "sw": pw, "sh": ph, "sc": sc, "msg": msg, "fonts": fonts, "pens": pens, "brushes": brushes, "pts": ffi_alloc(512), "wbuf": ffi_alloc(1024), "rc": ffi_alloc(16), "frame": 0, "quit": false, "ms": 0.0, "cb": 0, "cf": 0, "cc":-1, "cp": 0 }
+    // 窗口刚建好时系统还会处理 WM_DPICHANGED 把尺寸改回去，
+    // 所以第一帧再补一次尺寸（present 里做），这里只记个标记。
+    cv["fit"] = 0
+    if sc != 1.0
+        cv["fit"] = 1
+    ST["cv"] = cv
+    return cv
+
+def clear(cv, color)
+    var u = LIBS["u"]
+    var rc = cv["rc"]
+    ffi_write_i64(rc, 0, 0)
+    ffi_write_i64(rc, cv["sw"] + cv["sh"] * 4294967296, 8)
+    ffi_call(u, "FillRect",[cv["mem"], rc, _brush(color)], "bool",["int", "ptr", "int"])
+    return true
+
+// 最近用过的刷子（同一颜色连着画很多块时，省掉 to_str + 字典查找）
+var LASTB = { "c":-1, "h": 0 }
+// 最近用过的字体（同理，界面里同一字号会连着画很多串）
+var LASTF = { "s":-1, "b":-1, "h": 0 }
+var PATCOPY = 15728673
+var NULLPEN = 0
+
+def _brush(color)
+    if LASTB["c"] == color
+        return LASTB["h"]
+    var cache = ST["cv"]["brushes"]
+    var b = cache.get(color)
+    if b == none
+        b = ffi_call(LIBS["g"], "CreateSolidBrush",[col(color)], "int",["int"])
+        cache[color] = b
+    LASTB["c"] = color
+    LASTB["h"] = b
+    return b
+
+def _pen(color)
+    var cache = ST["cv"]["pens"]
+    var p = cache.get(color)
+    if p == none
+        p = ffi_call(LIBS["g"], "CreatePen",[0, 1, col(color)], "int",["int", "int", "int"])
+        cache[color] = p
+    return p
+
+// 指定线宽的画笔（key 用整数拼，省掉字符串拼接）
+def _penw(color, w)
+    var key = 0 -(color * 4096 + int(w))
+    var cache = ST["cv"]["pens"]
+    var p = cache.get(key)
+    if p == none
+        p = ffi_call(LIBS["g"], "CreatePen",[0, int(w), col(color)], "int",["int", "int", "int"])
+        cache[key] = p
+    return p
+
+// 逻辑坐标 -> 物理像素（DPI 缩放）。四舍五入，避免高分屏上出现 1px 缝
+def _px(cv, v)
+    var s = cv.get("sc")
+    if s == none
+        return int(v)
+    return int(v * s + 0.5)
+
+// 系统 stock 对象（GetStockObject 取一次缓存起来）：
+// 18 = DC_BRUSH，8 = NULL_PEN。手写 -18 / -8 当句柄是不行的，Windows 不认。
+var STK = { }
+// 帧率统计（真实帧间隔，不是贴屏耗时）；FPSON = -1 表示还没探过开关文件
+var FPSON = -1
+var FPSN = 0
+var FPST = 0.0
+var FPSL = 0.0
+// 最热路径用的两个句柄，取到后直接放模块变量，省掉每次的 dict 查表
+var DCB = 0
+var NPEN = 0
+
+def _stock(idx)
+    var h = STK.get(idx)
+    if h == none
+        h = ffi_call(LIBS["g"], "GetStockObject",[idx], "int",["int"])
+        STK[idx] = h
+    return h
+
+def rect(cv, x, y, w, h, color)
+    var g = LIBS["g"]
+    var mem = cv["mem"]
+    // 系统 DC_BRUSH：只选一次，之后换色只调 SetDCBrushColor。
+    // 这条路径上每一行都是一次解释执行（约 5~8us），所以 _px 一律内联，
+    // stock 句柄也提到模块变量里，省掉每个图元 4 次函数调用。
+    if DCB == 0
+        DCB = _stock(18)
+    if cv.get("cb") != DCB
+        ffi_call(g, "SelectObject",[mem, DCB], "int",["int", "int"])
+        cv["cb"] = DCB
+        cv["bc"] = -1
+    if cv.get("bc") != color
+        ffi_call(g, "SetDCBrushColor",[mem, color], "int",["int", "int"])
+        cv["bc"] = color
+    var s = cv.get("sc")
+    if s == none
+        s = 1.0
+    var x0 = int(x * s + 0.5)
+    var y0 = int(y * s + 0.5)
+    var x1 = int((x + w) * s + 0.5)
+    var y1 = int((y + h) * s + 0.5)
+    ffi_call(g, "PatBlt",[mem, x0, y0, x1 - x0, y1 - y0, PATCOPY], "bool",["int", "int", "int", "int", "int", "int"])
+    return true
+
+// 实心圆
+def circle(cv, cx, cy, r, color)
+    var g = LIBS["g"]
+    var mem = cv["mem"]
+    // 描边和填充同色，根本不需要画笔：GDI 带画笔画椭圆约 1ms/个，
+    // 换成 NULL_PEN 只填充后约 0.17ms/个（5 倍）。填充同样走 DC_BRUSH。
+    if DCB == 0
+        DCB = _stock(18)
+        NPEN = _stock(8)
+    if cv.get("cb") != DCB
+        ffi_call(g, "SelectObject",[mem, DCB], "int",["int", "int"])
+        cv["cb"] = DCB
+        cv["bc"] = -1
+    if cv.get("cp") != NPEN
+        ffi_call(g, "SelectObject",[mem, NPEN], "int",["int", "int"])
+        cv["cp"] = NPEN
+    if cv.get("bc") != color
+        ffi_call(g, "SetDCBrushColor",[mem, color], "int",["int", "int"])
+        cv["bc"] = color
+    var s = cv.get("sc")
+    if s == none
+        s = 1.0
+    var l = int((cx - r) * s + 0.5)
+    var t = int((cy - r) * s + 0.5)
+    var ri = int((cx + r) * s + 0.5)
+    var b = int((cy + r) * s + 0.5)
+    ffi_call(g, "Ellipse",[mem, l, t, ri, b], "bool",["int", "int", "int", "int", "int"])
+    return true
+
+// 竖向渐变背景（每帧十几条实心矩形，肉眼就是平滑过渡）
+// 竖向渐变背景：首次按参数预渲染到位图，之后每帧只 BitBlt 一次
+def vgrad(cv, y0, y1, c0, c1, steps)
+    var key = to_str(int(y0)) + "|" + to_str(int(y1)) + "|" + to_str(c0) + "|" + to_str(c1) + "|" + to_str(int(steps)) + "|" + to_str(cv["w"]) + "|" + to_str(cv["sw"])
+    var bm = GRAD.get(key)
+    if bm != none
+        STAT["grad"][0] = STAT["grad"][0] + 1
+        blit(cv, bm, 0, int(y0))
+        return true
+    STAT["grad"][1] = STAT["grad"][1] + 1
+    var hh0 = int(y1) - int(y0)
+    if hh0 < 1
+        return false
+    var sc = sub(cv["w"], hh0)
+    var r0 = c0 % 256
+    var g0 =(c0 % 65536 - r0) / 256
+    var b0 = c0 / 65536
+    var r1 = c1 % 256
+    var g1 =(c1 % 65536 - r1) / 256
+    var b1 = c1 / 65536
+    var n = int(steps)
+    if n < 2
+        n = 2
+    var i = 0
+    while i < n
+        var t = i * 1.0 / n
+        var yy = int(hh0 * t)
+        var hh = int(hh0 / n) + 1
+        var c = rgb(int(r0 +(r1 - r0) * t), int(g0 +(g1 - g0) * t), int(b0 +(b1 - b0) * t))
+        rect(sc, 0, yy, cv["w"], hh, c)
+        i = i + 1
+    if len(GRAD) >= GRAD_MAX
+        GRAD = { }
+    GRAD[key] = sc
+    blit(cv, sc, 0, int(y0))
+    return true
+
+// 用当前笔 + 填充刷画线（GDI MoveToEx / LineTo）
+def line(cv, x0, y0, x1, y1, color)
+    var g = LIBS["g"]
+    var p = _pen(color)
+    if cv["cp"] != p
+        ffi_call(g, "SelectObject",[cv["mem"], p], "int",["int", "int"])
+        cv["cp"] = p
+    ffi_call(g, "MoveToEx",[cv["mem"], _px(cv, x0), _px(cv, y0), 0], "bool",["int", "int", "int", "int"])
+    ffi_call(g, "LineTo",[cv["mem"], _px(cv, x1), _px(cv, y1)], "bool",["int", "int", "int"])
+    return true
+
+// 填充多边形：pts = [x0, y0, x1, y1, ...]
+def poly(cv, pts, color)
+    var n = int(len(pts) / 2)
+    if n < 3
+        return false
+    var buf = cv["pts"]
+    var i = 0
+    while i < n
+        var px = _px(cv, pts[i * 2])
+        var py = _px(cv, pts[i * 2 + 1])
+        ffi_write_i64(buf, px + py * 4294967296, i * 8)
+        i = i + 1
+    var g = LIBS["g"]
+    var pb = _brush(color)
+    var pp = _pen(color)
+    if cv["cb"] != pb
+        ffi_call(g, "SelectObject",[cv["mem"], pb], "int",["int", "int"])
+        cv["cb"] = pb
+    if cv["cp"] != pp
+        ffi_call(g, "SelectObject",[cv["mem"], pp], "int",["int", "int"])
+        cv["cp"] = pp
+    ffi_call(g, "Polygon",[cv["mem"], buf, n], "bool",["int", "ptr", "int"])
+    return true
+
+// 只填充、不描边的多边形（3D 面片、色块这类不需要轮廓的地方用它，省一次 SelectObject）
+def polyf(cv, pts, color)
+    var n = int(len(pts) / 2)
+    if n < 3
+        return false
+    var buf = cv["pts"]
+    var i = 0
+    while i < n
+        var px = _px(cv, pts[i * 2])
+        var py = _px(cv, pts[i * 2 + 1])
+        ffi_write_i64(buf, px + py * 4294967296, i * 8)
+        i = i + 1
+    var g = LIBS["g"]
+    var pb = _brush(color)
+    var pn = NULLPEN
+    if pn == 0
+        pn = ffi_call(g, "GetStockObject",[8], "int",["int"])
+        NULLPEN = pn
+    if cv["cb"] != pb
+        ffi_call(g, "SelectObject",[cv["mem"], pb], "int",["int", "int"])
+        cv["cb"] = pb
+    if cv["cp"] != pn
+        ffi_call(g, "SelectObject",[cv["mem"], pn], "int",["int", "int"])
+        cv["cp"] = pn
+    ffi_call(g, "Polygon",[cv["mem"], buf, n], "bool",["int", "ptr", "int"])
+    return true
+
+def _font(size, bold)
+    // 最近一次命中的字号/粗细直接返回：同一段界面里字号基本不跳，省掉 to_str + 拼串 + 字典查找
+    if LASTF["s"] == size
+        if LASTF["b"] == bold
+            return LASTF["h"]
+    var key = to_str(size) + "_" + to_str(bold)
+    var cache = ST["cv"]["fonts"]
+    var f = cache.get(key)
+    if f != none
+        LASTF["s"] = size
+        LASTF["b"] = bold
+        LASTF["h"] = f
+        return f
+    var weight = 400
+    if bold == 1
+        weight = 700
+    // 用 CreateFontA（14 个参数）：CreateFontIndirectA 的 LOGFONT 在这台机器上
+    // 会把 lfWidth 落成 -1，字形被横向压成一条线；CreateFontA 实测正常。
+    var face = ffi_alloc_str("Microsoft YaHei")
+    // CreateFontA 是 14 参数，超过 FFI 上限，走 zxwin 暂存区
+    var zf = LIBS["z"]
+    var zb = _zab()
+    ffi_write_i64(zb, 0 - size, 0)
+    ffi_write_i64(zb, 0, 8)
+    ffi_write_i64(zb, 0, 16)
+    ffi_write_i64(zb, 0, 24)
+    ffi_write_i64(zb, weight, 32)
+    ffi_write_i64(zb, 0, 40)
+    ffi_write_i64(zb, 0, 48)
+    ffi_write_i64(zb, 0, 56)
+    ffi_write_i64(zb, 1, 64)
+    ffi_write_i64(zb, 0, 72)
+    ffi_write_i64(zb, 0, 80)
+    ffi_write_i64(zb, 0, 88)
+    ffi_write_i64(zb, 0, 96)
+    var fh = ffi_call(zf, "zx_font3",[zb, face], "int",["ptr", "ptr"])
+    cache[key] = fh
+    LASTF["s"] = size
+    LASTF["b"] = bold
+    LASTF["h"] = fh
+    return fh
+
+// 量一段文字的像素宽度（带缓存：同串同字号第二次开始几乎零成本）
+def measure(cv, s, size, bold)
+    var scl = 1.0
+    var sv = cv.get("sc")
+    if sv != none
+        scl = sv
+    var mk = s + "|" + to_str(size) + "|" + to_str(bold) + "|" + to_str(int(scl * 100))
+    var hit = MEAS.get(mk)
+    if hit != none
+        STAT["meas"][0] = STAT["meas"][0] + 1
+        return hit
+    STAT["meas"][1] = STAT["meas"][1] + 1
+    _ensure_buf()
+    var g = LIBS["g"]
+    var tb = _tbuf(s)
+    var fh = _font(_px(cv, size), bold)
+    if cv["cf"] != fh
+        ffi_call(g, "SelectObject",[cv["mem"], fh], "int",["int", "int"])
+        cv["cf"] = fh
+    ffi_call(g, "GetTextExtentPoint32W",[cv["mem"], tb[0], tb[1], SZBUF], "bool",["int", "ptr", "int", "ptr"])
+    var raw = ffi_read_i64(SZBUF, 0)
+    var cx = raw % 4294967296
+    if cx > 2147483647
+        cx = cx - 4294967296
+    var lw = int(cx / scl + 0.5)
+    if len(MEAS) > MEAS_MAX
+        MEAS = { }
+    MEAS[mk] = lw
+    return lw
+
+// 居中文字
+def text_c(cv, cx, y, s, size, bold, color)
+    var w = measure(cv, s, size, bold)
+    return text(cv, int(cx - w / 2.0), y, s, size, bold, color)
+
+// 文本：宽字符缓冲与字体/颜色选择都带缓存，SetBkMode 在建窗口时设一次就够
+def text(cv, x, y, s, size, bold, color)
+    var g = LIBS["g"]
+    var mem = cv["mem"]
+    var tb = _tbuf(s)
+    var fh = _font(_px(cv, size), bold)
+    if cv["cf"] != fh
+        ffi_call(g, "SelectObject",[mem, fh], "int",["int", "int"])
+        cv["cf"] = fh
+    if cv["cc"] != color
+        ffi_call(g, "SetTextColor",[mem, col(color)], "int",["int", "int"])
+        cv["cc"] = color
+    ffi_call(g, "TextOutW",[mem, _px(cv, x), _px(cv, y), tb[0], tb[1]], "bool",["int", "int", "int", "ptr", "int"])
+    return true
+
+def _blt(dstmem, x, y, w, h, srcmem, sx, sy)
+    var z = LIBS["z"]
+    var zb = _zab()
+    ffi_write_i64(zb, dstmem, 0)
+    ffi_write_i64(zb, x, 8)
+    ffi_write_i64(zb, y, 16)
+    ffi_write_i64(zb, w, 24)
+    ffi_write_i64(zb, h, 32)
+    ffi_write_i64(zb, srcmem, 40)
+    ffi_write_i64(zb, sx, 48)
+    ffi_write_i64(zb, sy, 56)
+    ffi_write_i64(zb, SRCCOPY, 64)
+    return ffi_call(z, "zx_blt2",[zb], "int",["ptr"])
+
+def present(cv)
+    // 前 256 帧里按 2/4/8/16… 的间隔补几次窗口尺寸：建窗瞬间系统会用
+    // WM_DPICHANGED 把窗口改回逻辑尺寸，只在第一帧补还不够，得连着补几轮。
+    if cv["fit"] == 1
+        var f = cv["frame"]
+        if f == 2 or f == 4 or f == 8 or f == 16 or f == 32 or f == 64 or f == 128 or f == 256
+            _fit_window(LIBS["u"], cv["hwnd"], cv["sw"], cv["sh"])
+    var tnow = clock()
+    _blt(cv["dc"], 0, 0, cv["sw"], cv["sh"], cv["mem"], 0, 0)
+    cv["frame"] = cv["frame"] + 1
+    var dt =(clock() - tnow) * 1000.0
+    cv["ms"] = dt
+    // 按需帧率输出：工作目录下有 .impor\perf_on 这个文件时，每 60 帧打一行
+    // 「FPS xx · 帧 yy ms」。默认没有这个文件，一条判断就过去了。
+    if FPSON < 0
+        if fileexists(".impor/perf_on")
+            FPSON = 1
+        else
+            FPSON = 0
+    if FPSON == 1
+        if FPSL > 0
+            FPST = FPST +(tnow - FPSL) * 1000.0
+            FPSN = FPSN + 1
+            if FPSN >= 60
+                print("FPS", int(1000.0 * FPSN / FPST), "· 帧", int(FPST / FPSN * 100) / 100.0, "ms")
+                FPSN = 0
+                FPST = 0.0
+        FPSL = tnow
+    return dt
+
+// 处理消息队列；窗口被关掉 → 返回 true
+def quit(cv)
+    if cv["quit"]
+        return true
+    var u = LIBS["u"]
+    if ffi_call(u, "IsWindow",[cv["hwnd"]], "bool",["int"]) == false
+        cv["quit"] = true
+        return true
+    var msg = cv["msg"]
+    var i = 0
+    while i < 8
+        var got = ffi_call(u, "PeekMessageA",[msg, 0, 0, 0, 1], "bool",["ptr", "int", "int", "int", "int"])
+        if got == false
+            return false
+        var hw = ffi_read_i64(msg, 0)
+        // 顺手记下左键按下：真实点击和自己点都会进消息队列，比读键状态可靠
+        var mm = ffi_read_i64(msg, 8) % 65536
+        if mm < 0
+            mm = mm + 65536
+        if mm == 513
+            KEYS["hit"] = KEYS["hit"] + 1
+        ffi_call(u, "TranslateMessage",[msg], "bool",["ptr"])
+        if hw != 0
+            ffi_call(u, "DispatchMessageA",[msg], "int",["ptr"])
+        i = i + 1
+    return false
+
+// 键盘状态批读：一次 GetKeyboardState 拿 256 字节，之后按键直接查内存。
+// 旧实现每查一个键就是一次 GetAsyncKeyState，一帧查 10 个键就是 10 次 FFI。
+var KB = { "buf": 0, "ready": false, "ok": true, "t":-1.0 }
+
+def _kb_refresh()
+    if LIBS["u"] == 0
+        libs()
+    if KB["ready"] == false
+        // 多留 8 字节：查 vk=255 时要读它后面那 8 个字节，别读越界
+        KB["buf"] = ffi_alloc(264)
+        KB["ready"] = true
+    if KB["ok"] == false
+        return false
+    try
+        ffi_call(LIBS["u"], "GetKeyboardState",[KB["buf"]], "bool",["ptr"])
+    catch err
+        KB["ok"] = false
+    return KB["ok"]
+
+def _key_async(vk)
+    var v = ffi_call(LIBS["u"], "GetAsyncKeyState",[vk], "int",["int"])
+    if v < 0
+        return true
+    return false
+
+def key(vk)
+    if LIBS["u"] == 0
+        libs()
+    // 每 ~8ms 才刷新一次整张键盘表，同一帧里查多少个键都只花一次 FFI
+    var now = clock()
+    if now - KB["t"] > 0.008
+        KB["t"] = now
+        if _kb_refresh() == false
+            return _key_async(vk)
+    if vk < 0 or vk > 255
+        return _key_async(vk)
+    // 直接按 vk 当偏移读 8 字节，只看最低位那一字节：
+// 高位字节可能是「按下=0x80」的键，读出来的 int64 会是负数，
+// 所以取模后负值补 256（256 = 一字节的模，2^64 也是它的整数倍，补完就是真值）。
+    var q = ffi_read_i64(KB["buf"], vk)
+    var b = q % 256
+    if b < 0
+        b = b + 256
+    if b > 127
+        return true
+    return false
+
+// 键按下沿检测：连续真只报一次（避免长按重复触发）
+var KEYS = { "state": { }, "hit": 0 }
+var ARMED = 1
+
+def pressed(vk)
+    var on = key(vk)
+    var st = KEYS["state"]
+    var was = st.get(vk)
+    st[vk] = on
+    if on and was != true
+        return true
+    return false
+
+// 粗线（树枝、地面轮廓用）
+def linew(cv, x0, y0, x1, y1, color, w)
+    var g = LIBS["g"]
+    var p = _penw(color, _px(cv, w))
+    if cv["cp"] != p
+        ffi_call(g, "SelectObject",[cv["mem"], p], "int",["int", "int"])
+        cv["cp"] = p
+    ffi_call(g, "MoveToEx",[cv["mem"], _px(cv, x0), _px(cv, y0), 0], "bool",["int", "int", "int", "int"])
+    ffi_call(g, "LineTo",[cv["mem"], _px(cv, x1), _px(cv, y1)], "bool",["int", "int", "int"])
+    return true
+
+// 鼠标：返回 {"x":.., "y":.., "on":bool}
+def mouse(cv)
+    // 坐标一律交给 C 侧算：GetCursorPos + ScreenToClient 全在 C 里，
+    // Impor 侧只取两个整数，避开缓冲区指针跨语言传递不可靠的问题。
+    var z = LIBS["z"]
+    if z == 0
+        libs()
+    var px = ffi_call(z, "zx_mouse",[cv["hwnd"], 0], "int",["int", "int"])
+    var py = ffi_call(z, "zx_mouse",[cv["hwnd"], 1], "int",["int", "int"])
+    // 客户区是物理像素，换回逻辑坐标给游戏用
+    var scl = 1.0
+    var sv = cv.get("sc")
+    if sv != none
+        scl = sv
+    var cx = px
+    var cy = py
+    if scl != 1.0
+        cx = int(px / scl + 0.5)
+        cy = int(py / scl + 0.5)
+    var on = false
+    if cx >= 0
+        if cy >= 0
+            if cx < cv["w"]
+                if cy < cv["h"]
+                    on = true
+    return { "x": cx, "y": cy, "on": on }
+
+def down(cv)
+    return key(1)
+
+def click(cv)
+    // 左键按下：交给 C 侧 zx_mouse 直接读 GetAsyncKeyState。
+    // Impor 侧读 FFI 返回值高位不确定，消息队列又受 PeekMessage 批次限制，
+    // C 里同一进程同一线程读键状态最稳。
+    // 一次物理点击只认一次：按下触发后必须看到抬起，才重新装弹。
+    var z = LIBS["z"]
+    if z == 0
+        libs()
+    var down = ffi_call(z, "zx_mouse",[cv["hwnd"], 2], "int",["int", "int"])
+    if down != 0
+        if ARMED == 1
+            global set ARMED = 0
+            return true
+        return false
+    if ARMED == 0
+        global set ARMED = 1
+    return false
+
+def size_w(cv)
+    return cv["w"]
+
+def sc(cv)
+    var v = cv.get("sc")
+    if v == none
+        return 1.0
+    return v
+
+def size_h(cv)
+    return cv["h"]
+
+def ms(cv)
+    return cv["ms"]
+
+def frame(cv)
+    return cv["frame"]
+
+// 删除一张画布持有的 GDI 对象（字体 / 画笔 / 画刷 / 内存 DC / 位图）。
+// 漏删会持续占用进程 GDI 句柄（单进程上限 1 万），反复开关游戏最终开不出窗口。
+def _del_map(g, d)
+    var ks = d.keys()
+    var i = 0
+    while i < len(ks)
+        var h = d.get(ks[i])
+        if h != none and h != 0
+            ffi_call(g, "DeleteObject",[int(h)], "bool",["int"])
+        d[ks[i]] = 0
+        i = i + 1
+    return true
+
+def _free_gdi(cv)
+    if cv.get("freed") == true
+        return true
+    var g = LIBS["g"]
+    _del_map(g, cv["fonts"])
+    _del_map(g, cv["pens"])
+    _del_map(g, cv["brushes"])
+    // 先删 DC（会隐式取消选中位图），再删位图，否则位图仍被选中状态删不掉
+    if cv["mem"] != 0
+        ffi_call(g, "DeleteDC",[cv["mem"]], "bool",["int"])
+        cv["mem"] = 0
+    if cv["bmp"] != 0
+        ffi_call(g, "DeleteObject",[cv["bmp"]], "bool",["int"])
+        cv["bmp"] = 0
+    cv["freed"] = true
+    return true
+
+// 释放一张离屏小画布（sub 出来的），主画布请用 close
+def release(cv)
+    _free_gdi(cv)
+    return true
+
+def close(cv)
+    if cv.get("closed") == true
+        return true
+    var u = LIBS["u"]
+    _free_gdi(cv)
+    ffi_call(u, "ReleaseDC",[cv["hwnd"], cv["dc"]], "int",["int", "int"])
+    ffi_call(u, "DestroyWindow",[cv["hwnd"]], "bool",["int"])
+    cv["closed"] = true
+    // 还回定时器精度，别一直占着系统的 1ms tick
+    if TIMER_HI
+        try
+            var wm = ffi_open(WM64)
+            if wm != 0
+                ffi_call(wm, "timeEndPeriod",[1], "int",["int"])
+        catch err
+            TIMER_HI = true
+        TIMER_HI = false
+    var main = ST["cv"]
+    if main != none and main["hwnd"] == cv["hwnd"]
+        ST["cv"] = none
+    return true
+
+// ---------- 离屏小画布（给 HUD / 小地图这类「只变一点点」的图层用） ----------
+// 先在自己的位图上画好，之后每帧只用一次 BitBlt 贴上去，
+// 省掉每帧重画几十个矩形、几段文字的开销。
+def sub(w, h)
+    var g = LIBS["g"]
+    var main = ST["cv"]
+    var scl = 1.0
+    var sv = main.get("sc")
+    if sv != none
+        scl = sv
+    var sw = int(w * scl + 0.5)
+    var sh = int(h * scl + 0.5)
+    var mem = ffi_call(g, "CreateCompatibleDC",[main["dc"]], "int",["int"])
+    var bmp = ffi_call(g, "CreateCompatibleBitmap",[main["dc"], sw, sh], "int",["int", "int", "int"])
+    ffi_call(g, "SelectObject",[mem, bmp], "int",["int", "int"])
+    ffi_call(g, "SetBkMode",[mem, TRANSPARENT], "int",["int", "int"])
+    var sc = { "hwnd": main["hwnd"], "dc": main["dc"], "mem": mem, "bmp": bmp, "w": w, "h": h, "sw": sw, "sh": sh, "sc": scl, "rc": ffi_alloc(16), "pts": ffi_alloc(512), "wbuf": ffi_alloc(1024), "fonts": { }, "pens": { }, "brushes": { }, "frame": 0, "ms": 0.0, "quit": false, "cb": 0, "cf": 0, "cc":-1, "cp": 0 }
+    return sc
+
+// 把离屏画布贴到主画布（或另一个离屏画布）的 (x, y)
+def blit(dst, src, x, y)
+    _blt(dst["mem"], _px(dst, x), _px(dst, y), src["sw"], src["sh"], src["mem"], 0, 0)
+    return true
+
+// 只贴源画布的一块：精灵表按格切帧、九宫格贴图都用这个
+def blit_part(dst, src, x, y, w, h, sx, sy)
+    _blt(dst["mem"], _px(dst, x), _px(dst, y), _px(dst, w), _px(dst, h), src["mem"], _px(src, sx), _px(src, sy))
+    return true
+
+// 抠色贴图：源画布中等于 key 的像素不落笔。
+// 离屏小图默认黑底，用它贴圆形/异形精灵就不会糊出一块方块。
+def blit_key(dst, src, x, y, key)
+    var z = LIBS["z"]
+    var zb = _zab()
+    ffi_write_i64(zb, dst["mem"], 0)
+    ffi_write_i64(zb, _px(dst, x), 8)
+    ffi_write_i64(zb, _px(dst, y), 16)
+    ffi_write_i64(zb, src["sw"], 24)
+    ffi_write_i64(zb, src["sh"], 32)
+    ffi_write_i64(zb, src["mem"], 40)
+    ffi_write_i64(zb, 0, 48)
+    ffi_write_i64(zb, 0, 56)
+    ffi_write_i64(zb, src["sw"], 64)
+    ffi_write_i64(zb, src["sh"], 72)
+    ffi_write_i64(zb, key, 80)
+    ffi_call(z, "zx_tblt2",[zb], "int",["ptr"])
+    return true
+
+// 缓存命中率统计：返回 { 缓存名: { hit, miss, rate(0..1) } }，调优离屏/文本缓存用
+def cache_stats()
+    var out = { }
+    var keys = STAT.keys()
+    var i = 0
+    while i < len(keys)
+        var h = STAT[keys[i]][0]
+        var m = STAT[keys[i]][1]
+        var tot = h + m
+        var rate = 0.0
+        if tot > 0
+            rate = h / tot
+        out[keys[i]] = { "hit": h, "miss": m, "rate": rate }
+        i = i + 1
+    return out
+
+def cache_stats_reset()
+    STAT["tbuf"] = [0, 0]
+    STAT["meas"] = [0, 0]
+    STAT["grad"] = [0, 0]
+    return true
+
+export sub
+export blit
+export blit_part
+export blit_key
+
+export libs
+export set_scale
+export rgb
+export col
+export init
+export clear
+export rect
+export circle
+export vgrad
+export line
+export linew
+export mouse
+export down
+export click
+export poly
+export polyf
+export text
+export text_c
+export measure
+export present
+export quit
+export key
+export pressed
+export size_w
+export size_h
+export ms
+export frame
+export close
+export release
+export cache_stats
+export cache_stats_reset

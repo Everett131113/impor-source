@@ -1,0 +1,5 @@
+// 别名包："中国象棋" -> xiangqi
+// 用法：import 中国象棋  或者双击同名的 玩《中国象棋》.bat
+import launcher as lch
+
+lch.play_game("xiangqi")

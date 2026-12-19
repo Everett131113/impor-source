@@ -1,0 +1,24 @@
+// 临时探针：量真实客户区与 DPI（跑完删）
+import igfx
+
+var U32 = "C:/Windows/System32/user32.dll"
+var u = ffi_open(U32)
+
+var cv = igfx.init(400, 300, "量化测试")
+var hwnd = cv["hwnd"]
+var rc = ffi_alloc(16)
+ffi_call(u, "GetClientRect", [hwnd, rc], "bool", ["int", "ptr"])
+var a = ffi_read_i64(rc, 0)
+var b = ffi_read_i64(rc, 8)
+print("client: " + to_str(int(b % 4294967296)) + "x" + to_str(int(b / 4294967296)))
+print("dpi: " + to_str(ffi_call(u, "GetDpiForWindow", [hwnd], "int", ["int"])))
+print("igfx.sc: " + to_str(cv["sc"]) + " sw/sh: " + to_str(cv["sw"]) + "x" + to_str(cv["sh"]))
+
+var i = 0
+while i < 100
+    igfx.present(cv)
+    if igfx.quit(cv)
+        i = 999
+    sleep(0.03)
+    i = i + 1
+igfx.close(cv)

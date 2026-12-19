@@ -1,0 +1,30 @@
+// 临时探针：FFI 与函数调用裸成本（跑完删）
+var k = ffi_open("C:/Windows/System32/kernel32.dll")
+var t0 = clock()
+var i = 0
+while i < 200
+    ffi_call(k, "GetTickCount", [], "int", [])
+    i = i + 1
+var t1 = clock()
+print("ffi_call 200: " + to_str(int((t1 - t0) * 1000000)) + "us total, " + to_str(int((t1 - t0) * 1000000 / 200)) + "us each")
+
+def f(a, b)
+    return a + b
+
+var t2 = clock()
+i = 0
+var s = 0
+while i < 20000
+    s = f(i, 1)
+    i = i + 1
+var t3 = clock()
+print("impor fn 20000: " + to_str(int((t3 - t2) * 1000000)) + "us total, " + to_str(int((t3 - t2) * 1000000 / 20000)) + "us each")
+
+var t4 = clock()
+i = 0
+var d = { "a": 1 }
+while i < 20000
+    var v = d.get("a")
+    i = i + 1
+var t5 = clock()
+print("dict.get 20000: " + to_str(int((t5 - t4) * 1000000)) + "us total, " + to_str(int((t5 - t4) * 1000000 / 20000)) + "us each")

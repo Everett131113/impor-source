@@ -1,0 +1,40 @@
+class Point
+    def __init__(self, x, y)
+        set self.x = x
+        set self.y = y
+    def shifted(self, dx, dy)
+        return new Point(self.x + dx, self.y + dy)
+    def show(self) -> str
+        return to_int_str(self.x) + "," + to_int_str(self.y)
+
+def to_int_str(n)
+    return str(n)
+
+var p = new Point(1, 2)
+print(p.show())
+var q = p.shifted(10, 20)
+print(q.show())
+
+class 盒
+    var x = 7
+    var y = 9
+    def sum()
+        return self.x + self.y
+    def hi() -> str
+        return "box"
+
+var b = new 盒
+print(b.sum())
+print(b.hi())
+
+class 子(Point)
+    def __init__(self, x, y)
+        super.__init__(x * 100, y * 100)
+    def tag(self)
+        return "child"
+
+var c = new 子(3, 4)
+print(c.show())
+print(c.tag())
+print(type(p))
+print(type(b))

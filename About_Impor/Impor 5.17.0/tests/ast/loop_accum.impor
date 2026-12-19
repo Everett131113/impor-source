@@ -1,0 +1,8 @@
+var acc = []
+var i = 0
+while i < 5
+    acc.append(i * i)
+    i = i + 1
+print(len(acc))
+print(acc[4])
+print(acc[0] + acc[1] + acc[2])

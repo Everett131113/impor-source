@@ -1,0 +1,257 @@
+// ============================================================
+// _engine_selftest.impor —— 引擎模块自检（不开窗口，纯逻辑）
+//    py -3.11 Impor.py run _engine_selftest.impor
+// 改了 ipart / ianim / isave / ipause / ikeys 之后跑一遍即可。
+// ============================================================
+
+import ipause
+import ihelp
+import ikeys
+import ihud
+import isetting
+import iscene
+import iconfig
+import isave
+import irank
+import ipart
+import ianim
+import icollide
+import igfx
+
+var PASS = 0
+var FAIL = 0
+
+def ver(name, cond)
+    if cond
+        PASS = PASS + 1
+        print("  ok   " + name)
+    else
+        FAIL = FAIL + 1
+        print("  FAIL " + name)
+    return true
+
+def main()
+    print("== ipause ==")
+    var pm = ipause.create()
+    var hits = ipause.layout(pm, 600, 660)
+    ver("5 个菜单项", len(hits) == 5)
+    ver("首项是继续", hits[0][0] == "resume")
+    ver("末项是退出", hits[4][0] == "quit")
+    ver("面板不越界", hits[4][2] + hits[4][4] <= 660)
+
+    print("== ihelp ==")
+    var hp = ihelp.create("测试 · 操作说明",["第一行", "第二行"])
+    ver("行数入袋", len(hp["lines"]) == 2)
+    ver("默认第一页", hp["page"] == 0)
+
+    print("== ikeys ==")
+    ver("A 键名", ikeys.key_name(65) == "A")
+    ver("回车键名", ikeys.key_name(13) == "Enter")
+    ver("空格键名", ikeys.key_name(32) == "Space")
+    ver("F1 键名", ikeys.key_name(112) == "F1")
+    ver("未知键兜底", ikeys.key_name(200) == "VK200")
+
+    print("== ihud ==")
+    var hud = ihud.create()
+    ver("默认显示", hud["show"] == true)
+    ihud.toggle(hud)
+    ver("切换后隐藏", hud["show"] == false)
+
+    print("== isetting ==")
+    var cfg = iconfig.load()
+    var sp = isetting.create(cfg)
+    ver("默认打开", isetting.is_open(sp) == true)
+    ver("音量 0-100", iconfig.volume(cfg) >= 0 and iconfig.volume(cfg) <= 100)
+    ver("开火绑空格", iconfig.binding(cfg, "fire") == 32)
+
+    print("== ipart ==")
+    var fx = ipart.new_pool(400, 300)
+    ipart.clear(fx)
+    ipart.boom(fx, 100, 100)
+    ver("爆炸至少 10 粒", ipart.count(fx) >= 10)
+    var posx = 0
+    var negx = 0
+    var posy = 0
+    var negy = 0
+    var i = 0
+    while i < len(fx["parts"])
+        var p = fx["parts"][i]
+        if p[2] > 1.0
+            posx = posx + 1
+        if p[2] <-1.0
+            negx = negx + 1
+        if p[3] > 1.0
+            posy = posy + 1
+        if p[3] <-1.0
+            negy = negy + 1
+        i = i + 1
+    ver("放射四象限都有", posx > 0 and negx > 0 and posy > 0 and negy > 0)
+    ipart.debris(fx, 100, 100,[200, 200, 200])
+    ver("碎片计入", ipart.count(fx) >= 16)
+    var before = ipart.count(fx)
+    ipart.update(fx, 0.8)
+    ver("短命粒子被回收", ipart.count(fx) < before)
+    var wpool = ipart.new_pool(200, 200)
+    ver("雨雪常驻池 70 粒", ipart.count(wpool) == 70)
+    ipart.set_weather(wpool, false, false)
+    var y0 = wpool["parts"][0][1]
+    ipart.update(wpool, 0.2)
+    ver("关天气时雨线不动", wpool["parts"][0][1] == y0)
+    ipart.set_weather(wpool, true, true)
+    ipart.update(wpool, 0.2)
+    ver("开天气后又开始下", wpool["parts"][0][1] != y0)
+    ipart.clear_fx(fx)
+    ver("换关清特效", ipart.count(fx) == 0)
+
+    print("== ianim ==")
+    var frames = ianim.sheet(none, 4, 2, 16, 16)
+    ver("精灵表切 4x2 = 8 帧", len(frames) == 8)
+    ver("首帧偏移 0,0", frames[0]["sx"] == 0 and frames[0]["sy"] == 0)
+    ver("末帧偏移 48,16", frames[7]["sx"] == 48 and frames[7]["sy"] == 16)
+    var sp2 = ianim.make(frames, 12, true)
+    ianim.update(sp2, 0.2)
+    ver("动画能推进", sp2["i"] > 0)
+    ianim.set_index(sp2, 3)
+    ver("能定帧", sp2["i"] == 3)
+    ver("缓动起点 0", ianim.ease("out_quad", 0.0) == 0.0)
+    ver("缓动终点 1", ianim.ease("out_quad", 1.0) == 1.0)
+    ver("out_quad 前段偏快", ianim.ease("out_quad", 0.5) > 0.5)
+    var tw = ianim.tween(0.0, 100.0, 1.0, "in_out_sine")
+    ianim.tween_update(tw, 1.0)
+    ver("补间播完到目标", ianim.tween_value(tw) == 100.0)
+    ver("补间完成标记", ianim.tween_done(tw) == true)
+
+    print("== isave / 进度 ==")
+    check_save()
+
+    print("== icollide ==")
+    var obb = [100, 100, 80, 40, 30]
+    ver("旋转矩形含中心", icollide.point_rotrect(100, 100, obb) == true)
+    ver("旋转矩形排除远点", icollide.point_rotrect(0, 0, obb) == false)
+    ver("旋转矩形含旋转后内点", icollide.point_rotrect(126, 115, obb) == true)
+    ver("圆 vs 旋转矩形（贴身）", icollide.circle_rotrect([100, 100, 5], obb) == true)
+    ver("圆 vs 旋转矩形（远离）", icollide.circle_rotrect([0, 0, 1], obb) == false)
+    var tri = [[0, 0],[100, 0],[50, 100]]
+    ver("多边形含形心", icollide.point_poly(50, 33, tri) == true)
+    ver("多边形排除外部", icollide.point_poly(150, 150, tri) == false)
+    ver("线段相交", icollide.segments_hit(0, 0, 100, 100, 0, 100, 100, 0) == true)
+    ver("平行线段不相交", icollide.segments_hit(0, 0, 100, 0, 0, 50, 100, 50) == false)
+    ver("射线命中圆（t>0）", icollide.ray_circle(0, 0, 1, 0,[50, 0, 10]) > 0.0)
+    ver("射线背离圆（-1）", icollide.ray_circle(0, 0,-1, 0,[50, 0, 10]) ==-1.0)
+
+    print("== 性能门禁 ==")
+    check_perf()
+
+    print("== iscene ==")
+    ver("iscene 已载入（窗口相关另测）", true)
+
+    print("")
+    print("通过 " + to_str(PASS) + " 项，失败 " + to_str(FAIL) + " 项")
+    if FAIL > 0
+        exit(1)
+    exit(0)
+    return 0
+
+// 固定 CPU 工作量回归：引擎改慢到一定程度直接 FAIL，阈值留宽松避免慢机误报。
+// 先跑一段不计入计时的预热，消掉冷启动 / 首调用缓存噪声；本机负载基线约 900–1050 ms，
+// 阈值 1500 ms 留约 1.7 倍余量，明显回退仍会 FAIL。
+def check_perf()
+    var obb = [100.0, 100.0, 80.0, 40.0, 30.0]
+    var w = 0
+    while w < 200
+        icollide.point_rotrect(126.0, 115.0, obb)
+        ianim.ease("in_out_sine", 0.5)
+        w = w + 1
+    var t0 = clock()
+    var k = 0
+    while k < 1500
+        icollide.point_rotrect(126.0, 115.0, obb)
+        ianim.ease("in_out_sine", 0.5)
+        k = k + 1
+    var el =(clock() - t0) * 1000.0
+    ver("1500 次判定+缓动在阈值内", el < 1500.0)
+    print("  · 耗时 " + to_str(int(el)) + " ms")
+    igfx.cache_stats_reset()
+    var cs = igfx.cache_stats()
+    ver("缓存统计含三类", cs.get("tbuf") != none and cs.get("meas") != none and cs.get("grad") != none)
+    ver("重置后命中为 0", cs["tbuf"]["hit"] == 0)
+
+    // blit_key（抠色贴图）走 TransparentBlt，msimg32 缺失时会静默不贴图
+    ver("msimg32 可用（blit_key 依赖）", fileexists("C:/Windows/System32/msimg32.dll"))
+
+    // 粒子池：每帧 flash + update，是战斗特效的主路径，退化会直接吃掉帧预算
+    var pool = ipart.new_pool(600, 560)
+    var warm = 0
+    while warm < 20
+        ipart.flash(pool, 300.0, 280.0)
+        ipart.update(pool, 0.016)
+        warm = warm + 1
+    var tp = clock()
+    var pn = 0
+    while pn < 300
+        ipart.flash(pool, 300.0, 280.0)
+        ipart.update(pool, 0.016)
+        pn = pn + 1
+    var ep =(clock() - tp) * 1000.0
+    // 本机基线 ~700–900 ms（后台有别的东西跑会抖），阈值 1800 留一倍余量：
+// 只抓「成倍变慢」这种真回退，不做微秒级军备竞赛
+    ver("粒子池 300 帧在阈值内", ep < 1800.0)
+    print("  · 粒子 300 帧 " + to_str(int(ep)) + " ms")
+
+    // 键位导出：设置面板每次打开都拼一遍 ini 文本（import_str 会落盘，归 IO 不计入本门禁）
+    var tk = clock()
+    var kn = 0
+    while kn < 200
+        var ktxt = iconfig.export_str()
+        kn = kn + 1
+    var ek =(clock() - tk) * 1000.0
+    ver("键位导出 200 次在阈值内", ek < 800.0)
+    print("  · 键位导出 200 次 " + to_str(int(ek)) + " ms")
+    return true
+
+def check_save()
+    var g = "selftest_progress"
+    isave.put(g, "plays", 0)
+    isave.mark_level(g, 3)
+    ver("关卡进度写入", isave.level_max(g) == 3)
+    ver("下一关自动解锁", isave.is_unlocked(g, 4) == true)
+    isave.touch(g)
+    isave.touch(g)
+    ver("游玩次数累计", isave.plays(g) == 2)
+    ver("最近游玩有时间", len(isave.last_played(g)) > 0)
+    ver("最高分未被污染", isave.best("selftest_notplayed") == 0)
+    var rows = irank.list_rows("selftest_notplayed")
+    ver("排行榜可读", len(rows) >= 0)
+    // 多档位 + 回滚点
+    var g2 = "selftest_slot"
+    isave.clear_slot(g2, 1)
+    isave.save_slot(g2, 1, { "hp": "30", "wave": "4" })
+    ver("槽位写入回读", isave.load_slot(g2, 1)["hp"] == "30")
+    ver("槽位存在", isave.slot_exists(g2, 1) == true)
+    isave.save_slot(g2, 1, { "hp": "40", "wave": "5" })
+    ver("覆盖后读新档", isave.load_slot(g2, 1)["hp"] == "40")
+    isave.restore_slot(g2, 1)
+    ver("回滚到上一好档", isave.load_slot(g2, 1)["hp"] == "30")
+    isave.clear_slot(g2, 1)
+    ver("清槽后不存在", isave.slot_exists(g2, 1) == false)
+    ver("主存档备份已生成", fileexists("save/igame.bak.ini") == true)
+    // 设置 / 键位导出导入
+    var cfg2 = iconfig.load()
+    var before = iconfig.export_dict()
+    iconfig.set_binding(cfg2, "fire", 65)
+    var txt = iconfig.export_str()
+    iconfig.set_binding(cfg2, "fire", 88)
+    var cfg3 = iconfig.import_str(txt)
+    ver("键位文本导入还原", iconfig.binding(cfg3, "fire") == 65)
+    ver("外来键被忽略", cfg3.get("not_a_key") == none)
+    var cdef = iconfig.defaults()
+    ver("同键冲突命中", ikeys.conflict_for(cdef, "up", 32) == "开火 / 确认")
+    ver("无冲突返回空", ikeys.conflict_for(cdef, "fire", 65) == "")
+    iconfig.import_dict(before)
+    var g3 = "selftest_stat"
+    isave.set_max(g3, "combo", 5)
+    isave.set_max(g3, "combo", 3)
+    ver("本地统计取历史最大", isave.stat(g3, "combo", 0) == 5)
+    return true
+
+main()

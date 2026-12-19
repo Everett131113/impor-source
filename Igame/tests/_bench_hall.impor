@@ -1,0 +1,107 @@
+// 大厅单帧成本基准：量「画一页 9 行 + 页脚 + present」要多久，
+// 以及 sleep(0.001) 在这套运行时里到底睡多久（定时器精度是否已提到 1ms）。
+// 跑法：py -3.11 -X utf8 "<Impor.py>" run tests\_bench_hall.impor
+import igfx
+import igames
+import isave
+
+var W = 600
+var H = 660
+var ROW_Y = 104
+var ROW_W = 480
+var ROW_H = 46
+var ROWS = 9
+
+def draw_page(cv, page, sel)
+    igfx.vgrad(cv, 0, H, igfx.rgb(18, 18, 28), igfx.rgb(6, 6, 10), 14)
+    igfx.text(cv, 60, 24, "Igame 游戏库", 26, 1, igfx.rgb(238, 232, 214))
+    var b = 0
+    var bl = [["设置", 300, 100],["帮助", 408, 100],["排行", 516, 80]]
+    while b < 3
+        igfx.rect(cv, bl[b][1], 20, bl[b][2], 32, igfx.rgb(30, 34, 44))
+        igfx.text_c(cv, bl[b][1] + bl[b][2] / 2.0, 27, bl[b][0], 15, 1, igfx.rgb(236, 239, 245))
+        b = b + 1
+    var i = page * ROWS
+    var last = i + ROWS
+    if last > igames.count()
+        last = igames.count()
+    while i < last
+        var g = igames.get(i)
+        var y = ROW_Y +(i - page * ROWS) * 50
+        var bg = igfx.rgb(30, 34, 44)
+        if i == sel
+            bg = igfx.rgb(54, 60, 78)
+            igfx.rect(cv, 56, y, 4, ROW_H, igfx.rgb(120, 200, 176))
+        igfx.rect(cv, 60, y, ROW_W, ROW_H, bg)
+        igfx.text(cv, 78, y + 4, g[1], 17, 1, igfx.rgb(238, 232, 214))
+        igfx.text(cv, 78, y + 26, g[2], 12, 0, igfx.rgb(152, 160, 174))
+        var tag = g[5]
+        var tw = igfx.measure(cv, tag, 11, 0) + 14
+        igfx.rect(cv, 60 + ROW_W - tw - 12, y + 6, tw, 18, igfx.rgb(46, 52, 66))
+        igfx.text_c(cv, 60 + ROW_W - tw - 12 + tw / 2.0, y + 9, tag, 11, 0, igfx.rgb(150, 190, 176))
+        var best = isave.best(g[0])
+        var rt = "最高 " + to_str(best)
+        if best <= 0
+            rt = "尚无记录"
+        igfx.text(cv, 60 + ROW_W - igfx.measure(cv, rt, 12, 0) - 14, y + 26, rt, 12, 0, igfx.rgb(136, 146, 160))
+        i = i + 1
+    igfx.text(cv, 60, 578, "玩过 7 次 · 今天玩过", 12, 0, igfx.rgb(130, 150, 150))
+    igfx.text(cv, 60, 602, "↑↓ 选择 · PgUp/PgDn 翻页 · 回车 启动 · H 说明 · Tab 排行 · Esc 退出", 12, 0, igfx.rgb(140, 150, 160))
+    return true
+
+var cv = igfx.init(W, H, "bench hall")
+if cv == none
+    print("窗口创建失败")
+    return 0
+
+draw_page(cv, 0, 0)
+igfx.present(cv)
+
+var N = 180
+var tWork = 0.0
+var tAll = 0.0
+var f = 0
+while f < N
+    var a = clock()
+    draw_page(cv, 0, f % 9)
+    igfx.present(cv)
+    var b = clock()
+    tWork = tWork + (b - a)
+    sleep(0.001)
+    var c = clock()
+    tAll = tAll + (c - a)
+    f = f + 1
+igfx.close(cv)
+
+print("绘制+贴屏 平均 " + to_str(int(tWork / N * 1000.0 * 100.0) / 100.0) + " ms/帧")
+print("含 sleep(0.001) 平均 " + to_str(int(tAll / N * 1000.0 * 100.0) / 100.0) + " ms/帧")
+print("折算帧率上限 ≈ " + to_str(int(N / tAll * 10.0) / 10.0) + " fps")
+print("sleep 本身 ≈ " + to_str(int((tAll - tWork) / N * 1000.0 * 100.0) / 100.0) + " ms")
+
+// ---- 第二段：走缓存路径（整页预先画进离屏画布，每帧只 blit + 悬停描边）----
+var cv2 = igfx.init(W, H, "bench hall cached")
+var ls = igfx.sub(W, H)
+draw_page(ls, 0, 0)
+igfx.blit(cv2, ls, 0, 0)
+igfx.present(cv2)
+
+var tW2 = 0.0
+var tA2 = 0.0
+var f2 = 0
+while f2 < N
+    var a2 = clock()
+    igfx.blit(cv2, ls, 0, 0)
+    var hy = 104 +(f2 % 9) * 50
+    igfx.rect(cv2, 60, hy, 480, 1, igfx.rgb(70, 78, 98))
+    igfx.rect(cv2, 60, hy + 45, 480, 1, igfx.rgb(70, 78, 98))
+    igfx.present(cv2)
+    var b2 = clock()
+    tW2 = tW2 + (b2 - a2)
+    sleep(0.001)
+    var c2 = clock()
+    tA2 = tA2 + (c2 - a2)
+    f2 = f2 + 1
+igfx.close(cv2)
+
+print("缓存路径 绘制+贴屏 " + to_str(int(tW2 / N * 1000.0 * 100.0) / 100.0) + " ms/帧")
+print("缓存路径 含 sleep " + to_str(int(tA2 / N * 1000.0 * 100.0) / 100.0) + " ms/帧，上限 ≈ " + to_str(int(N / tA2 * 10.0) / 10.0) + " fps")

@@ -1,0 +1,32 @@
+// 拆 Impor 层单项开销：写内存 / 列表取值 / _px / 一次 rect
+import igfx
+
+def main()
+    var g = ffi_open("C:/Windows/System32/gdi32.dll")
+    var buf = ffi_alloc(4096 * 8)
+    var arr = [ ]
+    var i = 0
+    while i < 1000
+        arr = arr + [i, i, 4, 4]
+        i = i + 1
+    var t0 = clock()
+    i = 0
+    while i < 1000
+        ffi_write_i64(buf, 12345, 0)
+        i = i + 1
+    var t1 = clock()
+    i = 0
+    var s = 0
+    while i < 1000
+        s = s + arr[i]
+        i = i + 1
+    var t2 = clock()
+    i = 0
+    while i < 1000
+        ffi_write_i64(buf, 12345, i * 8)
+        i = i + 1
+    var t3 = clock()
+    print("write1000", int((t1 - t0) * 1000000.0) / 1000.0, "ms · index1000", int((t2 - t1) * 1000000.0) / 1000.0, "ms · write_off1000", int((t3 - t2) * 1000000.0) / 1000.0, "ms", s)
+    return 0
+
+main()

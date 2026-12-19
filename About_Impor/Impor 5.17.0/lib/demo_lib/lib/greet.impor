@@ -1,0 +1,4 @@
+def greet()
+    return "你好，demo"
+export greet
+

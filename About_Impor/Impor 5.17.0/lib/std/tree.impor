@@ -1,0 +1,213 @@
+# std/tree —— 二叉搜索树：插入/查找/删除/三种遍历/高度/平衡检测/区间查询
+# 节点用 dict 表示 {k, v, l, r}，删除时用后继替换，保持 BST 性质。
+
+def node(k, v) -> dict
+    return {"k": k, "v": v, "l": nil, "r": nil, "h": 1}
+
+class BST
+    def __init__(self)
+        self.root = nil
+        self.n = 0
+
+    def insert(self, k, v)
+        self.root = self._ins(self.root, k, v)
+
+    def _ins(self, t, k, v)
+        if t == nil
+            self.n += 1
+            return node(k, v)
+        if k < t.get("k")
+            t.set("l", self._ins(t.get("l"), k, v))
+        elif k > t.get("k")
+            t.set("r", self._ins(t.get("r"), k, v))
+        else
+            t.set("v", v)
+        return t
+
+    def get(self, k)
+        var t = self.root
+        while t != nil
+            if k < t.get("k")
+                t = t.get("l")
+            elif k > t.get("k")
+                t = t.get("r")
+            else
+                return t.get("v")
+        return nil
+
+    def has(self, k) -> bool
+        return self.get(k) != nil
+
+    def min_key(self)
+        var t = self.root
+        if t == nil
+            return nil
+        while t.get("l") != nil
+            t = t.get("l")
+        return t.get("k")
+
+    def max_key(self)
+        var t = self.root
+        if t == nil
+            return nil
+        while t.get("r") != nil
+            t = t.get("r")
+        return t.get("k")
+
+    def _del(self, t, k)
+        if t == nil
+            return nil
+        if k < t.get("k")
+            t.set("l", self._del(t.get("l"), k))
+        elif k > t.get("k")
+            t.set("r", self._del(t.get("r"), k))
+        else
+            if t.get("l") == nil
+                self.n -= 1
+                return t.get("r")
+            if t.get("r") == nil
+                self.n -= 1
+                return t.get("l")
+            var s = t.get("r")
+            while s.get("l") != nil
+                s = s.get("l")
+            t.set("k", s.get("k"))
+            t.set("v", s.get("v"))
+            t.set("r", self._del(t.get("r"), s.get("k")))
+        return t
+
+    def remove(self, k)
+        self.root = self._del(self.root, k)
+
+    def size(self) -> int
+        return self.n
+
+    def height(self) -> int
+        return height_of(self.root)
+
+    def keys_sorted(self) -> list
+        var out = []
+        walk_in(self.root, out)
+        return out
+
+    def values_sorted(self) -> list
+        var out = []
+        walk_vals(self.root, out)
+        return out
+
+    def keys_pre(self) -> list
+        var out = []
+        walk_pre(self.root, out)
+        return out
+
+    def keys_post(self) -> list
+        var out = []
+        walk_post(self.root, out)
+        return out
+
+    def keys_between(self, lo, hi) -> list
+        var out = []
+        walk_range(self.root, lo, hi, out)
+        return out
+
+def height_of(t) -> int
+    if t == nil
+        return 0
+    var a = height_of(t.get("l"))
+    var b = height_of(t.get("r"))
+    if a > b
+        return a + 1
+    return b + 1
+
+def walk_in(t, out)
+    if t == nil
+        return
+    walk_in(t.get("l"), out)
+    out.append(t.get("k"))
+    walk_in(t.get("r"), out)
+
+def walk_pre(t, out)
+    if t == nil
+        return
+    out.append(t.get("k"))
+    walk_pre(t.get("l"), out)
+    walk_pre(t.get("r"), out)
+
+def walk_post(t, out)
+    if t == nil
+        return
+    walk_post(t.get("l"), out)
+    walk_post(t.get("r"), out)
+    out.append(t.get("k"))
+
+def walk_vals(t, out)
+    if t == nil
+        return
+    walk_vals(t.get("l"), out)
+    out.append(t.get("v"))
+    walk_vals(t.get("r"), out)
+
+def walk_range(t, lo, hi, out)
+    if t == nil
+        return
+    if lo < t.get("k")
+        walk_range(t.get("l"), lo, hi, out)
+    if lo <= t.get("k") and t.get("k") <= hi
+        out.append(t.get("k"))
+    if t.get("k") < hi
+        walk_range(t.get("r"), lo, hi, out)
+
+def count_nodes(t) -> int
+    if t == nil
+        return 0
+    return 1 + count_nodes(t.get("l")) + count_nodes(t.get("r"))
+
+def count_leaves(t) -> int
+    if t == nil
+        return 0
+    if t.get("l") == nil and t.get("r") == nil
+        return 1
+    return count_leaves(t.get("l")) + count_leaves(t.get("r"))
+
+def is_balanced(t) -> bool
+    if t == nil
+        return true
+    var a = height_of(t.get("l"))
+    var b = height_of(t.get("r"))
+    var d = a - b
+    if d < 0
+        d = -d
+    if d > 1
+        return false
+    return is_balanced(t.get("l")) and is_balanced(t.get("r"))
+
+def is_valid_bst(t, lo, hi) -> bool
+    if t == nil
+        return true
+    var k = t.get("k")
+    if lo != nil and not k > lo
+        return false
+    if hi != nil and not k < hi
+        return false
+    return is_valid_bst(t.get("l"), lo, k) and is_valid_bst(t.get("r"), k, hi)
+
+def to_levels(t) -> list
+    var out = []
+    var q = [t]
+    var head = 0
+    while head < len(q)
+        var cur = q.get(head)
+        head += 1
+        if cur == nil
+            out.append(nil)
+            continue
+        out.append(cur.get("k"))
+        q.append(cur.get("l"))
+        q.append(cur.get("r"))
+    return out
+
+def from_list(xs: list) -> BST
+    var t = BST()
+    for x in xs
+        t.insert(x, x)
+    return t

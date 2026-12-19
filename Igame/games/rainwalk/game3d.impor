@@ -1,0 +1,692 @@
+// ============================================================
+// 《雨夜漫游 · 3D》 Rain Walk 3D
+// ------------------------------------------------------------
+// 第一人称走在雨夜的旧城：楼是一块块黑盒子，街是湿的，雾很重。
+// 没有任务、没有失败、没有倒计时；想走就走，钻巷子、进院子、绕回原地都行。
+// 右上角小地图：没走过的地方是黑的，走过才亮。
+//
+// 纯 Impor：igfx（GDI 面片）+ iaudio + iwav，不引第三方库。
+// 操作：W/S 前后 · A/D 左右平移 · ←/→ 转身 · Shift 快走 · F3 帧率
+// BGM：wav/rainwalk_bgm.wav（循环）
+//
+// 性能说明（这版的关键）：
+//   解释器里一个面片约 0.5ms，所以整城楼群预先合并成"盒子四壁"，
+//   每帧只做：街区粗筛 → 面片距离筛 → 背面剔除 → 近平面裁剪 → 画家排序。
+//   可见面常驻 10~20 个，稳定 60 帧上下。
+// ====================================
+
+import igfx
+import iaudio
+import iwav
+import imath as math
+var W = 760
+var H = 560
+var SX = 380.0
+var HOR = 258.0
+var F = 520.0
+var EYE = 0.42
+var NEAR = 0.30
+var MW = 96
+var MH = 72
+var PITCH = 14
+var ROADW = 4
+var VIEW = 10.5
+var SPEED = 2.2
+var BGM = "rainwalk_bgm"
+
+// ---------- 颜色 ----------
+var C_SKY0 = igfx.rgb(8, 10, 14)
+var C_SKY1 = igfx.rgb(31, 38, 52)
+var C_GND0 = igfx.rgb(31, 38, 52)
+var C_GND1 = igfx.rgb(19, 22, 29)
+var FOG_R = 31
+var FOG_G = 38
+var FOG_B = 52
+
+var C_MM_STREET = igfx.rgb(32, 36, 44)
+var C_MM_BLD = igfx.rgb(13, 15, 19)
+var C_MM_MARK = igfx.rgb(206, 162, 100)
+var C_ME = igfx.rgb(244, 242, 232)
+
+// ---------- 数据 ----------
+var MAP = []
+var HGT = []
+var BOXES = []
+var BLKCNT = []
+var BLKPOS = []
+var BFR = []
+var FACES = []
+var LAMPS = []
+var SEEN = []
+var MMCV = none
+var FRCV = none
+var RD = none
+var RL = none
+var WCLR = []
+var PCLR = []
+var LCLR = []
+var WALK_N = 1
+var RS = 771013
+
+var ST = {
+    "px": 20.0, "py": 20.0, "yaw": 0.0, "cf": 1.0, "sf": 0.0,
+    "seen_n": 0, "pct":- 1, "reveal_t": 0.0, "rain_t": 0.0,
+    "hint_t": 0.0, "vol":- 1, "showfps": true,
+    "ms": 16.0, "frames": 0, "acc": 0.0
+}
+
+// ---------- 小工具 ----------
+def rnd()
+    RS =(RS * 1103515245 + 12345) % 2147483648
+    return RS
+
+def rndi(n)
+    if n <= 0
+        return 0
+    return int(rnd() / 65536.0) % n
+
+def fabs(x)
+    if x < 0.0
+        return - x
+    return x
+
+def idx(x, y)
+    return y * MW + x
+
+def tile_at(x, y)
+    if x < 0 or y < 0 or x >= MW or y >= MH
+        return 1
+    return MAP[idx(x, y)]
+
+def solid(t)
+    if t == 1
+        return true
+    return false
+
+// ---------- 造城 ----------
+def mark_rect(bx, by, w, d, h)
+    var y = by
+    var x = 0
+    while y < by + d
+        x = bx
+        while x < bx + w
+            MAP[idx(x, y)] = 1
+            HGT[idx(x, y)] = h
+            x = x + 1
+        y = y + 1
+    BOXES.append([bx, by, w, d, h])
+    return true
+
+def gen_city()
+    MAP = []
+    HGT = []
+    SEEN = []
+    BOXES = []
+    BLKCNT = []
+    BLKPOS = []
+    LAMPS = []
+    var total = MW * MH
+    var i = 0
+    while i < total
+        MAP.append(0)
+        HGT.append(0.0)
+        SEEN.append(0)
+        i = i + 1
+    var by = 0
+    var bx = 0
+    var h = 0.0
+    var split = 0
+    var cnt = 0
+    while by * PITCH + PITCH <= MH
+        bx = 0
+        while bx * PITCH + PITCH <= MW
+            var x0 = bx * PITCH + ROADW
+            var y0 = by * PITCH + ROADW
+            split = rndi(4)
+            cnt = 0
+            if split == 0
+                h = 1.1 + rndi(24) / 10.0
+                if rndi(9) == 0
+                    h = 4.0 + rndi(10) / 10.0
+                mark_rect(x0, y0, 10, 10, h)
+                cnt = 1
+            elif split == 1
+                h = 1.1 + rndi(22) / 10.0
+                mark_rect(x0, y0, 10, 4, h)
+                h = 1.1 + rndi(26) / 10.0
+                mark_rect(x0, y0 + 5, 10, 5, h)
+                cnt = 2
+            elif split == 2
+                h = 1.2 + rndi(24) / 10.0
+                mark_rect(x0, y0, 4, 10, h)
+                h = 1.2 + rndi(26) / 10.0
+                mark_rect(x0 + 5, y0, 5, 10, h)
+                cnt = 2
+            else
+                h = 1.1 + rndi(20) / 10.0
+                mark_rect(x0, y0, 4, 4, h)
+                h = 1.1 + rndi(26) / 10.0
+                mark_rect(x0 + 5, y0, 5, 4, h)
+                h = 1.1 + rndi(24) / 10.0
+                mark_rect(x0, y0 + 5, 4, 5, h)
+                h = 1.1 + rndi(26) / 10.0
+                mark_rect(x0 + 5, y0 + 5, 5, 5, h)
+                cnt = 4
+            BLKCNT.append(cnt)
+            BLKPOS.append([x0 + 5.0, y0 + 5.0])
+            if rndi(2) == 0
+                LAMPS.append([x0 + 12.0, y0 - 2.0])
+            bx = bx + 1
+        by = by + 1
+    WALK_N = 1
+    var wy = 0
+    var wx = 0
+    while wy < MH
+        wx = 0
+        while wx < MW
+            if solid(tile_at(wx, wy)) == false
+                WALK_N = WALK_N + 1
+            wx = wx + 1
+        wy = wy + 1
+    return true
+
+def build_faces()
+    FACES = []
+    BFR = []
+    var i = 0
+    var fi = 0
+    var bl = 0
+    while bl < len(BLKCNT)
+        var n = BLKCNT[bl]
+        var fn = n * 4
+        BFR.append([BLKPOS[bl][0], BLKPOS[bl][1], 10.5, fi, fn])
+        i = fi
+        while i < fi + fn
+            var b = BOXES[int(i / 4)]
+            var x0 = b[0]
+            var y0 = b[1]
+            var x1 = b[0] + b[2]
+            var y1 = b[1] + b[3]
+            var h = b[4]
+            FACES.append([x0, y1, x1, y1, h, 0, 1, 1])
+            FACES.append([x0, y0, x1, y0, h, 0,- 1, 0])
+            FACES.append([x1, y0, x1, y1, h, 1, 0, 1])
+            FACES.append([x0, y0, x0, y1, h,- 1, 0, 0])
+            i = i + 4
+        fi = fi + fn
+        bl = bl + 1
+    return true
+
+// ---------- 颜色表 ----------
+def build_colors()
+    WCLR = []
+    PCLR = []
+    LCLR = []
+    var o = 0
+    var f = 0
+    var hb = 0
+    var fb = 1.0
+    var br = 0.0
+    var t = 0.0
+    var t2 = 0.0
+    while o < 2
+        fb = 1.0
+        if o == 1
+            fb = 0.76
+        f = 0
+        while f < 7
+            hb = 0
+            while hb < 3
+                br =(0.62 + hb * 0.11) * fb
+                t = f / 6.0 * 0.80
+                WCLR.append(igfx.rgb(int(52.0 * br *(1.0 - t) + FOG_R * t), int(57.0 * br *(1.0 - t) + FOG_G * t), int(68.0 * br *(1.0 - t) + FOG_B * t)))
+                hb = hb + 1
+            f = f + 1
+        o = o + 1
+    f = 0
+    while f < 7
+        t2 = f / 6.0 * 0.75
+        PCLR.append(igfx.rgb(int(60.0 *(1.0 - t2) + FOG_R * t2), int(50.0 *(1.0 - t2) + FOG_G * t2), int(34.0 *(1.0 - t2) + FOG_B * t2)))
+        LCLR.append(igfx.rgb(int(152.0 *(1.0 - t2) + FOG_R * t2), int(128.0 *(1.0 - t2) + FOG_G * t2), int(86.0 *(1.0 - t2) + FOG_B * t2)))
+        f = f + 1
+    return true
+
+// ---------- 出生点 ----------
+def find_start()
+    // 站在马路正中间，面朝街的方向，一睁眼就是一条长长的街
+    var gx = int(MW / 2)
+    gx = gx - gx % PITCH + 1
+    var gy = int(MH / 2)
+    gy = gy - gy % PITCH + 1
+    var guard = 0
+    while guard < 40
+        if solid(tile_at(gx, gy)) == false
+            ST["px"] = gx + 0.5
+            ST["py"] = gy + 0.5
+            ST["yaw"] = 0.0
+            ST["cf"] = 1.0
+            ST["sf"] = 0.0
+            return true
+        gy = gy - 1
+        guard = guard + 1
+    ST["px"] = gx + 0.5
+    ST["py"] = gy + 0.5
+    return true
+
+// ---------- 面片 ----------
+def fog_step(d)
+    var f = int(d * 0.62)
+    if f > 6
+        f = 6
+    return f
+
+def hband(h)
+    if h > 3.2
+        return 2
+    if h > 2.0
+        return 1
+    return 0
+
+def push_wall(v, x0, y0, x1, y1, h, oi)
+    var cf = ST["cf"]
+    var sf = ST["sf"]
+    var px = ST["px"]
+    var py = ST["py"]
+    var rx0 = x0 - px
+    var ry0 = y0 - py
+    var rx1 = x1 - px
+    var ry1 = y1 - py
+    var dz0 = rx0 * cf + ry0 * sf
+    var dz1 = rx1 * cf + ry1 * sf
+    if dz0 < NEAR and dz1 < NEAR
+        return false
+    var dx0 =- rx0 * sf + ry0 * cf
+    var dx1 =- rx1 * sf + ry1 * cf
+    if dz0 < NEAR
+        var t =(NEAR - dz0) /(dz1 - dz0)
+        dx0 = dx0 +(dx1 - dx0) * t
+        dz0 = NEAR
+    elif dz1 < NEAR
+        var t2 =(NEAR - dz1) /(dz0 - dz1)
+        dx1 = dx1 +(dx0 - dx1) * t2
+        dz1 = NEAR
+    var ax = SX + F * dx0 / dz0
+    var bx = SX + F * dx1 / dz1
+    if ax <- 2600.0
+        ax =- 2600.0
+    if ax > 3400.0
+        ax = 3400.0
+    if bx <- 2600.0
+        bx =- 2600.0
+    if bx > 3400.0
+        bx = 3400.0
+    var ayb = HOR + F * EYE / dz0
+    var byb = HOR + F * EYE / dz1
+    var ayt = HOR - F *(h - EYE) / dz0
+    var byt = HOR - F *(h - EYE) / dz1
+    var d = dz0
+    if dz1 > d
+        d = dz1
+    v.append([d, ax, ayb, bx, byb, bx, byt, ax, ayt, WCLR[oi * 21 + fog_step(d) * 3 + hband(h)]])
+    return true
+
+def push_floor(v, cx, cy, half, dzref, col)
+    var cf = ST["cf"]
+    var sf = ST["sf"]
+    var px = ST["px"]
+    var py = ST["py"]
+    var p = [cx - half, cy - half, cx + half, cy - half, cx + half, cy + half, cx - half, cy + half]
+    var xs = [0.0, 0.0, 0.0, 0.0]
+    var ys = [0.0, 0.0, 0.0, 0.0]
+    var n = 0
+    while n < 4
+        var rx = p[n * 2] - px
+        var ry = p[n * 2 + 1] - py
+        var dz = rx * cf + ry * sf
+        if dz < NEAR
+            return false
+        var dxv =- rx * sf + ry * cf
+        xs[n] = SX + F * dxv / dz
+        ys[n] = HOR + F * EYE / dz
+        n = n + 1
+    v.append([dzref, xs[0], ys[0], xs[1], ys[1], xs[2], ys[2], xs[3], ys[3], col])
+    return true
+
+def push_box(v, cx, cy, z0, z1, half, col)
+    var cf = ST["cf"]
+    var sf = ST["sf"]
+    var px = ST["px"]
+    var py = ST["py"]
+    var rx = cx - px
+    var ry = cy - py
+    var dz = rx * cf + ry * sf
+    if dz < NEAR
+        return false
+    var dxv =- rx * sf + ry * cf
+    var sx = SX + F * dxv / dz
+    var y0 = HOR - F *(z0 - EYE) / dz
+    var y1 = HOR - F *(z1 - EYE) / dz
+    var hw = F * half / dz
+    if hw < 1.0
+        hw = 1.0
+    v.append([dz, sx - hw, y0, sx + hw, y0, sx + hw, y1, sx - hw, y1, col])
+    return true
+
+def sort_vis(v)
+    var i = 1
+    var n = len(v)
+    var cur = none
+    var j = 0
+    while i < n
+        cur = v[i]
+        j = i - 1
+        while j >= 0 and v[j][0] < cur[0]
+            v[j + 1] = v[j]
+            j = j - 1
+        v[j + 1] = cur
+        i = i + 1
+    return true
+
+// ---------- 收集可见面 ----------
+def collect(v)
+    var px = ST["px"]
+    var py = ST["py"]
+    var cf = ST["cf"]
+    var sf = ST["sf"]
+    var bi = 0
+    var fi = 0
+    var mx = 0.0
+    var my = 0.0
+    var hx = 0.0
+    var hy = 0.0
+    var d2 = 0.0
+    var hl = 0.0
+    var lim = 0.0
+    var bdz = 0.0
+    var bdx = 0.0
+    var f = []
+    while bi < len(BFR)
+        var b = BFR[bi]
+        hx = b[0] - px
+        hy = b[1] - py
+        if hx * hx + hy * hy < (VIEW + 8.0) * (VIEW + 8.0)
+            // 街区先过一道视锥：背后和太偏的整块跳过
+            bdz = hx * cf + hy * sf
+            bdx = - hx * sf + hy * cf
+            if bdz > - 12.0
+                if fabs(bdx) < (bdz + 12.0) * 1.2
+                    fi = b[3]
+                    while fi < b[3] + b[4]
+                        f = FACES[fi]
+                        mx = (f[0] + f[2]) / 2.0
+                        my = (f[1] + f[3]) / 2.0
+                        hx = mx - px
+                        hy = my - py
+                        d2 = hx * hx + hy * hy
+                        hl = (fabs(f[2] - f[0]) + fabs(f[3] - f[1])) / 2.0
+                        lim = VIEW + hl
+                        if d2 < lim * lim
+                            if f[5] * (px - mx) + f[6] * (py - my) > 0.0
+                                push_wall(v, f[0], f[1], f[2], f[3], f[4], f[7])
+                        fi = fi + 1
+        bi = bi + 1
+    return true
+
+def add_lamps(v)
+    var i = 0
+    var dx = 0.0
+    var dy = 0.0
+    var dz = 0.0
+    while i < len(LAMPS)
+        var l = LAMPS[i]
+        dx = l[0] - ST["px"]
+        dy = l[1] - ST["py"]
+        if dx * dx + dy * dy < VIEW * VIEW
+            dz = dx * ST["cf"] + dy * ST["sf"]
+            if dz > NEAR + 0.4
+                push_floor(v, l[0], l[1], 1.15, dz - 0.05, PCLR[fog_step(dz)])
+                push_box(v, l[0], l[1], 1.42, 1.60, 0.10, LCLR[fog_step(dz)])
+        i = i + 1
+    return true
+
+// ---------- 小地图 ----------
+def make_frame()
+    var f = igfx.sub(124, 94)
+    if f == none
+        return none
+    igfx.rect(f, 0, 0, 124, 94, igfx.rgb(9, 11, 15))
+    igfx.rect(f, 1, 1, 122, 92, igfx.rgb(16, 19, 25))
+    igfx.rect(f, 8, 8, 104, 74, igfx.rgb(6, 8, 11))
+    igfx.rect(f, 1, 1, 122, 1, igfx.rgb(62, 68, 80))
+    igfx.rect(f, 1, 1, 1, 92, igfx.rgb(62, 68, 80))
+    return f
+
+def paint_mm(x, y)
+    if MMCV == none
+        return false
+    var col = C_MM_STREET
+    if MAP[idx(x, y)] == 1
+        col = C_MM_BLD
+    igfx.rect(MMCV, x, y, 1, 1, col)
+    return true
+
+def reveal_at()
+    var tx = int(ST["px"])
+    var ty = int(ST["py"])
+    var y = ty - 4
+    var x = 0
+    var i = 0
+    while y <= ty + 4
+        x = tx - 4
+        while x <= tx + 4
+            if x >= 0 and y >= 0 and x < MW and y < MH
+                i = y * MW + x
+                if SEEN[i] == 0
+                    SEEN[i] = 1
+                    if solid(MAP[i]) == false
+                        ST["seen_n"] = ST["seen_n"] + 1
+                    paint_mm(x, y)
+            x = x + 1
+        y = y + 1
+    return true
+
+def paint_pct()
+    var pct = int(ST["seen_n"] * 100 / WALK_N)
+    if pct > 100
+        pct = 100
+    if pct == ST["pct"]
+        return false
+    ST["pct"] = pct
+    if FRCV == none
+        return false
+    igfx.rect(FRCV, 6, 82, 112, 12, igfx.rgb(16, 19, 25))
+    igfx.text(FRCV, 8, 83, "走过 " + to_str(pct) + "%", 11, 0, igfx.rgb(126, 136, 152))
+    if pct >= 100
+        igfx.text(FRCV, 68, 83, "整城", 11, 0, C_MM_MARK)
+    return true
+
+// ---------- 行走 ----------
+def can_walk(x, y)
+    var r = 0.20
+    if solid(tile_at(int(x - r), int(y - r)))
+        return false
+    if solid(tile_at(int(x + r), int(y - r)))
+        return false
+    if solid(tile_at(int(x - r), int(y + r)))
+        return false
+    if solid(tile_at(int(x + r), int(y + r)))
+        return false
+    return true
+
+def step(dt)
+    var turn = 0.0
+    if igfx.key(37)
+        turn = turn - 2.1 * dt
+    if igfx.key(39)
+        turn = turn + 2.1 * dt
+    if turn != 0.0
+        ST["yaw"] = ST["yaw"] + turn
+        ST["cf"] = math.cos(ST["yaw"])
+        ST["sf"] = math.sin(ST["yaw"])
+    var fw = 0.0
+    var sd = 0.0
+    if igfx.key(87) or igfx.key(38)
+        fw = 1.0
+    if igfx.key(83) or igfx.key(40)
+        fw =- 1.0
+    if igfx.key(65)
+        sd =- 1.0
+    if igfx.key(68)
+        sd = 1.0
+    if fw != 0.0 or sd != 0.0
+        var sp = SPEED
+        if igfx.key(16)
+            sp = SPEED * 1.8
+        var cf = ST["cf"]
+        var sf = ST["sf"]
+        var mx =(cf * fw - sf * sd) * sp * dt
+        var my =(sf * fw + cf * sd) * sp * dt
+        if can_walk(ST["px"] + mx, ST["py"])
+            ST["px"] = ST["px"] + mx
+        if can_walk(ST["px"], ST["py"] + my)
+            ST["py"] = ST["py"] + my
+    ST["rain_t"] = ST["rain_t"] + dt
+    ST["hint_t"] = ST["hint_t"] + dt
+    ST["reveal_t"] = ST["reveal_t"] + dt
+    if ST["reveal_t"] >= 0.14
+        ST["reveal_t"] = 0.0
+        reveal_at()
+    return true
+
+def sync_vol()
+    if ST["vol"] == 700
+        return false
+    if iaudio.is_ready() == false
+        return false
+    ST["vol"] = 700
+    iaudio.set_track_volume(BGM, 700)
+    return true
+
+// ---------- 画 ----------
+def draw(cv)
+    var t0 = clock()
+    igfx.vgrad(cv, 0, HOR + 2, C_SKY0, C_SKY1, 10)
+    igfx.vgrad(cv, HOR, H, C_GND0, C_GND1, 10)
+    var v = []
+    collect(v)
+    add_lamps(v)
+    sort_vis(v)
+    var t1 = clock()
+    var i = 0
+    while i < len(v)
+        var f = v[i]
+        igfx.polyf(cv,[f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8]], f[9])
+        i = i + 1
+    var t2 = clock()
+    if RD != none
+        var sy = int(ST["rain_t"] * 300.0) % H
+        igfx.blit_key(cv, RD, 0, sy - H, 0)
+        igfx.blit_key(cv, RD, 0, sy, 0)
+    // 小地图
+    var mx = W - 136
+    var my = 12
+    paint_pct()
+    if FRCV != none
+        igfx.blit(cv, FRCV, mx, my)
+    if MMCV != none
+        igfx.blit(cv, MMCV, mx + 8, my + 8)
+    var pxm = mx + 8 + int(ST["px"])
+    var pym = my + 8 + int(ST["py"])
+    igfx.rect(cv, pxm - 1, pym - 1, 3, 3, C_ME)
+    if ST["hint_t"] < 11.0
+        igfx.text(cv, 22, H - 32, "W/S 前后　A/D 平移　←/→ 转身　Shift 快走", 12, 0, igfx.rgb(136, 146, 162))
+    var ms =(clock() - t0) * 1000.0
+    ST["tc"] = (t1 - t0) * 1000.0
+    ST["tp"] = (t2 - t1) * 1000.0
+    ST["acc"] = ST["acc"] + ms
+    ST["frames"] = ST["frames"] + 1
+    if ST["frames"] >= 30
+        ST["ms"] = ST["acc"] / ST["frames"]
+        ST["acc"] = 0.0
+        ST["frames"] = 0
+        // print("collect " + to_str(int(ST["tc"] * 10.0) / 10.0) + "ms · poly " + to_str(int(ST["tp"] * 10.0) / 10.0) + "ms · 面 " + to_str(len(v)))
+    if ST["showfps"]
+        var fps = 0
+        if ST["ms"] > 0.1
+            fps = int(1000.0 / ST["ms"])
+        igfx.text(cv, 22, 16, to_str(fps) + " FPS · " + to_str(int(ST["ms"])) + "ms · 面 " + to_str(len(v)), 12, 0, igfx.rgb(96, 108, 124))
+    igfx.present(cv)
+    return true
+
+def bake_rain(count, cr, cg, cb)
+    var c = igfx.sub(W, H)
+    if c == none
+        return none
+    igfx.rect(c, 0, 0, W, H, igfx.rgb(0, 0, 0))
+    var i = 0
+    var x = 0
+    var y = 0
+    var ln = 0
+    while i < count
+        x = rndi(W + 80) - 40
+        y = rndi(H)
+        ln = 9 + rndi(11)
+        igfx.line(c, x, y, x + 3, y + ln, igfx.rgb(cr, cg, cb))
+        if y + ln > H
+            igfx.line(c, x, y - H, x + 3, y + ln - H, igfx.rgb(cr, cg, cb))
+        i = i + 1
+    return c
+
+// ---------- 音频 ----------
+def start_bgm()
+    if iwav.adopt(BGM) == none
+        return false
+    if iaudio.init() == false
+        return false
+    if iaudio.play(BGM, true) == false
+        return false
+    ST["vol"] = 700
+    iaudio.set_track_volume(BGM, 700)
+    return true
+
+// ---------- 主循环 ----------
+def main()
+    var cv = igfx.init(W, H, "雨夜漫游 3D")
+    if cv == none
+        print("窗口创建失败")
+        return 0
+    print("正在造城…")
+    build_colors()
+    gen_city()
+    build_faces()
+    find_start()
+    MMCV = igfx.sub(MW, MH)
+    if MMCV != none
+        igfx.rect(MMCV, 0, 0, MW, MH, igfx.rgb(6, 8, 11))
+    FRCV = make_frame()
+    print("正在烘焙雨幕…")
+    RD = bake_rain(300, 108, 128, 152)
+    reveal_at()
+    paint_pct()
+    print("BGM: " + to_str(start_bgm()))
+    print("楼 " + to_str(len(BOXES)) + " 栋 / 面 " + to_str(len(FACES)) + " 个 / 灯 " + to_str(len(LAMPS)) + " 盏")
+    var last = clock()
+    var now = 0.0
+    var dt = 0.0
+    while igfx.quit(cv) == false
+        now = clock()
+        dt = now - last
+        last = now
+        if dt > 0.08
+            dt = 0.08
+        step(dt)
+        sync_vol()
+        draw(cv)
+        iaudio.tick()
+        sleep(0.001)
+    iaudio.stop_all()
+    igfx.close(cv)
+    print("雨停了。平均 " + to_str(int(ST["ms"])) + " ms/帧")
+    return 0
+
+main()

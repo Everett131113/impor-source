@@ -1,0 +1,138 @@
+// ============================================================
+// Igame 原生运行时 · isnd（音效，纯 Impor 放音）
+// ------------------------------------------------------------
+// 3.6 起音频统一走 iaudio（MCI 多别名），本模块只保留音效语义：
+//   play(name) 播一遍；beep/hit/coin/win/lose/note 现场合成再播。
+// 好处：音效不再掐断 BGM，两路可以同时响。
+// iaudio 不可用时自动回退 winmm.PlaySoundA（单通道老路径）。
+// 波形由 iwav 生成（纯 Impor 合成 + filewritebytes 落盘）。
+// ============================================================
+
+import iwav
+import iaudio
+
+var SND_FILE = 131072
+var SND_ASYNC = 1
+var SND_PURGE = 64
+
+var ST = { "ready": false, "lib": 0, "err": "", "plays": 0, "kul": "C:/Windows/System32/winmm.dll" }
+
+def init()
+    if iaudio.is_ready()
+        ST["ready"] = true
+        return true
+    // 回退老后端（PlaySoundA，两参以内，不需要 8 参以上的调用）
+    try
+        ST["lib"] = ffi_open(ST["kul"])
+        ST["ready"] = true
+        ST["err"] = ""
+    catch err
+        ST["ready"] = false
+        ST["err"] = to_str(err)
+    return ST["ready"]
+
+def is_ready()
+    if ST["ready"] == false
+        init()
+    return ST["ready"]
+
+def backend()
+    if iaudio.is_ready()
+        return "iaudio.mci"
+    return "winmm.PlaySoundA"
+
+def last_err()
+    if iaudio.is_ready()
+        return iaudio.last_err()
+    return ST["err"]
+
+def _play_path(p)
+    if ST["ready"] == false
+        init()
+    var cs = ffi_alloc_str(p)
+    var ok = ffi_call(ST["lib"], "PlaySoundA",[cs, 0, SND_FILE + SND_ASYNC], "bool",["ptr", "int", "int"])
+    if ok
+        ST["plays"] = ST["plays"] + 1
+    return ok
+
+def play(name)
+    if iaudio.play(name, false)
+        ST["plays"] = ST["plays"] + 1
+        return true
+    var p = iwav.path_of(name)
+    if p == none
+        return false
+    return _play_path(p)
+
+// 每帧调一次：让循环轨续播（BGM 在 ibgm 里登记）
+def tick()
+    return iaudio.tick()
+
+def stop_all()
+    if iaudio.is_ready()
+        return iaudio.stop_all()
+    if ST["ready"] == false
+        return false
+    ffi_call(ST["lib"], "PlaySoundA",[0, 0, SND_PURGE], "bool",["int", "int", "int"])
+    return true
+
+def beep(freq)
+    var nm = "beep"
+    iwav.make(nm, "sine", freq, 0.10, 0.75)
+    play(nm)
+    return nm
+
+def hit()
+    iwav.make("hit", "noise", 500.0, 0.14, 1.0)
+    play("hit")
+    return "hit"
+
+def coin()
+    iwav.make_seq("coin",[["square", 988.0, 0.07, 0.6],["square", 1319.0, 0.12, 0.6]])
+    play("coin")
+    return "coin"
+
+def win()
+    iwav.make_seq("win",[["tri", 523.0, 0.16, 0.7],["tri", 784.0, 0.16, 0.7],["tri", 1047.0, 0.26, 0.85]])
+    play("win")
+    return "win"
+
+def lose()
+    iwav.make("lose", "sweep", 420.0, 0.55, 0.8)
+    play("lose")
+    return "lose"
+
+def note(freq)
+    var nm = "n" + to_str(int(freq))
+    iwav.make(nm, "sine", freq, 0.24, 0.6)
+    play(nm)
+    return nm
+
+def scale(base, count)
+    var f = base
+    var i = 0
+    while i < count
+        note(f)
+        f = f * 1.059463
+        i = i + 1
+        sleep(0.05)
+    return count
+
+def plays()
+    return ST["plays"]
+
+export init
+export is_ready
+export backend
+export last_err
+export play
+export tick
+export stop_all
+export beep
+export hit
+export coin
+export win
+export lose
+export note
+export scale
+export plays

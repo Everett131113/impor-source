@@ -1,0 +1,5 @@
+// 别名包："拆" -> demolish
+// 用法：import 拆  或者双击同名的 玩《拆》.bat
+import launcher as lch
+
+lch.play_game("demolish")

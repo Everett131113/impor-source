@@ -1,0 +1,10 @@
+Impor (I++) — 3-minute start
+
+1. Unzip, then double-click "开始这里.bat" (Start here). If you see "你好，Impor！", the environment works.
+2. Double-click examples\quickstart\1-你好.bat to run your first script.
+3. Double-click 2-读文件.bat / 3-调DLL.bat to read a file and call a system DLL.
+4. No Python, no compiler, no third-party packages needed. If something fails, read 常见问题.txt (FAQ) first.
+5. To write your own script: copy hello.impor, edit it, then double-click the matching .bat.
+
+中文：本文件第 1-5 条与原中文说明一致；完整中文文档见 README.zh-CN.md。
+English is the default surface. Full English documentation: README.md.

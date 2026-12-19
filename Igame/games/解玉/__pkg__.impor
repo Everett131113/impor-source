@@ -1,0 +1,5 @@
+// 别名包："解玉" -> jademaster
+// 用法：import 解玉  或者双击同名的 玩《解玉》.bat
+import launcher as lch
+
+lch.play_game("jademaster")

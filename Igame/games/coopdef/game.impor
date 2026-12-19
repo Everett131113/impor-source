@@ -1,0 +1,453 @@
+// ============================================================
+// Igame · coopdef 双人协作守防线（局域网，主机权威）
+// ------------------------------------------------------------
+// 一台按 H 建主（监听 50607），另一台按 J 加入（127.0.0.1 同机演示）。
+// 主机跑全部逻辑：5 条横向车道，敌军从右侧压向左侧防线；
+// 两位玩家各自守一条车道（W / S 换道，空格开火），共享防线耐久。
+// 主机每 60ms 广播一帧局面快照，客机只做输入上行 + 画面渲染。
+// 结算：主机 iscene.end 入本地榜；客机收到 END 后同样记账，分数一致。
+// 全程只用 .impor：igfx 渲染 / iwav 音效 / isession 组网 / iscene 外壳。
+// ============================================================
+
+import igfx
+import isnd
+import iwav
+import iscene
+import isave
+import isession
+import isync
+
+var W = 600
+var H = 660
+var PORT = 50607
+var HOSTIP = "127.0.0.1"
+var LANES = 5
+var FX_Y = 470
+
+var SC = none
+var ST = { "role": "", "sess": none, "msg": "" }
+
+var HELP = [
+    "一台按 H 建主，另一台按 J 加入（默认 127.0.0.1:50607，跨机改成主机 IP）",
+    "W / S 或 ↑ / ↓：在自己那条车道上下换道    空格 / 回车：开火",
+    "两人各守一条车道，共享同一面防线的耐久；漏过一只掉 6 点耐久",
+    "R：重开（主机）    P / Esc：暂停    F3：帧率    主机 HUD 显示主机 IP",
+    "撑波次得分，波数越高敌军越密；结算会自动进本地排行榜"
+]
+
+var LANE_Y = []
+
+def lane_y(i)
+    return 240 + i * 44
+
+def init_lanes()
+    var i = 0
+    while i < LANES
+        arrappend(LANE_Y, lane_y(i))
+        i = i + 1
+    return true
+
+// ---------- 音效 ----------
+def build_sfx()
+    iwav.make("shoot", "sweep", 620.0, 0.06, 0.30)
+    iwav.make("hit", "noise", 300.0, 0.10, 0.45)
+    iwav.make("leak", "square", 90.0, 0.22, 0.55)
+    iwav.make("wave", "tri", 440.0, 0.14, 0.45)
+    iwav.make_seq("win",[["tri", 523.0, 0.14, 0.7],["tri", 659.0, 0.14, 0.7],["tri", 784.0, 0.26, 0.8]])
+    iwav.make("lose", "saw", 180.0, 0.60, 0.6)
+    return isnd.init()
+
+def sfx(n)
+    isnd.play(n)
+
+// ---------- 局面 ----------
+def fresh()
+    ST["hp"] = 100
+    ST["wave"] = 1
+    ST["score"] = 0
+    ST["p1"] = 2
+    ST["p2"] = 4
+    ST["enemies"] = []
+    ST["bullets"] = []
+    ST["spawn"] = 0.0
+    ST["shot"] = 0.0
+    ST["sent"] = 0.0
+    ST["peer_fire"] = false
+    ST["peer_y"] = 2
+    ST["alive"] = true
+    ST["snaps"] = 0
+    ST["raw"] = 0
+    ST["f"] = 0
+    return true
+
+def host_open()
+    ST["role"] = "host"
+    ST["sess"] = isession.host(PORT)
+    ST["msg"] = "建主完成 · 端口 " + to_str(PORT) + " · 本机 " + isession.local_ip()
+    fresh()
+    return true
+
+def peer_join()
+    ST["role"] = "peer"
+    ST["sess"] = isession.join(HOSTIP, PORT)
+    ST["msg"] = "正在加入 " + HOSTIP + ":" + to_str(PORT)
+    fresh()
+    return true
+
+// 主机：回合推进
+def host_update(dt)
+    ST["spawn"] = ST["spawn"] + dt
+    var interval = 1.5 / ST["wave"]
+    if interval < 0.45
+        interval = 0.45
+    if ST["spawn"] > interval
+        ST["spawn"] = 0.0
+        var lane = randi(0, LANES - 1)
+        arrappend(ST["enemies"],[lane, 600.0, 1.0])
+    // 敌军推进
+    var e = []
+    var i = 0
+    var leak = 0
+    while i < len(ST["enemies"])
+        var en = ST["enemies"][i]
+        en[1] = en[1] - dt *(46.0 + ST["wave"] * 6.0)
+        if en[1] < 60.0
+            leak = leak + 1
+        else
+            arrappend(e, en)
+        i = i + 1
+    ST["enemies"] = e
+    if leak > 0
+        ST["hp"] = ST["hp"] - 6 * leak
+        sfx("leak")
+    // 子弹推进 + 命中
+    var b = []
+    var k = 0
+    while k < len(ST["bullets"])
+        var bu = ST["bullets"][k]
+        bu[1] = bu[1] + dt * 520.0
+        var hit = false
+        var j = 0
+        while j < len(ST["enemies"])
+            var ej = ST["enemies"][j]
+            if ej[0] == bu[0]
+                if ej[1] < bu[1] + 14.0
+                    if ej[1] > bu[1] - 26.0
+                        hit = true
+                        ST["enemies"][j][2] = 0.0
+                        ST["score"] = ST["score"] + 10
+            j = j + 1
+        if hit
+            sfx("hit")
+        else
+            if bu[1] < 620.0
+                arrappend(b, bu)
+        k = k + 1
+    ST["bullets"] = b
+    // 清掉已击毁
+    var alive_e = []
+    var m = 0
+    while m < len(ST["enemies"])
+        if ST["enemies"][m][2] > 0.0
+            arrappend(alive_e, ST["enemies"][m])
+        m = m + 1
+    ST["enemies"] = alive_e
+    // 波次推进（每 12 分升一波）
+    var want = int(ST["score"] / 120.0) + 1
+    if want > ST["wave"]
+        ST["wave"] = want
+        sfx("wave")
+    if ST["hp"] <= 0
+        ST["hp"] = 0
+        if ST["alive"]
+            ST["alive"] = false
+            sfx("lose")
+            iscene.end(SC, ST["score"])
+            isession.send(ST["sess"], "END " + to_str(ST["score"]))
+            isync.broadcast_rank(ST["sess"], "coopdef")
+    return true
+
+// 主机：收客机上行
+def host_recv()
+    isession.update(ST["sess"])
+    var msgs = isession.drain(ST["sess"])
+    var i = 0
+    while i < len(msgs)
+        var s = trim(msgs[i])
+        if isync.apply_message(s) == false
+            if strfind(s, "PY ") == 0
+                ST["peer_y"] = int(to_num(strcut(s, 3, len(s))))
+                ST["p2"] = clamp(ST["peer_y"], 0, LANES - 1)
+            if s == "PFIRE"
+                ST["peer_fire"] = true
+        i = i + 1
+    return true
+
+// 主机：开火
+def spawn_bullet(lane)
+    var tops = 0
+    var i = 0
+    while i < len(ST["bullets"])
+        if ST["bullets"][i][0] == lane and ST["bullets"][i][1] > 470.0
+            tops = tops + 1
+        i = i + 1
+    if tops > 1
+        return false
+    arrappend(ST["bullets"],[lane, 470.0])
+    sfx("shoot")
+    return true
+
+// 主机：广播快照（"|" 分段，"；" 分项，避免两种分隔符混淆）
+def host_send(dt)
+    ST["sent"] = ST["sent"] + dt
+    if ST["sent"] < 0.06
+        return false
+    ST["sent"] = 0.0
+    var es = []
+    var i = 0
+    while i < len(ST["enemies"])
+        var en = ST["enemies"][i]
+        arrappend(es, to_str(en[0]) + "," + to_str(int(en[1])))
+        i = i + 1
+    var bs = []
+    var k = 0
+    while k < len(ST["bullets"])
+        var bu = ST["bullets"][k]
+        arrappend(bs, to_str(bu[0]) + "," + to_str(int(bu[1])))
+        k = k + 1
+    var line = "S|" + to_str(ST["hp"]) + "|" + to_str(ST["wave"]) + "|" + to_str(ST["p1"]) + "|" + to_str(ST["p2"]) + "|" + to_str(ST["score"]) + "|" + strjoin(es, ";") + "|" + strjoin(bs, ";")
+    isession.send(ST["sess"], line)
+    return true
+
+// 客机：只取最新一帧快照解析（不累积积压，掉帧也不拖慢）
+def peer_apply()
+    isession.update(ST["sess"])
+    var msgs = isession.drain(ST["sess"])
+    ST["raw"] = ST["raw"] + len(msgs)
+    var last = ""
+    var i = 0
+    while i < len(msgs)
+        var s = trim(msgs[i])
+        if isync.apply_message(s) == false
+            if strfind(s, "END ") == 0
+                var sc = int(to_num(strcut(s, 4, len(s))))
+                ST["alive"] = false
+                ST["score"] = sc
+                iscene.end(SC, sc)
+                isync.broadcast_rank(ST["sess"], "coopdef")
+            if strfind(s, "S|") == 0
+                last = s
+        i = i + 1
+    if len(last) == 0
+        return false
+    var t = strsplit(last, "|")
+    if len(t) < 7
+        return false
+    ST["hp"] = int(to_num(t[1]))
+    ST["wave"] = int(to_num(t[2]))
+    ST["p1"] = int(to_num(t[3]))
+    ST["p2"] = int(to_num(t[4]))
+    ST["score"] = int(to_num(t[5]))
+    var es = []
+    if len(t[6]) > 0
+        var items = strsplit(t[6], ";")
+        var a = 0
+        while a < len(items)
+            var p = strsplit(items[a], ",")
+            if len(p) >= 2
+                arrappend(es,[int(to_num(p[0])), to_num(p[1]), 1.0])
+            a = a + 1
+    ST["enemies"] = es
+    var bs = []
+    if len(t[7]) > 0
+        var items2 = strsplit(t[7], ";")
+        var c = 0
+        while c < len(items2)
+            var p2 = strsplit(items2[c], ",")
+            if len(p2) >= 2
+                arrappend(bs,[int(to_num(p2[0])), to_num(p2[1])])
+            c = c + 1
+    ST["bullets"] = bs
+    ST["snaps"] = ST["snaps"] + 1
+    return true
+
+// 客机：上行输入
+def peer_input()
+    if igfx.pressed(87) or igfx.pressed(38)
+        ST["peer_y"] = clamp(ST["peer_y"] - 1, 0, LANES - 1)
+        isession.send(ST["sess"], "PY " + to_str(ST["peer_y"]))
+    if igfx.pressed(83) or igfx.pressed(40)
+        ST["peer_y"] = clamp(ST["peer_y"] + 1, 0, LANES - 1)
+        isession.send(ST["sess"], "PY " + to_str(ST["peer_y"]))
+    if igfx.pressed(32) or igfx.pressed(13)
+        isession.send(ST["sess"], "PFIRE")
+        ST["p2"] = ST["peer_y"]
+    return true
+
+// ---------- 绘制 ----------
+def draw_field(cv)
+    igfx.vgrad(cv, 0, FX_Y + 80, igfx.rgb(12, 16, 22), igfx.rgb(6, 8, 12), 10)
+    // 防线
+    igfx.rect(cv, 44, 226, 10, LANES * 44 + 12, igfx.rgb(70, 120, 150))
+    var i = 0
+    while i < LANES
+        var y = LANE_Y[i]
+        igfx.linew(cv, 60, y + 26, 600, y + 26, igfx.rgb(28, 36, 46), 1)
+        i = i + 1
+    // 敌军
+    var j = 0
+    while j < len(ST["enemies"])
+        var en = ST["enemies"][j]
+        var y2 = LANE_Y[en[0]] + 4
+        var col = igfx.rgb(220, 100, 92)
+        if en[2] <= 0.0
+            col = igfx.rgb(120, 60, 60)
+        igfx.rect(cv, int(en[1]), y2, 22, 24, col)
+        j = j + 1
+    // 子弹
+    var k = 0
+    while k < len(ST["bullets"])
+        var bu = ST["bullets"][k]
+        igfx.rect(cv, int(bu[1]), LANE_Y[bu[0]] + 12, 12, 6, igfx.rgb(180, 240, 220))
+        k = k + 1
+    // 两座炮台（1 = 主机/我方，2 = 客机/友方）
+    var y1 = LANE_Y[ST["p1"]] + 2
+    igfx.rect(cv, 24, y1, 22, 26, igfx.rgb(120, 200, 176))
+    igfx.rect(cv, 34, y1 + 9, 12, 8, igfx.rgb(180, 240, 200))
+    var y3 = LANE_Y[ST["p2"]] + 2
+    igfx.rect(cv, 24, y3, 22, 26, igfx.rgb(120, 150, 230))
+    igfx.rect(cv, 34, y3 + 9, 12, 8, igfx.rgb(170, 200, 255))
+    return true
+
+def draw_hud(cv)
+    igfx.text(cv, 44, 30, "协作守防线", 24, 1, igfx.rgb(238, 232, 214))
+    // 耐久条
+    igfx.rect(cv, 254, 30, 290, 18, igfx.rgb(26, 32, 40))
+    var ww = 288.0 *(ST["hp"] / 100.0)
+    var col = igfx.rgb(120, 200, 176)
+    if ST["hp"] < 40
+        col = igfx.rgb(220, 110, 100)
+    igfx.rect(cv, 255, 31, int(ww), 16, col)
+    igfx.text_c(cv, 399, 34, "防线 " + to_str(ST["hp"]), 13, 1, igfx.rgb(240, 240, 240))
+    igfx.text(cv, 44, 58, "第 " + to_str(ST["wave"]) + " 波 · 得分 " + to_str(ST["score"]) + " · 最高 " + to_str(iscene.best(SC)), 14, 0, igfx.rgb(190, 200, 210))
+    // 角色 / 网络状态
+    var role = "单机 · 按 H 建主 / J 加入"
+    if ST["role"] == "host"
+        role = "主机 · " + isession.local_ip() + ":" + to_str(PORT)
+    if ST["role"] == "peer"
+        role = "客机 · 已连 " + HOSTIP
+    igfx.text(cv, 44, 82, role, 12, 0, igfx.rgb(140, 170, 166))
+    igfx.text(cv, 44, 100, ST["msg"], 11, 0, igfx.rgb(120, 134, 148))
+    igfx.text(cv, 44, 120, "绿 = 主机/我方 · 蓝 = 客机/友方 · 空格开火 · W/S 换道", 12, 0, igfx.rgb(150, 160, 172))
+    igfx.text(cv, 44, 200, "主机击毁 +10 分 · 每 120 分升一波", 11, 0, igfx.rgb(120, 132, 144))
+    return true
+
+def draw_title(sc)
+    igfx.vgrad(sc, 0, H, igfx.rgb(14, 18, 26), igfx.rgb(5, 6, 9), 12)
+    igfx.text_c(sc, W / 2.0, 150, "协作守防线", 46, 1, igfx.rgb(238, 232, 214))
+    igfx.text_c(sc, W / 2.0, 200, "Co-op Defense · 局域网双人", 16, 0, igfx.rgb(140, 180, 176))
+    igfx.text_c(sc, W / 2.0, 268, "两人各守一条车道，共享一面防线", 15, 0, igfx.rgb(190, 200, 210))
+    igfx.rect(sc, W / 2.0 - 130, 316, 260, 42, igfx.rgb(34, 70, 62))
+    igfx.text_c(sc, W / 2.0, 328, "H 建主    J 加入", 20, 1, igfx.rgb(200, 245, 220))
+    igfx.text_c(sc, W / 2.0, 388, "同机演示：两边都开本游戏，一边 H、一边 J", 13, 0, igfx.rgb(150, 160, 172))
+    igfx.text_c(sc, W / 2.0, 414, "跨机：把 HOSTIP 改成主机内网 IP", 13, 0, igfx.rgb(150, 160, 172))
+    igfx.text_c(sc, W / 2.0, 452, "W/S 换道 · 空格开火 · P/Esc 暂停 · F3 帧率", 12, 0, igfx.rgb(120, 134, 148))
+    return true
+
+def draw_over(cv)
+    igfx.rect(cv, 90, 240, 420, 160, igfx.rgb(24, 16, 18))
+    igfx.text_c(cv, W / 2.0, 268, "防线被突破", 26, 1, igfx.rgb(240, 140, 130))
+    igfx.text_c(cv, W / 2.0, 308, "撑到第 " + to_str(ST["wave"]) + " 波 · 得分 " + to_str(ST["score"]), 17, 0, igfx.rgb(220, 210, 200))
+    igfx.text_c(cv, W / 2.0, 344, "最高 " + to_str(iscene.best(SC)), 15, 0, igfx.rgb(160, 200, 186))
+    igfx.text_c(cv, W / 2.0, 372, "空格 / R 再来一局", 15, 0, igfx.rgb(180, 170, 170))
+    return true
+
+def main()
+    init_lanes()
+    var spec = {
+        "w": W, "h": H, "title": "协作守防线", "id": "coopdef", "name": "协作守防线",
+        "help": HELP,
+        "bgm": { "name": "coopdef_bgm", "kind": "tri", "freq": 148.0, "dur": 2.0, "amp": 0.07 }
+    }
+    var S = iscene.create(spec)
+    SC = S
+    if iscene.cv(S) == none
+        print("窗口创建失败")
+        return 0
+    var cv = iscene.cv(S)
+    var ok = build_sfx()
+    fresh()
+    var title_off = igfx.sub(W, H)
+    draw_title(title_off)
+    isave.touch("coopdef")
+    print("音频:", ok, " 协作防线就绪")
+    if fileexists("_dev_state.txt")
+        var dv = trim(fileread("_dev_state.txt"))
+        if dv == "host"
+            host_open()
+            iscene.start(SC)
+        if dv == "peer"
+            peer_join()
+            iscene.start(SC)
+        if dv == "over"
+            iscene.start(SC)
+            ST["hp"] = 0
+            ST["wave"] = 3
+            ST["score"] = 240
+            iscene.end(SC, 240)
+    while iscene.begin(S)
+        var act = iscene.input(S)
+        if act == "start" or act == "restart"
+            if ST["role"] == "host"
+                fresh()
+            iscene.start(SC)
+        // 标题页直接按 H / J 就建主 / 加入并开局
+        if iscene.title(S)
+            if igfx.pressed(72)
+                host_open()
+                iscene.start(SC)
+            if igfx.pressed(74)
+                peer_join()
+                iscene.start(SC)
+        if iscene.playing(S)
+            var dt = iscene.dt(S)
+            ST["f"] = ST["f"] + 1
+            if fileexists("_coop_" + ST["role"] + ".txt")
+                if ST["f"] % 10 == 0
+                    var conn = false
+                    if ST["role"] == "host"
+                        conn = ST["sess"]["conn"] != none
+                    filewrite("_coop_" + ST["role"] + ".txt", "role=" + ST["role"] + " f=" + to_str(ST["f"]) + " raw=" + to_str(ST["raw"]) + " snaps=" + to_str(ST["snaps"]) + " conn=" + to_str(conn) + " open=" + to_str(isession.is_open(ST["sess"])) + " hp=" + to_str(ST["hp"]) + " en=" + to_str(len(ST["enemies"])))
+            if ST["role"] == "host"
+                host_recv()
+                if igfx.pressed(87) or igfx.pressed(38)
+                    ST["p1"] = clamp(ST["p1"] - 1, 0, LANES - 1)
+                if igfx.pressed(83) or igfx.pressed(40)
+                    ST["p1"] = clamp(ST["p1"] + 1, 0, LANES - 1)
+                ST["shot"] = ST["shot"] + dt
+                if igfx.pressed(32) or igfx.pressed(13)
+                    spawn_bullet(ST["p1"])
+                if ST["peer_fire"]
+                    ST["peer_fire"] = false
+                    spawn_bullet(ST["p2"])
+                host_update(dt)
+                host_send(dt)
+            elif ST["role"] == "peer"
+                peer_input()
+                peer_apply()
+            draw_field(cv)
+            draw_hud(cv)
+        elif iscene.title(S)
+            igfx.blit(cv, title_off, 0, 0)
+        else
+            draw_field(cv)
+            draw_hud(cv)
+            draw_over(cv)
+        iscene.render(S)
+    if ST["role"] != ""
+        isession.close(ST["sess"])
+    iscene.finish(S)
+    print("结束")
+    return 0
+
+main()

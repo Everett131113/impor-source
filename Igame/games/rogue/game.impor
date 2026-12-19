@@ -1,0 +1,576 @@
+// ============================================================
+// 《地牢远征》 Roguelite Dungeon
+// ------------------------------------------------------------
+// 网格回合制 Roguelite：逐层下探，撞向怪物攻击，捡药水与金币，
+// 踩楼梯下楼；每层敌人更强，生命归零永久死亡，记录最深层 / 击杀 / 金币。
+//
+// 纯 Impor：igfx / iwav / isnd / iscene / ipart / isave，不引第三方库。
+// 操作：方向键 / WASD 移动 · 撞击攻击 · 空格开始 · R 重开 · P / Esc 暂停
+// ============================================================
+
+import igfx
+import isnd
+import iwav
+import iscene
+import ipart
+import isave
+
+var W = 600
+var H = 560
+var COLS = 12
+var ROWS = 10
+var TS = 44
+var OX = 36
+var OY = 84
+
+var SC = none
+var FX = none
+// 静态场景层（渐变底 + 棋盘 + 墙 + 楼梯）：每层只画一次，之后整帧只 blit
+var SL = none
+var SL_DEPTH =-1
+// 精灵缓存：敌人两色 / 玩家 / 药水 / 金币，各烘一张 44x44 小图，每帧一次 blit
+var SP_E1 = none
+var SP_E2 = none
+var SP_P = none
+var SP_PILL = none
+var SP_COIN = none
+
+var HELP = [
+    "方向键 / WASD：上下左右走一格；撞向怪物就是攻击",
+    "绿十字是回血药水，黄圈是金币；踩黄色楼梯下到更深一层",
+    "每层敌人数量和攻击随深度上涨；生命归零永久死亡",
+    "R：重开    P / Esc：暂停（暂停菜单可继续、重开、改键、退出）",
+    "F3：开关右上角帧率面板；核显机器画质选 low 更稳"
+]
+
+var ST = {
+    "state": "title", "px": 1, "py": 8, "hp": 20, "maxhp": 20, "atk": 4,
+    "gold": 0, "kills": 0, "depth": 1, "score": 0,
+    "enemies": [], "pickups": [], "walls": [], "stairs": [10, 1],
+    "enemy_t": 0.5, "step_t": 0.0, "frame": 0, "elapsed": 0.0, "hurt_t": 0.0
+}
+
+// ---------- 占用查询 ----------
+
+def wall_at(x, y)
+    var i = 0
+    while i < len(ST["walls"])
+        var w = ST["walls"][i]
+        if w[0] == x and w[1] == y
+            return true
+        i = i + 1
+    return false
+
+def enemy_at(x, y)
+    var i = 0
+    while i < len(ST["enemies"])
+        var e = ST["enemies"][i]
+        if e[2] > 0 and e[0] == x and e[1] == y
+            return i
+        i = i + 1
+    return - 1
+
+def pickup_at(x, y)
+    var i = 0
+    while i < len(ST["pickups"])
+        var p = ST["pickups"][i]
+        if p[2] >= 0 and p[0] == x and p[1] == y
+            return i
+        i = i + 1
+    return - 1
+
+def cell_free(x, y)
+    if x < 0 or y < 0 or x >= COLS or y >= ROWS
+        return false
+    if wall_at(x, y)
+        return false
+    if ST["px"] == x and ST["py"] == y
+        return false
+    if ST["stairs"][0] == x and ST["stairs"][1] == y
+        return false
+    if enemy_at(x, y) >= 0
+        return false
+    if pickup_at(x, y) >= 0
+        return false
+    return true
+
+// ---------- 楼层生成 ----------
+
+def gen_floor()
+    ST["walls"] = []
+    // 新楼层：静态层失效，下一帧重烘
+    SL_DEPTH =-1
+    var pw = 4 + ST["depth"]
+    if pw > 10
+        pw = 10
+    var k = 0
+    while k < pw
+        var wx = randi(1, COLS - 2)
+        var wy = randi(1, ROWS - 2)
+        var dx = wx - ST["px"]
+        var dy = wy - ST["py"]
+        var near = dx * dx + dy * dy
+        if near > 2
+            if wall_at(wx, wy) == false
+                ST["walls"].append([wx, wy])
+        k = k + 1
+
+    var placed = false
+    var tries = 0
+    while placed == false and tries < 40
+        var sx = randi(1, COLS - 2)
+        var sy = randi(1, ROWS - 2)
+        if wall_at(sx, sy) == false
+            if sx != ST["px"] or sy != ST["py"]
+                ST["stairs"] = [sx, sy]
+                placed = true
+        tries = tries + 1
+    if placed == false
+        ST["stairs"] = [COLS - 2, 1]
+
+    var ec = 2 + ST["depth"]
+    if ec > 6
+        ec = 6
+    ST["enemies"] = []
+    var e = 0
+    var guard = 0
+    while e < ec and guard < 200
+        guard = guard + 1
+        var ex = randi(0, COLS - 1)
+        var ey = randi(0, ROWS - 1)
+        if cell_free(ex, ey)
+            var sdx = ex - ST["px"]
+            var sdy = ey - ST["py"]
+            if sdx < 0
+                sdx = 0 - sdx
+            if sdy < 0
+                sdy = 0 - sdy
+            // 不在玩家三格内出生：避免开局就被贴身围死
+            if sdx + sdy >= 3
+                var ehp = 4 + ST["depth"]
+                var eatk = 1 + int(ST["depth"] / 2.0)
+                ST["enemies"].append([ex, ey, ehp, eatk, randi(0, 1)])
+                e = e + 1
+
+    ST["pickups"] = []
+    var pk = 0
+    guard = 0
+    while pk < 2 and guard < 200
+        guard = guard + 1
+        var qx = randi(0, COLS - 1)
+        var qy = randi(0, ROWS - 1)
+        if cell_free(qx, qy)
+            ST["pickups"].append([qx, qy, pk])
+            pk = pk + 1
+    return true
+
+// ---------- 战斗与拾取 ----------
+
+def attack_enemy(ei)
+    var e = ST["enemies"][ei]
+    e[2] = e[2] - ST["atk"]
+    sfx("hit")
+    if FX != none
+        ipart.flash(FX, OX + e[0] * TS + TS / 2.0, OY + e[1] * TS + TS / 2.0)
+    if e[2] <= 0
+        ST["kills"] = ST["kills"] + 1
+        ST["gold"] = ST["gold"] + 5 + ST["depth"] * 2
+    return true
+
+def take_pickup(pi)
+    var p = ST["pickups"][pi]
+    if p[2] == 0
+        ST["hp"] = ST["hp"] + 6
+        if ST["hp"] > ST["maxhp"]
+            ST["hp"] = ST["maxhp"]
+        sfx("heal")
+    else
+        ST["gold"] = ST["gold"] + 8
+        sfx("coin")
+    p[2] =- 1
+    return true
+
+def descend()
+    ST["depth"] = ST["depth"] + 1
+    ST["hp"] = ST["hp"] + 4
+    if ST["hp"] > ST["maxhp"]
+        ST["hp"] = ST["maxhp"]
+    ST["gold"] = ST["gold"] + 10
+    ST["px"] = 1
+    ST["py"] = ROWS - 2
+    gen_floor()
+    sfx("stairs")
+    return true
+
+def try_step(dx, dy)
+    var nx = ST["px"] + dx
+    var ny = ST["py"] + dy
+    if nx < 0 or ny < 0 or nx >= COLS or ny >= ROWS
+        return false
+    if wall_at(nx, ny)
+        return false
+    var ei = enemy_at(nx, ny)
+    if ei >= 0
+        attack_enemy(ei)
+        return true
+    var pi = pickup_at(nx, ny)
+    if pi >= 0
+        take_pickup(pi)
+    ST["px"] = nx
+    ST["py"] = ny
+    if ST["stairs"][0] == nx and ST["stairs"][1] == ny
+        descend()
+    return true
+
+def enemy_can_move(nx, ny, si)
+    if nx < 0 or ny < 0 or nx >= COLS or ny >= ROWS
+        return false
+    if wall_at(nx, ny)
+        return false
+    if nx == ST["px"] and ny == ST["py"]
+        return false
+    var j = 0
+    while j < len(ST["enemies"])
+        if j != si
+            var o = ST["enemies"][j]
+            if o[2] > 0 and o[0] == nx and o[1] == ny
+                return false
+        j = j + 1
+    return true
+
+def update_enemies(dt)
+    ST["enemy_t"] = ST["enemy_t"] - dt
+    if ST["enemy_t"] > 0.0
+        return true
+    ST["enemy_t"] = 0.5
+    var i = 0
+    while i < len(ST["enemies"])
+        var e = ST["enemies"][i]
+        if e[2] > 0
+            var adx = e[0] - ST["px"]
+            var ady = e[1] - ST["py"]
+            if adx < 0
+                adx = 0 - adx
+            if ady < 0
+                ady = 0 - ady
+            if adx + ady == 1
+                // 受击硬直：一次挨打后 0.6s 内不再掉血，防止一回合被围殴致死
+                if ST["hurt_t"] <= 0.0
+                    ST["hp"] = ST["hp"] - e[3]
+                    ST["hurt_t"] = 0.6
+                    sfx("hit")
+                    if FX != none
+                        ipart.flash(FX, OX + ST["px"] * TS + TS / 2.0, OY + ST["py"] * TS + TS / 2.0)
+            else
+                var tx = 0
+                var ty = 0
+                if adx > ady
+                    if e[0] > ST["px"]
+                        tx =- 1
+                    else
+                        tx = 1
+                else
+                    if e[1] > ST["py"]
+                        ty =- 1
+                    else
+                        ty = 1
+                var c1x = e[0] + tx
+                var c1y = e[1] + ty
+                var moved = false
+                if enemy_can_move(c1x, c1y, i)
+                    e[0] = c1x
+                    e[1] = c1y
+                    moved = true
+                if moved == false
+                    var c2x = e[0]
+                    var c2y = e[1]
+                    if tx != 0
+                        if e[1] > ST["py"]
+                            c2y = e[1] - 1
+                        else
+                            c2y = e[1] + 1
+                    else
+                        if e[0] > ST["px"]
+                            c2x = e[0] - 1
+                        else
+                            c2x = e[0] + 1
+                    if enemy_can_move(c2x, c2y, i)
+                        e[0] = c2x
+                        e[1] = c2y
+        i = i + 1
+    return true
+
+// ---------- 声音 ----------
+
+def build_sfx()
+    iwav.make("move", "tri", 220.0, 0.05, 0.20)
+    iwav.make("hit", "noise", 360.0, 0.16, 0.9)
+    iwav.make("coin", "square", 988.0, 0.07, 0.5)
+    iwav.make("heal", "tri", 520.0, 0.18, 0.5)
+    iwav.make("stairs", "square", 330.0, 0.22, 0.5)
+    iwav.make("lose", "sweep", 360.0, 0.50, 0.7)
+    return isnd.init()
+
+def sfx(n)
+    isnd.play(n)
+
+// ---------- 流程 ----------
+
+def new_game()
+    ST["enemies"] = []
+    ST["pickups"] = []
+    ST["walls"] = []
+    ST["stairs"] = [COLS - 2, 1]
+    ST["px"] = 1
+    ST["py"] = ROWS - 2
+    ST["hp"] = 20
+    ST["maxhp"] = 20
+    ST["atk"] = 4
+    ST["gold"] = 0
+    ST["kills"] = 0
+    ST["depth"] = 1
+    ST["score"] = 0
+    ST["enemy_t"] = 0.5
+    ST["step_t"] = 0.0
+    ST["elapsed"] = 0.0
+    ST["frame"] = 0
+    gen_floor()
+    ST["state"] = "play"
+    if FX != none
+        ipart.clear_fx(FX)
+    iscene.start(SC)
+    return true
+
+def read_move(dt)
+    ST["step_t"] = ST["step_t"] - dt
+    if ST["step_t"] > 0.0
+        return true
+    var dx = 0
+    var dy = 0
+    if igfx.key(37) or igfx.key(65)
+        dx =- 1
+    if igfx.key(39) or igfx.key(68)
+        dx = 1
+    if igfx.key(38) or igfx.key(87)
+        dy =- 1
+    if igfx.key(40) or igfx.key(83)
+        dy = 1
+    if dx != 0 or dy != 0
+        if try_step(dx, dy)
+            ST["step_t"] = 0.18
+            sfx("move")
+    return true
+
+def update(dt)
+    ST["elapsed"] = ST["elapsed"] + dt
+    ST["frame"] = ST["frame"] + 1
+    if ST["hurt_t"] > 0.0
+        ST["hurt_t"] = ST["hurt_t"] - dt
+    read_move(dt)
+    update_enemies(dt)
+
+    var kept = []
+    var i = 0
+    while i < len(ST["enemies"])
+        if ST["enemies"][i][2] > 0
+            kept.append(ST["enemies"][i])
+        i = i + 1
+    ST["enemies"] = kept
+
+    var pk = []
+    var j = 0
+    while j < len(ST["pickups"])
+        if ST["pickups"][j][2] >= 0
+            pk.append(ST["pickups"][j])
+        j = j + 1
+    ST["pickups"] = pk
+
+    if ST["hp"] <= 0
+        ST["hp"] = 0
+        ST["state"] = "over"
+        ST["score"] = ST["gold"] + ST["kills"] * 10 + ST["depth"] * 50
+        sfx("lose")
+        iscene.end(SC, ST["score"])
+        isave.mark_level("rogue", ST["depth"])
+        isave.set_max("rogue", "kills", ST["kills"])
+        isave.set_max("rogue", "gold", ST["gold"])
+    return true
+
+// ---------- 绘制 ----------
+
+// 把每种会动的东西各烘成一张 TS×TS 的小图，之后每个实体只花一次 blit。
+// 这条是主力优化：三次 rect/circle 合成一次 BitBlt，敌人一多差距就拉开了。
+def build_sprites()
+    var h = TS / 2.0
+    SP_E1 = igfx.sub(TS, TS)
+    igfx.circle(SP_E1, h, h, 12, igfx.rgb(200, 84, 96))
+    igfx.rect(SP_E1, h - 5, h - 3, 3, 3, igfx.rgb(30, 16, 20))
+    igfx.rect(SP_E1, h + 2, h - 3, 3, 3, igfx.rgb(30, 16, 20))
+    SP_E2 = igfx.sub(TS, TS)
+    igfx.circle(SP_E2, h, h, 12, igfx.rgb(150, 96, 180))
+    igfx.rect(SP_E2, h - 5, h - 3, 3, 3, igfx.rgb(30, 16, 20))
+    igfx.rect(SP_E2, h + 2, h - 3, 3, 3, igfx.rgb(30, 16, 20))
+    SP_P = igfx.sub(TS, TS)
+    igfx.rect(SP_P, 4, 4, TS - 8, TS - 8, igfx.rgb(96, 220, 210))
+    igfx.rect(SP_P, 12, 16, 6, 6, igfx.rgb(20, 60, 60))
+    igfx.rect(SP_P, 26, 16, 6, 6, igfx.rgb(20, 60, 60))
+    SP_PILL = igfx.sub(TS, TS)
+    igfx.circle(SP_PILL, h, h, 10, igfx.rgb(96, 200, 120))
+    igfx.text_c(SP_PILL, h, h - 7, "+", 14, 1, igfx.rgb(20, 60, 30))
+    SP_COIN = igfx.sub(TS, TS)
+    igfx.circle(SP_COIN, h, h, 10, igfx.rgb(230, 200, 90))
+    return true
+
+def draw_enemies(cv)
+    var i = 0
+    while i < len(ST["enemies"])
+        var e = ST["enemies"][i]
+        var spr = SP_E1
+        if e[4] == 1
+            spr = SP_E2
+        igfx.blit_key(cv, spr, OX + e[0] * TS, OY + e[1] * TS, 0)
+        i = i + 1
+    return true
+
+def draw_player(cv)
+    igfx.blit_key(cv, SP_P, OX + ST["px"] * TS, OY + ST["py"] * TS, 0)
+    return true
+
+// 把不变的部分（底渐变 / 棋盘格 / 墙 / 楼梯）烘焙到离屏层，每层只烘一次。
+// 单次 igfx 调用约 0.1-0.2ms，140 格每帧重画要 30ms；改成一次 blit 后帧耗降到个位数。
+def bake_scene()
+    if SL != none
+        if SL_DEPTH == ST["depth"]
+            return true
+        igfx.release(SL)
+        SL = none
+    SL = igfx.sub(W, H)
+    if SL == none
+        return false
+    igfx.vgrad(SL, 0, H, igfx.rgb(16, 18, 26), igfx.rgb(8, 9, 13), 12)
+    var y = 0
+    while y < ROWS
+        var x = 0
+        while x < COLS
+            igfx.rect(SL, OX + x * TS + 1, OY + y * TS + 1, TS - 2, TS - 2, igfx.rgb(30, 34, 44))
+            x = x + 1
+        y = y + 1
+    var i = 0
+    while i < len(ST["walls"])
+        var w = ST["walls"][i]
+        igfx.rect(SL, OX + w[0] * TS + 2, OY + w[1] * TS + 2, TS - 4, TS - 4, igfx.rgb(70, 76, 94))
+        i = i + 1
+    var s = ST["stairs"]
+    igfx.rect(SL, OX + s[0] * TS + 4, OY + s[1] * TS + 4, TS - 8, TS - 8, igfx.rgb(226, 190, 80))
+    igfx.text_c(SL, OX + s[0] * TS + TS / 2.0, OY + s[1] * TS + TS / 2.0 - 8, "↓", 20, 1, igfx.rgb(40, 30, 10))
+    SL_DEPTH = ST["depth"]
+    return true
+
+def draw_board(cv)
+    if bake_scene() == false
+        return false
+    igfx.blit(cv, SL, 0, 0)
+    var i = 0
+    while i < len(ST["pickups"])
+        var p = ST["pickups"][i]
+        if p[2] == 0
+            igfx.blit_key(cv, SP_PILL, OX + p[0] * TS, OY + p[1] * TS, 0)
+        else
+            igfx.blit_key(cv, SP_COIN, OX + p[0] * TS, OY + p[1] * TS, 0)
+        i = i + 1
+    return true
+
+// HUD / 结算面板也做脏值缓存：数值不变就只贴一层，不再每帧重排中文文本
+var HL = none
+var HL_KEY = ""
+var OL = none
+var OL_KEY = ""
+
+def draw_hud(cv)
+    var key = to_str(ST["hp"]) + "/" + to_str(ST["maxhp"]) + "|" + to_str(ST["depth"]) + "|" + to_str(ST["gold"]) + "|" + to_str(ST["kills"]) + "|" + to_str(iscene.best(SC))
+    if HL == none
+        HL = igfx.sub(W, OY)
+    if key != HL_KEY
+        igfx.rect(HL, 0, 0, W, OY, igfx.rgb(12, 14, 20))
+        igfx.text(HL, 16, 14, "地牢远征", 20, 1, igfx.rgb(238, 232, 214))
+        var ratio = ST["hp"] * 1.0 / ST["maxhp"]
+        if ratio < 0.0
+            ratio = 0.0
+        var hpb = int(120 * ratio)
+        igfx.rect(HL, 16, 44, 120, 12, igfx.rgb(50, 40, 44))
+        igfx.rect(HL, 16, 44, hpb, 12, igfx.rgb(210, 90, 100))
+        igfx.text(HL, 150, 40, "HP " + to_str(ST["hp"]) + "/" + to_str(ST["maxhp"]), 13, 0, igfx.rgb(210, 200, 200))
+        igfx.text(HL, 300, 14, "深度 " + to_str(ST["depth"]), 15, 1, igfx.rgb(150, 196, 186))
+        igfx.text(HL, 300, 40, "金币 " + to_str(ST["gold"]) + "  击杀 " + to_str(ST["kills"]), 13, 0, igfx.rgb(210, 200, 180))
+        igfx.rect(HL, 470, 14, 110, 34, igfx.rgb(28, 32, 42))
+        igfx.text_c(HL, 525, 22, "最高 " + to_str(iscene.best(SC)), 15, 1, igfx.rgb(236, 239, 245))
+        HL_KEY = key
+    igfx.blit(cv, HL, 0, 0)
+    return true
+
+def draw_field(cv)
+    draw_board(cv)
+    draw_enemies(cv)
+    draw_player(cv)
+    if FX != none
+        ipart.draw(FX, cv)
+    draw_hud(cv)
+    return true
+
+def draw_title(sc)
+    igfx.vgrad(sc, 0, H, igfx.rgb(18, 18, 28), igfx.rgb(6, 6, 10), 14)
+    igfx.text_c(sc, W / 2.0, 150, "地牢远征", 52, 1, igfx.rgb(238, 232, 214))
+    igfx.text_c(sc, W / 2.0, 208, "Roguelite Dungeon · Impor", 18, 0, igfx.rgb(150, 150, 170))
+    igfx.text_c(sc, W / 2.0, 270, "下到更深的楼层：撞向怪物攻击，捡药水与金币，踩楼梯下楼", 15, 0, igfx.rgb(190, 192, 200))
+    igfx.text_c(sc, W / 2.0, 304, "每层敌人更强；生命归零就是永久死亡，记最深层与击杀", 15, 0, igfx.rgb(190, 192, 200))
+    igfx.rect(sc, W / 2.0 - 120, 380, 240, 44, igfx.rgb(60, 52, 40))
+    igfx.text_c(sc, W / 2.0, 392, "按 空格 开始", 20, 1, igfx.rgb(255, 230, 176))
+    igfx.text_c(sc, W / 2.0, 480, "方向键 / WASD 移动 · 撞击攻击 · R 重开 · P / Esc 暂停", 12, 0, igfx.rgb(120, 126, 138))
+    return true
+
+def draw_over(cv)
+    igfx.rect(cv, 90, 200, 420, 190, igfx.rgb(28, 16, 18))
+    igfx.text_c(cv, W / 2.0, 236, "倒在了第 " + to_str(ST["depth"]) + " 层", 26, 1, igfx.rgb(242, 134, 134))
+    igfx.text_c(cv, W / 2.0, 284, "击杀 " + to_str(ST["kills"]) + " · 金币 " + to_str(ST["gold"]) + " · 得分 " + to_str(ST["score"]), 17, 0, igfx.rgb(210, 200, 200))
+    igfx.text_c(cv, W / 2.0, 320, "最高 " + to_str(iscene.best(SC)) + " · 空格 / R 再来一次", 16, 0, igfx.rgb(180, 170, 170))
+    return true
+
+// ---------- 主循环 ----------
+
+def main()
+    var spec = {
+        "w": W, "h": H, "title": "地牢远征", "id": "rogue", "name": "地牢远征",
+        "help": HELP,
+        "bgm": { "name": "rogue_bgm", "kind": "tri", "freq": 120.0, "dur": 2.0, "amp": 0.08 }
+    }
+    var S = iscene.create(spec)
+    SC = S
+    if iscene.cv(S) == none
+        print("窗口创建失败")
+        return 0
+    var cv = iscene.cv(S)
+    FX = ipart.new_pool(W, H)
+    var ok = build_sfx()
+    build_sprites()
+    isave.touch("rogue")
+    print("音频:", ok, " 游戏就绪")
+    while iscene.begin(S)
+        var act = iscene.input(S)
+        if act == "start" or act == "restart"
+            new_game()
+            sfx("move")
+        if iscene.playing(S)
+            update(iscene.dt(S))
+            ipart.update(FX, iscene.dt(S))
+            draw_field(cv)
+        elif iscene.title(S)
+            draw_title(cv)
+        elif iscene.over(S)
+            draw_field(cv)
+            draw_over(cv)
+        iscene.render(S)
+    iscene.finish(S)
+    print("结束")
+    return 0
+
+main()

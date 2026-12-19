@@ -1,0 +1,31 @@
+// 真实场景的 rect 成本：大块 + 每次换色（和 civ 侧栏一样）
+import igfx
+
+def main()
+    var cv = igfx.init(400, 300, "bench rect")
+    var bg = igfx.rgb(7, 10, 20)
+    var cols = [ igfx.rgb(226, 226, 220), igfx.rgb(196, 168, 88), igfx.rgb(120, 156, 196), igfx.rgb(150, 130, 70), igfx.rgb(34, 40, 50) ]
+    var n = 0
+    var i = 0
+    var t0 = 0.0
+    while n < 4
+        igfx.clear(cv, bg)
+        t0 = clock()
+        i = 0
+        while i < 100
+            igfx.rect(cv, 10 + i % 150, 10 + (i * 3) % 200, 220, 27, cols[i % 5])
+            i = i + 1
+        var big = (clock() - t0) * 1000.0
+        igfx.clear(cv, bg)
+        t0 = clock()
+        i = 0
+        while i < 100
+            igfx.rect(cv, 10 + i % 150, 10 + (i * 3) % 200, 2, 2, cols[0])
+            i = i + 1
+        var small = (clock() - t0) * 1000.0
+        print("rect100_big", int(big * 100.0) / 100.0, "rect100_small", int(small * 100.0) / 100.0, "ms")
+        n = n + 1
+    igfx.close(cv)
+    return 0
+
+main()

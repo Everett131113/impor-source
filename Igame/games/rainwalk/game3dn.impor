@@ -1,0 +1,1373 @@
+// ============================================================
+// 《雨夜漫游 3D · 原生渲染》 Rain Walk 3D / native
+// ------------------------------------------------------------
+// 一座 192×144 格的大城，分 12 个区：老城、大都城（高楼）、林园、林地。
+// 像素活交给 C：native/rain3d.c 编成 rain3d.dll，做真正的软光栅——
+// 透视校正、z-buffer、mipmap 纹理、光照贴图、湿地面反光、雾、雨丝、暗角。
+// Impor 管造城、碰撞、行走、小地图迷雾、BGM。
+//
+// 操作：W/S 前后 · A/D 平移 · ←/→ 转身 · ↑/↓ 抬头低头 · 左键拖拽环视
+//       Shift 快走 · F3 帧率
+// BGM：wav/rainwalk_bgm.wav（循环）
+// ====================================
+
+import igfx
+import iaudio
+import iwav
+import imath as math
+var W = 900
+var H = 600
+var EYE = 1.55
+var PITCH0 =- 0.02
+var FOV = 1.06
+var MW = 192
+var MH = 144
+var PITCHG = 14
+var ROADW = 4
+var DW = 48
+var SPEED = 2.6
+var FLOORH = 2.70
+var BGM = "rainwalk_bgm"
+var DLL = "../../native/rain3d.dll"
+var MAPFILE = "_rain3d_map.bin"
+
+// 12 个区：0 老城 / 3 大都城 / 4 林园 / 5 林地
+var ZONES = [0, 0, 3, 0, 4, 3, 0, 4, 0, 3, 0, 5]
+
+var C_MM_STREET = igfx.rgb(40, 45, 54)
+var C_MM_BLD = igfx.rgb(12, 14, 18)
+var C_MM_TREE = igfx.rgb(17, 26, 21)
+var C_MM_MARK = igfx.rgb(206, 162, 100)
+var C_ME = igfx.rgb(244, 242, 232)
+
+var MAP = []
+var HGT = []
+var TERR = []
+var BIDX = []
+var BOXES = []
+var LAMPS = []
+var SEEN = []
+var PICKS = []
+var PTAKEN = []
+var BEACON = []
+var SHOPS = [
+    "雨灯杂货", "旧伞铺", "热汤面", "永昌当铺", "剃头", "保和药铺",
+    "电器修理", "白菊花店", "烧腊", "旧书摊", "凉茶", "裁缝",
+    "留真照相", "香烛", "米铺", "锁匠"
+]
+
+// 雨里会发光的八处东西，一拾一句
+var LINES = [
+    "一封没写完的信，雨把它泡皱了边。",
+    "灯下像有人在等，可街上只有你的脚步声。",
+    "「等雨停，我们就走。」这句没写完。",
+    "屋檐上留着一把伞，撑开着，像谁刚走开。",
+    "雨把这座城擦得很干净，连记忆也擦淡了。",
+    "钟楼敲了十二下，没有一下是敲给谁的。",
+    "楼道的窗还亮着，是有人走得太急。",
+    "最后一封很短：别找了，雨会停的。"
+]
+var ENDLINE = "雨真的小了。街还是这条街，只是不再那么空。"
+var MMCV = none
+var FRCV = none
+var LIB = none
+var NATIVE = false
+var RSW = 0
+var RSH = 0
+var WALK_N = 1
+var RS = 771013
+
+var ST = {
+    "px": 99.5, "py": 71.5, "yaw": 0.0, "pitch":- 0.02,
+    "cf": 1.0, "sf": 0.0, "drag": 0, "lx": 0, "ly": 0,
+    "seen_n": 0, "pct":- 1, "reveal_t": 0.0, "rain_t": 0.0,
+    "hint_t": 0.0, "vol":- 1, "showfps": true,
+    "ms": 16.0, "frames": 0, "acc": 0.0, "tc": 0.0, "tp": 0.0,
+    "h": 0.0, "vy": 0.0, "inb":- 1, "lv": 0, "EX": 0.0, "EY": 0.0,
+    "ke": 0, "kr": 0, "fall": 0.0, "splash": 0.0, "roof": 0, "shake": 0.0,
+    "pk": 0, "jk": 0, "line": "", "line_t": 0.0,
+    "chain": 0, "bestd": 0.0, "tx": 0.0, "ty": 0.0
+}
+
+// ---------- 小工具 ----------
+def rnd()
+    RS =(RS * 1103515245 + 12345) % 2147483648
+    return RS
+
+def rndi(n)
+    if n <= 0
+        return 0
+    return int(rnd() / 65536.0) % n
+
+def idx(x, y)
+    return y * MW + x
+
+def in_map(x, y)
+    if x < 0 or y < 0 or x >= MW or y >= MH
+        return false
+    return true
+
+def tile_at(x, y)
+    if x < 0 or y < 0 or x >= MW or y >= MH
+        return 1
+    return MAP[idx(x, y)]
+
+def solid(t)
+    if t == 1
+        return true
+    return false
+
+def zone_at(cx, cy)
+    var dx = int(cx / DW)
+    var dy = int(cy / DW)
+    if dx < 0
+        dx = 0
+    if dy < 0
+        dy = 0
+    if dx > 3
+        dx = 3
+    if dy > 2
+        dy = 2
+    return ZONES[dy * 4 + dx]
+
+// ---------- 造城 ----------
+def mark_rect(bx, by, w, d, h, stl, tint, lit)
+    var y = by
+    var x = 0
+    var bi = len(BOXES)
+    while y < by + d
+        x = bx
+        while x < bx + w
+            if in_map(x, y)
+                MAP[idx(x, y)] = 1
+                HGT[idx(x, y)] = h
+                BIDX[idx(x, y)] = bi
+            x = x + 1
+        y = y + 1
+    BOXES.append([bx, by, w, d, h, stl, tint, lit])
+    return true
+
+def set_terr(bx, by, w, d, m)
+    var y = by
+    var x = 0
+    while y < by + d
+        x = bx
+        while x < bx + w
+            if in_map(x, y)
+                TERR[idx(x, y)] = m
+            x = x + 1
+        y = y + 1
+    return true
+
+// 一栋楼：按区给高度、材质、色调、亮窗率
+def mass(x, y, w, d, kind)
+    if w < 2 or d < 2
+        return false
+    var h = 0.0
+    var stl = 0
+    var tint = 1.0
+    var lit = 20
+    if kind == 3
+        h = 6.0 + rndi(110) / 10.0
+        stl = 3
+        tint = 0.92 + rndi(16) / 100.0
+        lit = 22 + rndi(26)
+    else
+        h = 5.4 + rndi(56) / 10.0
+        if rndi(6) == 0
+            h = 9.0 + rndi(46) / 10.0
+        stl = rndi(3)
+        tint = 0.86 + rndi(26) / 100.0
+        lit = 14 + rndi(26)
+    mark_rect(x, y, w, d, h, stl, tint, lit)
+    return true
+
+// 老城街区：10×10 里挖出大小不一、带天井和巷子的体块
+def gen_old_block(x0, y0)
+    var lay = rndi(7)
+    var ins = rndi(3)
+    var x = x0 + ins
+    var y = y0 + ins
+    var s = 10 - ins * 2
+    if lay == 0
+        mass(x, y, s, s, 0)
+    elif lay == 1
+        mass(x, y, 4, s, 0)
+        mass(x + 5, y, s - 5, s, 0)
+    elif lay == 2
+        mass(x, y, s, 4, 0)
+        mass(x, y + 5, s, s - 5, 0)
+    elif lay == 3
+        mass(x, y, 5, 5, 0)
+        mass(x + 6, y + 2, 4, 7, 0)
+        mass(x + 1, y + 6, 4, 4, 0)
+    elif lay == 4
+        // 天井院：四边薄楼围一块空
+        mass(x, y, s, 3, 0)
+        mass(x, y + s - 3, s, 3, 0)
+        mass(x, y + 3, 3, s - 6, 0)
+        mass(x + s - 3, y + 3, 3, s - 6, 0)
+        LAMPS.append([x + s / 2.0, y + s / 2.0])
+    elif lay == 5
+        // 空地：小广场，两三棵树
+        set_terr(x, y, s, s, 1)
+        var k = 0
+        var tx = 0
+        var ty = 0
+        while k < 3
+            tx = x + rndi(s)
+            ty = y + rndi(s)
+            if in_map(tx, ty) and MAP[idx(tx, ty)] == 0
+                BOXES.append([tx, ty, 1, 1, 1.9 + rndi(12) / 10.0, 4, 0.85 + rndi(30) / 100.0, 0])
+            k = k + 1
+    else
+        mass(x0, y0, 5, s, 0)
+        mass(x0 + 6, y0, 4, 5, 0)
+        mass(x0, y0 + 6, 4, 4, 0)
+    return true
+
+// 大都城街区：裙楼 + 塔楼，或双塔
+def gen_tower_block(x0, y0)
+    var pod = rndi(4)
+    var ins = 0
+    if pod == 0
+        mass(x0, y0, 10, 10, 0)
+    elif pod == 1
+        mass(x0 + 1, y0 + 1, 8, 8, 0)
+    var t = rndi(3)
+    if t == 0
+        ins = 1 + rndi(2)
+        mass(x0 + ins, y0 + ins, 10 - ins * 2, 10 - ins * 2, 3)
+    elif t == 1
+        mass(x0, y0, 6, 10, 3)
+        mass(x0 + 7, y0 + 2, 3, 7, 3)
+    else
+        mass(x0 + 2, y0, 6, 6, 3)
+        mass(x0, y0 + 4, 5, 6, 3)
+    return true
+
+// 树：2×2 冠，占两格（挡人，别让人钻进树里），落在草上
+def gen_trees(bx, by, w, d, dens)
+    var x = bx
+    var y = by
+    var h = 0.0
+    var ok = false
+    var c = 0
+    while y < by + d
+        x = bx
+        while x < bx + w
+            ok = in_map(x, y) and in_map(x + 1, y + 1)
+            if ok
+                if MAP[idx(x, y)] == 0 and TERR[idx(x, y)] == 1 and TERR[idx(x + 1, y + 1)] == 1
+                    if x % PITCHG >= ROADW and y % PITCHG >= ROADW
+                        if rndi(100) < dens
+                            h = 2.4 + rndi(22) / 10.0
+                            c = x
+                            while c < x + 2
+                                MAP[idx(c, y)] = 1
+                                MAP[idx(c, y + 1)] = 1
+                                HGT[idx(c, y)] = h
+                                HGT[idx(c, y + 1)] = h
+                                c = c + 1
+                            BOXES.append([x + 0.26, y + 0.26, 1.48, 1.48, h, 4, 0.78 + rndi(36) / 100.0, 0])
+            x = x + 1
+        y = y + 1
+    return true
+
+// ---------- 迷宫小巷：先挖巷道，剩下的实体区域切块成楼 ----------
+def carve2(x, y)
+    var a = 0
+    var b = 0
+    while a < 2
+        b = 0
+        while b < 2
+            if x + a > 1 and x + a < MW - 2 and y + b > 1 and y + b < MH - 2
+                MAP[idx(x + a, y + b)] = 0
+                HGT[idx(x + a, y + b)] = 0.0
+                BIDX[idx(x + a, y + b)] =- 1
+            b = b + 1
+        a = a + 1
+    return true
+
+// ---------- 迷宫小巷：6 格一间"房"，2 格宽巷子连起来 ----------
+def open_cell(x, y)
+    if x > 1 and x < MW - 2 and y > 1 and y < MH - 2
+        MAP[idx(x, y)] = 0
+        HGT[idx(x, y)] = 0.0
+        BIDX[idx(x, y)] =- 1
+    return true
+
+def carve_node(cx, cy)
+    var a = 0
+    var b = 0
+    while a < 2
+        b = 0
+        while b < 2
+            open_cell(cx * 6 + 1 + a, cy * 6 + 1 + b)
+            b = b + 1
+        a = a + 1
+    return true
+
+// 两格之间的巷子：2 格宽、4 格长
+def carve_link(cx, cy, nx, ny)
+    var a = 0
+    var b = 0
+    if nx > cx
+        while a < 4
+            b = 0
+            while b < 2
+                open_cell(cx * 6 + 3 + a, cy * 6 + 1 + b)
+                b = b + 1
+            a = a + 1
+    elif nx < cx
+        while a < 4
+            b = 0
+            while b < 2
+                open_cell(nx * 6 + 3 + a, ny * 6 + 1 + b)
+                b = b + 1
+            a = a + 1
+    elif ny > cy
+        while a < 4
+            b = 0
+            while b < 2
+                open_cell(cx * 6 + 1 + b, cy * 6 + 3 + a)
+                b = b + 1
+            a = a + 1
+    else
+        while a < 4
+            b = 0
+            while b < 2
+                open_cell(cx * 6 + 1 + b, ny * 6 + 3 + a)
+                b = b + 1
+            a = a + 1
+    return true
+
+def gen_maze(nbraid)
+    var GW = int(MW / 6)
+    var GH = int(MH / 6)
+    var cnt = GW * GH
+    var vis = []
+    var i = 0
+    while i < cnt
+        vis.append(0)
+        i = i + 1
+    var st = []
+    var sp = 0
+    var cur = 0
+    var cx = 0
+    var cy = 0
+    var nb = 0
+    var cand = []
+    var d = 0
+    var guard = 0
+    st.append(0)
+    sp = 1
+    vis[0] = 1
+    carve_node(0, 0)
+    while sp > 0 and guard < 40000
+        guard = guard + 1
+        cur = st[sp - 1]
+        cx = cur % GW
+        cy = int(cur / GW)
+        cand = []
+        if cx > 0 and vis[cur - 1] == 0
+            cand.append(0)
+        if cx < GW - 1 and vis[cur + 1] == 0
+            cand.append(1)
+        if cy > 0 and vis[cur - GW] == 0
+            cand.append(2)
+        if cy < GH - 1 and vis[cur + GW] == 0
+            cand.append(3)
+        if len(cand) == 0
+            sp = sp - 1
+        else
+            d = cand[rndi(len(cand))]
+            nb = cur
+            if d == 0
+                nb = cur - 1
+            elif d == 1
+                nb = cur + 1
+            elif d == 2
+                nb = cur - GW
+            else
+                nb = cur + GW
+            vis[nb] = 1
+            carve_node(nb % GW, int(nb / GW))
+            carve_link(cx, cy, nb % GW, int(nb / GW))
+            if sp < len(st)
+                st[sp] = nb
+            else
+                st.append(nb)
+            sp = sp + 1
+    // 拆掉一部分墙，打通回路，免得全是死胡同
+    var k = 0
+    var ax = 0
+    var ay = 0
+    while k < nbraid
+        ax = rndi(GW)
+        ay = rndi(GH)
+        if rndi(2) == 0
+            if ax + 1 < GW and rndi(100) < 70
+                carve_link(ax, ay, ax + 1, ay)
+                carve_node(ax + 1, ay)
+        else
+            if ay + 1 < GH and rndi(100) < 70
+                carve_link(ax, ay, ax, ay + 1)
+                carve_node(ax, ay + 1)
+        k = k + 1
+    // 几个稍宽的路口
+    k = 0
+    while k < 12
+        ax = 1 + rndi(GW - 2)
+        ay = 1 + rndi(GH - 2)
+        carve_node(ax, ay)
+        carve_node(ax + 1, ay)
+        carve_node(ax, ay + 1)
+        carve_node(ax + 1, ay + 1)
+        k = k + 1
+    return true
+
+// 小空地：接在巷道边上，铺草地、立一盏灯
+def gen_plazas(n)
+    var k = 0
+    var px = 0
+    var py = 0
+    var a = 0
+    var b = 0
+    var tries = 0
+    while k < n and tries < 600
+        tries = tries + 1
+        px = 5 + rndi(MW - 18)
+        py = 5 + rndi(MH - 18)
+        if MAP[idx(px, py)] == 0
+            a = 0
+            while a < 7
+                b = 0
+                while b < 7
+                    if px + a > 1 and px + a < MW - 2 and py + b > 1 and py + b < MH - 2
+                        MAP[idx(px + a, py + b)] = 0
+                        HGT[idx(px + a, py + b)] = 0.0
+                        BIDX[idx(px + a, py + b)] =- 1
+                        TERR[idx(px + a, py + b)] = 1
+                    b = b + 1
+                a = a + 1
+            LAMPS.append([px + 3.5, py + 0.5])
+            k = k + 1
+    return true
+
+def gen_plaza_trees()
+    var x = 3
+    var y = 3
+    var hh = 0.0
+    var c = 0
+    while y < MH - 4
+        x = 3
+        while x < MW - 4
+            if TERR[idx(x, y)] == 1 and MAP[idx(x, y)] == 0
+                if rndi(100) < 9 and TERR[idx(x + 1, y)] == 1 and TERR[idx(x + 1, y + 1)] == 1 and TERR[idx(x, y + 1)] == 1 and MAP[idx(x + 1, y)] == 0 and MAP[idx(x, y + 1)] == 0 and MAP[idx(x + 1, y + 1)] == 0
+                    hh = 2.6 + rndi(24) / 10.0
+                    c = 0
+                    while c < 2
+                        MAP[idx(x + c, y)] = 1
+                        MAP[idx(x + c, y + 1)] = 1
+                        HGT[idx(x + c, y)] = hh
+                        HGT[idx(x + c, y + 1)] = hh
+                        c = c + 1
+                    BOXES.append([x + 0.26, y + 0.26, 1.48, 1.48, hh, 4, 0.80 + rndi(30) / 100.0, 0, ""])
+            x = x + 1
+        y = y + 1
+    return true
+
+// 巷子里的路灯：贴着墙放
+def gen_alley_lamps(n)
+    var k = 0
+    var tries = 0
+    var x = 0
+    var y = 0
+    while k < n and tries < 6000
+        tries = tries + 1
+        x = 4 + rndi(MW - 8)
+        y = 4 + rndi(MH - 8)
+        if MAP[idx(x, y)] == 0
+            if MAP[idx(x + 1, y)] == 1 or MAP[idx(x - 1, y)] == 1 or MAP[idx(x, y + 1)] == 1 or MAP[idx(x, y - 1)] == 1
+                LAMPS.append([x + 0.5, y + 0.5])
+                k = k + 1
+    return true
+
+def touches_lane(x, y, w, d)
+    var k = 0
+    while k < w
+        if in_map(x + k, y - 1) and MAP[idx(x + k, y - 1)] == 0
+            return true
+        if in_map(x + k, y + d) and MAP[idx(x + k, y + d)] == 0
+            return true
+        k = k + 1
+    k = 0
+    while k < d
+        if in_map(x - 1, y + k) and MAP[idx(x - 1, y + k)] == 0
+            return true
+        if in_map(x + w, y + k) and MAP[idx(x + w, y + k)] == 0
+            return true
+        k = k + 1
+    return false
+
+// 剩下的实体区域：按行贪心切成矩形，一块一块当楼
+def gen_blocks()
+    var vis = []
+    var i = 0
+    var total = MW * MH
+    while i < total
+        vis.append(0)
+        i = i + 1
+    var x = 1
+    var y = 1
+    var w2 = 0
+    var d2 = 0
+    var xx = 0
+    var yy = 0
+    var more = false
+    var hh = 0.0
+    var stl = 0
+    var tt = 1.0
+    var lt = 20
+    var rr = 0.0
+    var dd = 0.0
+    var nm = ""
+    var shops = 0
+    var bi = 0
+    while y < MH - 1
+        x = 1
+        while x < MW - 1
+            if MAP[idx(x, y)] == 1 and TERR[idx(x, y)] == 0 and vis[idx(x, y)] == 0
+                w2 = 0
+                while x + w2 < MW - 1 and MAP[idx(x + w2, y)] == 1 and vis[idx(x + w2, y)] == 0
+                    w2 = w2 + 1
+                d2 = 1
+                more = true
+                while more and y + d2 < MH - 1
+                    xx = 0
+                    while xx < w2
+                        if MAP[idx(x + xx, y + d2)] == 0 or vis[idx(x + xx, y + d2)] == 1
+                            more = false
+                        xx = xx + 1
+                    if more
+                        d2 = d2 + 1
+                yy = 0
+                while yy < d2
+                    xx = 0
+                    while xx < w2
+                        vis[idx(x + xx, y + yy)] = 1
+                        xx = xx + 1
+                    yy = yy + 1
+                // 高度：越靠城心越高，窄巷两边就是这种峡谷
+                dd =(x + w2 * 0.5) - MW * 0.5
+                hh =(y + d2 * 0.5) - MH * 0.5
+                rr = math.sqrt(dd * dd + hh * hh)
+                hh = 5.8 + rndi(58) / 10.0
+                if rr < 46.0
+                    hh = hh +(46.0 - rr) * 0.11
+                if hh > 17.5
+                    hh = 17.5
+                stl = rndi(3)
+                tt = 0.84 + rndi(28) / 100.0
+                lt = 12 + rndi(30)
+                nm = ""
+                // 店：面宽小、贴着巷子的低楼
+                if shops < 22 and w2 <= 5 and d2 <= 5 and w2 >= 4 and d2 >= 4 and hh < 10.5
+                    if rndi(100) < 34 and touches_lane(x, y, w2, d2)
+                        stl = 6
+                        nm = SHOPS[rndi(len(SHOPS))]
+                        shops = shops + 1
+                BOXES.append([x, y, w2, d2, hh, stl, tt, lt, nm])
+                bi = len(BOXES) - 1
+                yy = 0
+                while yy < d2
+                    xx = 0
+                    while xx < w2
+                        MAP[idx(x + xx, y + yy)] = 1
+                        HGT[idx(x + xx, y + yy)] = hh
+                        BIDX[idx(x + xx, y + yy)] = bi
+                        xx = xx + 1
+                    yy = yy + 1
+                x = x + w2
+            else
+                x = x + 1
+        y = y + 1
+    return shops
+
+def gen_city()
+    MAP = []
+    HGT = []
+    TERR = []
+    BIDX = []
+    SEEN = []
+    BOXES = []
+    LAMPS = []
+    var total = MW * MH
+    var i = 0
+    while i < total
+        MAP.append(0)
+        HGT.append(0.0)
+        TERR.append(0)
+        BIDX.append(- 1)
+        SEEN.append(0)
+        i = i + 1
+    // 全部先填实，再用巷道把它挖成迷宫
+    var i2 = 0
+    while i2 < total
+        MAP[i2] = 1
+        i2 = i2 + 1
+    gen_maze(190)
+    gen_plazas(5)
+    gen_plaza_trees()
+    gen_alley_lamps(40)
+    var nshop = gen_blocks()
+    print("店铺 " + to_str(nshop) + " 家")
+    WALK_N = 1
+    var wy = 0
+    var wx = 0
+    while wy < MH
+        wx = 0
+        while wx < MW
+            if solid(tile_at(wx, wy)) == false
+                WALK_N = WALK_N + 1
+            wx = wx + 1
+        wy = wy + 1
+    return true
+
+def save_terrain()
+    var out = []
+    var i = 0
+    while i < MW * MH
+        out.append(TERR[i])
+        i = i + 1
+    filewritebytes(MAPFILE, out)
+    return true
+
+// ---------- 出生点：挑正前方最开阔的一条街，站在街心 ----------
+def find_start()
+    var gx = int(MW * 0.5)
+    var gy = int(MH * 0.5)
+    var best_run =- 1
+    var best_x = gx
+    var best_y = gy
+    var best_d = 999999.0
+    var x = 2
+    var y = 2
+    var run = 0
+    var k = 0
+    var stop = false
+    var dc = 0.0
+    while y < MH - 3
+        x = 2
+        while x < MW - 3
+            if solid(tile_at(x, y)) == false and solid(tile_at(x + 1, y)) == false
+                run = 0
+                k = 0
+                stop = false
+                while k < 16 and stop == false
+                    if solid(tile_at(x, y + k))
+                        stop = true
+                    else
+                        run = run + 1
+                    k = k + 1
+                dc =(x - gx) *(x - gx) +(y - gy) *(y - gy)
+                if run > best_run
+                    best_run = run
+                    best_d = dc
+                    best_x = x
+                    best_y = y
+                elif run == best_run and dc < best_d
+                    best_d = dc
+                    best_x = x
+                    best_y = y
+            x = x + 1
+        y = y + 1
+    ST["px"] = best_x + 0.5
+    ST["py"] = best_y + 1.5
+    ST["yaw"] = 0.0
+    ST["cf"] = 1.0
+    ST["sf"] = 0.0
+    ST["pitch"] = PITCH0
+    return true
+
+// ---------- 八处雨灯：4 处在街上，4 处在天台边上 ----------
+def gen_picks()
+    PICKS = []
+    PTAKEN = []
+    var tries = 0
+    var x = 0
+    var y = 0
+    var ok = false
+    var j = 0
+    var ddx = 0.0
+    var ddy = 0.0
+    var bi = 0
+    var b = []
+    var ex = 0.0
+    var ey = 0.0
+    var p = []
+    var q = []
+    var i = 0
+    // 街上 4 处
+    while len(PICKS) < 4 and tries < 6000
+        tries = tries + 1
+        x = 6 + rndi(MW - 12)
+        y = 6 + rndi(MH - 12)
+        if MAP[idx(x, y)] == 0 and TERR[idx(x, y)] == 0
+            ok = true
+            j = 0
+            while j < len(PICKS)
+                p = PICKS[j]
+                ddx = p[0] -(x + 0.5)
+                ddy = p[2] -(y + 0.5)
+                if ddx * ddx + ddy * ddy < 900.0
+                    ok = false
+                j = j + 1
+            if ok
+                PICKS.append([x + 0.5, 1.15, y + 0.5])
+    // 天台边上 4 处
+    tries = 0
+    while len(PICKS) < 8 and tries < 9000
+        tries = tries + 1
+        bi = rndi(len(BOXES))
+        b = BOXES[bi]
+        if b[5] != 4 and b[4] >= 5.4 and b[2] >= 4 and b[3] >= 4
+            ok = true
+            j = 0
+            while j < len(PICKS)
+                q = PICKS[j]
+                ex = q[0] -(b[0] + 0.7)
+                ey = q[2] -(b[1] + 0.7)
+                if ex * ex + ey * ey < 900.0
+                    ok = false
+                j = j + 1
+            if ok
+                PICKS.append([b[0] + 0.7, b[4] + 0.45, b[1] + 0.7])
+    i = 0
+    while i < len(PICKS)
+        PTAKEN.append(0)
+        i = i + 1
+    // 最高的那栋楼顶 → 远处的钟楼信标（给整座城一个方向感）
+    BEACON = []
+    var hi = 0.0
+    var k = 0
+    while k < len(BOXES)
+        if BOXES[k][4] > hi and BOXES[k][2] >= 3 and BOXES[k][3] >= 3
+            hi = BOXES[k][4]
+            BEACON = [BOXES[k][0] + BOXES[k][2] * 0.5, hi, BOXES[k][1] + BOXES[k][3] * 0.5]
+        k = k + 1
+    print("雨灯 " + to_str(len(PICKS)) + " 处 / 钟楼 " + to_str(len(BEACON)))
+    return true
+
+// ---------- 原生层 ----------
+def r3_open()
+    // 解释器按"脚本所在目录"解析相对路径：本文件在 games/rainwalk/，
+    // 所以 native/ 要往上退两层。
+    LIB = ffi_open(DLL)
+    return true
+
+def r3_init(w, h)
+    if LIB == none
+        return false
+    var r = ffi_call(LIB, "r3_init",[w, h], "int",["int", "int"])
+    if r != 1
+        return false
+    NATIVE = true
+    return true
+
+def r3_city()
+    if LIB == none
+        return false
+    ffi_call(LIB, "r3_city_reset",[], "void",[])
+    var i = 0
+    var b = []
+    while i < len(BOXES)
+        b = BOXES[i]
+        ffi_call(LIB, "r3_addbox",[b[0], b[1], b[0] + b[2], b[1] + b[3], b[4], b[5], b[6], b[7]], "void",["float", "float", "float", "float", "float", "float", "float", "float"])
+        i = i + 1
+    i = 0
+    while i < len(LAMPS)
+        ffi_call(LIB, "r3_addlamp",[LAMPS[i][0], 2.30, LAMPS[i][1], 1.0], "void",["float", "float", "float", "float"])
+        i = i + 1
+    ffi_call(LIB, "r3_bake",[0.0, 0.0, MW, MH], "void",["float", "float", "float", "float"])
+    var tr = ffi_call(LIB, "r3_loadmap",[MAPFILE, MW, MH], "int",["cstr", "int", "int"])
+    print("terrain 载入 = " + to_str(tr))
+    ffi_call(LIB, "r3_setrain",[620.0], "void",["float"])
+    return true
+
+def r3_frame()
+    var shk = ST["shake"]
+    var camy = ST["h"] + EYE - shk * 0.16
+    var camp = ST["pitch"] + shk * 0.10
+    ffi_call(LIB, "r3_cam",[ST["px"], camy, ST["py"], ST["yaw"], camp, FOV], "void",["float", "float", "float", "float", "float", "float"])
+    if ST["inb"] >= 0
+        ffi_call(LIB, "r3_room_h",[ST["h"], ST["h"] + FLOORH, int(BOXES[ST["inb"]][5]), 1], "void",["float", "float", "int", "int"])
+    if NATIVE
+        ffi_call(LIB, "r3_glow_clear",[], "void",[])
+        var gi = 0
+        var gs = 0.0
+        var gp = []
+        while gi < len(PICKS)
+            if PTAKEN[gi] == 0
+                gp = PICKS[gi]
+                gs = 0.19 + 0.030 * math.sin(ST["rain_t"] * 2.4 + gi * 1.3)
+                ffi_call(LIB, "r3_glow",[gp[0], gp[1] + 0.05 * math.sin(ST["rain_t"] * 1.6 + gi * 0.9), gp[2], gs, 1.0, 0.78, 0.40], "void",["float", "float", "float", "float", "float", "float", "float"])
+            gi = gi + 1
+        if len(BEACON) > 0
+            var bp = 0.88 + 0.12 * math.sin(ST["rain_t"] * 1.7)
+            ffi_call(LIB, "r3_pillar",[BEACON[0], BEACON[1] + 0.3, BEACON[1] + 15.5, BEACON[2], 0.42, 0.80 * bp, 0.66 * bp, 0.40 * bp], "void",["float", "float", "float", "float", "float", "float", "float", "float"])
+            ffi_call(LIB, "r3_glow",[BEACON[0], BEACON[1] + 15.9, BEACON[2], 0.75 * bp, 1.0, 0.86, 0.54], "void",["float", "float", "float", "float", "float", "float", "float"])
+    ffi_call(LIB, "r3_render",[ST["rain_t"]], "void",["float"])
+    return true
+
+def r3_show(cv_v)
+    ffi_call(LIB, "r3_present",[cv_v, RSW, RSH], "void",["int", "int", "int"])
+    return true
+
+// ---------- 小地图（192×144 折半成 96×72）----------
+def make_frame()
+    var f = igfx.sub(124, 94)
+    if f == none
+        return none
+    igfx.rect(f, 0, 0, 124, 94, igfx.rgb(9, 11, 15))
+    igfx.rect(f, 1, 1, 122, 92, igfx.rgb(16, 19, 25))
+    igfx.rect(f, 8, 8, 104, 74, igfx.rgb(6, 8, 11))
+    igfx.rect(f, 1, 1, 122, 1, igfx.rgb(62, 68, 80))
+    igfx.rect(f, 1, 1, 1, 92, igfx.rgb(62, 68, 80))
+    return f
+
+def paint_mm(x, y)
+    if MMCV == none
+        return false
+    var col = C_MM_STREET
+    if MAP[idx(x, y)] == 1
+        col = C_MM_BLD
+    elif TERR[idx(x, y)] == 1
+        col = C_MM_TREE
+    igfx.rect(MMCV, int(x / 2), int(y / 2), 1, 1, col)
+    return true
+
+def reveal_at()
+    var tx = int(ST["px"])
+    var ty = int(ST["py"])
+    var y = ty - 8
+    var x = 0
+    var i = 0
+    while y <= ty + 8
+        x = tx - 8
+        while x <= tx + 8
+            if in_map(x, y)
+                i = y * MW + x
+                if SEEN[i] == 0
+                    SEEN[i] = 1
+                    if solid(MAP[i]) == false
+                        ST["seen_n"] = ST["seen_n"] + 1
+                    paint_mm(x, y)
+            x = x + 1
+        y = y + 1
+    return true
+
+def paint_pct()
+    var pct = int(ST["seen_n"] * 100 / WALK_N)
+    if pct > 100
+        pct = 100
+    if pct == ST["pct"]
+        return false
+    ST["pct"] = pct
+    if FRCV == none
+        return false
+    igfx.rect(FRCV, 6, 82, 112, 12, igfx.rgb(16, 19, 25))
+    igfx.text(FRCV, 8, 83, "走过 " + to_str(pct) + "%", 11, 0, igfx.rgb(126, 136, 152))
+    if pct >= 100
+        igfx.text(FRCV, 68, 83, "整城", 11, 0, C_MM_MARK)
+    return true
+
+// ---------- 行走 ----------
+// 脚下地面高度：街面 0，楼顶 = 楼高，树顶 = 树高；出界当墙
+def ground_h(x, y)
+    if in_map(int(x), int(y)) == false
+        return 99.0
+    return HGT[idx(int(x), int(y))]
+
+// 高度感知的碰撞：比脚高 0.35 以上就走不过去（至少不能穿墙）
+def can_walk(x, y, h)
+    var r = 0.20
+    if ground_h(x - r, y - r) > h + 0.35
+        return false
+    if ground_h(x + r, y - r) > h + 0.35
+        return false
+    if ground_h(x - r, y + r) > h + 0.35
+        return false
+    if ground_h(x + r, y + r) > h + 0.35
+        return false
+    return true
+
+// 正前方那栋楼（没有就 -1）
+def front_bld()
+    var d = 0.55
+    while d <= 1.75
+        var gx = int(ST["px"] + ST["sf"] * d)
+        var gy = int(ST["py"] + ST["cf"] * d)
+        if in_map(gx, gy)
+            var bi = BIDX[idx(gx, gy)]
+            if bi >= 0
+                return bi
+        d = d + 0.35
+    return - 1
+
+def r3_indoor(b)
+    if NATIVE == false
+        return false
+    ffi_call(LIB, "r3_room_rect",[b[0] + 0.35, b[1] + 0.35, b[0] + b[2] - 0.35, b[1] + b[3] - 0.35], "void",["float", "float", "float", "float"])
+    ffi_call(LIB, "r3_room_h",[ST["h"], ST["h"] + FLOORH, int(b[5]), 1], "void",["float", "float", "int", "int"])
+    ffi_call(LIB, "r3_only",[60], "void",["int"])
+    ffi_call(LIB, "r3_setrain",[0.0], "void",["float"])
+    return true
+
+def r3_step(s)
+    if NATIVE == false
+        return false
+    ffi_call(LIB, "r3_step",[s], "void",["int"])
+    return true
+def r3_outdoor()
+    if NATIVE == false
+        return false
+    ffi_call(LIB, "r3_room_h",[0.0, 0.0, 0, 0], "void",["float", "float", "int", "int"])
+    ffi_call(LIB, "r3_only",[63], "void",["int"])
+    ffi_call(LIB, "r3_setrain",[620.0], "void",["float"])
+    return true
+
+// E：进屋 / 上一层 / 顶层再按一次就上天台
+def act_enter()
+    if ST["inb"] >= 0
+        var b = BOXES[ST["inb"]]
+        var maxlv = int(b[4] / FLOORH)
+        if ST["lv"] >= maxlv
+            ST["inb"] =- 1
+            ST["lv"] = 0
+            ST["h"] = b[4]
+            ST["vy"] = 0.0
+            ST["roof"] = 1
+            ST["px"] = b[0] + b[2] * 0.5
+            ST["py"] = b[1] + b[3] * 0.5
+            r3_outdoor()
+        else
+            ST["lv"] = ST["lv"] + 1
+            ST["h"] = ST["lv"] * FLOORH
+            r3_indoor(b)
+        ST["hint_t"] = 0.0
+        return true
+    if ST["h"] > 0.4
+        return false
+    var bi = front_bld()
+    if bi < 0
+        return false
+    var b = BOXES[bi]
+    if b[2] < 2 or b[3] < 2
+        return false
+    ST["EX"] = ST["px"]
+    ST["EY"] = ST["py"]
+    ST["inb"] = bi
+    ST["lv"] = 0
+    ST["h"] = 0.0
+    ST["vy"] = 0.0
+    ST["roof"] = 0
+    var tx2 = b[0] + b[2] * 0.5 - math.sin(ST["yaw"]) * 1.45
+    var ty2 = b[1] + b[3] * 0.5 - math.cos(ST["yaw"]) * 1.45
+    if int(b[5]) == 6
+        tx2 = b[0] + b[2] * 0.5
+        ty2 = b[1] + 2.05
+        ST["yaw"] = 3.14159265
+        ST["pitch"] =-0.14
+    var mx2 = b[0] + 0.60
+    var my2 = b[1] + 0.60
+    var xx2 = b[0] + b[2] - 0.60
+    var yy2 = b[1] + b[3] - 0.60
+    if tx2 < mx2
+        tx2 = mx2
+    if tx2 > xx2
+        tx2 = xx2
+    if ty2 < my2
+        ty2 = my2
+    if ty2 > yy2
+        ty2 = yy2
+    ST["px"] = tx2
+    ST["py"] = ty2
+    r3_indoor(b)
+    ST["hint_t"] = 0.0
+    return true
+
+// R：下一层 / 一层出门
+def act_back()
+    if ST["inb"] < 0
+        return false
+    if ST["lv"] > 0
+        ST["lv"] = ST["lv"] - 1
+        ST["h"] = ST["lv"] * FLOORH
+        r3_indoor(BOXES[ST["inb"]])
+    else
+        ST["inb"] =- 1
+        ST["lv"] = 0
+        ST["h"] = 0.0
+        ST["px"] = ST["EX"]
+        ST["py"] = ST["EY"]
+        ST["roof"] = 0
+        r3_outdoor()
+    ST["hint_t"] = 0.0
+    return true
+
+def keys_action()
+    if igfx.key(69)
+        if ST["ke"] == 0
+            ST["ke"] = 1
+            act_enter()
+    else
+        ST["ke"] = 0
+    if igfx.key(82)
+        if ST["kr"] == 0
+            ST["kr"] = 1
+            act_back()
+    else
+        ST["kr"] = 0
+    return true
+
+def look(cv, dt)
+    var turn = 0.0
+    var nod = 0.0
+    if igfx.key(37)
+        turn = turn - 2.1 * dt
+    if igfx.key(39)
+        turn = turn + 2.1 * dt
+    if igfx.key(38)
+        nod = nod + 1.5 * dt
+    if igfx.key(40)
+        nod = nod - 1.5 * dt
+    // 按住左键拖拽环视
+    var m = igfx.mouse(cv)
+    if igfx.down(cv)
+        if ST["drag"] == 0
+            ST["drag"] = 1
+            ST["lx"] = m["x"]
+            ST["ly"] = m["y"]
+        turn = turn -(m["x"] - ST["lx"]) * 0.0055
+        nod = nod -(m["y"] - ST["ly"]) * 0.0055
+        ST["lx"] = m["x"]
+        ST["ly"] = m["y"]
+    else
+        ST["drag"] = 0
+    if turn != 0.0
+        ST["yaw"] = ST["yaw"] + turn
+        ST["cf"] = math.cos(ST["yaw"])
+        ST["sf"] = math.sin(ST["yaw"])
+    if nod != 0.0
+        var p = ST["pitch"] + nod
+        if p > 1.15
+            p = 1.15
+        if p <- 1.05
+            p =- 1.05
+        ST["pitch"] = p
+    return true
+
+def step(cv, dt)
+    look(cv, dt)
+    keys_action()
+    var fw = 0.0
+    var sd = 0.0
+    if igfx.key(87)
+        fw = 1.0
+    if igfx.key(83)
+        fw =- 1.0
+    if igfx.key(65)
+        sd =- 1.0
+    if igfx.key(68)
+        sd = 1.0
+    var sp = SPEED
+    if igfx.key(16)
+        sp = SPEED * 1.8
+    var cf = ST["cf"]
+    var sf = ST["sf"]
+    if ST["inb"] >= 0
+        // 室内：房间是矩形，贴墙就停住
+        var b = BOXES[ST["inb"]]
+        var ax = b[0] + 0.55
+        var bx2 = b[0] + b[2] - 0.55
+        var ay = b[1] + 0.55
+        var by2 = b[1] + b[3] - 0.55
+        var nx = ST["px"] +(fw * sf + sd * cf) * sp * dt
+        var ny = ST["py"] +(fw * cf - sd * sf) * sp * dt
+        if nx < ax
+            nx = ax
+        if nx > bx2
+            nx = bx2
+        if ny < ay
+            ny = ay
+        if ny > by2
+            ny = by2
+        ST["px"] = nx
+        ST["py"] = ny
+        ST["h"] = ST["lv"] * FLOORH
+        ST["vy"] = 0.0
+    else
+        if fw != 0.0 or sd != 0.0
+            // 世界坐标里：前 = (sin yaw, cos yaw)，右 = (cos yaw, -sin yaw)
+            var mx =(fw * sf + sd * cf) * sp * dt
+            var my =(fw * cf - sd * sf) * sp * dt
+            if can_walk(ST["px"] + mx, ST["py"], ST["h"])
+                ST["px"] = ST["px"] + mx
+            if can_walk(ST["px"], ST["py"] + my, ST["h"])
+                ST["py"] = ST["py"] + my
+        // 脚下没东西就往下掉；空格起跳
+        var gh = ground_h(ST["px"], ST["py"])
+        var ong = false
+        if ST["h"] <= gh + 0.02 and ST["vy"] <= 0.1
+            ong = true
+        if ong
+            ST["h"] = gh
+            ST["vy"] = 0.0
+            ST["fall"] = 0.0
+            ST["tx"] = ST["px"]
+            ST["ty"] = ST["py"]
+            if gh > 0.4
+                ST["roof"] = 1
+            elif ST["roof"] == 1
+                ST["roof"] = 0
+            if igfx.key(32) and ST["jk"] == 0
+                ST["jk"] = 1
+                ST["vy"] = 5.0
+                ST["h"] = gh + 0.03
+        else
+            ST["vy"] = ST["vy"] - 15.0 * dt
+            ST["h"] = ST["h"] + ST["vy"] * dt
+            if ST["vy"] < 0.0
+                ST["fall"] = ST["fall"] + dt
+            if ST["h"] <= gh and ST["vy"] <= 0.0
+                ST["h"] = gh
+                if ST["vy"] <-6.0
+                    ST["splash"] = 1.0
+                    var imp = 0.0 - ST["vy"] * 0.030
+                    if imp > 0.6
+                        imp = 0.6
+                    ST["shake"] = imp
+                ST["vy"] = 0.0
+                ST["fall"] = 0.0
+                if ST["h"] > 0.4
+                    ST["roof"] = 1
+                    var jdx = ST["px"] - ST["tx"]
+                    var jdy = ST["py"] - ST["ty"]
+                    var jd = math.sqrt(jdx * jdx + jdy * jdy)
+                    if jd > 1.6
+                        ST["chain"] = ST["chain"] + 1
+                        if jd > ST["bestd"]
+                            ST["bestd"] = jd
+                else
+                    ST["roof"] = 0
+                    ST["chain"] = 0
+        if igfx.key(32) == false
+            ST["jk"] = 0
+    if ST["splash"] > 0.0
+        ST["splash"] = ST["splash"] - dt * 2.2
+        if ST["splash"] < 0.0
+            ST["splash"] = 0.0
+    if ST["shake"] > 0.0
+        ST["shake"] = ST["shake"] * 0.90
+        if ST["shake"] < 0.01
+            ST["shake"] = 0.0
+    // 靠近雨灯就收下
+    var pi = 0
+    var pk = []
+    while pi < len(PICKS)
+        if PTAKEN[pi] == 0
+            pk = PICKS[pi]
+            if ST["px"] > pk[0] - 1.5 and ST["px"] < pk[0] + 1.5
+                if ST["py"] > pk[2] - 1.5 and ST["py"] < pk[2] + 1.5
+                    if ST["h"] > pk[1] - 1.7 and ST["h"] < pk[1] + 1.2
+                        PTAKEN[pi] = 1
+                        ST["pk"] = ST["pk"] + 1
+                        ST["line"] = LINES[ST["pk"] - 1]
+                        ST["line_t"] = 8.0
+                        if ST["pk"] >= len(PICKS)
+                            ffi_call(LIB, "r3_setrain",[150.0], "void",["float"])
+                            ST["line"] = ENDLINE
+                            ST["line_t"] = 14.0
+        pi = pi + 1
+    if ST["line_t"] > 0.0
+        ST["line_t"] = ST["line_t"] - dt
+        if ST["line_t"] < 0.0
+            ST["line_t"] = 0.0
+    ST["rain_t"] = ST["rain_t"] + dt
+    ST["hint_t"] = ST["hint_t"] + dt
+    ST["reveal_t"] = ST["reveal_t"] + dt
+    if ST["reveal_t"] >= 0.12
+        ST["reveal_t"] = 0.0
+        reveal_at()
+    return true
+
+def sync_vol()
+    if ST["vol"] == 700
+        return false
+    if iaudio.is_ready() == false
+        return false
+    ST["vol"] = 700
+    iaudio.set_track_volume(BGM, 700)
+    return true
+
+// ---------- 画 ----------
+def draw(cv)
+    var t0 = clock()
+    r3_frame()
+    var t1 = clock()
+    r3_show(cv["mem"])
+    var t2 = clock()
+    var mx = W - 136
+    var my = 12
+    paint_pct()
+    if FRCV != none
+        igfx.blit(cv, FRCV, mx, my)
+    if MMCV != none
+        igfx.blit(cv, MMCV, mx + 8, my + 8)
+    var mi = 0
+    var mp = []
+    while mi < len(PICKS)
+        mp = PICKS[mi]
+        if PTAKEN[mi] == 0
+            igfx.rect(cv, mx + 8 + int(mp[0] / 2.0), my + 8 + int(mp[2] / 2.0), 2, 2, C_MM_MARK)
+        else
+            igfx.rect(cv, mx + 8 + int(mp[0] / 2.0), my + 8 + int(mp[2] / 2.0), 1, 1, igfx.rgb(70, 58, 42))
+        mi = mi + 1
+    if len(BEACON) > 0
+        var bmx = mx + 8 + int(BEACON[0] / 2.0)
+        var bmy = my + 8 + int(BEACON[2] / 2.0)
+        igfx.rect(cv, bmx - 1, bmy - 1, 3, 3, igfx.rgb(238, 216, 168))
+    var pxm = mx + 8 + int(ST["px"] / 2.0)
+    var pym = my + 8 + int(ST["py"] / 2.0)
+    igfx.rect(cv, pxm - 1, pym - 1, 3, 3, C_ME)
+    if ST["hint_t"] < 12.0
+        igfx.text(cv, 22, H - 32, "W/S 前后　A/D 平移　空格跳　←/→ 转身　↑/↓ 抬头　E 进屋/上楼　R 下楼/出门", 12, 0, igfx.rgb(136, 146, 162))
+    var msg = ""
+    if ST["inb"] >= 0
+        msg = "E 上一层　R 下楼 / 出门"
+        if ST["lv"] >= int(BOXES[ST["inb"]][4] / FLOORH)
+            msg = "E 上天台　R 下楼"
+    elif ST["roof"] == 1
+        msg = "走到边缘就会掉下去"
+    elif ST["h"] <= 0.4 and front_bld() >= 0
+        var fb = front_bld()
+        if len(BOXES[fb]) > 8 and BOXES[fb][8] != ""
+            msg = "E 进店「" + BOXES[fb][8] + "」"
+        else
+            msg = "E 进屋"
+    if msg != ""
+        igfx.text(cv, 22, H - 52, msg, 13, 0, igfx.rgb(226, 190, 128))
+    if ST["splash"] > 0.0
+        igfx.text(cv, 22, H - 74, "—— 落地 ——", 13, 0, igfx.rgb(150, 176, 208))
+    if ST["chain"] < 2 and ST["hint_t"] < 16.0
+        igfx.text(cv, 22, H - 118, "目标　顺着光柱走，收齐 8 封雨里的信（天台边也有）", 12, 0, igfx.rgb(170, 156, 120))
+    if ST["chain"] >= 2
+        igfx.text(cv, 22, H - 118, "天台连跳　" + to_str(ST["chain"]) + "　·　最远 " + to_str(int(ST["bestd"])) + " m", 12, 0, igfx.rgb(196, 214, 232))
+    if len(PICKS) > 0
+        igfx.text(cv, 22, H - 96, "雨里的信　" + to_str(ST["pk"]) + " / " + to_str(len(PICKS)), 12, 0, C_MM_MARK)
+    if ST["line_t"] > 0.0 and ST["line"] != ""
+        var la = ST["line_t"]
+        if la > 1.2
+            la = 1.2
+        var lk = la / 1.2
+        igfx.text(cv, 96, int(H * 0.60), ST["line"], 15, 0, igfx.rgb(int(60 + 196 * lk), int(56 + 186 * lk), int(48 + 156 * lk)))
+    var ms =(clock() - t0) * 1000.0
+    ST["tc"] =(t1 - t0) * 1000.0
+    ST["tp"] =(t2 - t1) * 1000.0
+    ST["acc"] = ST["acc"] + ms
+    ST["frames"] = ST["frames"] + 1
+    if ST["frames"] >= 30
+        ST["ms"] = ST["acc"] / ST["frames"]
+        ST["acc"] = 0.0
+        ST["frames"] = 0
+       // 自适应：太慢就切 2x2 块光栅，够快就回到精细
+        if ST["ms"] > 19.0
+            r3_step(2)
+        elif ST["ms"] < 12.0
+            r3_step(1)
+        // print("frame " + to_str(int(ST["ms"] * 10.0) / 10.0) + "ms · draw " + to_str(int(ST["tc"] * 10.0) / 10.0) + "ms · copy " + to_str(int(ST["tp"] * 10.0) / 10.0) + "ms")
+    if ST["showfps"]
+        var fps = 0
+        if ST["ms"] > 0.1
+            fps = int(1000.0 / ST["ms"])
+        igfx.text(cv, 22, 16, to_str(fps) + " FPS · " + to_str(int(ST["ms"])) + "ms", 12, 0, igfx.rgb(96, 108, 124))
+    igfx.present(cv)
+    return true
+
+// ---------- 音频 ----------
+def start_bgm()
+    if iwav.adopt(BGM) == none
+        return false
+    if iaudio.init() == false
+        return false
+    if iaudio.play(BGM, true) == false
+        return false
+    ST["vol"] = 700
+    iaudio.set_track_volume(BGM, 700)
+    return true
+
+// ---------- 主循环 ----------
+def main()
+    var cv = igfx.init(W, H, "雨夜漫游 3D")
+    if cv == none
+        print("窗口创建失败")
+        return 0
+    var pw = cv["sw"]
+    var ph = cv["sh"]
+    // 软光栅吃内存带宽，像素数直接换帧率：按物理像素给预算
+    var budget = 430000
+    var rw = pw
+    var rh = ph
+    if pw * ph > budget
+        var sc = math.sqrt(budget /(pw * ph))
+        rw = int(pw * sc)
+        rh = int(ph * sc)
+    print("窗口 " + to_str(cv["w"]) + "x" + to_str(cv["h"]) + " / 物理 " + to_str(pw) + "x" + to_str(ph) + " / 渲染 " + to_str(rw) + "x" + to_str(rh))
+    if r3_open() == false
+        print("找不到 native/rain3d.dll")
+        igfx.close(cv)
+        return 1
+    if r3_init(rw, rh) == false
+        print("渲染器初始化失败")
+        igfx.close(cv)
+        return 1
+    RSW = pw
+    RSH = ph
+    print("正在造城…")
+    gen_city()
+    find_start()
+    save_terrain()
+    print("正在上传几何…")
+    r3_city()
+    gen_picks()
+    MMCV = igfx.sub(int(MW / 2), int(MH / 2))
+    if MMCV != none
+        igfx.rect(MMCV, 0, 0, int(MW / 2), int(MH / 2), igfx.rgb(6, 8, 11))
+    FRCV = make_frame()
+    reveal_at()
+    paint_pct()
+    print("BGM: " + to_str(start_bgm()))
+    print("楼/树 " + to_str(len(BOXES)) + " 个 / 灯 " + to_str(len(LAMPS)) + " 盏 / 走道 " + to_str(WALK_N))
+    var last = clock()
+    var now = 0.0
+    var dt = 0.0
+    while igfx.quit(cv) == false
+        now = clock()
+        dt = now - last
+        last = now
+        if dt > 0.08
+            dt = 0.08
+        step(cv, dt)
+        sync_vol()
+        draw(cv)
+        iaudio.tick()
+        sleep(0.001)
+    iaudio.stop_all()
+    ffi_call(LIB, "r3_free",[], "void",[])
+    igfx.close(cv)
+    print("雨停了。平均 " + to_str(int(ST["ms"])) + " ms/帧")
+    return 0
+
+main()

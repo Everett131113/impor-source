@@ -1,0 +1,21 @@
+import math
+import imath
+
+var worst = 0.0
+var wa = 0.0
+var i = 0
+while i < 4000
+    var a = (i - 2000) * 0.05
+    var d = math.fabs(imath.sin(a) - math.sin(a))
+    if d > worst
+        worst = d
+        wa = a
+    i = i + 1
+print("最差角度", wa, "误差", worst)
+print("imath", imath.sin(wa), "math", math.sin(wa))
+var y = wa * imath.SIN_INV
+print("y", y, "floor", floor(y))
+var k = floor(y)
+print("k", k, "int(k/512)", int(k / 512.0))
+var idx = int(k) - int(k / 512.0) * 512
+print("idx", idx)

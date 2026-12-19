@@ -1,0 +1,279 @@
+# launcher/impor_dap.impor —— Impor 原生 DAP 适配器（纯 Impor，不经过 CPython）
+#
+# 协议：Debug Adapter Protocol over stdio，帧格式和 LSP 一样（Content-Length）。
+#
+# 5.17.12 第一版做到哪一步，如实写清楚：
+#   支持 initialize / launch / setBreakpoints / configurationDone / disconnect / terminate
+#   launch 时会真的把程序编译并跑起来，程序 stdout 以 DAP 的 output 事件逐行回给编辑器，
+#   结束后发 terminated。
+#   断点目前只记录、不生效（回 verified=false），因为 imporc 生成的 C 里还没有行号表和
+#   暂停/继续钩子。要真断点，得先给代码生成加行号映射 —— 那是下一步。
+#
+# 跑法：把 impor_dap.exe 配进编辑器的 DAP 客户端。手工试：
+#   echo 一帧 JSON | impor_dap.exe
+
+def basename(p)
+    var i = len(p) - 1
+    var c = ""
+    while i >= 0
+        set c = strcut(p, i, i + 1)
+        if c == "/"
+            return strcut(p, i + 1, len(p))
+        if c == "\\"
+            return strcut(p, i + 1, len(p))
+        set i = i - 1
+    return p
+
+def dirname(p)
+    var i = len(p) - 1
+    var c = ""
+    while i >= 0
+        set c = strcut(p, i, i + 1)
+        if c == "/"
+            return strcut(p, 0, i)
+        if c == "\\"
+            return strcut(p, 0, i)
+        set i = i - 1
+    return ""
+
+def home_dir()
+    var here = exedir()
+    if basename(here) == "impor"
+        return dirname(here)
+    if basename(here) == "launcher"
+        return dirname(here)
+    return here
+
+def q(s)
+    return "\"" + s + "\""
+
+def jesc(s)
+    var out = ""
+    var i = 0
+    while i < len(s)
+        var c = strcut(s, i, i + 1)
+        if c == "\""
+            set out = out + "\\\""
+        else
+            if c == "\\"
+                set out = out + "\\\\"
+            else
+                if c == "\n"
+                    set out = out + "\\n"
+                else
+                    if c == "\r"
+                        set out = out + "\\r"
+                    else
+                        if c == "\t"
+                            set out = out + "\\t"
+                        else
+                            set out = out + c
+        set i = i + 1
+    return out
+
+def utf8_len(s)
+    var n = 0
+    var i = 0
+    while i < len(s)
+        var c = strcut(s, i, i + 1)
+        var o = ord(c)
+        if o < 128
+            set n = n + 1
+        else
+            if o < 2048
+                set n = n + 2
+            else
+                if o < 65536
+                    set n = n + 3
+                else
+                    set n = n + 4
+        set i = i + 1
+    return n
+
+def send(body)
+    write("Content-Length: " + to_str(utf8_len(body)) + "\r\n\r\n" + body)
+
+def jraw(text, key)
+    var k = "\"" + key + "\""
+    var i = strfind(text, k)
+    if i < 0
+        return ""
+    var j = i + len(k)
+    while j < len(text)
+        var c = strcut(text, j, j + 1)
+        if c == ":" or c == " " or c == "\t" or c == "\n" or c == "\r"
+            set j = j + 1
+        else
+            break
+    if j >= len(text)
+        return ""
+    var c0 = strcut(text, j, j + 1)
+    if c0 == "\""
+        var e = j + 1
+        while e < len(text)
+            var c = strcut(text, e, e + 1)
+            if c == "\\"
+                set e = e + 2
+            else
+                if c == "\""
+                    break
+                else
+                    set e = e + 1
+        return strcut(text, j, e + 1)
+    var e2 = j
+    while e2 < len(text)
+        var c2 = strcut(text, e2, e2 + 1)
+        if c2 == "," or c2 == "}" or c2 == "]" or c2 == " " or c2 == "\n" or c2 == "\r"
+            break
+        set e2 = e2 + 1
+    return strcut(text, j, e2)
+
+def jstr(text, key)
+    var raw = jraw(text, key)
+    if len(raw) >= 2
+        if strfind(raw, "\"") == 0
+            return strcut(raw, 1, len(raw) - 1)
+    return raw
+
+def reply(reqseq, body)
+    send("{\"seq\":0,\"type\":\"response\",\"request_seq\":" + reqseq + "," + body + "}")
+
+def event(ev, body)
+    send("{\"seq\":0,\"type\":\"event\",\"event\":\"" + ev + "\"," + body + "}")
+
+def response_ok(reqseq, cmd, res)
+    # res 自带花括号，reply 里收尾，别重复补
+    reply(reqseq, "\"success\":true,\"command\":\"" + cmd + "\",\"body\":" + res)
+
+# 把程序跑起来：编译 → 执行 → 输出逐行转成 output 事件
+def run_program(path)
+    var home = home_dir()
+    var oc = home + "\\impor\\imporc.exe"
+    if not fileexists(oc)
+        event("output", "\"body\":{\"category\":\"stderr\",\"output\":\"" + jesc("找不到 impor\\imporc.exe，无法启动调试\n") + "\"}")
+        return 1
+    if not fileexists(path)
+        event("output", "\"body\":{\"category\":\"stderr\",\"output\":\"" + jesc("找不到程序：" + path + "\n") + "\"}")
+        return 1
+    var log = home + "\\_dap_run.log"
+    var exe = home + "\\_dap_run.exe"
+    if fileexists(log)
+        system("del /q " + q(log) + " > nul 2>&1")
+    if fileexists(exe)
+        system("del /q " + q(exe) + " > nul 2>&1")
+    var brc = system(q(oc) + " build " + q(path) + " -o " + q(exe) + " > " + q(log) + " 2>&1")
+    if not fileexists(exe)
+        var berr = ""
+        if fileexists(log)
+            set berr = fileread(log)
+        event("output", "\"body\":{\"category\":\"stderr\",\"output\":\"" + jesc(berr) + "\"}")
+        return 1
+    if fileexists(log)
+        system("del /q " + q(log) + " > nul 2>&1")
+    var rrc = system(q(exe) + " > " + q(log) + " 2>&1")
+    if fileexists(log)
+        var txt = fileread(log)
+        var i = 0
+        while i < len(txt)
+            var nl = strfind(strcut(txt, i, len(txt)), "\n")
+            var end = len(txt)
+            var line = strcut(txt, i, len(txt))
+            if nl >= 0
+                set end = i + nl
+                set line = strcut(txt, i, end)
+            if len(line) > 0
+                event("output", "\"body\":{\"category\":\"stdout\",\"output\":\"" + jesc(line) + "\\n\"}")
+            set i = end + 1
+            if end >= len(txt)
+                break
+    return rrc
+
+var gprogram = ""
+var gconfigured = 0
+var gexited = 0
+
+def handle(body)
+    var cmd = jstr(body, "command")
+    var seq = jraw(body, "seq")
+    if len(seq) == 0
+        set seq = "0"
+    if cmd == "initialize"
+        var res = "{\"supportsConfigurationDoneRequest\":true,\"supportsTerminateRequest\":true,\"supportsSetBreakpoints\":true,\"supportsEvaluateForHovers\":false}"
+        response_ok(seq, cmd, res)
+        event("initialized", "\"body\":{}")
+        return 0
+    if cmd == "launch"
+        set gprogram = jstr(body, "program")
+        # 若客户端没发 configurationDone，直接在 launch 里跑
+        if gconfigured == 0
+            response_ok(seq, cmd, "{}")
+            var rc2 = run_program(gprogram)
+            event("terminated", "\"body\":{}")
+            event("exited", "\"body\":{\"exitCode\":" + to_str(rc2) + "}")
+            return 0
+        response_ok(seq, cmd, "{}")
+        return 0
+    if cmd == "setBreakpoints"
+        # 5.17.12：还没有行号表，如实回 verified=false，不冒充已生效
+        response_ok(seq, cmd, "{\"breakpoints\":[]}")
+        event("output", "\"body\":{\"category\":\"console\",\"output\":\"" + jesc("impor-dap：断点暂未生效（生成代码还没有行号表），本次按直接运行处理。\n") + "\"}")
+        return 0
+    if cmd == "configurationDone"
+        set gconfigured = 1
+        response_ok(seq, cmd, "{}")
+        if len(gprogram) > 0
+            var rc3 = run_program(gprogram)
+            event("terminated", "\"body\":{}")
+            event("exited", "\"body\":{\"exitCode\":" + to_str(rc3) + "}")
+        return 0
+    if cmd == "threads"
+        response_ok(seq, cmd, "{\"threads\":[{\"id\":1,\"name\":\"main\"}]}")
+        return 0
+    if cmd == "disconnect" or cmd == "terminate"
+        response_ok(seq, cmd, "{}")
+        set gexited = 1
+        return 0
+    if len(cmd) > 0
+        response_ok(seq, cmd, "{}")
+    return 0
+
+var running = 1
+while running == 1
+    var line = input("")
+    if gexited == 1
+        set running = 0
+    else
+        if len(line) == 0
+            # 帧边界的空行 = stdin 被关了（编辑器退出），跟着退
+            set running = 0
+        else
+            if strfind(line, "Content-Length:") == 0
+                var numtxt = ""
+                var i = 15
+                while i < len(line)
+                    var c = strcut(line, i, i + 1)
+                    if c == " "
+                        set i = i + 1
+                    else
+                        break
+                while i < len(line)
+                    var c2 = strcut(line, i, i + 1)
+                    var o = ord(c2)
+                    if o >= 48 and o <= 57
+                        set numtxt = numtxt + c2
+                        set i = i + 1
+                    else
+                        break
+                var want = to_int(numtxt)
+                var h = input("")
+                while len(h) > 0
+                    set h = input("")
+                var body = ""
+                while len(body) < want
+                    var seg = input("")
+                    if len(body) > 0
+                        set body = body + "\n"
+                    set body = body + seg
+                handle(body)
+
+exit(0)

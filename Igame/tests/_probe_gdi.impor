@@ -1,0 +1,38 @@
+// 临时探针：高 DPI 缩放 + GDI 句柄回收验证（跑完删）
+import igfx
+
+var K32 = "C:/Windows/System32/kernel32.dll"
+
+var U32 = "C:/Windows/System32/user32.dll"
+
+def gdi_count()
+    var lib = ffi_open(K32)
+    var ulib = ffi_open(U32)
+    var hp = ffi_call(lib, "GetCurrentProcess", [], "int", [])
+    // 0 = GR_GDIOBJECTS
+    return ffi_call(ulib, "GetGuiResources", [hp, 0], "int", ["int", "int"])
+
+var before = gdi_count()
+print("GDI before: " + to_str(before))
+
+var n = 0
+while n < 40
+    igfx.set_scale(1.5)
+    var cv = igfx.init(400, 300, "DPI 测试")
+    igfx.clear(cv, igfx.rgb(10, 16, 24))
+    igfx.rect(cv, 20, 20, 360, 60, igfx.rgb(200, 60, 80))
+    igfx.text(cv, 30, 30, "缩放 150%", 22, 1, igfx.rgb(255, 255, 255))
+    igfx.circle(cv, 200, 210, 42, igfx.rgb(90, 220, 200))
+    var subc = igfx.sub(120, 60)
+    igfx.rect(subc, 0, 0, 120, 60, igfx.rgb(40, 90, 140))
+    igfx.blit(cv, subc, 240, 200)
+    igfx.release(subc)
+    igfx.present(cv)
+    igfx.close(cv)
+    n = n + 1
+    if n % 10 == 0
+        print("after " + to_str(n) + ": " + to_str(gdi_count()))
+
+var after = gdi_count()
+print("GDI after: " + to_str(after))
+print("delta: " + to_str(after - before))

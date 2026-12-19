@@ -1,0 +1,121 @@
+// ============================================================
+// gphys 演示 · 弹球盒子（2D 刚体：重力 / 落地 / 反弹 / 圆-圆碰撞）
+// 运行： Impor run demophys.impor
+// 操作： 点击 = 把最近的球踢起来 · 空格 = 全体随机踢 · R = 重置 · Q = 退出
+// 加 --smoke 自动跑 150 帧后退出
+// ============================================================
+
+import tkinter as tk
+import sys
+import math
+import time
+import gphys
+
+var W = 1000
+var H = 620
+var BG = "#0b1014"
+
+var root = tk.Tk()
+root.title("gphys · 弹球盒子")
+root.geometry("1000x620")
+var cv = tk.Canvas(root, {"width": W, "height": H, "bg": BG, "highlightthickness": 0})
+cv.pack()
+
+cv.create_text(48, 36, {"text": "gphys · 弹球盒子", "anchor": "w", "fill": "#ffcf7a", "font": "{Microsoft YaHei} 24 bold"})
+var hint = cv.create_text(48, 72, {"text": "点击踢球 · 空格 随机踢 · R 重置 · Q 退出", "anchor": "w", "fill": "#6f5f45", "font": "{Microsoft YaHei} 13"})
+var info = cv.create_text(W - 48, 36, {"text": "", "anchor": "e", "fill": "#9a8a68", "font": "{Microsoft YaHei} 14"})
+
+// ---- 物理世界 ----
+var w = gphys.world(0.0, 820.0, 40.0, 100.0, 960.0, 596.0)
+gphys.wall(w, 500.0, 596.0, 460.0, 6.0, 0.2)
+gphys.wall(w, 240.0, 430.0, 130.0, 10.0, 0.1)
+gphys.wall(w, 760.0, 330.0, 130.0, 10.0, 0.1)
+gphys.wall(w, 500.0, 230.0, 80.0, 10.0, 0.1)
+
+var COLORS = ["#ff8a5c", "#5ce0c0", "#8ab4ff", "#ffd166", "#f78fb3", "#a9f07a"]
+var balls = []
+var i = 0
+while i < 6
+    var r = 14.0 + i * 2.0
+    var b = gphys.ball(w, 150.0 + i * 130.0, 160.0 - i * 12.0, r, 1.0)
+    b["bounce"] = 0.35 + 0.03 * i
+    balls.append(b)
+    i = i + 1
+
+// ---- 静态物体图元 ----
+var wall_shapes = []
+var lid = 0
+while lid < len(w["walls"])
+    var ww = w["walls"][lid]
+    var id = cv.create_rectangle(ww["x"] - ww["hw"], ww["y"] - ww["hh"], ww["x"] + ww["hw"], ww["y"] + ww["hh"], {"fill": "#243038", "outline": "#3a4d58"})
+    wall_shapes.append(id)
+    lid = lid + 1
+
+var circles = []
+var labels = []
+i = 0
+while i < len(balls)
+    var b2 = balls[i]
+    var cid = cv.create_oval(b2["x"] - b2["r"], b2["y"] - b2["r"], b2["x"] + b2["r"], b2["y"] + b2["r"], {"fill": COLORS[i], "outline": ""})
+    circles.append(cid)
+    labels.append(cv.create_text(b2["x"], b2["y"], {"text": to_str(i + 1), "fill": "#0b1014", "font": "{Microsoft YaHei} 11 bold"}))
+    i = i + 1
+
+var smoke = false
+var argi = 1
+while argi < len(sys.argv)
+    if sys.argv[argi] == "--smoke"
+        smoke = true
+    argi = argi + 1
+
+var frames = 0
+var running = true
+var acc = 0.0
+var ticks = 0
+var last_t = time.time()
+
+def redraw()
+    var j = 0
+    while j < len(balls)
+        var bb = balls[j]
+        var rr = bb["r"]
+        cv.coords(circles[j], bb["x"] - rr, bb["y"] - rr, bb["x"] + rr, bb["y"] + rr)
+        cv.coords(labels[j], bb["x"], bb["y"])
+        j = j + 1
+    return true
+
+while running
+    var now = time.time()
+    var dt = now - last_t
+    last_t = now
+    if dt > 0.05
+        dt = 0.05
+    gphys.step(w, dt)
+    redraw()
+    frames = frames + 1
+    if smoke
+        if frames == 40
+            gphys.rand_kick(w, 620.0)
+        if frames > 148
+            running = false
+    else
+        try
+            root.update()
+        catch err
+            running = false
+    if frames % 12 == 0
+        var e = gphys.energy(w)
+        cv.itemconfigure(info, {"text": "球 " + to_str(gphys.count(w)) + " · 动能 " + to_str(round(e * 10.0) / 10.0) + " · 帧 " + to_str(frames) + " · 重力 820"})
+    time.sleep(0.011)
+
+print("frames:", frames, "balls:", gphys.count(w))
+var j2 = 0
+while j2 < len(balls)
+    print("ball", j2 + 1, "y:", to_str(round(balls[j2]["y"] * 10.0) / 10.0), "vy:", to_str(round(balls[j2]["vy"] * 10.0) / 10.0))
+    j2 = j2 + 1
+print("energy:", to_str(round(gphys.energy(w) * 10.0) / 10.0))
+try
+    root.destroy()
+catch err
+    var z = 0
+print("DEMOPHYS DONE")

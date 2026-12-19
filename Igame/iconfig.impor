@@ -1,0 +1,180 @@
+// ============================================================
+// Igame 核心 · iconfig（键位 / 音量 / 画质配置，纯 Impor）
+// ------------------------------------------------------------
+// 配置项落在 isave 的 `config` 命名空间；首次使用填默认值。
+//   volume  0..100（默认 80）
+//   mute    0/1（默认 0）
+//   quality high / low（默认 high，核显机器可降档保帧率）
+//   window  窗口档位标签（默认 auto）
+//   键位    up/down/left/right/fire/start/pause/restart → 虚拟键码
+//
+// 用法：
+//     import iconfig
+//     var cfg = iconfig.load()
+//     if igfx.key(iconfig.binding(cfg, "fire"))
+//         ...
+// ============================================================
+
+import isave
+
+var NS = "config"
+
+var DEFAULTS = {
+    "volume": "80", "mute": "0", "quality": "high", "window": "auto",
+    "key_up": "38", "key_down": "40", "key_left": "37", "key_right": "39",
+    "key_fire": "32", "key_start": "13", "key_pause": "80", "key_restart": "82"
+}
+
+var BIND_ACTIONS = ["up", "down", "left", "right", "fire", "start", "pause", "restart"]
+
+var ST = { "cache": none }
+
+def defaults()
+    var out = { }
+    var keys = DEFAULTS.keys()
+    var i = 0
+    while i < len(keys)
+        out[keys[i]] = DEFAULTS[keys[i]]
+        i = i + 1
+    return out
+
+def load()
+    if ST["cache"] != none
+        return ST["cache"]
+    var cfg = defaults()
+    var keys = cfg.keys()
+    var i = 0
+    while i < len(keys)
+        var v = isave.get_str(NS, keys[i], "")
+        if len(v) > 0
+            cfg[keys[i]] = v
+        i = i + 1
+    ST["cache"] = cfg
+    return cfg
+
+def save(cfg)
+    var keys = cfg.keys()
+    var i = 0
+    while i < len(keys)
+        isave.put(NS, keys[i], cfg[keys[i]])
+        i = i + 1
+    ST["cache"] = cfg
+    return true
+
+def get(cfg, key, fb)
+    var v = cfg.get(key)
+    if v == none
+        return fb
+    return v
+
+def put(cfg, key, val)
+    var s = val
+    if val == true
+        s = "1"
+    if val == false
+        s = "0"
+    cfg[key] = to_str(s)
+    save(cfg)
+    return true
+
+def volume(cfg)
+    return isave.get_int(NS, "volume", 80)
+
+def muted(cfg)
+    return isave.get_bool(NS, "mute", false)
+
+def quality(cfg)
+    var q = get(cfg, "quality", "high")
+    return q
+
+def window_label(cfg)
+    return get(cfg, "window", "auto")
+
+def binding(cfg, action)
+    var v = cfg.get("key_" + action)
+    if v == none
+        return 0
+    return int(v)
+
+def set_binding(cfg, action, vk)
+    cfg["key_" + action] = to_str(vk)
+    save(cfg)
+    return true
+
+// 音量 0..100 → 合成振幅系数 0.0..1.0（供 BGM / 音效合成时缩放）
+def volume_gain(cfg)
+    var v = volume(cfg)
+    if v < 0
+        v = 0
+    if v > 100
+        v = 100
+    return v / 100.0
+
+// ---------- 导出 / 导入（换机备份设置与键位）----------
+// 只认默认表里已有的键；外来键直接忽略，避免写坏配置。
+def export_dict()
+    var cfg = load()
+    var out = { }
+    var ks = cfg.keys()
+    var i = 0
+    while i < len(ks)
+        out[ks[i]] = cfg[ks[i]]
+        i = i + 1
+    return out
+
+def import_dict(d)
+    var cfg = defaults()
+    var ks = d.keys()
+    var i = 0
+    while i < len(ks)
+        var k = ks[i]
+        if cfg.get(k) != none
+            cfg[k] = to_str(d[k])
+        i = i + 1
+    save(cfg)
+    return cfg
+
+// ini 片段文本：`key = value` 每行一条，便于存成文件或贴给别人
+def export_str()
+    var c = export_dict()
+    var ks = c.keys()
+    var out = []
+    var i = 0
+    while i < len(ks)
+        arrappend(out, ks[i] + " = " + c[ks[i]])
+        i = i + 1
+    return strjoin(out, "\n")
+
+def import_str(text)
+    var d = { }
+    var lines = strlines(text)
+    var i = 0
+    while i < len(lines)
+        var s = trim(lines[i])
+        if len(s) > 0
+            if s[0] != "#"
+                var p = strfind(s, "=")
+                if p > 0
+                    var k = trim(strcut(s, 0, p))
+                    var v = trim(strcut(s, p + 1, len(s)))
+                    if len(k) > 0
+                        d[k] = v
+        i = i + 1
+    return import_dict(d)
+
+export defaults
+export load
+export save
+export get
+export put
+export volume
+export muted
+export quality
+export window_label
+export binding
+export set_binding
+export volume_gain
+export export_dict
+export import_dict
+export export_str
+export import_str

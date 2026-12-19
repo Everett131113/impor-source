@@ -1,0 +1,25 @@
+// 临时探针：两路同时发声 + 循环续播（跑完删）
+import iwav
+import iaudio
+
+iwav.make("probe_a", "sine", 440.0, 0.6, 0.5)
+iwav.make("probe_b", "tri", 880.0, 0.6, 0.5)
+print("ready=" + to_str(iaudio.is_ready()))
+print("play_a=" + to_str(iaudio.play("probe_a", true)))
+print("mode_a=[" + iaudio.mode("probe_a") + "]")
+print("play_b=" + to_str(iaudio.play("probe_b", false)))
+print("mode_b=[" + iaudio.mode("probe_b") + "]")
+sleep(0.25)
+print("after250_a=[" + iaudio.mode("probe_a") + "] b=[" + iaudio.mode("probe_b") + "]")
+var i = 0
+var reloops = 0
+while i < 60
+    iaudio.tick()
+    sleep(0.02)
+    i = i + 1
+print("after1200_a=[" + iaudio.mode("probe_a") + "] b=[" + iaudio.mode("probe_b") + "]")
+iaudio.stop_all()
+print("stopped_a=[" + iaudio.mode("probe_a") + "]")
+iaudio.release_all()
+print("after_release_a=[" + iaudio.mode("probe_a") + "]")
+print("err=" + iaudio.last_err())

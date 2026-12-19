@@ -1,0 +1,24 @@
+// 临时探针：150% 缩放下的布局观感（跑完删）
+import igfx
+
+igfx.set_scale(1.5)
+var cv = igfx.init(400, 300, "缩放测试")
+print("logical " + to_str(igfx.size_w(cv)) + "x" + to_str(igfx.size_h(cv)))
+
+var i = 0
+while i < 600
+    igfx.clear(cv, igfx.rgb(12, 18, 26))
+    igfx.rect(cv, 0, 0, 400, 40, igfx.rgb(30, 60, 90))
+    igfx.text(cv, 12, 10, "150% 缩放", 20, 1, igfx.rgb(255, 255, 255))
+    igfx.linew(cv, 0, 0, 400, 0, igfx.rgb(255, 90, 90), 2)
+    igfx.linew(cv, 0, 300, 400, 300, igfx.rgb(255, 90, 90), 2)
+    igfx.linew(cv, 0, 0, 0, 300, igfx.rgb(255, 90, 90), 2)
+    igfx.linew(cv, 400, 0, 400, 300, igfx.rgb(255, 90, 90), 2)
+    igfx.circle(cv, 200, 170, 50, igfx.rgb(90, 220, 200))
+    igfx.text_c(cv, 200, 240, "居中文本", 18, 0, igfx.rgb(240, 240, 240))
+    igfx.present(cv)
+    if igfx.quit(cv)
+        i = 999
+    sleep(0.03)
+    i = i + 1
+igfx.close(cv)

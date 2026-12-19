@@ -1,0 +1,22 @@
+// 引擎探针：只验证 igfx 能否开窗、绘制、退出
+import igfx
+
+print("probe: importing igfx ok")
+
+var cv = igfx.init(360, 220, "ImporProbe")
+if cv == none
+    print("probe: init FAILED")
+else
+    print("probe: window created")
+    var i = 0
+    while i < 300
+        igfx.clear(cv, igfx.rgb(12, 18, 28))
+        igfx.rect(cv, 20, 20, 300, 60, igfx.rgb(90, 200, 190))
+        igfx.text(cv, 30, 40, "hello igfx", 22, 0, igfx.rgb(255, 255, 255))
+        igfx.present(cv)
+        if igfx.quit(cv)
+            i = 400
+        i = i + 1
+    print("probe: frames done")
+    igfx.close(cv)
+print("probe: end")

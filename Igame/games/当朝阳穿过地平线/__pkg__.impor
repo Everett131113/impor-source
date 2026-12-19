@@ -1,0 +1,5 @@
+// 别名包："当朝阳穿过地平线" -> dawn
+// 用法：import 当朝阳穿过地平线  或者双击同名的 玩《当朝阳穿过地平线》.bat
+import launcher as lch
+
+lch.play_game("dawn")

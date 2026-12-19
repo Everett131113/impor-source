@@ -1,0 +1,5 @@
+// 别名包："点亮生命树" -> lifetree
+// 用法：import 点亮生命树  或者双击同名的 玩《点亮生命树》.bat
+import launcher as lch
+
+lch.play_game("lifetree")

@@ -1,0 +1,301 @@
+// ============================================================
+// Igame 原生运行时 · icon（纯 Impor 控制台画布）
+// ------------------------------------------------------------
+// 不 import tkinter：把控制台当屏幕，用 ANSI 24 位真彩色 + 半块字符
+// （▀）画像素。一个字符格 = 上下 2 个像素，所以 120×40 格 = 240×80 像素。
+// 颜色变化才发转义码，帧字节数可控；每帧 strjoin 一次，避免 O(n²) 拼接。
+//
+// 用法：
+//     import icon
+//     var cv = icon.init(120, 40, "Igame")
+//     icon.clear(cv, 0)
+//     icon.rect(cv, 10, 10, 60, 40, icon.rgb(90, 220, 200))
+//     icon.present(cv)
+//     icon.key(icon.VK_ESC)
+// ============================================================
+
+import imath
+
+var ST = { "w": 0, "h": 0, "px": 0, "buf": [], "frame": 0, "t0": 0.0, "ms": 0.0, "k32": 0, "u32": 0 }
+var ESC = chr(27)
+
+var VK_ESC = 27
+var VK_SPACE = 32
+var VK_LEFT = 37
+var VK_UP = 38
+var VK_RIGHT = 39
+var VK_DOWN = 40
+var VK_ENTER = 13
+
+def rgb(r, g, b)
+    var rr = int(r)
+    var gg = int(g)
+    var bb = int(b)
+    if rr < 0
+        rr = 0
+    if rr > 255
+        rr = 255
+    if gg < 0
+        gg = 0
+    if gg > 255
+        gg = 255
+    if bb < 0
+        bb = 0
+    if bb > 255
+        bb = 255
+    return rr * 65536 + gg * 256 + bb
+
+def shade(col, k)
+    var r = int(col / 65536.0) * k
+    var g = int((col - int(col / 65536.0) * 65536) / 256.0) * k
+    var b =(col % 256) * k
+    return rgb(r, g, b)
+
+def init(w, h, title)
+    ST["w"] = w
+    ST["h"] = h
+    ST["px"] = w * h * 2
+    var buf = []
+    var i = 0
+    while i < ST["px"]
+        buf.append(0)
+        i = i + 1
+    ST["buf"] = buf
+    ST["t0"] = clock()
+    // 清屏 + 隐藏光标（ANSI）
+    print(ESC + "[2J" + ESC + "[?25l")
+    if title != ""
+        try
+            if ST["k32"] == 0
+                ST["k32"] = ffi_open("C:/Windows/System32/kernel32.dll")
+            ffi_call(ST["k32"], "SetConsoleTitleA",[ffi_alloc_str(title)], "bool",["ptr"])
+        catch err
+            var z = 0
+    return ST
+
+def vw()
+    return ST["w"]
+
+def vh()
+    return ST["h"]
+
+def pw()
+    return ST["w"]
+
+def ph()
+    return ST["h"] * 2
+
+def clear(cv, col)
+    var buf = cv["buf"]
+    var i = 0
+    var n = cv["px"]
+    while i < n
+        buf[i] = col
+        i = i + 1
+    return true
+
+def put(cv, x, y, col)
+    if x < 0
+        return false
+    if y < 0
+        return false
+    if x >= cv["w"]
+        return false
+    if y >= cv["h"] * 2
+        return false
+    cv["buf"][y * cv["w"] + x] = col
+    return true
+
+def hline(cv, x0, x1, y, col)
+    var x = x0
+    if x1 < x0
+        x = x1
+    var xe = x1
+    if x1 < x0
+        xe = x0
+    while x <= xe
+        put(cv, x, y, col)
+        x = x + 1
+    return true
+
+def rect(cv, x, y, w, h, col)
+    var yy = 0
+    while yy < h
+        hline(cv, x, x + w - 1, y + yy, col)
+        yy = yy + 1
+    return true
+
+def line(cv, x0, y0, x1, y1, col)
+    var dx = x1 - x0
+    var dy = y1 - y0
+    var steps = int(imath.fabs(dx))
+    if int(imath.fabs(dy)) > steps
+        steps = int(imath.fabs(dy))
+    if steps < 1
+        put(cv, x0, y0, col)
+        return true
+    var i = 0
+    while i <= steps
+        var t = i / steps
+        put(cv, int(x0 + dx * t), int(y0 + dy * t), col)
+        i = i + 1
+    return true
+
+// 三角形填充（扫描线），供 3D/多边形用
+def tri(cv, x0, y0, x1, y1, x2, y2, col)
+    var ymin = y0
+    if y1 < ymin
+        ymin = y1
+    if y2 < ymin
+        ymin = y2
+    var ymax = y0
+    if y1 > ymax
+        ymax = y1
+    if y2 > ymax
+        ymax = y2
+    if int(ymin) < 0
+        ymin = 0.0
+    if int(ymax) >= cv["h"] * 2
+        ymax = cv["h"] * 2 - 1
+    var y = int(ymin)
+    var yend = int(ymax)
+    while y <= yend
+        var fy = y + 0.5
+        var xs = []
+        var cnt = 0
+        // 三条边与扫描线求交
+        var ax = x0
+        var ay = y0
+        var bx = x1
+        var by = y1
+        var k = 0
+        while k < 3
+            var cx = x2
+            var cy = y2
+            if k == 1
+                ax = x1
+                ay = y1
+                bx = x2
+                by = y2
+                cx = x0
+                cy = y0
+            if k == 2
+                ax = x2
+                ay = y2
+                bx = x0
+                by = y0
+                cx = x1
+                cy = y1
+            if(ay <= fy and by > fy) or(by <= fy and ay > fy)
+                var t =(fy - ay) /(by - ay)
+                xs.append(ax +(bx - ax) * t)
+                cnt = cnt + 1
+            k = k + 1
+        if cnt >= 2
+            var xa = xs[0]
+            var xb = xs[1]
+            if xb < xa
+                xa = xs[1]
+                xb = xs[0]
+            if xa < 0.0
+                xa = 0.0
+            if xb > cv["w"] - 1
+                xb = cv["w"] - 1
+            hline(cv, int(xa), int(xb), y, col)
+        y = y + 1
+    return true
+
+def _col_code(col)
+    var r = int(col / 65536.0)
+    var g = int((col - r * 65536) / 256.0)
+    var b = col % 256
+    return to_str(r) + ";" + to_str(g) + ";" + to_str(b) + "m"
+
+// 把像素缓冲刷到控制台；返回本帧耗时 ms
+def present(cv)
+    var t0 = clock()
+    var buf = cv["buf"]
+    var w = cv["w"]
+    var h = cv["h"]
+    var out = [ESC + "[H"]
+    var cy = 0
+    var lastfg =-1
+    var lastbg =-1
+    while cy < h
+        var cx = 0
+        while cx < w
+            var top = buf[cy * 2 * w + cx]
+            var bot = buf[(cy * 2 + 1) * w + cx]
+            var piece = ""
+            if top == bot
+                if top != lastbg
+                    piece = piece + ESC + "[48;2;" + _col_code(top)
+                    lastbg = top
+                    lastfg =-1
+                piece = piece + " "
+            else
+                if top != lastfg
+                    piece = piece + ESC + "[38;2;" + _col_code(top)
+                    lastfg = top
+                if bot != lastbg
+                    piece = piece + ESC + "[48;2;" + _col_code(bot)
+                    lastbg = bot
+                piece = piece + chr(9600)
+            out.append(piece)
+            cx = cx + 1
+        out.append(ESC + "[0m")
+        if cy < h - 1
+            out.append("\n")
+        lastfg =-1
+        lastbg =-1
+        cy = cy + 1
+    out.append(ESC + "[0m")
+    print(strjoin(out, ""))
+    cv["frame"] = cv["frame"] + 1
+    var ms =(clock() - t0) * 1000.0
+    cv["ms"] = ms
+    return ms
+
+def ms(cv)
+    return cv["ms"]
+
+def frame(cv)
+    return cv["frame"]
+
+def key(vk)
+    if ST["u32"] == 0
+        ST["u32"] = ffi_open("C:/Windows/System32/user32.dll")
+    var v = ffi_call(ST["u32"], "GetAsyncKeyState",[vk], "int",["int"])
+    if v < 0
+        return true
+    return false
+
+def close()
+    print(ESC + "[0m" + ESC + "[?25h" + ESC + "[2J")
+    return true
+
+export rgb
+export shade
+export init
+export vw
+export vh
+export pw
+export ph
+export clear
+export put
+export hline
+export rect
+export line
+export tri
+export present
+export ms
+export frame
+export key
+export close
+export VK_ESC
+export VK_SPACE
+export VK_LEFT
+export VK_UP
+export VK_RIGHT
+export VK_DOWN
+export VK_ENTER

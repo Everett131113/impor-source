@@ -1,0 +1,25 @@
+import math
+import imath
+
+print("小角度对照")
+var i = 0
+while i < 6
+    var a = i * 0.3
+    print(a, imath.sin(a), math.sin(a))
+    i = i + 1
+
+print("同一角度两种写法")
+print("4.70025 ->", imath.sin(4.70025), math.sin(4.70025))
+print("98.95   ->", imath.sin(98.95), math.sin(98.95))
+print("98.95-30pi ->", imath.sin(98.95 - 94.24777960769379), math.sin(98.95))
+
+print("自算索引（沿用 imath 的常数）")
+var inv = 81.4873308630504
+var y = 98.95 * inv
+var k = floor(y)
+var q = int(k / 512.0)
+print("y", y, "k", k, "q", q, "idx", int(k) - q * 512)
+var y2 = 4.70025 * inv
+var k2 = floor(y2)
+var q2 = int(k2 / 512.0)
+print("y2", y2, "k2", k2, "q2", q2, "idx2", int(k2) - q2 * 512)

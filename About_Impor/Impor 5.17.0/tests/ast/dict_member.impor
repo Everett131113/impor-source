@@ -1,0 +1,7 @@
+var d = {"k1": 3, "k2": 7}
+var s = 0
+for k in ["k1", "k2"]
+    if (k in d) and (d[k] >= 3)
+        s = s + d[k]
+print(len(d))
+print(s)

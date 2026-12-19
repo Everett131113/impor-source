@@ -1,0 +1,5 @@
+// 别名包："二万五千里" -> twentyfive
+// 用法：import 二万五千里  或者双击同名的 玩《二万五千里》.bat
+import launcher as lch
+
+lch.play_game("twentyfive")

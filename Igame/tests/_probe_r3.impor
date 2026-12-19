@@ -1,0 +1,32 @@
+// 探针：验证 rain3d.dll 能否从 Impor 侧加载并完成一次渲染
+var ok = []
+
+def step(name, v)
+    ok.append(name + "=" + to_str(v))
+    return true
+
+def main()
+    var lib = ffi_open("native/rain3d.dll")
+    step("open", 1)
+    var r = ffi_call(lib, "r3_init",[320, 200], "int",["int", "int"])
+    step("init", r)
+    ffi_call(lib, "r3_city_reset",[], "void",[])
+    ffi_call(lib, "r3_addbox",[2.0, 4.0, 6.0, 8.0, 2.4, 0.0], "void",["float", "float", "float", "float", "float", "float"])
+    ffi_call(lib, "r3_addlamp",[4.0, 2.6, 3.0, 1.0], "void",["float", "float", "float", "float"])
+    ffi_call(lib, "r3_bake",[0.0, 0.0, 20.0, 20.0], "void",["float", "float", "float", "float"])
+    ffi_call(lib, "r3_cam",[4.0, 0.62, 2.0, 0.0, 0.0, 1.05], "void",["float", "float", "float", "float", "float", "float"])
+    ffi_call(lib, "r3_setrain",[600.0], "void",["float"])
+    ffi_call(lib, "r3_render",[1.5], "void",["float"])
+    step("tris", ffi_call(lib, "r3_tris",[], "int",[]))
+    step("w", ffi_call(lib, "r3_width",[], "int",[]))
+    step("h", ffi_call(lib, "r3_height",[], "int",[]))
+    ffi_call(lib, "r3_free",[], "void",[])
+    var s = ""
+    var i = 0
+    while i < len(ok)
+        s = s + ok[i] + " "
+        i = i + 1
+    print(s)
+    return 0
+
+main()

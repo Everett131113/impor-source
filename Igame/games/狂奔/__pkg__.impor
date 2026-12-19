@@ -1,0 +1,5 @@
+// 别名包："狂奔" -> rush
+// 用法：import 狂奔  或者双击同名的 玩《狂奔》.bat
+import launcher as lch
+
+lch.play_game("rush")

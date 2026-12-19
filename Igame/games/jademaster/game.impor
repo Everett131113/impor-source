@@ -1,0 +1,1313 @@
+// ============================================================
+// 《解玉》 JADE CUT
+// ------------------------------------------------------------
+// 赌石摊上的十二天。看皮、打灯、擦口，然后一刀下去。
+// 皮壳底下的东西，在你切之前谁都不知道。
+//
+// 场口、松花、蟒带、癣、雾、绺 —— 都是真的看石头的话。
+// 种水从豆种到玻璃种，颜色从白底到帝王绿。
+//
+// 依赖：igfx（Win32 + GDI 双缓冲 / 离屏位图）、math、isave
+// ============================================================
+
+import igfx
+import imath as math
+import isave
+
+// ---------- 画面 ----------
+var W = 880
+var H = 620
+var DAYS = 12
+var NS = 4
+
+// ---------- 场口 ----------
+var FARM_NAME = ["老坑", "莫西沙", "后江", "帕敢", "大马坎", "会卡", "南齐"]
+var FARM_DESC = [
+    "老坑料，皮薄，出高货也多出砖头",
+    "莫西沙的沙皮，出冰出得多",
+    "后江的石头小，色正",
+    "帕敢大料，水头长",
+    "大马坎水石，皮滑，好上手",
+    "会卡的料裂多，但色艳",
+    "南齐的石头，便宜，赌运气"
+]
+var FARM_PRICE = [1.38, 1.20, 1.12, 1.00, 0.96, 0.90, 0.84]
+
+// ---------- 种水 ----------
+var GRADE_NAME = ["豆种", "糯种", "糯化", "冰糯", "冰种", "高冰", "玻璃种"]
+var GRADE_MUL = [1.0, 1.5, 2.2, 3.2, 4.8, 7.5, 12.0]
+var GRADE_NOTE = [
+    "干，不透光，只能做摆件",
+    "像糯米汤，微微透",
+    "化开了，能看见光",
+    "半透，起荧光",
+    "冰一样清，透字",
+    "起寒光，灯下见雾",
+    "透到能看见背后的手指"
+]
+
+// ---------- 颜色 ----------
+var COL_NAME = ["白底", "豆绿", "阳绿", "苹果绿", "晴水", "蓝水", "紫罗兰", "帝王绿"]
+var COL_RGB = [
+    [242, 244, 238], [168, 208, 150], [74, 196, 110], [132, 214, 96],
+    [150, 220, 214], [96, 178, 220], [196, 150, 220], [40, 196, 120]
+]
+var COL_MUL = [0.75, 1.00, 2.10, 1.60, 1.40, 2.40, 2.80, 7.00]
+
+// ---------- 石头数据（并行数组） ----------
+var SFARM = []
+var SKG = []
+var SGRADE = []
+var SCOL = []
+var SPCT = []
+var SCRACK = []
+var SCOTTON = []
+var SPRICE = []
+var SVAL = []
+var SLAMP = []
+var SRUB = []
+var SHDESC = []
+var SPIC = []
+var SPICW = []
+var SPICH = []
+var SFLESH = []
+var SFLW = []
+var SFLH = []
+
+// ---------- 运行时 ----------
+var ST = "title"
+var MONEY = 2000
+var DAY = 1
+var REP = 0
+var BEST = 0
+var PICK = 0
+var CUTX = 300.0
+var CUTT = 0.0
+var CUTDONE = false
+var SOLD = 0
+var LMUL = 1
+var WORD = ""
+var WORDT = 0.0
+var MSG = ""
+var MSGT = 0.0
+var WANTQ = false
+var FPS = 60.0
+var RSEED = 20261212
+
+var DBGX = 0
+var DBGY = 0
+var DBGN = 0
+var DBGK = 0
+var DBGC = 0
+var DBGP = 0
+var DBGB = 0
+var E13 = false
+var E32 = false
+
+var BG = none
+var CVT = none
+var CVH = none
+var CVREV = none
+var SHOWN = false
+
+// ---------- 小工具 ----------
+def rnd()
+    RSEED = (RSEED * 1103515245 + 12345) % 2147483648
+    return RSEED
+
+def pk13()
+    var n = igfx.key(13)
+    if n
+        if E13
+            return false
+        E13 = true
+        return true
+    E13 = false
+    return false
+
+def pk32()
+    var n = igfx.key(32)
+    if n
+        if E32
+            return false
+        E32 = true
+        return true
+    E32 = false
+    return false
+
+def clampf(v, a, b)
+    if v < a
+        return a
+    if v > b
+        return b
+    return v
+
+def mixc(a, b, t)
+    var u = 1.0 - t
+    if u < 0.0
+        u = 0.0
+    if t < 0.0
+        t = 0.0
+    if t > 1.0
+        t = 1.0
+        u = 0.0
+    return [int(a[0] * u + b[0] * t), int(a[1] * u + b[1] * t), int(a[2] * u + b[2] * t)]
+
+def fc(r, g, b)
+    return igfx.rgb(int(r), int(g), int(b))
+
+def cc3(c)
+    return igfx.rgb(c[0], c[1], c[2])
+
+def shade(c, k)
+    var r = int(c[0] * k)
+    var g = int(c[1] * k)
+    var b = int(c[2] * k)
+    if r > 255
+        r = 255
+    if g > 255
+        g = 255
+    if b > 255
+        b = 255
+    if r < 0
+        r = 0
+    if g < 0
+        g = 0
+    if b < 0
+        b = 0
+    return [r, g, b]
+
+def round_rect(cv, x, y, w, h, r, color)
+    igfx.rect(cv, x + r, y, w - r * 2.0, h, color)
+    igfx.rect(cv, x, y + r, w, h - r * 2.0, color)
+    igfx.circle(cv, x + r, y + r, r, color)
+    igfx.circle(cv, x + w - r, y + r, r, color)
+    igfx.circle(cv, x + r, y + h - r, r, color)
+    igfx.circle(cv, x + w - r, y + h - r, r, color)
+    return true
+
+// 用多边形画椭圆：一次 Polygon 调用，比逐行 rect 快两个数量级
+def poly_ellipse(cv, cx, cy, a, b, n, color)
+    if n < 3
+        n = 3
+    var pts = []
+    var i = 0
+    while i < n
+        var th = i * 6.2831853 / n
+        pts.append(cx + a * math.cos(th))
+        pts.append(cy + b * math.sin(th))
+        i = i + 1
+    igfx.polyf(cv, pts, color)
+    return true
+
+// 不规则的"石头轮廓"多边形：真正的石头不圆
+def blob(cv, cx, cy, a, b, n, ph, color)
+    if n < 8
+        n = 8
+    var pts = []
+    var i = 0
+    while i < n
+        var th = i * 6.2831853 / n
+        var wob = 1.0 + 0.055 * math.sin(3.0 * th + ph) + 0.032 * math.sin(5.0 * th + ph * 2.0)
+        var sx = a * wob
+        var sy = b * (2.0 - wob) * 0.94
+        pts.append(cx + sx * math.cos(th))
+        pts.append(cy + sy * math.sin(th))
+        i = i + 1
+    igfx.polyf(cv, pts, color)
+    return true
+
+// 逐行画椭圆：GDI 没有椭圆填充，用 rect 一行一行堆
+def ellipse(cv, cx, cy, a, b, color)
+    if a < 0.6
+        return true
+    if b < 0.6
+        return true
+    var y = 0.0 - b
+    while y <= b
+        var t = y / b
+        var w2 = 1.0 - t * t
+        if w2 > 0.0
+            var hw = a * math.sqrt(w2)
+            igfx.rect(cv, cx - hw, cy + y, hw * 2.0, 1.0, color)
+        y = y + 1.0
+    return true
+
+// 逐像素折线，用来画绺裂
+def polyline(cv, x0, y0, x1, y1, th, color)
+    var dx = x1 - x0
+    var dy = y1 - y0
+    var adx = dx
+    if adx < 0.0
+        adx = 0.0 - adx
+    var ady = dy
+    if ady < 0.0
+        ady = 0.0 - ady
+    var n = int(adx)
+    if ady > adx
+        n = int(ady)
+    if n < 1
+        n = 1
+    var i = 0
+    while i <= n
+        var k = i / (n * 1.0)
+        igfx.rect(cv, x0 + dx * k, y0 + dy * k, th, th, color)
+        i = i + 1
+    return true
+
+def dabs(cv, cx, cy, a, b, n, c0, c1, seedoff)
+    var i = 0
+    while i < n
+        var rx = rnd() % 1000
+        var ry = rnd() % 1000
+        var px = cx + (rx / 500.0 - 1.0) * a
+        var py = cy + (ry / 500.0 - 1.0) * b
+        // 收进椭圆内
+        var nx = (px - cx) / a
+        var ny = (py - cy) / b
+        if nx * nx + ny * ny < 1.0
+            var t = (rnd() % 100) / 100.0
+            var cc = mixc(c0, c1, t)
+            var ww = 2 + rnd() % 5
+            var hh = 2 + rnd() % 3
+            igfx.rect(cv, px, py, ww, hh, cc3(cc))
+        i = i + 1
+    return true
+
+// ---------- 皮壳精灵 ----------
+def make_rind(i)
+    var w = 360
+    var h = 230
+    var sp = igfx.sub(w, h)
+    igfx.rect(sp, 0, 0, w, h, igfx.rgb(0, 0, 0))
+    var cx = 180.0
+    var cy = 106.0
+    var a = 148.0
+    var b = 88.0
+    var ph = 0.9 + (i % 7) * 0.83
+    var dark = [34, 30, 26]
+    var lit = [168, 152, 124]
+    var col = COL_RGB[SCOL[i]]
+    var hasband = SCOL[i] >= 2
+    var hasflower = SPCT[i] >= 26
+    var hasxuan = SCOTTON[i] >= 2
+    // 影子：贴在石头底下的一小条，越外越淡
+    var sh = 0
+    while sh < 3
+        var sa = a * (0.98 + sh * 0.05)
+        var sb = 10.0 - sh * 3.0
+        var sk = 24 - sh * 5
+        poly_ellipse(sp, cx + 3.0, cy + b + 5.0 + sh * 2.0, sa, sb, 22, fc(sk, sk - 4, sk - 6))
+        sh = sh + 1
+    // 轮廓底：比石身大一号的暗色，做出压边
+    blob(sp, cx - 1.0, cy - 1.0, a * 1.018, b * 1.018, 26, ph, fc(24, 20, 17))
+    // 体积：36 层偏心多边形，亮度按球面 cos 的 1.35 次方，暗部压到边缘
+    var L = 36
+    var k = 0
+    while k < L
+        var t = k / (L - 1.0)
+        var rr = 1.0 - t * 0.978
+        var ox = cx - 17.0 * t
+        var oy = cy - 11.0 * t
+        var cn = 2.0 * t - t * t
+        var nz = 0.0
+        if cn > 0.0
+            nz = math.sqrt(cn)
+        var sh2 = nz * nz * nz
+        var nzc = nz * (0.62 + 0.38 * nz) - 0.06 * sh2
+        if nzc < 0.0
+            nzc = 0.0
+        var lum = 0.10 + 0.92 * nzc
+        lum = lum + math.sin(t * 9.0 + ph) * 0.010
+        var cc = mixc(dark, lit, lum)
+        // 皮上带一点自己的底色，别是灰塑料
+        cc = mixc(cc, col, 0.10 + 0.10 * t)
+        blob(sp, ox, oy, a * rr, b * rr, 26, ph, cc3(cc))
+        k = k + 1
+    // 蟒带：一条连续的波浪带，绕石身一圈
+    if hasband
+        var band = mixc(mixc(dark, lit, 0.74), [112, 120, 82], 0.36)
+        var bp = []
+        var j = 0
+        while j <= 12
+            var u = -0.86 + j * 0.1433
+            bp.append(cx - 10.0 + a * 0.80 * u)
+            bp.append(cy - 6.0 + b * 0.30 * math.sin(u * 2.2) - 8.0)
+            j = j + 1
+        j = 12
+        while j >= 0
+            var u2 = -0.86 + j * 0.1433
+            bp.append(cx - 10.0 + a * 0.80 * u2)
+            bp.append(cy - 6.0 + b * 0.30 * math.sin(u2 * 2.2) + 8.0)
+            j = j - 1
+        igfx.polyf(sp, bp, cc3(band))
+    // 松花：几块苔绿斑，不是波点
+    if hasflower
+        var fl = mixc(mixc([96, 110, 64], col, 0.40), lit, 0.12)
+        var d = 0
+        while d < 7
+            var ang = 0.4 + (rnd() % 500) / 100.0
+            var rr2 = 0.30 + (rnd() % 55) / 100.0
+            var px = cx - 10.0 + a * rr2 * math.cos(ang)
+            var py = cy - 7.0 + b * rr2 * math.sin(ang) * 0.8
+            var rad = 7.0 + (rnd() % 90) / 10.0
+            blob(sp, px, py, rad, rad * 0.62, 9, ph + d, cc3(fl))
+            d = d + 1
+    // 癣：压在皮上的黑斑
+    if hasxuan
+        var xu = 0
+        while xu < 3
+            var ax2 = (rnd() % 628) / 100.0
+            var rx2 = 0.20 + (rnd() % 50) / 100.0
+            var qx = cx - 10.0 + a * rx2 * math.cos(ax2)
+            var qy = cy - 7.0 + b * rx2 * math.sin(ax2) * 0.8
+            var qa = 9.0 + (rnd() % 70) / 10.0
+            blob(sp, qx, qy, qa, qa * 0.66, 9, ph + xu * 1.3, fc(30, 26, 22))
+            xu = xu + 1
+    // 绺：皮上的裂
+    if SCRACK[i] >= 1
+        var ck = 0
+        while ck < SCRACK[i] + 1
+            var sx = cx - a * 0.45 + (rnd() % 1000) / 1000.0 * a * 0.9
+            var sy = cy - b * 0.60
+            var ex = sx + 16.0 - (rnd() % 32)
+            var ey = sy + b * 1.02
+            var cp = [sx, sy, sx + 2.0, sy + 10.0, ex + 1.8, ey, ex, ey - 8.0]
+            igfx.polyf(sp, cp, fc(30, 25, 21))
+            ck = ck + 1
+    SPIC[i] = sp
+    SPICW[i] = w
+    SPICH[i] = h
+    return true
+
+// ---------- 切面精灵（逐行扫光，做出真正的通透感） ----------
+def make_flesh(i)
+    var w = 300
+    var h = 230
+    var sp = igfx.sub(w, h)
+    igfx.rect(sp, 0, 0, w, h, igfx.rgb(0, 0, 0))
+    var cx = w / 2.0
+    var cy = h / 2.0
+    var a = 136.0
+    var b = 104.0
+    var g = SGRADE[i]
+    var col = COL_RGB[SCOL[i]]
+    // 底：豆种灰绿，一路清到玻璃种
+    var base = [198, 202, 190]
+    if g == 1
+        base = [209, 217, 205]
+    if g == 2
+        base = [219, 228, 217]
+    if g == 3
+        base = [228, 237, 229]
+    if g == 4
+        base = [236, 243, 237]
+    if g == 5
+        base = [242, 247, 243]
+    if g == 6
+        base = [248, 251, 249]
+    if SCOL[i] > 0
+        base = mixc(base, col, 0.15 + g * 0.02)
+    // 色团先算位置
+    var n = 4 + g
+    var BX = []
+    var BY = []
+    var BR = []
+    var k0 = 0
+    while k0 < n
+        var t = 0.0
+        if n > 1
+            t = k0 / (n - 1.0)
+        BX.append(cx - a * 0.58 + a * 1.16 * t + (rnd() % 34) - 17.0)
+        BY.append(cy - b * 0.22 + math.sin(t * 3.0) * b * 0.34 + (rnd() % 30) - 15.0)
+        BR.append(34.0 + (rnd() % 42))
+        k0 = k0 + 1
+    var conc = SPCT[i] / 100.0 + 0.38
+    // 逐行：上亮下沉，中心透，边缘收
+    var y = 0.0 - b
+    while y <= b
+        var v = y / b
+        var w2 = 1.0 - v * v
+        if w2 > 0.0
+            var hw = a * math.sqrt(w2)
+            var seg = 22
+            var sw = hw * 2.0 / seg
+            var s = 0
+            while s < seg
+                var xm = cx - hw + sw * (s + 0.5)
+                var u = (xm - cx) / a
+                var d2 = u * u + v * v
+                var lum = 0.955 + 0.085 * (1.0 - d2) - 0.135 * v
+                var c2 = shade(base, lum)
+                // 色脉
+                var k = 0
+                var add = 0.0
+                while k < n
+                    var ddx = xm - BX[k]
+                    var ddy = y + cy - BY[k]
+                    var rr = BR[k]
+                    var dd2 = ddx * ddx + ddy * ddy
+                    if dd2 < rr * rr
+                        var f = 1.0 - math.sqrt(dd2) / rr
+                        add = add + f * f * 0.62
+                    k = k + 1
+                if add > 0.0
+                    var amt = add * conc
+                    if amt > 0.90
+                        amt = 0.90
+                    c2 = mixc(c2, col, amt)
+                igfx.rect(sp, xm - sw / 2.0, cy + y, sw + 0.7, 1.0, cc3(c2))
+                s = s + 1
+        y = y + 1.0
+    // 外缘收边：一圈沉色，是石的厚度
+    var e = 0
+    while e < 3
+        var ea = a - e * 1.2
+        var eb = b - e * 1.2
+        var yy = 0.0 - eb
+        while yy <= eb
+            var tq = yy / eb
+            var q2 = 1.0 - tq * tq
+            if q2 > 0.0
+                var hwq = ea * math.sqrt(q2)
+                var ec = mixc(base, [96, 104, 94], 0.30 - e * 0.08)
+                igfx.rect(sp, cx - hwq, cy + yy, 1.4, 1.0, cc3(ec))
+                igfx.rect(sp, cx + hwq - 1.4, cy + yy, 1.4, 1.0, cc3(ec))
+            yy = yy + 1.0
+        e = e + 1
+    // 棉
+    var cn = SCOTTON[i] * 6 + 3
+    var ci = 0
+    while ci < cn
+        var mx = cx + ((rnd() % 1000) / 1000.0 - 0.5) * a * 1.55
+        var my = cy + ((rnd() % 1000) / 1000.0 - 0.5) * b * 1.35
+        var mr = 4.0 + (rnd() % 11)
+        ellipse(sp, mx, my, mr * 1.7, mr, cc3(mixc(base, [252, 252, 250], 0.26)))
+        ellipse(sp, mx + mr * 0.2, my - mr * 0.15, mr * 1.0, mr * 0.62, cc3(mixc(base, [254, 254, 252], 0.44)))
+        ci = ci + 1
+    // 绺裂
+    var ckn = SCRACK[i]
+    var cq = 0
+    while cq < ckn
+        var px0 = cx - a * 0.8 + (rnd() % 1000) / 1000.0 * a * 1.1
+        var py0 = cy - b * 0.85
+        var px1 = px0 + (rnd() % 80) - 40.0
+        var py1 = cy + b * 0.85
+        polyline(sp, px0, py0, px1, py1, 1, fc(140, 148, 136))
+        polyline(sp, px0 + 1.0, py0, px1 + 1.0, py1, 1, fc(198, 204, 192))
+        cq = cq + 1
+    // 上缘水光
+    var hl = 0
+    while hl < 12
+        var ang = 3.52 + hl * 0.225
+        var hx = cx + math.cos(ang) * a * 0.60
+        var hy = cy + math.sin(ang) * b * 0.60
+        ellipse(sp, hx, hy, 17.0 - hl * 0.5, 5.5, cc3(mixc(base, [255, 255, 255], 0.38)))
+        hl = hl + 1
+    SFLESH[i] = sp
+    SFLW[i] = w
+    SFLH[i] = h
+    return true
+
+// ---------- 一块石头 ----------
+def gen_desc(i)
+    var s = ""
+    if SPCT[i] >= 26
+        s = s + "皮上见松花　"
+    if SCOL[i] >= 2
+        s = s + "蟒带清晰　"
+    if SCOTTON[i] >= 2
+        s = s + "有癣　"
+    if SCRACK[i] >= 1
+        s = s + "皮见绺　"
+    if SGRADE[i] >= 3
+        s = s + "雾层薄　"
+    if SCRACK[i] == 0
+        s = s + "皮壳完整"
+    SHDESC[i] = s
+    return true
+
+def gen_one(i)
+    var fm = rnd() % 7
+    SFARM[i] = fm
+    SKG[i] = 2.0 + (rnd() % 100) * 0.058
+    var t = rnd() % 1000
+    var g = 0
+    if t > 690
+        g = 1
+    if t > 900
+        g = 2
+    if t > 955
+        g = 3
+    if t > 985
+        g = 4
+    if t > 996
+        g = 5
+    if t > 999
+        g = 6
+    // 老坑容易出高种，会卡容易出裂
+    if fm == 0
+        if (rnd() % 100) > 72
+            g = g + 1
+    if fm == 1
+        if (rnd() % 100) > 80
+            g = g + 1
+    if g > 6
+        g = 6
+    SGRADE[i] = g
+    var q = rnd() % 1000
+    var c = 0
+    if q > 300
+        c = 1
+    if q > 560
+        c = 2
+    if q > 700
+        c = 3
+    if q > 800
+        c = 4
+    if q > 880
+        c = 5
+    if q > 940
+        c = 6
+    if q > 976
+        c = 7
+    // 后江色正
+    if fm == 2
+        if (rnd() % 100) > 70
+            if c < 7
+                c = c + 1
+    SCOL[i] = c
+    var p = 10 + rnd() % 24
+    if c > 0
+        p = 24 + rnd() % 66
+    SPCT[i] = p
+    var cr = 0
+    var kk = rnd() % 100
+    if kk > 58
+        cr = 1
+    if kk > 82
+        cr = 2
+    if kk > 95
+        cr = 3
+    if fm == 5
+        if (rnd() % 100) > 55
+            cr = cr + 1
+    if cr > 3
+        cr = 3
+    SCRACK[i] = cr
+    var ct = 0
+    var k2 = rnd() % 100
+    if k2 > 42
+        ct = 1
+    if k2 > 72
+        ct = 2
+    if k2 > 92
+        ct = 3
+    SCOTTON[i] = ct
+    // 估价
+    var v = 400.0 * GRADE_MUL[g] * COL_MUL[c] * (0.30 + p * 1.7 / 100.0) * (SKG[i] / 3.0)
+    if ct >= 2
+        v = v * 0.82
+    if cr >= 2
+        v = v * 0.80
+    SVAL[i] = int(v)
+    var pr = SVAL[i] * (0.24 + (rnd() % 42) / 100.0) * FARM_PRICE[fm]
+    if DAY > 7
+        pr = pr * 1.3
+    SPRICE[i] = int(pr / 50.0) * 50
+    if SPRICE[i] < 320
+        SPRICE[i] = 320
+    SLAMP[i] = false
+    SRUB[i] = false
+    gen_desc(i)
+    SPIC[i] = none
+    SFLESH[i] = none
+    return true
+
+def gen_all()
+    var i = 0
+    while i < len(SFARM)
+        gen_one(i)
+        i = i + 1
+    return true
+
+def init_stones()
+    var i = 0
+    while i < NS
+        SFARM.append(0)
+        SKG.append(3.0)
+        SGRADE.append(0)
+        SCOL.append(0)
+        SPCT.append(0)
+        SCRACK.append(0)
+        SCOTTON.append(0)
+        SPRICE.append(1000)
+        SVAL.append(1000)
+        SLAMP.append(false)
+        SRUB.append(false)
+        SHDESC.append("")
+        SPIC.append(none)
+        SPICW.append(0)
+        SPICH.append(0)
+        SFLESH.append(none)
+        SFLW.append(0)
+        SFLH.append(0)
+        i = i + 1
+    return true
+
+// ---------- 估价与加工 ----------
+def work_value(i, mode)
+    // mode 0 手镯 1 戒面 2 挂件 3 摆件
+    var v = SVAL[i] * 1.0
+    var cr = SCRACK[i]
+    if mode == 0
+        if cr > 1
+            return 0
+        if SPCT[i] < 34
+            return 0
+        return int(v * 1.00)
+    if mode == 1
+        if cr > 2
+            return 0
+        return int(v * 0.78)
+    if mode == 2
+        if cr > 2
+            return 0
+        return int(v * 0.58)
+    var m = 0.34
+    if cr >= 3
+        m = 0.16
+    return int(v * m)
+
+def work_why(i, mode)
+    var cr = SCRACK[i]
+    if mode == 0
+        if cr > 1
+            return "裂太多，取不出镯子"
+        if SPCT[i] < 34
+            return "色太少，凑不出一只"
+        return "无裂，能取 " + to_str(1 + int(SPCT[i] / 34.0)) + " 只"
+    if mode == 1
+        if cr > 2
+            return "裂穿心，磨不了"
+        return "取色最浓处"
+    if mode == 2
+        if cr > 2
+            return "裂穿心，只能做小件"
+        return "避开绺，能出一片"
+    return "整块收走，最便宜"
+
+def ensure_rind(i)
+    if SPIC[i] == none
+        make_rind(i)
+    return true
+
+// ---------- 绘图零件 ----------
+def panel(cv, x, y, w, h, fill, edge)
+    round_rect(cv, x, y, w, h, 10.0, edge)
+    round_rect(cv, x + 1.0, y + 1.0, w - 2.0, h - 2.0, 9.0, fill)
+    return true
+
+def button(cv, x, y, w, h, label, val, on, hot)
+    var fill = fc(34, 28, 22)
+    var edge = fc(54, 44, 34)
+    var tc = fc(212, 198, 174)
+    if hot
+        fill = fc(50, 40, 28)
+        edge = fc(198, 162, 76)
+        tc = fc(240, 228, 202)
+    if on == false
+        fill = fc(21, 17, 14)
+        edge = fc(34, 28, 24)
+        tc = fc(88, 78, 64)
+    panel(cv, x, y, w, h, fill, edge)
+    igfx.text(cv, x + 18.0, y + h / 2.0 - 9.0, label, 13, 1, tc)
+    if len(val) > 0
+        var vw = igfx.measure(cv, val, 12, 0)
+        igfx.text(cv, x + w - vw - 18.0, y + h / 2.0 - 8.0, val, 12, 0, fc(230, 198, 122))
+    return true
+
+// 钱怎么显示
+def money_s(v)
+    var n = int(v)
+    var neg = false
+    if n < 0
+        neg = true
+        n = 0 - n
+    var out = to_str(n)
+    if n >= 1000
+        var hi = int(n / 1000)
+        var lo = n % 1000
+        var t = to_str(lo)
+        while len(t) < 3
+            t = "0" + t
+        out = to_str(hi) + "," + t
+        if hi >= 1000
+            var h2 = int(hi / 1000)
+            var l2 = hi % 1000
+            var t2 = to_str(l2)
+            while len(t2) < 3
+                t2 = "0" + t2
+            out = to_str(h2) + "," + t2 + "," + t
+    if neg
+        return "-" + out
+    return out
+
+// ---------- 静态背景 ----------
+def build_bg()
+    BG = igfx.sub(W, H)
+    igfx.vgrad(BG, 0, H, fc(28, 22, 18), fc(10, 8, 7), 30)
+    var i = 0
+    while i < 40
+        igfx.rect(BG, 0.0, i * 16.0 + 40.0, W, 1.0, fc(22, 17, 14))
+        i = i + 1
+    // 顶条
+    igfx.rect(BG, 0, 0, W, 60.0, fc(19, 15, 12))
+    igfx.rect(BG, 0, 59.0, W, 1.0, fc(62, 48, 33))
+    igfx.text(BG, 22.0, 10.0, "解玉", 28, 1, fc(234, 220, 196))
+    igfx.text(BG, 80.0, 28.0, "JADE CUT　·　十二天", 9, 0, fc(124, 104, 82))
+    igfx.rect(BG, 22.0, 48.0, 34.0, 2.0, fc(198, 162, 76))
+    // 顶条右侧两个小格
+    igfx.text(BG, 600.0, 12.0, "身家", 9, 0, fc(118, 100, 82))
+    igfx.text(BG, 600.0, 30.0, "", 10, 0, fc(120, 100, 80))
+    igfx.rect(BG, 596.0, 14.0, 1.0, 32.0, fc(48, 38, 28))
+    igfx.text(BG, 720.0, 12.0, "日子", 9, 0, fc(118, 100, 82))
+    // 底条
+    igfx.rect(BG, 0, 558.0, W, 62.0, fc(15, 12, 10))
+    igfx.rect(BG, 0, 558.0, W, 1.0, fc(50, 40, 29))
+    return true
+
+// ---------- 标题页 ----------
+def build_title()
+    CVT = igfx.sub(W, H)
+    igfx.vgrad(CVT, 0, H, fc(26, 21, 18), fc(7, 6, 5), 30)
+    // 一盏灯打在台面上
+    var i = 0
+    while i < 26
+        var k = i / 25.0
+        var rr = 300.0 - k * 240.0
+        var cc = mixc([9, 7, 6], [44, 34, 24], 0.20 + k * 0.22)
+        ellipse(CVT, W / 2.0, 320.0, rr * 1.5, rr * 0.55, cc3(cc))
+        i = i + 1
+    igfx.text_c(CVT, W / 2.0, 62.0, "解玉", 66, 1, fc(6, 5, 4))
+    igfx.text_c(CVT, W / 2.0, 60.0, "解玉", 66, 1, fc(240, 228, 204))
+    igfx.rect(CVT, W / 2.0 - 150.0, 150.0, 300.0, 2.0, fc(198, 162, 76))
+    igfx.text_c(CVT, W / 2.0, 166.0, "JADE CUT　·　一刀穷，一刀富", 12, 0, fc(168, 140, 96))
+    igfx.text_c(CVT, W / 2.0, 214.0, "十二天，两千块本钱，一天四块石头。", 15, 0, fc(186, 172, 148))
+    igfx.text_c(CVT, W / 2.0, 242.0, "看皮、打灯、擦口，然后一刀下去。", 15, 0, fc(186, 172, 148))
+    igfx.text_c(CVT, W / 2.0, 270.0, "皮壳底下的东西，切之前谁都不知道。", 15, 0, fc(186, 172, 148))
+    // 三个术语
+    panel(CVT, 90.0, 316.0, 210.0, 96.0, fc(24, 19, 15), fc(48, 38, 28))
+    igfx.text(CVT, 106.0, 330.0, "松花", 13, 1, fc(200, 226, 190))
+    igfx.text(CVT, 106.0, 352.0, "皮上冒出的绿点。", 10, 0, fc(146, 132, 112))
+    igfx.text(CVT, 106.0, 370.0, "有松花，底下多半带色。", 10, 0, fc(146, 132, 112))
+    igfx.text(CVT, 106.0, 388.0, "但色浓不浓，还得切。", 10, 0, fc(120, 108, 92))
+    panel(CVT, 336.0, 316.0, 210.0, 96.0, fc(24, 19, 15), fc(48, 38, 28))
+    igfx.text(CVT, 352.0, 330.0, "蟒带", 13, 1, fc(200, 226, 190))
+    igfx.text(CVT, 352.0, 352.0, "皮上凸起的一条带。", 10, 0, fc(146, 132, 112))
+    igfx.text(CVT, 352.0, 370.0, "带子走得顺，色根就顺。", 10, 0, fc(146, 132, 112))
+    igfx.text(CVT, 352.0, 388.0, "切开可能是一条绿筋。", 10, 0, fc(120, 108, 92))
+    panel(CVT, 582.0, 316.0, 210.0, 96.0, fc(24, 19, 15), fc(48, 38, 28))
+    igfx.text(CVT, 598.0, 330.0, "绺", 13, 1, fc(226, 196, 196))
+    igfx.text(CVT, 598.0, 352.0, "石头上的裂。", 10, 0, fc(146, 132, 112))
+    igfx.text(CVT, 598.0, 370.0, "一条穿心绺，整块料就废了。", 10, 0, fc(146, 132, 112))
+    igfx.text(CVT, 598.0, 388.0, "取不出手镯，只能做摆件。", 10, 0, fc(120, 108, 92))
+    igfx.text_c(CVT, W / 2.0, 462.0, "打灯看水，擦口看色，下刀看命。", 14, 0, fc(160, 146, 124))
+    igfx.text_c(CVT, W / 2.0, 500.0, "本钱 " + money_s(2000) + "　·　十二天后结账", 12, 0, fc(126, 112, 94))
+    return true
+
+def draw_title_dyn(cv)
+    igfx.blit(cv, CVT, 0, 0)
+    var t = clock() * 2.0
+    var k = t - int(t / 2.0) * 2.0
+    if k > 1.0
+        k = 2.0 - k
+    var g = 168 + int(62 * k)
+    igfx.text_c(cv, W / 2.0, 556.0, "按 Enter 或点击开始", 15, 1, fc(g, 224, 176))
+    if BEST > 0
+        igfx.text_c(cv, W / 2.0, 590.0, "最高身家 " + money_s(BEST), 10, 0, fc(104, 92, 76))
+    return true
+
+// ---------- 商店 ----------
+def draw_shop(cv)
+    ensure_rind(PICK)
+    var i = 0
+    while i < NS
+        var y = 74.0 + i * 118.0
+        var hot = false
+        if i == PICK
+            hot = true
+        var fill = fc(30, 24, 19)
+        var edge = fc(50, 40, 30)
+        if hot
+            fill = fc(38, 30, 22)
+            edge = fc(198, 162, 76)
+        panel(cv, 18.0, y, 286.0, 110.0, fill, edge)
+        // 序号
+        igfx.text(cv, 30.0, y + 12.0, to_str(i + 1), 11, 0, fc(112, 94, 74))
+        igfx.text(cv, 52.0, y + 8.0, FARM_NAME[SFARM[i]], 17, 1, fc(230, 216, 192))
+        var ps = money_s(SPRICE[i])
+        var pw = igfx.measure(cv, ps, 15, 1)
+        igfx.text(cv, 292.0 - pw - 14.0, y + 10.0, ps, 15, 1, fc(232, 190, 110))
+        igfx.text(cv, 52.0, y + 36.0, to_str(int(SKG[i])) + "." + to_str(int(SKG[i] * 10.0) % 10) + " kg", 10, 0, fc(126, 110, 90))
+        igfx.text(cv, 52.0, y + 56.0, SHDESC[i], 10, 0, fc(150, 168, 138))
+        // 已做过什么
+        var tag = ""
+        if SLAMP[i]
+            tag = tag + "已打灯　"
+        if SRUB[i]
+            tag = tag + "已擦口"
+        if len(tag) > 0
+            igfx.text(cv, 52.0, y + 80.0, tag, 9, 0, fc(120, 150, 150))
+        i = i + 1
+    // 右侧大图
+    panel(cv, 316.0, 74.0, 546.0, 300.0, fc(23, 18, 15), fc(44, 36, 27))
+    // 台面影子
+    ellipse(cv, 589.0, 330.0, 150.0, 14.0, fc(16, 12, 10))
+    if SPIC[PICK] != none
+        igfx.blit_key(cv, SPIC[PICK], 409.0, 100.0, 0)
+    // 详情
+    igfx.text(cv, 336.0, 388.0, FARM_NAME[SFARM[PICK]] + "料", 20, 1, fc(232, 218, 194))
+    igfx.text(cv, 470.0, 394.0, FARM_DESC[SFARM[PICK]], 10, 0, fc(132, 118, 98))
+    var line = "皮壳：" + SHDESC[PICK]
+    igfx.text(cv, 336.0, 416.0, line, 10, 0, fc(150, 138, 118))
+    // 已知情报
+    var info = "什么都没看，只有一层皮。"
+    if SLAMP[PICK]
+        info = info + "　灯：" + lamp_note(PICK)
+    if SRUB[PICK]
+        info = info + "　擦口：" + COL_NAME[SCOL[PICK]]
+    igfx.text(cv, 336.0, 438.0, info, 10, 0, fc(120, 168, 158))
+    // 三个按钮
+    var b1 = "打灯看水"
+    var v1 = "500"
+    if SLAMP[PICK]
+        v1 = "已看过"
+    button(cv, 336.0, 462.0, 250.0, 40.0, b1, v1, MONEY >= 500, false)
+    var b2 = "擦个口看色"
+    var v2 = "900"
+    if SRUB[PICK]
+        v2 = "已擦过"
+    button(cv, 596.0, 462.0, 250.0, 40.0, b2, v2, MONEY >= 900, false)
+    var canbuy = MONEY >= SPRICE[PICK]
+    button(cv, 336.0, 512.0, 510.0, 42.0, "买下，切它", money_s(SPRICE[PICK]), canbuy, true)
+    return true
+
+def lamp_note(i)
+    var g = SGRADE[i]
+    if g == 0
+        return "光一点不走"
+    if g == 1
+        return "光停在皮上"
+    if g == 2
+        return "进去一层就散了"
+    if g == 3
+        return "透，边上发亮"
+    if g == 4
+        return "透，能看见灯头"
+    if g == 5
+        return "很透，光在里头走"
+    return "几乎全透，像一块冰"
+
+// ---------- 下刀 ----------
+def draw_cut(cv)
+    ensure_rind(PICK)
+    panel(cv, 20.0, 74.0, 590.0, 470.0, fc(24, 19, 16), fc(44, 36, 27))
+    igfx.text(cv, 40.0, 88.0, "下刀", 15, 1, fc(230, 216, 192))
+    igfx.text(cv, 88.0, 92.0, "A / D 移动刀口　空格 落刀", 10, 0, fc(126, 112, 92))
+    ellipse(cv, 315.0, 350.0, 175.0, 18.0, fc(17, 13, 11))
+    if SPIC[PICK] != none
+        igfx.blit_key(cv, SPIC[PICK], 135.0, 121.0, 0)
+    // 刀
+    var cx = CUTX
+    var yy = 130.0
+    while yy < 420.0
+        igfx.rect(cv, cx - 1.0, yy, 2.0, 10.0, fc(232, 226, 210))
+        yy = yy + 18.0
+    // 刀柄
+    igfx.rect(cv, cx - 3.0, 108.0, 6.0, 26.0, fc(70, 58, 44))
+    igfx.rect(cv, cx - 12.0, 104.0, 24.0, 6.0, fc(150, 130, 96))
+    // 切面预览：偏中更有肉
+    var d = cx - 315.0
+    if d < 0.0
+        d = 0.0 - d
+    var pct = 100 - int(d / 150.0 * 34.0)
+    igfx.text(cv, 40.0, 470.0, "刀口离中线 " + to_str(int(d)) + " · 保料约 " + to_str(pct) + "%", 11, 0, fc(150, 138, 116))
+    // 右侧
+    panel(cv, 626.0, 74.0, 236.0, 470.0, fc(23, 18, 15), fc(44, 36, 27))
+    igfx.text(cv, 646.0, 92.0, "切之前", 13, 1, fc(226, 212, 188))
+    igfx.text(cv, 646.0, 122.0, FARM_NAME[SFARM[PICK]] + "　" + to_str(int(SKG[PICK])) + " kg", 11, 0, fc(150, 136, 114))
+    igfx.text(cv, 646.0, 146.0, "皮上：" + SHDESC[PICK], 10, 0, fc(150, 168, 138))
+    igfx.text(cv, 646.0, 186.0, "这一刀下去", 10, 0, fc(112, 100, 82))
+    igfx.text(cv, 646.0, 208.0, "就没有回头路了。", 10, 0, fc(112, 100, 82))
+    igfx.text(cv, 646.0, 246.0, "买价 " + money_s(SPRICE[PICK]), 11, 0, fc(196, 160, 96))
+    igfx.text(cv, 646.0, 276.0, "手头 " + money_s(MONEY), 10, 0, fc(120, 108, 92))
+    // 切动画
+    if CUTT > 0.0
+        var k = CUTT / 0.55
+        if k > 1.0
+            k = 1.0
+        var sy = 130.0 + k * 290.0
+        igfx.rect(cv, 135.0, sy, 360.0, 3.0, fc(255, 250, 236))
+        igfx.rect(cv, 135.0, sy + 3.0, 360.0, 1.0, fc(210, 236, 220))
+    return true
+
+def draw_reveal(cv)
+    panel(cv, 20.0, 74.0, 560.0, 470.0, fc(24, 19, 16), fc(44, 36, 27))
+    igfx.text(cv, 40.0, 88.0, "解开了", 15, 1, fc(230, 216, 192))
+    ellipse(cv, 300.0, 340.0, 132.0, 16.0, fc(16, 12, 10))
+    if SFLESH[PICK] != none
+        igfx.blit_key(cv, SFLESH[PICK], 150.0, 200.0, 0)
+    // 涨还是垮
+    var gain = SVAL[PICK] > SPRICE[PICK]
+    var w = "切垮了"
+    var cw = fc(198, 120, 120)
+    if gain
+        w = "切涨了"
+        cw = fc(120, 224, 150)
+    igfx.text_c(cv, 300.0, 470.0, w, 30, 1, cw)
+    // 右侧
+    panel(cv, 596.0, 74.0, 266.0, 470.0, fc(23, 18, 15), fc(44, 36, 27))
+    igfx.text(cv, 616.0, 92.0, "看料", 13, 1, fc(226, 212, 188))
+    igfx.text(cv, 616.0, 122.0, "种水", 9, 0, fc(110, 98, 80))
+    igfx.text(cv, 616.0, 138.0, GRADE_NAME[SGRADE[PICK]], 19, 1, fc(232, 238, 226))
+    igfx.text(cv, 616.0, 166.0, GRADE_NOTE[SGRADE[PICK]], 10, 0, fc(140, 150, 132))
+    igfx.text(cv, 616.0, 196.0, "颜色", 9, 0, fc(110, 98, 80))
+    igfx.text(cv, 616.0, 212.0, COL_NAME[SCOL[PICK]], 19, 1, cc3(COL_RGB[SCOL[PICK]]))
+    igfx.text(cv, 616.0, 240.0, "色占 " + to_str(SPCT[PICK]) + "%", 10, 0, fc(140, 150, 132))
+    igfx.text(cv, 616.0, 270.0, "裂", 9, 0, fc(110, 98, 80))
+    var cr = "无"
+    if SCRACK[PICK] == 1
+        cr = "一条细绺"
+    if SCRACK[PICK] == 2
+        cr = "两条，穿了一半"
+    if SCRACK[PICK] == 3
+        cr = "穿心，废了"
+    igfx.text(cv, 616.0, 286.0, cr, 11, 0, fc(226, 196, 196))
+    igfx.text(cv, 616.0, 314.0, "棉", 9, 0, fc(110, 98, 80))
+    var ct = "干净"
+    if SCOTTON[PICK] == 1
+        ct = "有一点絮"
+    if SCOTTON[PICK] == 2
+        ct = "絮多，发闷"
+    if SCOTTON[PICK] == 3
+        ct = "一团一团的棉"
+    igfx.text(cv, 616.0, 330.0, ct, 11, 0, fc(210, 214, 202))
+    igfx.rect(cv, 616.0, 360.0, 226.0, 1.0, fc(50, 40, 30))
+    igfx.text(cv, 616.0, 372.0, "估价", 9, 0, fc(110, 98, 80))
+    igfx.text(cv, 616.0, 388.0, money_s(SVAL[PICK]), 22, 1, fc(228, 190, 112))
+    igfx.text(cv, 616.0, 420.0, "买价 " + money_s(SPRICE[PICK]), 10, 0, fc(130, 116, 96))
+    igfx.text_c(cv, 729.0, 500.0, "Enter 出料", 12, 1, fc(230, 206, 150))
+    return true
+
+// ---------- 出料 ----------
+def draw_work(cv)
+    panel(cv, 20.0, 74.0, 330.0, 470.0, fc(24, 19, 16), fc(44, 36, 27))
+    igfx.text(cv, 40.0, 88.0, "出料", 15, 1, fc(230, 216, 192))
+    if SFLESH[PICK] != none
+        igfx.blit_key(cv, SFLESH[PICK], 35.0, 130.0, 0)
+    igfx.text(cv, 40.0, 380.0, GRADE_NAME[SGRADE[PICK]] + "　" + COL_NAME[SCOL[PICK]] + "　" + to_str(SPCT[PICK]) + "%", 11, 0, fc(160, 148, 124))
+    igfx.text(cv, 40.0, 404.0, "这块料能做什么，你自己定。", 10, 0, fc(120, 108, 90))
+    igfx.text(cv, 40.0, 430.0, "越省料的，价钱越低。", 10, 0, fc(120, 108, 90))
+    // 四个加工
+    var names = ["取手镯", "磨戒面", "做挂件", "整块摆件"]
+    var i = 0
+    while i < 4
+        var y = 82.0 + i * 116.0
+        var v = work_value(PICK, i)
+        var ok = v > 0
+        var hot = false
+        if i == 0
+            hot = true
+        panel(cv, 366.0, y, 496.0, 104.0, fc(31, 25, 20), fc(52, 42, 32))
+        igfx.text(cv, 386.0, y + 12.0, names[i], 17, 1, fc(230, 216, 192))
+        igfx.text(cv, 386.0, y + 40.0, work_why(PICK, i), 10, 0, fc(140, 152, 132))
+        if ok
+            igfx.text(cv, 386.0, y + 62.0, "出手价", 9, 0, fc(110, 98, 80))
+            igfx.text(cv, 440.0, y + 56.0, money_s(v), 20, 1, fc(232, 196, 118))
+        else
+            igfx.text(cv, 386.0, y + 58.0, "这块料做不了", 11, 0, fc(150, 110, 100))
+        igfx.text(cv, 820.0, y + 40.0, to_str(i + 1), 14, 1, fc(96, 84, 68))
+        i = i + 1
+    return true
+
+def draw_end(cv)
+    igfx.rect(cv, 0, 60.0, W, 498.0, fc(12, 9, 8))
+    igfx.text_c(cv, W / 2.0, 130.0, "十二天到了", 34, 1, fc(238, 224, 200))
+    igfx.text_c(cv, W / 2.0, 180.0, "摊子收了，账得算一算。", 13, 0, fc(140, 126, 106))
+    igfx.text_c(cv, W / 2.0, 250.0, "最后身家", 10, 0, fc(110, 98, 80))
+    igfx.text_c(cv, W / 2.0, 276.0, money_s(MONEY), 46, 1, fc(232, 196, 118))
+    var pl = MONEY - 2000
+    var pt = "亏 " + money_s(0 - pl)
+    var pc = fc(198, 120, 120)
+    if pl >= 0
+        pt = "赚 " + money_s(pl)
+        pc = fc(120, 224, 150)
+    igfx.text_c(cv, W / 2.0, 340.0, pt + "　·　开过 " + to_str(SOLD) + " 块", 14, 0, pc)
+    igfx.text_c(cv, W / 2.0, 380.0, "最高身家 " + money_s(BEST), 12, 0, fc(126, 112, 94))
+    igfx.text_c(cv, W / 2.0, 450.0, "R 再来十二天　　Esc 收摊", 12, 0, fc(150, 136, 114))
+    return true
+
+// ---------- 交互 ----------
+def buy_stone(i)
+    if MONEY < SPRICE[i]
+        flash("钱不够")
+        return false
+    MONEY = MONEY - SPRICE[i]
+    PICK = i
+    CUTX = 315.0
+    CUTT = 0.0
+    make_flesh(i)
+    ST = "cut"
+    return true
+
+def do_cut()
+    var d = CUTX - 315.0
+    if d < 0.0
+        d = 0.0 - d
+    var mul = 1.0 - (d / 150.0) * 0.34
+    if mul < 0.55
+        mul = 0.55
+    SVAL[PICK] = int(SVAL[PICK] * mul)
+    ST = "reveal"
+    return true
+
+def sell_it(mode)
+    var v = work_value(PICK, mode)
+    if v <= 0
+        flash("这块料做不了这个")
+        return false
+    MONEY = MONEY + v
+    SOLD = SOLD + 1
+    if v > SPRICE[PICK] + 400
+        REP = REP + 1
+    flash("出料 " + money_s(v))
+    DAY = DAY + 1
+    if DAY > DAYS
+        ST = "end"
+        if MONEY > BEST
+            BEST = MONEY
+            isave.set_best("jademaster", BEST)
+    else
+        gen_all()
+        PICK = 0
+        ST = "shop"
+    return true
+
+def flash(s)
+    MSG = s
+    MSGT = 1.4
+    return true
+
+def in_rect(m, x, y, w, h)
+    if m["x"] >= x
+        if m["x"] <= x + w
+            if m["y"] >= y
+                if m["y"] <= y + h
+                    return true
+    return false
+
+def input(cv, dt)
+    var m = igfx.mouse(cv)
+    if ST == "title"
+        if pk13()
+            gen_all()
+            ST = "shop"
+        elif m["on"]
+            if igfx.click(cv)
+                gen_all()
+                ST = "shop"
+    elif ST == "shop"
+        if igfx.pressed(37)
+            PICK = PICK - 1
+            if PICK < 0
+                PICK = NS - 1
+        if igfx.pressed(39)
+            PICK = PICK + 1
+            if PICK >= NS
+                PICK = 0
+        if igfx.pressed(38)
+            PICK = PICK - 1
+            if PICK < 0
+                PICK = NS - 1
+        if igfx.pressed(40)
+            PICK = PICK + 1
+            if PICK >= NS
+                PICK = 0
+        var i = 0
+        while i < NS
+            var y = 74.0 + i * 118.0
+            if m["on"]
+                if in_rect(m, 18.0, y, 286.0, 110.0)
+                    if igfx.click(cv)
+                        PICK = i
+            i = i + 1
+        if m["on"]
+            if in_rect(m, 336.0, 462.0, 250.0, 40.0)
+                if igfx.click(cv)
+                    if SLAMP[PICK] == false
+                        if MONEY >= 500
+                            MONEY = MONEY - 500
+                            SLAMP[PICK] = true
+                            flash("灯： " + lamp_note(PICK))
+                        else
+                            flash("钱不够")
+            if in_rect(m, 596.0, 462.0, 250.0, 40.0)
+                if igfx.click(cv)
+                    if SRUB[PICK] == false
+                        if MONEY >= 900
+                            MONEY = MONEY - 900
+                            SRUB[PICK] = true
+                            flash("擦口： " + COL_NAME[SCOL[PICK]] + "　色占 " + to_str(SPCT[PICK]) + "%")
+                        else
+                            flash("钱不够")
+            if in_rect(m, 336.0, 512.0, 510.0, 42.0)
+                if igfx.click(cv)
+                    buy_stone(PICK)
+        if igfx.pressed(49)
+            if SLAMP[PICK] == false
+                if MONEY >= 500
+                    MONEY = MONEY - 500
+                    SLAMP[PICK] = true
+                    flash("灯： " + lamp_note(PICK))
+        if igfx.pressed(50)
+            if SRUB[PICK] == false
+                if MONEY >= 900
+                    MONEY = MONEY - 900
+                    SRUB[PICK] = true
+                    flash("擦口： " + COL_NAME[SCOL[PICK]] + "　色占 " + to_str(SPCT[PICK]) + "%")
+        if pk13()
+            buy_stone(PICK)
+    elif ST == "cut"
+        if CUTT <= 0.0
+            if m["on"]
+                CUTX = m["x"]
+            if igfx.key(65) or igfx.key(37)
+                CUTX = CUTX - 340.0 * dt
+            if igfx.key(68) or igfx.key(39)
+                CUTX = CUTX + 340.0 * dt
+            CUTX = clampf(CUTX, 175.0, 455.0)
+            if pk32()
+                CUTT = 0.001
+    elif ST == "reveal"
+        if pk13() or pk32()
+            ST = "work"
+    elif ST == "work"
+        if igfx.pressed(49)
+            sell_it(0)
+        if igfx.pressed(50)
+            sell_it(1)
+        if igfx.pressed(51)
+            sell_it(2)
+        if igfx.pressed(52)
+            sell_it(3)
+        var k = 0
+        while k < 4
+            var y = 82.0 + k * 116.0
+            if m["on"]
+                if in_rect(m, 366.0, y, 496.0, 104.0)
+                    if igfx.click(cv)
+                        sell_it(k)
+            k = k + 1
+    elif ST == "end"
+        if igfx.pressed(82)
+            MONEY = 2000
+            DAY = 1
+            SOLD = 0
+            REP = 0
+            gen_all()
+            PICK = 0
+            ST = "shop"
+    if igfx.pressed(27)
+        if ST == "title"
+            WANTQ = true
+        elif ST == "end"
+            WANTQ = true
+        elif ST == "shop"
+            WANTQ = true
+    return true
+
+// ---------- 主循环 ----------
+def draw_top(cv)
+    var ms = money_s(MONEY)
+    igfx.text(cv, 612.0, 26.0, ms, 22, 1, fc(234, 202, 128))
+    igfx.text(cv, 736.0, 26.0, "第 " + to_str(DAY) + " / " + to_str(DAYS) + " 天", 13, 0, fc(190, 176, 152))
+    var hint = ""
+    if ST == "shop"
+        hint = "← → 选石　1 打灯 500　2 擦口 900　Enter 买下切它　Esc 走人"
+    elif ST == "cut"
+        hint = "A / D 或鼠标 移刀口　空格 落刀"
+    elif ST == "reveal"
+        hint = "Enter 出料"
+    elif ST == "work"
+        hint = "1 手镯　2 戒面　3 挂件　4 摆件　·　选一样卖掉"
+    igfx.text(cv, 22.0, 578.0, hint, 11, 0, fc(140, 126, 106))
+    if MSGT > 0.0
+        var bw = igfx.measure(cv, MSG, 14, 1)
+        panel(cv, W / 2.0 - bw / 2.0 - 26.0, 500.0, bw + 52.0, 44.0, fc(28, 22, 17), fc(198, 162, 76))
+        igfx.text_c(cv, W / 2.0, 512.0, MSG, 14, 1, fc(236, 214, 172))
+    return true
+
+def main()
+    var cv = igfx.init(W, H, "解玉 JADE CUT")
+    if cv == none
+        print("窗口创建失败")
+        return 0
+    init_stones()
+    build_bg()
+    build_title()
+    isave.load_all()
+    BEST = isave.best("jademaster")
+    var DEMO = ""
+    if DEMO != ""
+        gen_all()
+        var t0 = clock()
+        ensure_rind(0)
+        ST = DEMO
+    var last = clock()
+    while igfx.quit(cv) == false
+        var now = clock()
+        var dt = now - last
+        last = now
+        if dt > 0.05
+            dt = 0.05
+        if dt < 0.0
+            dt = 0.0
+        input(cv, dt)
+        if WANTQ == true
+            break
+        if MSGT > 0.0
+            MSGT = MSGT - dt
+        if ST == "cut"
+            if CUTT > 0.0
+                CUTT = CUTT + dt
+                if CUTT > 0.62
+                    CUTT = 0.0
+                    do_cut()
+        if ST == "title"
+            draw_title_dyn(cv)
+        elif ST == "shop"
+            igfx.blit(cv, BG, 0, 0)
+            draw_shop(cv)
+            draw_top(cv)
+        elif ST == "cut"
+            igfx.blit(cv, BG, 0, 0)
+            draw_cut(cv)
+            draw_top(cv)
+        elif ST == "reveal"
+            igfx.blit(cv, BG, 0, 0)
+            draw_reveal(cv)
+            draw_top(cv)
+        elif ST == "work"
+            igfx.blit(cv, BG, 0, 0)
+            draw_work(cv)
+            draw_top(cv)
+        elif ST == "end"
+            igfx.blit(cv, BG, 0, 0)
+            draw_end(cv)
+        igfx.present(cv)
+    isave.set_best("jademaster", BEST)
+    igfx.close(cv)
+    return 0
+
+main()

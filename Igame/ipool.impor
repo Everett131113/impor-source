@@ -1,0 +1,86 @@
+// ============================================================
+// Igame 核心 · ipool（通用实体对象池，纯 Impor）
+// ------------------------------------------------------------
+// 子弹、敌人、飘字这类会反复生成/销毁的实体，不再每发新建 dict：
+// 池内固定槽位，回收后复用，避免每帧分配造成的 GC 压力（核显机器友好）。
+//
+// 实体是普通 dict，自带 "slot"（槽位号）和 "active"（是否存活）；
+// 取出来后由游戏自己填位置 / 速度 / 血量等字段，复用时记得重置自己用到的字段。
+//
+// 用法：
+//     var bullets = ipool.create(120)
+//     var b = ipool.obtain(bullets)
+//     if b != none
+//         b["x"] = x; b["y"] = y; b["vx"] = vx
+//     // 更新 / 绘制只遍历存活实体
+//     var list = ipool.alive(bullets)
+//     // 死亡回收
+//     ipool.recycle(bullets, b)
+// ============================================================
+
+def create(cap)
+    return { "items": [], "free": [], "cap": cap }
+
+// 取一个存活实体；池满返回 none。复用旧槽位时旧字段还在，调用方需自行重置。
+def obtain(pool)
+    if len(pool["free"]) > 0
+        var idx = arrpop(pool["free"])
+        var ent = pool["items"][idx]
+        ent["active"] = true
+        return ent
+    if len(pool["items"]) >= pool["cap"]
+        return none
+    var ne = { "slot": len(pool["items"]), "active": true }
+    arrappend(pool["items"], ne)
+    return ne
+
+// 回收一个实体，槽位回到空闲列表待复用。
+def recycle(pool, ent)
+    if ent == none
+        return false
+    ent["active"] = false
+    arrappend(pool["free"], ent["slot"])
+    return true
+
+// 当前存活实体列表（供 update / draw 遍历）。
+def alive(pool)
+    var out = []
+    var i = 0
+    while i < len(pool["items"])
+        var e = pool["items"][i]
+        if e["active"]
+            arrappend(out, e)
+        i = i + 1
+    return out
+
+// 全部回收（换关 / 重开时用）。
+def recycle_all(pool)
+    pool["free"] = []
+    var i = 0
+    while i < len(pool["items"])
+        pool["items"][i]["active"] = false
+        arrappend(pool["free"], i)
+        i = i + 1
+    return true
+
+// 存活数量。
+def count(pool)
+    var n = 0
+    var i = 0
+    while i < len(pool["items"])
+        if pool["items"][i]["active"]
+            n = n + 1
+        i = i + 1
+    return n
+
+// 池容量。
+def capacity(pool)
+    return pool["cap"]
+
+export create
+export obtain
+export recycle
+export alive
+export recycle_all
+export count
+export capacity

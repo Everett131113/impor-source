@@ -1,0 +1,5 @@
+// 别名包："涨潮线" -> lastwater
+// 用法：import 涨潮线  或者双击同名的 玩《涨潮线》.bat
+import launcher as lch
+
+lch.play_game("lastwater")

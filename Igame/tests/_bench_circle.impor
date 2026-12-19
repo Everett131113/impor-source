@@ -1,0 +1,31 @@
+// 圆 vs 方块：量一下 tianwen 那 30 颗星用哪种更划算
+import igfx
+
+def main()
+    var cv = igfx.init(400, 300, "bench circle")
+    var c = igfx.rgb(200, 210, 230)
+    var bg = igfx.rgb(7, 10, 20)
+    var i = 0
+    var t0 = 0.0
+    var n = 0
+    var acc = 0.0
+    while n < 5
+        igfx.clear(cv, bg)
+        t0 = clock()
+        i = 0
+        while i < 100
+            igfx.circle(cv, 20 + (i * 7) % 360, 20 + (i * 13) % 260, 1, c)
+            i = i + 1
+        acc = acc +(clock() - t0) * 1000.0
+        igfx.clear(cv, bg)
+        t0 = clock()
+        i = 0
+        while i < 100
+            igfx.rect(cv, 20 + (i * 7) % 360, 20 + (i * 13) % 260, 2, 2, c)
+            i = i + 1
+        print("circle100", int((acc / (n + 1)) * 1000.0) / 1000.0, "rect100", int((clock() - t0) * 1000.0) / 1000.0, "ms")
+        n = n + 1
+    igfx.close(cv)
+    return 0
+
+main()

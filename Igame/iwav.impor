@@ -1,0 +1,285 @@
+// ============================================================
+// Igame 原生运行时 · iwav（纯 Impor 波形合成 + WAV 落盘）
+// ------------------------------------------------------------
+// 不 import wave / array / numpy：
+//   * 采样用四则运算自己算（正弦用 imath.sin，噪声用 randi）
+//   * WAV 头自己拼字节，filewritebytes 写盘
+// 产物：<脚本目录>\wav\<名字>.wav（16 bit / 单声道）
+//
+// 性能要点：解释器里逐样本跑纯树遍历，采样量必须克制。
+//   * 同一个名字只要 wav 文件已存在，直接复用，不再重新合成；
+//   * 音乐/环境音可以用较低采样率（rt=11025），样本量减半，听感足够柔和；
+//   * 音效保持 22050 Hz。
+// ============================================================
+
+import imath
+
+var RATE = 22050
+var RATE_MUSIC = 11025
+var ST = { "dir": "", "cache": { }, "made": 0 }
+
+def _dir()
+    var d = ST["dir"]
+    if d != ""
+        return d
+    var d2 = "wav"
+    if fileexists(d2) == false
+        filemkdir(d2)
+    if fileexists(d2) == false
+        d2 = exedir() + "\\wav"
+        if fileexists(d2) == false
+            filemkdir(d2)
+    ST["dir"] = d2
+    return d2
+
+def dir()
+    return _dir()
+
+def _name_of(name)
+    return _dir() + "\\" + name + ".wav"
+
+// 16 bit 小端字节序列（filewritebytes 只吃 0..255）
+def _pcm_bytes(ints)
+    var out = []
+    var i = 0
+    while i < len(ints)
+        var v = ints[i]
+        if v < 0
+            v = v + 65536
+        var lo = v % 256
+        var hi = int(v / 256.0)
+        out.append(lo)
+        out.append(hi)
+        i = i + 1
+    return out
+
+def _u32(n)
+    var out = []
+    out.append(n % 256)
+    out.append(int(n / 256.0) % 256)
+    out.append(int(n / 65536.0) % 256)
+    out.append(int(n / 16777216.0) % 256)
+    return out
+
+def _u16(n)
+    var out = []
+    out.append(n % 256)
+    out.append(int(n / 256.0) % 256)
+    return out
+
+def _write_wav(path, ints, rt)
+    var n = len(ints)
+    var data = _pcm_bytes(ints)
+    var head = []
+    head.append(82)
+    head.append(73)
+    head.append(70)
+    head.append(70)
+    var chunk = 36 + n * 2
+    var c1 = _u32(chunk)
+    var i = 0
+    while i < 4
+        head.append(c1[i])
+        i = i + 1
+    head.append(87)
+    head.append(65)
+    head.append(86)
+    head.append(69)
+    head.append(102)
+    head.append(109)
+    head.append(116)
+    head.append(32)
+    var f1 = _u32(16)
+    i = 0
+    while i < 4
+        head.append(f1[i])
+        i = i + 1
+    head.append(1)
+    head.append(0)
+    head.append(1)
+    head.append(0)
+    var s1 = _u32(rt)
+    i = 0
+    while i < 4
+        head.append(s1[i])
+        i = i + 1
+    var s2 = _u32(rt * 2)
+    i = 0
+    while i < 4
+        head.append(s2[i])
+        i = i + 1
+    head.append(2)
+    head.append(0)
+    head.append(16)
+    head.append(0)
+    head.append(100)
+    head.append(97)
+    head.append(116)
+    head.append(97)
+    var d1 = _u32(n * 2)
+    i = 0
+    while i < 4
+        head.append(d1[i])
+        i = i + 1
+    i = 0
+    while i < len(data)
+        head.append(data[i])
+        i = i + 1
+    filewritebytes(path, head)
+    return path
+
+// 单段波形采样（不落盘）；rt = 采样率
+def synth(kind, freq, dur, amp, rt)
+    var n = int(rt * dur)
+    if n < 16
+        n = 16
+    var dt = 1.0 / rt
+    var up = 0.05
+    var dn = dur * 0.55
+    if dn < 0.02
+        dn = 0.02
+    var f2 = freq * 0.66 / dur
+    var out = []
+    var i = 0
+    while i < n
+        var t = i * dt
+        var w = 0.0
+        if kind == "noise"
+            w =(randi(0, 2000) / 1000.0 - 1.0) * 0.85
+        elif kind == "sweep"
+            w = imath.sin(imath.TAU *(freq * t - f2 * t * t * 0.5))
+        elif kind == "square"
+            if imath.sin(imath.TAU * freq * t) >= 0.0
+                w = 1.0
+            else
+                w = 0.0 - 1.0
+        elif kind == "tri"
+            var u = t * freq
+            w = 4.0 * imath.fabs(u - floor(u + 0.5)) - 1.0
+        else
+            w = imath.sin(imath.TAU * freq * t)
+        var a = t / up
+        var b =(dur - t) / dn
+        var e = a
+        if b < e
+            e = b
+        if e > 1.0
+            e = 1.0
+        if e < 0.0
+            e = 0.0
+        var s = int(w * e * amp * 32000.0)
+        if s > 32767
+            s = 32767
+        if s <-32768
+            s =-32768
+        out.append(s)
+        i = i + 1
+    return out
+
+// 多段拼接（中间 900 采样静音）
+def synth_seq(parts, rt)
+    var out = []
+    var pi = 0
+    while pi < len(parts)
+        var seg = synth(parts[pi][0], parts[pi][1], parts[pi][2], parts[pi][3], rt)
+        var si = 0
+        while si < len(seg)
+            out.append(seg[si])
+            si = si + 1
+        var gi = 0
+        while gi < 900
+            out.append(0)
+            gi = gi + 1
+        pi = pi + 1
+    return out
+
+// 已落盘就直接复用，避免在解释器里重复跑大采样循环
+def _reuse(name)
+    var cs = ST["cache"]
+    var p = cs.get(name)
+    if p != none
+        return p
+    var path = _name_of(name)
+    if fileexists(path)
+        cs[name] = path
+        return path
+    return none
+
+def make(name, kind, freq, dur, amp)
+    var old = _reuse(name)
+    if old != none
+        return old
+    var path = _name_of(name)
+    var ints = synth(kind, freq, dur, amp, RATE)
+    _write_wav(path, ints, RATE)
+    ST["cache"][name] = path
+    ST["made"] = ST["made"] + 1
+    return path
+
+// 音乐/环境音：低采样率生成，样本量减半
+def make_music(name, kind, freq, dur, amp)
+    var old = _reuse(name)
+    if old != none
+        return old
+    var path = _name_of(name)
+    var ints = synth(kind, freq, dur, amp, RATE_MUSIC)
+    _write_wav(path, ints, RATE_MUSIC)
+    ST["cache"][name] = path
+    ST["made"] = ST["made"] + 1
+    return path
+
+def make_seq(name, parts)
+    var old = _reuse(name)
+    if old != none
+        return old
+    var path = _name_of(name)
+    _write_wav(path, synth_seq(parts, RATE), RATE)
+    ST["cache"][name] = path
+    ST["made"] = ST["made"] + 1
+    return path
+
+// 音乐连音/琶音：低采样率生成
+def make_seq_music(name, parts)
+    var old = _reuse(name)
+    if old != none
+        return old
+    var path = _name_of(name)
+    _write_wav(path, synth_seq(parts, RATE_MUSIC), RATE_MUSIC)
+    ST["cache"][name] = path
+    ST["made"] = ST["made"] + 1
+    return path
+
+def path_of(name)
+    return ST["cache"].get(name)
+
+// 接管外部已有的 wav：把文件放进 wav 目录并同名，即可直接交给 iaudio 播
+def adopt(name)
+    return _reuse(name)
+
+def file_list()
+    var out = []
+    var keys = ST["cache"].keys()
+    var i = 0
+    while i < len(keys)
+        out.append(keys[i])
+        i = i + 1
+    return out
+
+def made()
+    return ST["made"]
+
+def rate()
+    return RATE
+
+export dir
+export synth
+export synth_seq
+export make
+export make_music
+export make_seq
+export make_seq_music
+export path_of
+export adopt
+export file_list
+export made
+export rate

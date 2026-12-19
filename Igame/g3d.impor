@@ -1,0 +1,417 @@
+// ============================================================
+// Igame 扩展库 · g3d（伪 3D / 低多边形，纯 Impor 实现）
+// ------------------------------------------------------------
+// 不依赖 numpy、不依赖 pygame。全部数学在 Impor 里算，最后用 tkinter Canvas
+// 的 create_polygon 画「四边形」，图元放池里复用（每帧只改坐标和颜色）。
+//
+// 管线：世界坐标 → 相机基向量（yaw/pitch）→ 透视投影 → 背面剔除 → 近平面裁剪
+//       → 按深度排序 → 法线平涂光照 → 距离雾
+//
+// 用法：
+//     var cam = g3d.cam(0.0, 130.0, 300.0, 180.0, 12.0, 64.0, 4.0)
+//     var ground = g3d.mesh_checker(880.0, 8, 0.0, [22,56,56], [27,68,66])
+//     var cube = g3d.mesh_box(90.0, 90.0, 90.0, [90,220,200])
+//     g3d.mesh_place(cube, 0.0, 45.0, 0.0)
+//     g3d.draw(cv, cam, [ground, cube], 1440, 900, "m3d")     // 每帧调用
+//     g3d.stats("m3d")     // {"faces":…, "ms":…}
+// ------------------------------------------------------------
+// 性能口径：约 60~80 面 ≈ 25~35 ms/帧。纯 Impor 解释器每帧大约跑 5000~6000 次运算，
+// 面数就是帧率。做实时场景建议 ≤ 60 面；静态展示可以到 150 面。
+// ============================================================
+
+import math
+import time
+
+var LIGHT = [-0.42, -0.66, -0.62]
+var FOG = [7, 16, 19]
+var POOL = {}
+var STAT = {}
+
+def _clamp(t, lo, hi)
+    var v = t
+    if v < lo
+        v = lo
+    if v > hi
+        v = hi
+    return v
+
+def vadd(a, b)
+    return [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+
+def vsub(a, b)
+    return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+
+def vmul(a, k)
+    return [a[0] * k, a[1] * k, a[2] * k]
+
+def vdot(a, b)
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+def vcross(a, b)
+    return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
+def vlen(a)
+    return math.sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2])
+
+def vnorm(a)
+    var l = vlen(a)
+    if l < 0.00001
+        return [0.0, 0.0, 1.0]
+    return [a[0] / l, a[1] / l, a[2] / l]
+
+def mixc(a, b, t)
+    var k = _clamp(t, 0.0, 1.0)
+    return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k]
+
+def paint(c)
+    var r = round(_clamp(c[0], 0.0, 255.0))
+    var g = round(_clamp(c[1], 0.0, 255.0))
+    var b = round(_clamp(c[2], 0.0, 255.0))
+    return rgb(r, g, b)
+
+// ---------------- 相机 ----------------
+
+def cam(x, y, z, yaw, pitch, fov, near)
+    return {"p": [x, y, z], "yaw": yaw, "pitch": pitch, "fov": fov, "near": near}
+
+def cam_look(c, tx, ty, tz)
+    var dx = tx - c["p"][0]
+    var dy = ty - c["p"][1]
+    var dz = tz - c["p"][2]
+    var d2 = math.sqrt(dx * dx + dz * dz)
+    var yaw = 0.0
+    if d2 > 0.0001
+        yaw = math.degrees(math.atan2(dx, dz))
+    c["yaw"] = yaw
+    c["pitch"] = math.degrees(math.atan2(dy, d2))
+    return c
+
+def orbit(c, cx, cy, cz, radius, deg, height)
+    var yw = math.radians(deg)
+    c["p"][0] = cx + radius * math.sin(yw)
+    c["p"][1] = cy + height
+    c["p"][2] = cz + radius * math.cos(yw)
+    return cam_look(c, cx, cy, cz)
+
+// ---------------- 网格 ----------------
+
+def mesh_empty(col)
+    return {"v": [], "f": [], "c": col, "fc": [], "n": [], "g": [], "cen": [0.0, 0.0, 0.0]}
+
+def _finish(m)
+    var cnt = len(m["v"])
+    var cx = 0.0
+    var cy = 0.0
+    var cz = 0.0
+    var i = 0
+    while i < cnt
+        cx = cx + m["v"][i][0]
+        cy = cy + m["v"][i][1]
+        cz = cz + m["v"][i][2]
+        i = i + 1
+    var cen = [cx / cnt, cy / cnt, cz / cnt]
+    m["cen"] = cen
+    var fi = 0
+    while fi < len(m["f"])
+        var ids = m["f"][fi]
+        var p0 = m["v"][ids[0]]
+        var p1 = m["v"][ids[1]]
+        var p2 = m["v"][ids[2]]
+        var p3 = m["v"][ids[3]]
+        var nr = vnorm(vcross(vsub(p1, p0), vsub(p2, p0)))
+        var gc = vmul(vadd(vadd(p0, p1), vadd(p2, p3)), 0.25)
+        if vdot(nr, vsub(gc, cen)) < 0.0
+            nr = vmul(nr, -1.0)
+        m["n"].append(nr)
+        m["g"].append(gc)
+        fi = fi + 1
+    return m
+
+def mesh_box(sx, sy, sz, col)
+    var m = mesh_empty(col)
+    var hx = sx / 2.0
+    var hy = sy / 2.0
+    var hz = sz / 2.0
+    m["v"].append([-hx, -hy, -hz])
+    m["v"].append([hx, -hy, -hz])
+    m["v"].append([hx, hy, -hz])
+    m["v"].append([-hx, hy, -hz])
+    m["v"].append([-hx, -hy, hz])
+    m["v"].append([hx, -hy, hz])
+    m["v"].append([hx, hy, hz])
+    m["v"].append([-hx, hy, hz])
+    m["f"].append([4, 5, 6, 7])
+    m["f"].append([1, 0, 3, 2])
+    m["f"].append([5, 1, 2, 6])
+    m["f"].append([0, 4, 7, 3])
+    m["f"].append([3, 7, 6, 2])
+    m["f"].append([0, 1, 5, 4])
+    return _finish(m)
+
+def _grid_head(size, cells, y, col)
+    var m = mesh_empty(col)
+    var step = size / cells
+    var half = size / 2.0
+    var base = 0.0 - half
+    var i = 0
+    while i <= cells
+        var j = 0
+        while j <= cells
+            m["v"].append([base + i * step, y, base + j * step])
+            j = j + 1
+        i = i + 1
+    var row = cells + 1
+    i = 0
+    while i < cells
+        var j2 = 0
+        while j2 < cells
+            var a = i * row + j2
+            m["f"].append([a, a + 1, a + row + 1, a + row])
+            j2 = j2 + 1
+        i = i + 1
+    return m
+
+def mesh_grid(size, cells, y, col)
+    var m = _grid_head(size, cells, y, col)
+    var mm = _finish(m)
+    mm["cen"] = [0.0, y - 1.0, 0.0]
+    return mm
+
+def mesh_checker(size, cells, y, ca, cb)
+    var m = _grid_head(size, cells, y, ca)
+    var i = 0
+    while i < cells
+        var j = 0
+        while j < cells
+            var par = i - int(i / 2.0) * 2 + j - int(j / 2.0) * 2
+            if par == 1
+                m["fc"].append(cb)
+            else
+                m["fc"].append(ca)
+            j = j + 1
+        i = i + 1
+    var mm = _finish(m)
+    mm["cen"] = [0.0, y - 1.0, 0.0]
+    return mm
+
+def mesh_sphere(r, seg, ring, col)
+    var m = mesh_empty(col)
+    var i = 0
+    var j = 0
+    while i <= ring
+        var phi = math.radians(-90.0 + 180.0 * i / ring)
+        var yy = r * math.sin(phi)
+        var rr = r * math.cos(phi)
+        j = 0
+        while j < seg
+            var th = math.radians(360.0 * j / seg)
+            m["v"].append([rr * math.cos(th), yy, rr * math.sin(th)])
+            j = j + 1
+        i = i + 1
+    i = 0
+    while i < ring
+        j = 0
+        while j < seg
+            var j2 = j + 1
+            if j2 >= seg
+                j2 = 0
+            var a = i * seg + j
+            var b = i * seg + j2
+            var c2 = (i + 1) * seg + j2
+            var d = (i + 1) * seg + j
+            m["f"].append([a, b, c2, d])
+            j = j + 1
+        i = i + 1
+    return _finish(m)
+
+def mesh_cyl(r, h, seg, col)
+    var m = mesh_empty(col)
+    var i = 0
+    while i < seg
+        var th = math.radians(360.0 * i / seg)
+        m["v"].append([r * math.cos(th), -h / 2.0, r * math.sin(th)])
+        i = i + 1
+    i = 0
+    while i < seg
+        var th2 = math.radians(360.0 * i / seg)
+        m["v"].append([r * math.cos(th2), h / 2.0, r * math.sin(th2)])
+        i = i + 1
+    i = 0
+    while i < seg
+        var j = i + 1
+        if j >= seg
+            j = 0
+        m["f"].append([i, j, j + seg, i + seg])
+        i = i + 1
+    return _finish(m)
+
+def mesh_move(m, dx, dy, dz)
+    var vs = m["v"]
+    var i = 0
+    while i < len(vs)
+        vs[i][0] = vs[i][0] + dx
+        vs[i][1] = vs[i][1] + dy
+        vs[i][2] = vs[i][2] + dz
+        i = i + 1
+    var gs = m["g"]
+    i = 0
+    while i < len(gs)
+        gs[i][0] = gs[i][0] + dx
+        gs[i][1] = gs[i][1] + dy
+        gs[i][2] = gs[i][2] + dz
+        i = i + 1
+    var ce = m["cen"]
+    ce[0] = ce[0] + dx
+    ce[1] = ce[1] + dy
+    ce[2] = ce[2] + dz
+    return m
+
+def mesh_center(m)
+    return m["cen"]
+
+def mesh_place(m, x, y, z)
+    var ce = m["cen"]
+    return mesh_move(m, x - ce[0], y - ce[1], z - ce[2])
+
+// ---------------- 渲染（tkinter Canvas） ----------------
+
+def draw(cv, c, meshes, w, h, tag)
+    var t0 = time.time()
+    var yw = math.radians(c["yaw"])
+    var pt = math.radians(c["pitch"])
+    var cyw = math.cos(yw)
+    var syw = math.sin(yw)
+    var cpt = math.cos(pt)
+    var spt = math.sin(pt)
+    var b0x = cyw
+    var b0y = 0.0
+    var b0z = -syw
+    var b2x = syw * cpt
+    var b2y = spt
+    var b2z = cyw * cpt
+    // b1 = b2 × b0（上方向）
+    var b1x = b2y * b0z - b2z * b0y
+    var b1y = b2z * b0x - b2x * b0z
+    var b1z = b2x * b0y - b2y * b0x
+    var cpx = c["p"][0]
+    var cpy = c["p"][1]
+    var cpz = c["p"][2]
+    var fp = (h / 2.0) / math.tan(math.radians(c["fov"]) / 2.0)
+    var near = c["near"]
+    var ll = math.sqrt(LIGHT[0] * LIGHT[0] + LIGHT[1] * LIGHT[1] + LIGHT[2] * LIGHT[2])
+    var lx = LIGHT[0] / ll
+    var ly = LIGHT[1] / ll
+    var lz = LIGHT[2] / ll
+    var hw = w / 2.0
+    var hh = h / 2.0
+    var fs = []
+    var mi = 0
+    while mi < len(meshes)
+        var m = meshes[mi]
+        var vs = m["v"]
+        var cnt = len(vs)
+        var tv = []
+        var i = 0
+        while i < cnt
+            var vv = vs[i]
+            var rx = vv[0] - cpx
+            var ry = vv[1] - cpy
+            var rz = vv[2] - cpz
+            tv.append([rx * b0x + ry * b0y + rz * b0z, rx * b1x + ry * b1y + rz * b1z, rx * b2x + ry * b2y + rz * b2z])
+            i = i + 1
+        var ns = m["n"]
+        var gs = m["g"]
+        var fcs = m["fc"]
+        var mc = m["c"]
+        var hasfc = false
+        if len(fcs) == len(m["f"])
+            hasfc = true
+        var fi = 0
+        while fi < len(m["f"])
+            var nr = ns[fi]
+            var gc = gs[fi]
+            if nr[0] * (cpx - gc[0]) + nr[1] * (cpy - gc[1]) + nr[2] * (cpz - gc[2]) > 0.0
+                var ids = m["f"][fi]
+                var q0 = tv[ids[0]]
+                var q1 = tv[ids[1]]
+                var q2 = tv[ids[2]]
+                var q3 = tv[ids[3]]
+                if q0[2] >= near and q1[2] >= near and q2[2] >= near and q3[2] >= near
+                    var x0 = hw + fp * q0[0] / q0[2]
+                    var y0 = hh - fp * q0[1] / q0[2]
+                    var x1 = hw + fp * q1[0] / q1[2]
+                    var y1 = hh - fp * q1[1] / q1[2]
+                    var x2 = hw + fp * q2[0] / q2[2]
+                    var y2 = hh - fp * q2[1] / q2[2]
+                    var x3 = hw + fp * q3[0] / q3[2]
+                    var y3 = hh - fp * q3[1] / q3[2]
+                    if x0 > -160.0 or x1 > -160.0 or x2 > -160.0 or x3 > -160.0
+                        if y0 > -160.0 or y1 > -160.0 or y2 > -160.0 or y3 > -160.0
+                            if x0 < w + 160.0 or x1 < w + 160.0 or x2 < w + 160.0 or x3 < w + 160.0
+                                if y0 < h + 160.0 or y1 < h + 160.0 or y2 < h + 160.0 or y3 < h + 160.0
+                                    var lit = 0.62 + 0.46 * (0.50 + 0.50 * (nr[0] * lx + nr[1] * ly + nr[2] * lz))
+                                    var dz = (q0[2] + q1[2] + q2[2] + q3[2]) * 0.25
+                                    var fog = dz / 1900.0
+                                    if fog < 0.0
+                                        fog = 0.0
+                                    if fog > 0.30
+                                        fog = 0.30
+                                    var base = mc
+                                    if hasfc
+                                        base = fcs[fi]
+                                    var cr = base[0] * lit
+                                    var cg2 = base[1] * lit
+                                    var cb = base[2] * lit
+                                    cr = cr + (FOG[0] - cr) * fog
+                                    cg2 = cg2 + (FOG[1] - cg2) * fog
+                                    cb = cb + (FOG[2] - cb) * fog
+                                    fs.append([dz, x0, y0, x1, y1, x2, y2, x3, y3, paint([cr, cg2, cb])])
+            fi = fi + 1
+        mi = mi + 1
+    fs.sort()
+    var pool = []
+    try
+        pool = POOL[tag]
+    catch err
+        pool = []
+        POOL[tag] = pool
+    var used = 0
+    var idx = len(fs) - 1
+    while idx >= 0
+        var e = fs[idx]
+        var ok = false
+        if used < len(pool)
+            try
+                cv.coords(pool[used], e[1], e[2], e[3], e[4], e[5], e[6], e[7], e[8])
+                cv.itemconfigure(pool[used], {"fill": e[9]})
+                ok = true
+            catch err
+                ok = false
+        if ok == false
+            var id = cv.create_polygon(e[1], e[2], e[3], e[4], e[5], e[6], e[7], e[8], {"fill": e[9], "outline": "", "tags": tag})
+            if used < len(pool)
+                pool[used] = id
+            else
+                pool.append(id)
+        used = used + 1
+        idx = idx - 1
+    var k = used
+    while k < len(pool)
+        try
+            cv.itemconfigure(pool[k], {"state": "hidden"})
+        catch err
+            var z3 = 0
+        k = k + 1
+    STAT[tag] = {"faces": used, "ms": (time.time() - t0) * 1000.0}
+    return used
+
+def stats(tag)
+    try
+        return STAT[tag]
+    catch err
+        return none
+
+def clear(cv, tag)
+    cv.delete(tag)
+    POOL[tag] = []
+    return true

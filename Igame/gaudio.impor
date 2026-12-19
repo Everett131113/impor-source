@@ -1,0 +1,113 @@
+// ============================================================
+// Igame 扩展库 · gaudio（音频，兼容旧 API 的薄壳）
+// ------------------------------------------------------------
+// 3.6 起不再自己合成、也不再走 winsound（单通道，会掐断 BGM）：
+//   make / make_seq  → 转给 iwav 合成落盘
+//   play             → 转给 iaudio（MCI 多别名，和 BGM 共存）
+// 公开函数名与签名保持不变，老代码 import gaudio 不用改。
+// ============================================================
+
+import iwav
+import iaudio
+
+var ST = { "ready": false, "err": "", "count": 0, "plays": 0 }
+
+def init()
+    var ok = iaudio.is_ready()
+    ST["ready"] = ok
+    if ok == false
+        ST["err"] = iaudio.last_err()
+    return ok
+
+def is_ready()
+    init()
+    return ST["ready"]
+
+def last_err()
+    return ST["err"]
+
+def temp_dir()
+    return iwav.dir()
+
+def backend()
+    return "iaudio.mci"
+
+def make(name, kind, freq, dur, amp)
+    return iwav.make(name, kind, freq, dur, amp)
+
+def make_seq(name, parts)
+    return iwav.make_seq(name, parts)
+
+def play(name)
+    if iaudio.play(name, false)
+        ST["plays"] = ST["plays"] + 1
+        return true
+    ST["err"] = iaudio.last_err()
+    return false
+
+def stop_all()
+    return iaudio.stop_all()
+
+def beep(freq)
+    ST["count"] = ST["count"] + 1
+    var nm = "b" + to_str(ST["count"])
+    iwav.make(nm, "sine", freq, 0.10, 0.75)
+    play(nm)
+    return nm
+
+def hit()
+    iwav.make("hit", "noise", 500.0, 0.14, 1.0)
+    play("hit")
+    return "hit"
+
+def coin()
+    iwav.make_seq("coin",[["square", 988.0, 0.07, 0.6],["square", 1319.0, 0.10, 0.6]])
+    play("coin")
+    return "coin"
+
+def lose()
+    iwav.make("lose", "sweep", 420.0, 0.55, 0.8)
+    play("lose")
+    return "lose"
+
+def win()
+    iwav.make_seq("win",[["tri", 523.0, 0.16, 0.7],["tri", 784.0, 0.16, 0.7],["tri", 1047.0, 0.26, 0.85]])
+    play("win")
+    return "win"
+
+def play_note(freq)
+    var nm = "n" + to_str(int(freq))
+    iwav.make(nm, "sine", freq, 0.24, 0.6)
+    play(nm)
+    return nm
+
+def scale(base, count)
+    var i = 0
+    var last = ""
+    var f = base
+    while i < count
+        last = play_note(f)
+        f = f * 1.059463
+        i = i + 1
+    return last
+
+def file_list()
+    return iwav.file_list()
+
+export init
+export is_ready
+export last_err
+export temp_dir
+export backend
+export make
+export make_seq
+export play
+export stop_all
+export beep
+export hit
+export coin
+export lose
+export win
+export play_note
+export scale
+export file_list

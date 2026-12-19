@@ -1,0 +1,14 @@
+{
+  "allow": [
+    "kernel32.dll",
+    "user32.dll",
+    "gdi32.dll",
+    "msimg32.dll",
+    "winmm.dll",
+    "ws2_32.dll",
+    "rain3d.dll",
+    "zxwin64.dll",
+    "zxsky64.dll",
+    "zxciv64.dll"
+  ]
+}

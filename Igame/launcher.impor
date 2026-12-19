@@ -1,0 +1,87 @@
+// Igame 库 · 启动器
+// 游戏在「独立进程」里跑：游戏自己的全局状态不受模块导入影响，
+// 也不会把调用方卡在游戏的 mainloop 里 —— 这里调用后立刻返回，游戏窗口照常弹出。
+//
+// 用法（包入口里）：import launcher as lch   然后 lch.play() / lch.play_game("lifeline")
+// 2026-12-12 接管整理：映射表补齐到 31 款，路径统一用 /，id 与中文名都能查。
+
+import std.process as proc
+
+var SPAWN = "C:\Users\41482\Desktop\Impor_Master_Files\Igame\launch_game.py"
+
+// 一张表管到底：[id, 中文名, 入口脚本]，中文名允许带空格（与 igames 里一致）
+var TABLE = [
+    ["menu", "游戏大厅", "games/menu/game.impor"],
+    ["night", "Impor的午夜后宫", "games/night/night.impor"],
+    ["lex2048", "词法2048", "games/lex2048/game.impor"],
+    ["lexrain", "词法雨躲袭", "games/lexrain/game.impor"],
+    ["rush", "狂奔 3D", "games/rush/game.impor"],
+    ["lastdef", "最后的防线", "games/lastdef/game.impor"],
+    ["lifetree", "点亮生命树", "games/lifetree/native.impor"],
+    ["lifeline", "抢救生命线", "games/lifeline/game.impor"],
+    ["biocomp", "生化公司", "games/biocomp/game.impor"],
+    ["netduel", "联机对决", "games/netduel/game.impor"],
+    ["coopdef", "协作守防线", "games/coopdef/game.impor"],
+    ["rogue", "地牢远征", "games/rogue/game.impor"],
+    ["xiangqi", "中国象棋", "games/xiangqi/game.impor"],
+    ["lexmelon", "词法大西瓜", "games/lexmelon/game.impor"],
+    ["dawn", "当朝阳穿过地平线", "games/dawn/game.impor"],
+    ["radio", "雨夜电台", "games/radio/game.impor"],
+    ["lasttrain", "末班车", "games/lasttrain/lasttrain.impor"],
+    ["twentyfive", "二万五千里", "games/twentyfive/game.impor"],
+    ["lms3d", "二万五千里 3D", "games/lms3d/game.impor"],
+    ["longmarch", "伟大的长征", "games/longmarch/game.impor"],
+    ["jademaster", "解玉", "games/jademaster/game.impor"],
+    ["civ", "万世", "games/civ/game.impor"],
+    ["moba", "雨夜峡谷 · 三路", "games/moba/game.impor"],
+    ["ring", "雨夜擂台", "games/ring/game.impor"],
+    ["delta", "雨夜行动", "games/delta/game.impor"],
+    ["blackout", "跳闸", "games/blackout/game.impor"],
+    ["lastwater", "涨潮线", "games/lastwater/game.impor"],
+    ["rainwalk", "雨夜漫游", "games/rainwalk/game.impor"],
+    ["lamp", "灯", "games/lamp/game.impor"],
+    ["demolish", "拆", "games/demolish/game.impor"],
+    ["codecity", "指令之城", "games/codecity/game.impor"],
+    ["tianwen", "观星", "games/tianwen/game.impor"]
+]
+
+// 几个口语叫法的兜底别名：[叫法, 正式 id]
+var ALIAS = [
+    ["午夜后宫", "night"],
+    ["协作防线", "coopdef"],
+    ["长征", "longmarch"],
+    ["雨夜峡谷三路", "moba"],
+    ["狂奔", "rush"],
+    ["二万五千里3D", "lms3d"]
+]
+
+def game_path(name)
+    var key = name
+    var a = 0
+    while a < len(ALIAS)
+        if ALIAS[a][0] == key
+            key = ALIAS[a][1]
+        a = a + 1
+    var i = 0
+    while i < len(TABLE)
+        var g = TABLE[i]
+        if g[0] == key or g[1] == key
+            return g[2]
+        i = i + 1
+    return "games/menu/game.impor"
+
+def play_game(name)
+    var rel = game_path(name)
+    // 首选：交给 launch_game.py 起独立进程，约 0.2 秒返回
+    var rc = proc.run("py -3.11 -X utf8 \"" + SPAWN + "\" \"" + rel + "\"")
+    if rc != 0
+        // 系统 Python 不可用时退回 impor 命令（会阻塞到关窗）
+        rc = proc.run("impor run \"" + rel + "\"")
+    return rc
+
+def play()
+    return play_game("menu")
+
+export play
+export play_game
+export game_path

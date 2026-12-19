@@ -1,0 +1,5 @@
+// 别名包："二万五千里3D" -> lms3d
+// 用法：import 二万五千里3D  或者双击同名的 玩《二万五千里3D》.bat
+import launcher as lch
+
+lch.play_game("lms3d")

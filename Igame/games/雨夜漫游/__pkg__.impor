@@ -1,0 +1,5 @@
+// 别名包："雨夜漫游" -> rainwalk
+// 用法：import 雨夜漫游  或者双击同名的 玩《雨夜漫游》.bat
+import launcher as lch
+
+lch.play_game("rainwalk")

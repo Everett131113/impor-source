@@ -1,0 +1,5 @@
+// 别名包："万世" -> civ
+// 用法：import 万世  或者双击同名的 玩《万世》.bat
+import launcher as lch
+
+lch.play_game("civ")

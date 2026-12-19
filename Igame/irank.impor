@@ -1,0 +1,142 @@
+// ============================================================
+// Igame 核心 · irank（本地排行榜，纯 Impor）
+// ------------------------------------------------------------
+// 每款游戏一份 Top 10，条目以 `name:score;name:score` 存在 isave。
+// 纯文本、无第三方依赖；分数高者在前，同分先入榜者在前。
+//
+// 用法：
+//     import irank
+//     irank.add("lastdef", "玩家", 120)
+//     var rows = irank.list("lastdef")
+// ============================================================
+
+import isave
+
+var SIZE = 10
+
+def _parse(game)
+    var raw = isave.get_str(game, "rank", "")
+    var rows = []
+    if len(raw) == 0
+        return rows
+    var entries = strsplit(raw, ";")
+    var i = 0
+    while i < len(entries)
+        if len(entries[i]) > 0
+            var p = strfind(entries[i], ":")
+            if p >= 0
+                var nm = strcut(entries[i], 0, p)
+                var sc = to_num(strcut(entries[i], p + 1, len(entries[i])))
+                arrappend(rows,[nm, sc])
+        i = i + 1
+    return rows
+
+def _write(game, rows)
+    var parts = []
+    var i = 0
+    while i < len(rows)
+        arrappend(parts, rows[i][0] + ":" + to_str(rows[i][1]))
+        i = i + 1
+    isave.put(game, "rank", strjoin(parts, ";"))
+    return true
+
+// 冒泡按分数降序（榜不长，足够简单）
+def _sort(rows)
+    var n = len(rows)
+    var i = 0
+    while i < n - 1
+        var j = 0
+        while j < n - 1 - i
+            if rows[j][1] < rows[j + 1][1]
+                var tmp = rows[j]
+                rows[j] = rows[j + 1]
+                rows[j + 1] = tmp
+            j = j + 1
+        i = i + 1
+    return rows
+
+// 入榜，返回名次（0 起）；未上榜返回 -1
+def add(game, name, score)
+    var rows = _parse(game)
+    arrappend(rows,[name, score])
+    _sort(rows)
+    var rank =-1
+    var i = 0
+    while i < len(rows)
+        if rows[i][0] == name
+            if rows[i][1] == score
+                rank = i
+        i = i + 1
+    var kept = []
+    var k = 0
+    while k < len(rows)
+        if k < SIZE
+            arrappend(kept, rows[k])
+        k = k + 1
+    _write(game, kept)
+    return rank
+
+def list_rows(game)
+    return _parse(game)
+
+// 序列化成线上载荷：name:score;name:score（供联机同步发送）
+def encode(game)
+    var rows = _parse(game)
+    var parts = []
+    var i = 0
+    while i < len(rows)
+        arrappend(parts, rows[i][0] + ":" + to_str(rows[i][1]))
+        i = i + 1
+    return strjoin(parts, ";")
+
+// 合并线上载荷：同名保留最高分，新名字追加；排序后只留 Top10
+def merge(game, payload)
+    if len(payload) == 0
+        return true
+    var rows = _parse(game)
+    var entries = strsplit(payload, ";")
+    var e = 0
+    while e < len(entries)
+        if len(entries[e]) > 0
+            var p = strfind(entries[e], ":")
+            if p >= 0
+                var nm = strcut(entries[e], 0, p)
+                var sc = to_num(strcut(entries[e], p + 1, len(entries[e])))
+                var found =-1
+                var r = 0
+                while r < len(rows)
+                    if rows[r][0] == nm
+                        found = r
+                    r = r + 1
+                if found >= 0
+                    if sc > rows[found][1]
+                        rows[found][1] = sc
+                else
+                    arrappend(rows,[nm, sc])
+        e = e + 1
+    _sort(rows)
+    var kept = []
+    var k = 0
+    while k < len(rows)
+        if k < SIZE
+            arrappend(kept, rows[k])
+        k = k + 1
+    _write(game, kept)
+    return true
+
+def best(game)
+    var rows = _parse(game)
+    if len(rows) == 0
+        return 0
+    return rows[0][1]
+
+def clear(game)
+    isave.put(game, "rank", "")
+    return true
+
+export add
+export list_rows
+export best
+export clear
+export encode
+export merge

@@ -1,0 +1,5 @@
+// 别名包："指令之城" -> codecity
+// 用法：import 指令之城  或者双击同名的 玩《指令之城》.bat
+import launcher as lch
+
+lch.play_game("codecity")

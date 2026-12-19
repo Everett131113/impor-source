@@ -1,0 +1,69 @@
+// 一行启动示例 —— 把下面任意一行取消注释，按运行就直接开玩。
+//
+//   《Impor的午夜后宫》（默认）
+//     import night
+//     use night
+//     import Impor的午夜后宫
+//     use(Impor的午夜后宫)
+//
+//   《点亮生命树》
+//     import lifetree
+//     use lifetree
+//     import 点亮生命树
+//     use(点亮生命树)
+//
+//   《抢救生命线》
+//     import 抢救生命线
+//     use(抢救生命线)
+//     import lifeline
+//
+//   《生化公司》
+//     import 生化公司
+//     use(生化公司)
+//     import biocomp
+//
+//   《词法2048》
+//     import lex2048
+//     use lex2048
+//     import 词法2048
+//     use(词法2048)
+//
+//   《词法雨躲袭》
+//     import lexrain
+//     use lexrain
+//     import 词法雨躲袭
+//     use(词法雨躲袭)
+//
+//   《狂奔》
+//     import rush
+//     use rush
+//     import 狂奔
+//     use(狂奔)
+//
+//   《最后的防线》
+//     import lastdef
+//     use lastdef
+//     import 最后的防线
+//     use(最后的防线)
+//
+//   《游戏大厅》（图形菜单，列出全部游戏）
+//     import menu
+//     use menu
+//     import 游戏大厅
+//     use(游戏大厅)
+//
+//   《联机对决》（局域网 1v1 乒乓）
+//     import netduel
+//     use netduel
+//     import 联机对决
+//     use(联机对决)
+//
+//   《协作守防线》（双人协作守一面防线）
+//     import coopdef
+//     use coopdef
+//     import 协作守防线
+//     use(协作守防线)
+//
+// 想玩哪款，就把最后一行换成对应的那一行。
+
+import night

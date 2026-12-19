@@ -1,0 +1,218 @@
+// ============================================================
+// Igame 核心 · isession（局域网联机会话层，纯 Impor）
+// ------------------------------------------------------------
+// 在 gnet（TCP 行协议、非阻塞 poll）之上再包一层会话：
+// 建主 / 加入 / 收消息 / 发消息 / 断线判断 / 断线重连 / 多连接广播。
+// 游戏只跟本模块打交道。底层原始 socket 能力见 inet.impor，行协议封装见 gnet.impor。
+//
+// 用法（主机）：
+//     import isession
+//     var s = isession.host(50505)
+//     isession.update(s)
+//     var msgs = isession.drain(s)
+//     isession.send(s, "move 120")
+// 客机：var s = isession.join("192.168.1.8", 50505)
+//
+// 断线重连：update 探测到断线会记 dropped_at；reconnect_ready(s, 2.0)
+// 间隔到了返回 true，再调 reconnect(s) 重新建链；retries 记重连次数。
+// ============================================================
+
+import gnet
+
+// 发现监听套接字（懒创建，全进程复用一个 UDP 监听）
+var DISC = { "ls": 0 }
+
+def host(port)
+    var sv = gnet.server(port)
+    return { "role": "host", "sv": sv, "conn": none, "cl": none, "in": [], "open": true, "ip": gnet.local_ip(), "port": port, "dropped_at": 0.0, "retries": 0, "hist": [], "last": "" }
+
+def join(ip, port)
+    var cl = gnet.connect(ip, port)
+    return { "role": "guest", "sv": none, "conn": none, "cl": cl, "in": [], "open": gnet.is_open(cl), "ip": ip, "port": port, "dropped_at": 0.0, "retries": 0, "hist": [], "last": "" }
+
+def update(sess)
+    if sess["role"] == "host"
+        gnet.accept(sess["sv"])
+        var ls = gnet.poll_all(sess["sv"])
+        var i = 0
+        while i < len(ls)
+            if ls[i] != sess["last"]
+                arrappend(sess["in"], ls[i])
+                sess["last"] = ls[i]
+            i = i + 1
+        if gnet.prune(sess["sv"]) == 0
+            if sess["open"]
+                sess["dropped_at"] = clock()
+            sess["open"] = false
+    else
+        var ls = gnet.poll(sess["cl"])
+        var i = 0
+        while i < len(ls)
+            if ls[i] != sess["last"]
+                arrappend(sess["in"], ls[i])
+                sess["last"] = ls[i]
+            i = i + 1
+        if gnet.is_open(sess["cl"]) == false
+            if sess["open"]
+                sess["dropped_at"] = clock()
+            sess["open"] = false
+    return true
+
+// 出站消息环形缓冲（留最近 32 条），断线重连后补发。
+def _push_hist(sess, text)
+    sess["hist"].append(text)
+    if len(sess["hist"]) > 32
+        var nh = []
+        var i = 1
+        while i < len(sess["hist"])
+            nh.append(sess["hist"][i])
+            i = i + 1
+        sess["hist"] = nh
+    return true
+
+def send(sess, text)
+    var ok = false
+    if sess["role"] == "host"
+        ok = gnet.send(sess["sv"], text)
+    else
+        ok = gnet.send(sess["cl"], text)
+    if ok
+        _push_hist(sess, text)
+    return ok
+
+// 取出并清空本轮收到的消息
+def drain(sess)
+    var out = sess["in"]
+    sess["in"] = []
+    return out
+
+def is_open(sess)
+    return sess["open"]
+
+// 是否已掉线
+def dropped(sess)
+    return sess["open"] == false
+
+// 重连次数
+def retries(sess)
+    return sess["retries"]
+
+// 距掉线超过 interval 秒后允许重连；从未掉线返回 false
+def reconnect_ready(sess, interval)
+    if sess["open"]
+        return false
+    if sess["dropped_at"] == 0.0
+        return true
+    if clock() - sess["dropped_at"] >= interval
+        return true
+    return false
+
+// 重新建链。主机只清掉已关连接、等下一次 accept；客机重连到存好的 ip/port。
+// 返回新链是否已打开。
+def reconnect(sess)
+    sess["retries"] = sess["retries"] + 1
+    if sess["role"] == "host"
+        if sess["conn"] != none
+            gnet.close(sess["conn"])
+        sess["sv"]["conn"] = none
+        sess["conn"] = none
+        sess["open"] = true
+        return true
+    gnet.close(sess["cl"])
+    sess["cl"] = gnet.connect(sess["ip"], sess["port"])
+    sess["open"] = gnet.is_open(sess["cl"])
+    sess["in"] = []
+    if sess["open"]
+        var i = 0
+        while i < len(sess["hist"])
+            gnet.send(sess["cl"], sess["hist"][i])
+            i = i + 1
+    return sess["open"]
+
+// 多连接：主机把一条消息发给全部已连客机；客机等价于 send。
+def broadcast(sess, text)
+    if sess["role"] == "host"
+        return gnet.broadcast(sess["sv"], text)
+    return send(sess, text)
+
+// 主机侧当前连接列表（gnet 连接 dict）；客机返回空表。
+def clients(sess)
+    if sess["role"] == "host"
+        return sess["sv"]["clients"]
+    return[]
+
+// ==================== UDP 房间发现广播 ====================
+
+// 主机在局域网宣告自己的房间：room <game> <tcpport> <name>
+def announce_room(game, tcpport, name)
+    var line = "room " + game + " " + to_str(tcpport) + " " + name
+    return gnet.udp_announce(line, "255.255.255.255", gnet.UDP_PORT)
+
+def _parse_room(msg, ip)
+    var p = strsplit(msg, " ")
+    if len(p) < 3
+        return none
+    if p[0] != "room"
+        return none
+    var game = p[1]
+    var tport = int(to_num(p[2]))
+    var nm = ""
+    var i = 3
+    while i < len(p)
+        if nm != ""
+            nm = nm + " "
+        nm = nm + p[i]
+        i = i + 1
+    return { "game": game, "ip": ip, "port": tport, "name": nm }
+
+// 轮询一次发现广播，返回 [{game, ip, port, name}]；timeout 保留兼容，非阻塞
+def discover(timeout)
+    var out = []
+    if DISC["ls"] == 0
+        DISC["ls"] = gnet.udp_listen(gnet.UDP_PORT)
+    if DISC["ls"] == 0
+        return out
+    var res = gnet.udp_poll(DISC["ls"])
+    var i = 0
+    while i < len(res)
+        var r = _parse_room(res[i]["msg"], res[i]["ip"])
+        if r != none
+            arrappend(out, r)
+        i = i + 1
+    return out
+
+// 关闭发现监听（退出大厅时调用）
+def discover_close()
+    if DISC["ls"] != 0
+        gnet.udp_close(DISC["ls"])
+        DISC["ls"] = 0
+    return true
+
+def close(sess)
+    if sess["role"] == "host"
+        gnet.close(sess["sv"])
+    else
+        gnet.close(sess["cl"])
+    sess["open"] = false
+    return true
+
+def local_ip()
+    return gnet.local_ip()
+
+export host
+export join
+export update
+export send
+export drain
+export is_open
+export dropped
+export retries
+export reconnect_ready
+export reconnect
+export broadcast
+export clients
+export close
+export local_ip
+export announce_room
+export discover
+export discover_close

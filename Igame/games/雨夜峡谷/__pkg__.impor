@@ -1,0 +1,5 @@
+// 别名包："雨夜峡谷" -> moba
+// 用法：import 雨夜峡谷  或者双击同名的 玩《雨夜峡谷》.bat
+import launcher as lch
+
+lch.play_game("moba")

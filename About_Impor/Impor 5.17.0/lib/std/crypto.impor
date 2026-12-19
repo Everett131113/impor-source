@@ -1,0 +1,208 @@
+# std/crypto —— SHA-256 / HMAC-SHA256（FIPS 180-4）
+#
+# 为什么这个模块排在建生态的第一位：`impor.lock` 里每个包都要写哈希，
+# 而语言自己算不出哈希的话，那个字段就只是装饰——别人改一个字节你也发现不了。
+# 所以"包管理"的地基不是下载器，是这里。
+#
+# 实现口径：
+#   - 只用 int64 上的 32 位掩码运算（每步 & 4294967295），不依赖任何外部库、不依赖 ffi；
+#   - 输入按 UTF-8 字节处理（strbyte 取的是字节，不是码点）；
+#   - 外部预言机：Python hashlib 与 NIST 向量，逐字节比对，见 bench\tasks\t08_sha256。
+
+def _u32(x: int) -> int
+    return x & 4294967295
+
+def _rotr(x: int, n: int) -> int
+    return ((x >> n) | ((x << (32 - n)) & 4294967295)) & 4294967295
+
+def _sha_k() -> list
+    return [
+        1116352408, 1899447441, 3049323471, 3921009573,
+        961987163, 1508970993, 2453635748, 2870763221,
+        3624381080, 310598401, 607225278, 1426881987,
+        1925078388, 2162078206, 2614888103, 3248222580,
+        3835390401, 4022224774, 264347078, 604807628,
+        770255983, 1249150122, 1555081692, 1996064986,
+        2554220882, 2821834349, 2952996808, 3210313671,
+        3336571891, 3584528711, 113926993, 338241895,
+        666307205, 773529912, 1294757372, 1396182291,
+        1695183700, 1986661051, 2177026350, 2456956037,
+        2730485921, 2820302411, 3259730800, 3345764771,
+        3516065817, 3600352804, 4094571909, 275423344,
+        430227734, 506948616, 659060556, 883997877,
+        958139571, 1322822218, 1537002063, 1747873779,
+        1955562222, 2024104815, 2227730452, 2361852424,
+        2428436474, 2756734187, 3204031479, 3329325298
+    ]
+
+def _sha_h0() -> list
+    return [1779033703, 3144134277, 1013904242, 2773480762,
+            1359893119, 2600822924, 528734635, 1541459225]
+
+# 把字节列表按 SHA-256 的填充规则补齐到 64 的倍数
+def _pad(bs: list) -> list
+    var m = []
+    var i = 0
+    while i < len(bs)
+        m.append(bs[i])
+        i += 1
+    var bits = len(bs) * 8
+    m.append(128)
+    while len(m) % 64 != 56
+        m.append(0)
+    var shift = 56
+    while shift >= 0
+        m.append((bits >> shift) & 255)
+        shift -= 8
+    return m
+
+def _digest_words(bs: list) -> list
+    var st = _sha_h0()
+    var k = _sha_k()
+    var m = _pad(bs)
+    var off = 0
+    while off < len(m)
+        var w = []
+        var i = 0
+        while i < 16
+            var j = off + i * 4
+            w.append((m[j] << 24) | (m[j + 1] << 16) | (m[j + 2] << 8) | m[j + 3])
+            i += 1
+        i = 16
+        while i < 64
+            var x = w[i - 15]
+            var y = w[i - 2]
+            var s0 = _rotr(x, 7) ^ _rotr(x, 18) ^ (x >> 3)
+            var s1 = _rotr(y, 17) ^ _rotr(y, 19) ^ (y >> 10)
+            w.append((w[i - 16] + s0 + w[i - 7] + s1) & 4294967295)
+            i += 1
+
+        var ha = st[0]
+        var hb = st[1]
+        var hc = st[2]
+        var hd = st[3]
+        var he = st[4]
+        var hf = st[5]
+        var hg = st[6]
+        var hh = st[7]
+        i = 0
+        while i < 64
+            var S1 = _rotr(he, 6) ^ _rotr(he, 11) ^ _rotr(he, 25)
+            var ch = (he & hf) ^ ((he ^ 4294967295) & hg)
+            var t1 = (hh + S1 + ch + k[i] + w[i]) & 4294967295
+            var S0 = _rotr(ha, 2) ^ _rotr(ha, 13) ^ _rotr(ha, 22)
+            var maj = (ha & hb) ^ (ha & hc) ^ (hb & hc)
+            var t2 = (S0 + maj) & 4294967295
+            hh = hg
+            hg = hf
+            hf = he
+            he = (hd + t1) & 4294967295
+            hd = hc
+            hc = hb
+            hb = ha
+            ha = (t1 + t2) & 4294967295
+            i += 1
+
+        st[0] = (st[0] + ha) & 4294967295
+        st[1] = (st[1] + hb) & 4294967295
+        st[2] = (st[2] + hc) & 4294967295
+        st[3] = (st[3] + hd) & 4294967295
+        st[4] = (st[4] + he) & 4294967295
+        st[5] = (st[5] + hf) & 4294967295
+        st[6] = (st[6] + hg) & 4294967295
+        st[7] = (st[7] + hh) & 4294967295
+        off += 64
+    return st
+
+# 字符串 -> UTF-8 字节列表。len() 数的是码点，密码学要的是字节：
+# "中文" 是 2 个码点、6 个字节；拿码点数当字节长度，摘要就只对纯 ASCII 正确。
+def _bytes_of(s: str) -> list
+    return strbytes(s)
+
+
+def _hex2(n: int) -> str
+    var digits = "0123456789abcdef"
+    return digits[(n >> 4) & 15] + digits[n & 15]
+
+# 32 字节摘要 -> 64 位小写十六进制
+def sha256_hex(s: str) -> str
+    var bs = _bytes_of(s)
+    var i = 0
+
+    var st = _digest_words(bs)
+    var out = ""
+    i = 0
+    while i < 8
+        var v = st[i]
+        out = out + _hex2((v >> 24) & 255) + _hex2((v >> 16) & 255) + _hex2((v >> 8) & 255) + _hex2(v & 255)
+        i += 1
+    return out
+
+# 对文件内容算哈希（读进来按字节算，不做换行转换）
+def sha256_file(path: str) -> str
+    var data = read_file(path)
+    return sha256_hex(data)
+
+def hmac_sha256_hex(key: str, msg: str) -> str
+    var kb = _bytes_of(key)
+    var i = 0
+
+    if len(kb) > 64
+        var st = _digest_words(kb)
+        kb = []
+        i = 0
+        while i < 8
+            var v = st[i]
+            kb.append((v >> 24) & 255)
+            kb.append((v >> 16) & 255)
+            kb.append((v >> 8) & 255)
+            kb.append(v & 255)
+            i += 1
+    while len(kb) < 64
+        kb.append(0)
+
+    var inner = []
+    var outer = []
+    i = 0
+    while i < 64
+        inner.append(kb[i] ^ 54)
+        outer.append(kb[i] ^ 92)
+        i += 1
+    var mb = _bytes_of(msg)
+    i = 0
+    while i < len(mb)
+        inner.append(mb[i])
+        i += 1
+    var inSt = _digest_words(inner)
+    var mid = []
+    i = 0
+    while i < 8
+        var v = inSt[i]
+        mid.append((v >> 24) & 255)
+        mid.append((v >> 16) & 255)
+        mid.append((v >> 8) & 255)
+        mid.append(v & 255)
+        i += 1
+    i = 0
+    while i < 32
+        outer.append(mid[i])
+        i += 1
+    var outSt = _digest_words(outer)
+    var out = ""
+    i = 0
+    while i < 8
+        var w = outSt[i]
+        out = out + _hex2((w >> 24) & 255) + _hex2((w >> 16) & 255) + _hex2((w >> 8) & 255) + _hex2(w & 255)
+        i += 1
+    return out
+
+# 常量时间比较：签名字符串比较不许提前返回，否则能被计时攻击
+def const_eq(a: str, b: str) -> bool
+    if len(a) != len(b)
+        return false
+    var diff = 0
+    var i = 0
+    while i < len(a)
+        diff = diff | (strbyte(a, i) ^ strbyte(b, i))
+        i += 1
+    return diff == 0

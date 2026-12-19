@@ -1,0 +1,119 @@
+// ============================================================
+// Igame 核心 · ibgm（背景音乐循环，纯 Impor）
+// ------------------------------------------------------------
+// 3.6 起底层换成 iaudio（MCI 多别名），BGM 走自己的别名循环，
+// 音效走另外的别名，两边同时响、互不打断。
+// 音量 / 静音仍读 iconfig：静音直接不播；音量按 0..1 缩放合成振幅。
+// 波形由 iwav 低采样率合成落盘，同名 wav 已存在就复用。
+//
+// 帧循环里请调 ibgm.tick()（或 iscene 已内置），负责循环续播。
+//
+// 用法：
+//     import ibgm
+//     ibgm.play_loop(cfg, "bgm", "tri", 220.0, 2.0, 0.3)
+//     ibgm.stop()
+// ============================================================
+
+import iwav
+import iconfig
+import iaudio
+
+var SND_FILE = 131072
+var SND_ASYNC = 1
+var SND_LOOP = 8
+var SND_PURGE = 64
+
+var ST = { "lib": 0, "ready": false, "err": "", "cur": "", "kul": "C:/Windows/System32/winmm.dll" }
+
+def init()
+    if iaudio.is_ready()
+        ST["ready"] = true
+        return true
+    if ST["ready"]
+        return true
+    try
+        ST["lib"] = ffi_open(ST["kul"])
+        ST["ready"] = true
+        ST["err"] = ""
+    catch err
+        ST["ready"] = false
+        ST["err"] = to_str(err)
+    return ST["ready"]
+
+// 回退：PlaySoundA 循环（会掐断音效，仅当 iaudio 不可用时用）
+def _play_path(p, do_loop)
+    if ST["ready"] == false
+        init()
+    if ST["lib"] == 0
+        return false
+    var cs = ffi_alloc_str(p)
+    var flag = SND_FILE + SND_ASYNC
+    if do_loop
+        flag = flag + SND_LOOP
+    return ffi_call(ST["lib"], "PlaySoundA",[cs, 0, flag], "bool",["ptr", "int", "int"])
+
+def tick()
+    return iaudio.tick()
+
+def _start(name)
+    if iaudio.play(name, true)
+        ST["cur"] = name
+        return true
+    var p = iwav.path_of(name)
+    if p == none
+        return false
+    _play_path(p, true)
+    ST["cur"] = name
+    return true
+
+def play_loop(cfg, name, kind, freq, dur, amp)
+    if iconfig.muted(cfg)
+        stop()
+        return false
+    var gain = iconfig.volume_gain(cfg)
+    var eff = amp * gain
+    iwav.make_music(name, kind, freq, dur, eff)
+    return _start(name)
+
+def play_seq_loop(cfg, name, parts)
+    if iconfig.muted(cfg)
+        stop()
+        return false
+    var gain = iconfig.volume_gain(cfg)
+    var scaled = []
+    var i = 0
+    while i < len(parts)
+        var seg = parts[i]
+        arrappend(scaled,[seg[0], seg[1], seg[2], seg[3] * gain])
+        i = i + 1
+    iwav.make_seq_music(name, scaled)
+    return _start(name)
+
+def stop()
+    var cur = ST["cur"]
+    ST["cur"] = ""
+    if cur != ""
+        iaudio.stop(cur)
+        return true
+    if iaudio.is_ready()
+        return true
+    if ST["ready"] == false
+        return false
+    ffi_call(ST["lib"], "PlaySoundA",[0, 0, SND_PURGE], "bool",["int", "int", "int"])
+    return true
+
+def current()
+    return ST["cur"]
+
+def playing()
+    if ST["cur"] == ""
+        return false
+    return iaudio.playing(ST["cur"])
+
+export init
+export tick
+export play_loop
+export play_seq_loop
+export stop
+export current
+export playing

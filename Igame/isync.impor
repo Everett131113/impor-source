@@ -1,0 +1,57 @@
+// ============================================================
+// Igame 核心 · isync（联机排行榜同步，纯 Impor）
+// ------------------------------------------------------------
+// 骑既有 isession TCP 行协议：终局把本地 Top10 序列化发给对端，
+// 对端按「同名取最高分」合并进本地榜。不引任何第三方库。
+//
+// 消息格式（一行一条）：
+//     rank <game> <name:score;name:score;...>
+//
+// 用法：
+//     import isync
+//     isync.send_rank(sess, "netduel")
+//     var msgs = isession.drain(sess)
+//     var i = 0
+//     while i < len(msgs)
+//         isync.apply_message(msgs[i])
+//         i = i + 1
+// ============================================================
+
+import irank
+import isession
+
+// 取 rank 行里第三个字段起的载荷（载荷内部不含空格）
+def _payload_of(msg)
+    var parts = strsplit(msg, " ")
+    if len(parts) < 3
+        return ""
+    var acc = parts[2]
+    var i = 3
+    while i < len(parts)
+        acc = acc + " " + parts[i]
+        i = i + 1
+    return acc
+
+// 处理一条联机消息；是榜同步就合并进本地榜，返回 true
+def apply_message(msg)
+    var parts = strsplit(msg, " ")
+    if len(parts) < 3
+        return false
+    if parts[0] != "rank"
+        return false
+    irank.merge(parts[1], _payload_of(msg))
+    return true
+
+// 把本地当前榜发给对端（主机可 broadcast 给全部客机）
+def send_rank(sess, game)
+    var msg = "rank " + game + " " + irank.encode(game)
+    return isession.send(sess, msg)
+
+// 主机把榜广播给全部已连客机
+def broadcast_rank(sess, game)
+    var msg = "rank " + game + " " + irank.encode(game)
+    return isession.broadcast(sess, msg)
+
+export apply_message
+export send_rank
+export broadcast_rank

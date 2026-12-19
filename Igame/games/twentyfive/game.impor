@@ -1,0 +1,657 @@
+// ============================================================
+// 《二万五千里》
+// ------------------------------------------------------------
+//   不是选择题。是一段路。
+//
+//   你按住 → 走。松开就停下。
+//   体力会耗光；雪山上停下，体温会掉；
+//   队伍在你身后，是一个一个可以数的点。
+//   你什么都决定不了，只能接着走。
+//
+//   → / D  前进      E  吃一口（炒面或皮带）
+//   R 重来     ESC 退出
+//   纯 Impor + igfx，无音频
+// ============================================================
+
+import igfx
+
+var W = 960
+var H = 600
+var HOR = 380
+
+var CV = none
+
+var C_TXT = 0
+var C_DIM = 0
+var C_RED = 0
+var C_GOLD = 0
+var C_DOT = 0
+var SKYA = []
+var GRA = []
+var PTHA = []
+var RIDA = []
+
+var MAXD = 25000
+var DIST = 0.0
+var TROOPS = 86000
+var TROOPS0 = 86000
+var STAM = 100.0
+var TEMP = 100.0
+var FOOD = 5
+var DAYS = 0.0
+var T = 0.0
+var ST = "title"
+var CARD = ""
+var CARDT = 0.0
+var LOSSFLASH = 0.0
+var IDLE = 0.0
+var LASTDROP = 1
+var WALKING = false
+
+var SN = []
+var SSP = []
+var SDR = []
+var SAT = []
+var SSNOW = []
+var SB = []
+
+var MD = []
+var MTR = []
+var MTX = []
+
+var FX0 = 310
+
+// ---------- 确定性平滑噪声 ----------
+def hh(i)
+    var v = i * 1213 + 47
+    v = v * 374761393
+    v = v - int(v / 1009) * 1009
+    if v < 0
+        v = v + 1009
+    return v
+
+def sm(d, scale)
+    var a = int(d / scale)
+    var f = (d - a * scale) / scale
+    var x1 = hh(a)
+    var x2 = hh(a + 1)
+    var v = x1 + (x2 - x1) * f
+    return v / 1008.0
+
+def seg_of(d)
+    var i = 0
+    var s = 0
+    while i < len(SB) - 1
+        if d >= SB[i]
+            s = i
+        i = i + 1
+    return s
+
+def ground_y(d)
+    var s = seg_of(d)
+    var base = 344
+    var amt = 14
+    if s == 0
+        base = 344
+        amt = 14
+    elif s == 1
+        base = 352
+        amt = 5
+    elif s == 2
+        base = 336
+        amt = 22
+    elif s == 3
+        base = 330
+        amt = 18
+    elif s == 4
+        base = 344 - int((d - 16000) / 45)
+        if base < 246
+            base = 246
+        amt = 26
+    elif s == 5
+        base = 342
+        amt = 8
+    else
+        base = 334 - int((d - 22000) / 95)
+        if base < 302
+            base = 302
+        amt = 20
+    return base - int(sm(d, 170) * amt)
+
+def build()
+    SB = [0, 4000, 6000, 12000, 16000, 19000, 22000, 25000]
+    SN = ["江西—湘南 田埂与雨", "湘江 夜渡", "贵州 山路", "金沙江—大渡河", "夹金山 雪线", "松潘草地", "甘南—陕北"]
+    SSP = [105, 62, 86, 78, 54, 60, 100]
+    SDR = [3.3, 4.2, 3.8, 4.0, 4.3, 4.4, 3.1]
+    SAT = [20, 105, 30, 32, 42, 48, 18]
+    SSNOW = [0, 0, 0, 0, 1, 0, 0]
+
+    MD = [0, 4000, 5300, 8200, 9600, 12100, 14600, 15800, 17600, 20100, 22600, 24600, 25000]
+    MTR = [0, -1200, -45000, 0, -600, 0, -300, -5000, -3000, -8000, -2000, -400, 0]
+    MTX = [
+        "1934.10.10  于都河——八万六千人，夜里过浮桥。",
+        "1934.11  三道封锁线撕开了。追兵不到二十里。",
+        "1934.12.1  湘江。浮桥炸了又架。江水是红的。",
+        "1934.12  通道。往敌人薄弱的地方拐。",
+        "1935.1.15  遵义。火盆烧着炭，方向在这里改正。",
+        "1935.3  赤水。四次渡过同一条河。",
+        "1935.5  皎平渡。七条小船，九天九夜。",
+        "1935.5.29  泸定桥。桥板没了，只剩十三根铁索。",
+        "1935.6.12  夹金山。海拔四千米，空气薄得像纸。",
+        "1935.8  松潘草地。七天七夜，野菜和皮带。",
+        "1935.9.17  腊子口。绝壁三十米，手榴弹从头上落。",
+        "1935.10.19  吴起镇。看见窑洞和黄土坡。",
+        "1936.10  会宁。三军会师，长征结束。"
+    ]
+    return true
+
+def setup_colors()
+    C_TXT = igfx.rgb(236, 233, 226)
+    C_DIM = igfx.rgb(126, 122, 116)
+    C_RED = igfx.rgb(178, 48, 40)
+    C_GOLD = igfx.rgb(228, 192, 120)
+    C_DOT = igfx.rgb(158, 152, 144)
+
+    SKYA = [
+        igfx.rgb(14, 18, 26), igfx.rgb(28, 34, 44), igfx.rgb(58, 62, 68),
+        igfx.rgb(20, 10, 12), igfx.rgb(44, 18, 18), igfx.rgb(92, 40, 32),
+        igfx.rgb(16, 22, 30), igfx.rgb(30, 38, 48), igfx.rgb(60, 66, 72),
+        igfx.rgb(14, 18, 26), igfx.rgb(28, 32, 38), igfx.rgb(74, 68, 60),
+        igfx.rgb(38, 48, 62), igfx.rgb(74, 88, 106), igfx.rgb(126, 140, 156),
+        igfx.rgb(26, 30, 26), igfx.rgb(44, 50, 42), igfx.rgb(76, 78, 64),
+        igfx.rgb(36, 28, 22), igfx.rgb(66, 50, 36), igfx.rgb(114, 88, 60)
+    ]
+
+    GRA = [
+        igfx.rgb(32, 30, 26), igfx.rgb(14, 18, 24), igfx.rgb(32, 28, 24),
+        igfx.rgb(28, 26, 24), igfx.rgb(176, 186, 196), igfx.rgb(36, 40, 30),
+        igfx.rgb(56, 42, 30)
+    ]
+
+    PTHA = [
+        igfx.rgb(96, 88, 74), igfx.rgb(34, 42, 52), igfx.rgb(92, 84, 70),
+        igfx.rgb(88, 82, 70), igfx.rgb(214, 222, 230), igfx.rgb(78, 84, 66),
+        igfx.rgb(122, 96, 66)
+    ]
+
+    RIDA = [
+        igfx.rgb(46, 52, 62), igfx.rgb(32, 38, 46), igfx.rgb(20, 24, 30),
+        igfx.rgb(56, 62, 72), igfx.rgb(40, 46, 54), igfx.rgb(24, 28, 34),
+        igfx.rgb(50, 56, 66), igfx.rgb(36, 42, 50), igfx.rgb(22, 26, 32)
+    ]
+    return true
+
+def reset()
+    DIST = 0.0
+    TROOPS = TROOPS0
+    STAM = 100.0
+    TEMP = 100.0
+    FOOD = 5
+    DAYS = 0.0
+    CARD = MTX[0]
+    CARDT = 7.0
+    LASTDROP = 1
+    LOSSFLASH = 0.0
+    IDLE = 0.0
+    ST = "play"
+    return true
+
+// ---------------- 绘制 ----------------
+def draw_sky(cv, s)
+    var i = 0
+    while i < 3
+        igfx.rect(cv, 0, i * 128, W, 130, SKYA[s * 3 + i])
+        i = i + 1
+    return true
+
+def draw_ridges(cv, s)
+    var k = 0
+    while k < 3
+        var col = RIDA[s * 3 + k]
+        var par = 0.22
+        var sc = 300
+        var amp = 92
+        var top = 232
+        if k == 1
+            par = 0.45
+            sc = 210
+            amp = 72
+            top = 288
+        if k == 2
+            par = 0.8
+            sc = 170
+            amp = 44
+            top = 336
+        var x = 0
+        while x < W
+            var y = top - int(sm(DIST * par + x * (0.55 + k * 0.5), sc) * amp)
+            igfx.rect(cv, x, y, 9, HOR - y, col)
+            if s == 4
+                if k < 2
+                    igfx.rect(cv, x, y, 9, 4, igfx.rgb(206, 214, 224))
+            x = x + 9
+        k = k + 1
+    return true
+
+def draw_water(cv)
+    var x = 0
+    while x < W
+        var r = hh(int((DIST + x) / 60))
+        var yy = 380 + r - int(r / 40) * 40
+        igfx.rect(cv, x, yy, 26, 1, igfx.rgb(60, 56, 60))
+        x = x + 30
+    return true
+
+def draw_ground(cv, s)
+    var gc = GRA[s]
+    var pc = PTHA[s]
+    var x = 0
+    while x < W + 10
+        var d = DIST + (x - FX0)
+        var y = ground_y(d)
+        igfx.rect(cv, x, y, 10, 600 - y, gc)
+        igfx.rect(cv, x, y, 10, 3, pc)
+        x = x + 10
+    // 地面细节
+    var i = 0
+    while i < 46
+        var dd = int((DIST + i * 210) / 210) * 210 + i * 7
+        var sx = FX0 + (dd - DIST)
+        if sx > -10
+            if sx < W + 10
+                var gy = ground_y(dd)
+                var kk = hh(int(dd / 210))
+                if kk < 500
+                    igfx.rect(cv, sx, gy - 4, 2, 4, igfx.rgb(78, 74, 66))
+                else
+                    igfx.rect(cv, sx, gy - 3, 3, 3, igfx.rgb(64, 60, 54))
+        i = i + 1
+    return true
+
+def draw_column(cv)
+    var n = int(TROOPS / 2000)
+    if n > 42
+        n = 42
+    if n < 1
+        n = 1
+    var i = 0
+    while i < n
+        var off = i * 15
+        var d = DIST - off * 5
+        var x = FX0 - off
+        if x > 12
+            var y = ground_y(d)
+            igfx.circle(cv, x, y - 11, 3, C_DOT)
+            igfx.rect(cv, x - 1, y - 9, 3, 8, igfx.rgb(92, 88, 82))
+        i = i + 1
+    return true
+
+def draw_soldier(cv, s)
+    var y = ground_y(DIST)
+    var bob = 0
+    if WALKING == true
+        bob = int(T * 10)
+        bob = bob - int(bob / 2) * 2
+    var x = FX0
+    var by = y - 30 - bob
+    igfx.rect(cv, x - 9, y - 2, 20, 3, igfx.rgb(18, 18, 18))
+    igfx.rect(cv, x - 5, by + 20, 4, 11, igfx.rgb(52, 48, 44))
+    igfx.rect(cv, x + 2, by + 20, 4, 11, igfx.rgb(52, 48, 44))
+    igfx.rect(cv, x - 7, by + 3, 15, 19, igfx.rgb(84, 76, 66))
+    igfx.rect(cv, x - 12, by + 5, 6, 13, igfx.rgb(62, 56, 48))
+    igfx.circle(cv, x, by - 4, 7, igfx.rgb(176, 154, 130))
+    igfx.rect(cv, x - 8, by - 12, 16, 4, igfx.rgb(70, 64, 56))
+    igfx.circle(cv, x, by - 12, 7, igfx.rgb(70, 64, 56))
+    if s == 4
+        igfx.rect(cv, x - 8, by - 9, 16, 4, igfx.rgb(222, 228, 234))
+        igfx.rect(cv, x - 7, by + 3, 15, 4, igfx.rgb(200, 206, 212))
+    igfx.rect(cv, x + 6, by + 9, 3, 9, igfx.rgb(176, 154, 130))
+    return true
+
+def draw_snow(cv)
+    var i = 0
+    while i < 110
+        var seed = i * 137
+        var sx = seed + int(T * 55) - int((seed + int(T * 55)) / W) * W
+        var sy = seed * 3 + int(T * 120) - int((seed * 3 + int(T * 120)) / HOR) * HOR
+        igfx.rect(cv, sx, sy, 2, 2, igfx.rgb(230, 236, 242))
+        i = i + 1
+    igfx.rect(cv, 0, 0, W, 5, igfx.rgb(206, 214, 222))
+    igfx.rect(cv, 0, 0, 5, HOR, igfx.rgb(170, 180, 190))
+    igfx.rect(cv, W - 5, 0, 5, HOR, igfx.rgb(170, 180, 190))
+    return true
+
+def draw_rain(cv)
+    var i = 0
+    while i < 90
+        var seed = i * 91
+        var sx = seed + int(T * 80) - int((seed + int(T * 80)) / W) * W
+        var sy = seed * 5 + int(T * 430) - int((seed * 5 + int(T * 430)) / HOR) * HOR
+        igfx.rect(cv, sx, sy, 1, 10, igfx.rgb(104, 112, 120))
+        i = i + 1
+    return true
+
+def bar(cv, x, y, w, v, col, label, val)
+    igfx.text(cv, x, y, label, 12, 0, C_DIM)
+    igfx.text(cv, x + 68, y, val, 12, 0, igfx.rgb(198, 194, 188))
+    igfx.rect(cv, x, y + 17, w, 5, igfx.rgb(36, 34, 32))
+    var fw = int(w * v / 100)
+    if fw < 0
+        fw = 0
+    if fw > w
+        fw = w
+    if fw > 0
+        igfx.rect(cv, x, y + 17, fw, 5, col)
+    return true
+
+def draw_hud(cv, s)
+    var d = int(DIST)
+    var mi = 0
+    var k = 0
+    while k < len(MD)
+        if d >= MD[k]
+            mi = k
+        k = k + 1
+    var date = "1934.10"
+    var place = "江西 于都"
+    if mi == 0
+        date = "1934.10"
+        place = "江西 于都"
+    elif mi == 1
+        date = "1934.11"
+        place = "湘南 封锁线"
+    elif mi == 2
+        date = "1934.12.1"
+        place = "湘江"
+    elif mi == 3
+        date = "1934.12"
+        place = "通道"
+    elif mi == 4
+        date = "1935.1"
+        place = "遵义"
+    elif mi == 5
+        date = "1935.3"
+        place = "赤水"
+    elif mi == 6
+        date = "1935.5"
+        place = "金沙江"
+    elif mi == 7
+        date = "1935.5"
+        place = "大渡河"
+    elif mi == 8
+        date = "1935.6"
+        place = "夹金山"
+    elif mi == 9
+        date = "1935.8"
+        place = "松潘草地"
+    elif mi == 10
+        date = "1935.9"
+        place = "腊子口"
+    else
+        date = "1935.10"
+        place = "陕北"
+
+    igfx.rect(cv, 0, 0, W, 48, igfx.rgb(12, 12, 14))
+    igfx.rect(cv, 0, 48, W, 1, igfx.rgb(46, 44, 42))
+    igfx.text(cv, 22, 16, date, 13, 0, C_DIM)
+    igfx.text(cv, 118, 13, place, 17, 1, C_TXT)
+    igfx.text(cv, 300, 16, "第 " + to_str(d) + " 里", 13, 0, C_DIM)
+    igfx.text(cv, 410, 16, SN[s], 13, 0, igfx.rgb(146, 142, 136))
+
+    igfx.text(cv, W - 268, 9, "还在走的人", 11, 0, C_DIM)
+    igfx.text(cv, W - 176, 4, to_str(int(TROOPS)), 24, 1, C_TXT)
+    igfx.text(cv, W - 268, 32, "出发时 86000 人", 10, 0, igfx.rgb(92, 88, 84))
+
+    igfx.rect(cv, 0, 504, W, 96, igfx.rgb(10, 10, 12))
+    igfx.rect(cv, 0, 504, W, 1, igfx.rgb(46, 44, 42))
+    var sc = igfx.rgb(146, 194, 156)
+    if STAM < 30
+        sc = igfx.rgb(198, 118, 74)
+    bar(cv, 24, 518, 250, STAM, sc, "体力", to_str(int(STAM)))
+    if s == 4
+        bar(cv, 312, 518, 190, TEMP, igfx.rgb(118, 172, 214), "体温", to_str(int(TEMP)))
+    else
+        igfx.text(cv, 312, 518, "体温", 12, 0, igfx.rgb(64, 62, 60))
+    igfx.text(cv, 540, 518, "干粮 " + to_str(FOOD) + " 份", 12, 0, C_DIM)
+    igfx.text(cv, 540, 539, "E 吃一口", 11, 0, igfx.rgb(98, 94, 90))
+    igfx.text(cv, 676, 518, "→ / D 走", 12, 0, igfx.rgb(170, 166, 160))
+    igfx.text(cv, 676, 539, "松开就停", 11, 0, igfx.rgb(98, 94, 90))
+    igfx.text(cv, 810, 518, "R 重来", 11, 0, igfx.rgb(98, 94, 90))
+    igfx.text(cv, 810, 539, "ESC 退出", 11, 0, igfx.rgb(98, 94, 90))
+
+    if s == 4
+        if TEMP < 35
+            igfx.text_c(cv, W / 2, 480, "冷。手指没有知觉了。走起来，别停下。", 13, 0, igfx.rgb(200, 214, 226))
+    if STAM < 20
+        igfx.text_c(cv, W / 2, 480, "腿在抖。慢下来了。", 13, 0, igfx.rgb(206, 170, 150))
+    return true
+
+def draw_card(cv)
+    if CARDT <= 0
+        return false
+    igfx.rect(cv, 112, 358, 736, 78, igfx.rgb(14, 13, 13))
+    igfx.rect(cv, 112, 358, 3, 78, C_RED)
+    igfx.rect(cv, 112, 358, 736, 1, igfx.rgb(54, 50, 46))
+    igfx.rect(cv, 112, 435, 736, 1, igfx.rgb(54, 50, 46))
+    igfx.text(cv, 132, 374, CARD, 16, 1, C_TXT)
+    return true
+
+def draw_play(cv)
+    var s = seg_of(DIST)
+    draw_sky(cv, s)
+    draw_ridges(cv, s)
+    if s == 1
+        draw_water(cv)
+    draw_ground(cv, s)
+    if s == 1
+        draw_rain(cv)
+    if s == 4
+        draw_snow(cv)
+    draw_column(cv)
+    draw_soldier(cv, s)
+    draw_hud(cv, s)
+    draw_card(cv)
+    if LOSSFLASH > 0
+        igfx.rect(cv, 0, 49, W, 455, igfx.rgb(46, 14, 10))
+    return true
+
+def draw_title(cv)
+    igfx.rect(cv, 0, 0, W, H, igfx.rgb(11, 11, 13))
+    var x = 0
+    while x < W
+        var h1 = 452 - int(sm(x * 3.1, 220) * 96)
+        igfx.rect(cv, x, h1, 12, 600 - h1, igfx.rgb(22, 22, 25))
+        igfx.rect(cv, x, h1, 12, 2, igfx.rgb(30, 30, 34))
+        x = x + 12
+    igfx.text_c(cv, W / 2, 132, "二 万 五 千 里", 50, 1, igfx.rgb(234, 230, 222))
+    igfx.text_c(cv, W / 2, 200, "1 9 3 4 . 1 0  —  1 9 3 6 . 1 0", 14, 0, C_RED)
+    igfx.text_c(cv, W / 2, 258, "你带不走八万六千人。你只能带着他们往前走。", 16, 0, igfx.rgb(162, 158, 152))
+    igfx.text_c(cv, W / 2, 290, "按住 → 走，松开就停。体力会耗尽；雪山上停下，人会冻僵。", 13, 0, igfx.rgb(126, 122, 116))
+    if CARDT > 0
+        igfx.text_c(cv, W / 2, 366, "按 Enter 出发", 20, 1, C_GOLD)
+    igfx.text_c(cv, W / 2, 500, "全程 25000 里，没有跳过键。走完需要七分钟左右。", 12, 0, igfx.rgb(96, 92, 88))
+    return true
+
+def draw_end(cv)
+    igfx.rect(cv, 0, 0, W, H, igfx.rgb(11, 11, 13))
+    var x = 0
+    while x < W
+        var h1 = 486 - int(sm(x * 2.7, 200) * 80)
+        igfx.rect(cv, x, h1, 11, 600 - h1, igfx.rgb(20, 20, 22))
+        x = x + 11
+    igfx.text_c(cv, W / 2, 54, "1935.10.19  陕 北 吴 起 镇", 21, 1, C_GOLD)
+    igfx.text_c(cv, W / 2, 92, "你走到了。", 15, 0, igfx.rgb(182, 178, 172))
+    igfx.rect(cv, 150, 124, 660, 1, igfx.rgb(46, 44, 42))
+    igfx.text(cv, 168, 146, "出发时", 13, 0, C_DIM)
+    igfx.text(cv, 340, 140, "86000 人", 20, 1, C_TXT)
+    igfx.text(cv, 168, 184, "和你一起走到的", 13, 0, C_DIM)
+    igfx.text(cv, 340, 176, to_str(int(TROOPS)) + " 人", 26, 1, C_RED)
+    igfx.text(cv, 168, 220, "史实：中央红军到达陕北时约 7000 余人", 12, 0, igfx.rgb(146, 142, 136))
+    igfx.text(cv, 168, 262, "· 368 天，纵横 11 个省，行程二万五千里", 14, 0, igfx.rgb(212, 208, 202))
+    igfx.text(cv, 168, 290, "· 翻越 18 座大山，其中 5 座终年积雪", 14, 0, igfx.rgb(212, 208, 202))
+    igfx.text(cv, 168, 318, "· 渡过 24 条大河，平均每 300 米就有一名战士倒下", 14, 0, igfx.rgb(212, 208, 202))
+    igfx.text(cv, 168, 346, "· 出发时平均年龄不到 20 岁，每天行军约 37 公里", 14, 0, igfx.rgb(212, 208, 202))
+    igfx.rect(cv, 150, 388, 660, 1, igfx.rgb(46, 44, 42))
+    igfx.text_c(cv, W / 2, 416, "长征是宣言书，长征是宣传队，长征是播种机。", 17, 0, igfx.rgb(226, 200, 150))
+    igfx.text_c(cv, W / 2, 450, "—— 1935 年 12 月，瓦窑堡", 11, 0, igfx.rgb(116, 110, 102))
+    if CARDT > 0
+        igfx.text_c(cv, W / 2, 522, "R 再走一次　　ESC 退出", 13, 0, C_DIM)
+    return true
+
+def draw_lost(cv)
+    igfx.rect(cv, 0, 0, W, H, igfx.rgb(15, 12, 12))
+    igfx.text_c(cv, W / 2, 220, "队 伍 散 了", 40, 1, igfx.rgb(190, 70, 60))
+    igfx.text_c(cv, W / 2, 288, "走到第 " + to_str(int(DIST)) + " 里，剩下的人撑不起一支队伍。", 15, 0, igfx.rgb(180, 176, 170))
+    igfx.text_c(cv, W / 2, 322, "在真实的历史里，他们没有一个人往回走。", 14, 0, igfx.rgb(148, 144, 138))
+    if CARDT > 0
+        igfx.text_c(cv, W / 2, 408, "R 重新走一次　　ESC 退出", 15, 0, C_GOLD)
+    return true
+
+// ---------------- 逻辑 ----------------
+def hit_milestone()
+    var d = int(DIST)
+    var k = LASTDROP
+    while k < len(MD)
+        if d >= MD[k]
+            CARD = MTX[k]
+            CARDT = 6.5
+            if MTR[k] != 0
+                TROOPS = TROOPS + MTR[k]
+                LOSSFLASH = 0.4
+            LASTDROP = k + 1
+        k = k + 1
+    return true
+
+def tick(dt)
+    var s = seg_of(DIST)
+    WALKING = false
+    if igfx.key(39) or igfx.key(68)
+        WALKING = true
+
+    var sp = SSP[s] * 1.0
+    if STAM <= 0
+        sp = sp * 0.42
+    if s == 4
+        sp = sp * (0.5 + TEMP / 200)
+    if s == 3
+        sp = sp * (0.72 + STAM / 320)
+
+    if WALKING == true
+        IDLE = 0.0
+        DIST = DIST + sp * dt
+        STAM = STAM - SDR[s] * dt
+        if s == 4
+            TEMP = TEMP - 1.1 * dt
+    else
+        IDLE = IDLE + dt
+        if s == 4
+            TEMP = TEMP - 7.0 * dt
+        else
+            STAM = STAM + 2.4 * dt
+    if STAM > 100
+        STAM = 100
+    if STAM < 0
+        STAM = 0
+
+    if TEMP <= 0
+        TEMP = 40
+        TROOPS = TROOPS - 900
+        CARD = "有人冻僵了。风把雪抹平，看不见脚印。"
+        CARDT = 5.0
+        LOSSFLASH = 0.45
+    if TEMP > 100
+        TEMP = 100
+
+    var at = SAT[s] * 1.0
+    if STAM <= 0
+        at = at * 2.4
+    if s == 4
+        if TEMP < 40
+            at = at * 1.8
+    TROOPS = TROOPS - at * dt
+    if TROOPS < 2500
+        TROOPS = 2500
+        ST = "lost"
+        CARDT = 3.0
+    if DIST >= MAXD
+        DIST = MAXD
+        ST = "end"
+        CARDT = 3.0
+    return true
+
+def main()
+    CV = igfx.init(W, H, "二万五千里")
+    if CV == none
+        print("窗口创建失败")
+        return 0
+    setup_colors()
+    build()
+    reset()
+    ST = "title"
+    CARDT = 100.0
+    print("《二万五千里》起好了 · 纯 Impor · 无音频")
+    var last = clock()
+    while igfx.quit(CV) == false
+        var now = clock()
+        var dt = now - last
+        last = now
+        if dt > 0.08
+            dt = 0.08
+        T = T + dt
+        if CARDT > 0
+            CARDT = CARDT - dt
+        if LOSSFLASH > 0
+            LOSSFLASH = LOSSFLASH - dt
+
+        if igfx.pressed(27)
+            break
+        if igfx.pressed(82)
+            reset()
+            ST = "title"
+            CARDT = 100.0
+        if ST == "title"
+            if igfx.pressed(13) or igfx.pressed(32)
+                reset()
+        elif ST == "play"
+            if igfx.pressed(116)
+                DIST = DIST + 700
+                if DIST > MAXD - 10
+                    DIST = MAXD - 10
+            if igfx.pressed(69)
+                if FOOD > 0
+                    FOOD = FOOD - 1
+                    STAM = STAM + 34
+                    if STAM > 100
+                        STAM = 100
+                    CARD = "一把炒面，或者一截煮软的皮带。咽下去，接着走。"
+                    CARDT = 3.5
+                else
+                    CARD = "干粮袋是空的。"
+                    CARDT = 2.5
+            tick(dt)
+            hit_milestone()
+        elif ST == "end"
+            if igfx.pressed(13)
+                reset()
+                ST = "title"
+                CARDT = 100.0
+        elif ST == "lost"
+            if igfx.pressed(13)
+                reset()
+                ST = "title"
+                CARDT = 100.0
+
+        if ST == "title"
+            draw_title(CV)
+        elif ST == "play"
+            draw_play(CV)
+        elif ST == "end"
+            draw_end(CV)
+        else
+            draw_lost(CV)
+        igfx.present(CV)
+    igfx.close(CV)
+    print("结束")
+    return 0
+
+main()

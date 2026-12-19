@@ -1,0 +1,24 @@
+// atan 精度 + 速度核对：输出一行一个样本，PowerShell 侧和 .NET Math.Atan 对比
+import imath as math
+
+var xs = [0.0, 0.001, 0.1, 0.2, 0.3, 0.4142135623730951, 0.5, 0.7071067811865476,
+    1.0, 1.5, 2.0, 3.0, 10.0, 100.0, 1000.0, -0.5, -1.0, -2.0, -100.0]
+var i = 0
+while i < len(xs)
+    print("S " + to_str(xs[i]) + " " + to_str(math.atan(xs[i])))
+    i = i + 1
+
+print("S 0 " + to_str(math.atan2(1.0, 1.0)))
+print("S 1 " + to_str(math.atan2(-1.0, 1.0)))
+print("S 2 " + to_str(math.atan2(1.0, -1.0)))
+print("S 3 " + to_str(math.atan2(-1.0, -1.0)))
+
+// 速度：2000 次调用
+var t0 = clock()
+var acc = 0.0
+var k = 0
+while k < 2000
+    acc = acc + math.atan(0.3 + k * 0.0007)
+    k = k + 1
+var t1 = clock()
+print("TIME " + to_str(int((t1 - t0) / 2000.0 * 1000000.0)) + " us/call (sum " + to_str(acc) + ")")

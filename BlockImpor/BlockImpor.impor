@@ -1,0 +1,2716 @@
+// ============================================================
+// BlockImpor · 积木 Impor
+// ------------------------------------------------------------
+// 用 Impor 语言本身写出来的图形化编程语言，全部逻辑都在本文件里：
+//   1. 积木定义表 BLOCKS —— 界面与引擎共用同一份定义（23 种积木）
+//   2. 表达式词法/语法分析（递归下降）→ AST
+//   3. AST 求值（数字 / 文本 / 列表 / 比较 / 逻辑 / 内建函数）
+//   4. 小步执行器 —— 可暂停、可高亮当前块、支持等待与询问输入
+//   5. to_source —— 把积木树翻译成真正的 .impor 源码
+//   6. tkinter 单画布界面 —— 拖拽积木、实时运行、控制台与变量面板
+// 只用到 time / tkinter / ctypes（后两个是 Impor 自带的标准库）。
+// ============================================================
+
+import time
+import math
+import tkinter
+import ctypes
+
+ctypes.windll.shcore.SetProcessDpiAwareness(1)
+
+exception BIError
+
+def fail(msg)
+    raise BIError(msg)
+
+// ------------------------------------------------------------
+// 一、积木定义表
+//   parts: 渲染顺序，"文字" 是固定标签，"%n" 是第 n 个输入框
+//   ph:    每个输入框的提示语
+//   body:  有没有「子积木区」    els: 有没有「否则」分支
+// ------------------------------------------------------------
+
+var BLOCKS = { }
+
+def def_block(t, cat, name, parts, ph, has_body, has_else, color, tip)
+    BLOCKS[t] = { "cat": cat, "name": name, "parts": parts, "ph": ph, "body": has_body, "els": has_else, "color": color, "tip": tip }
+    return true
+
+def_block("print", "基础", "打印", ["打印", "%1"],
+          ["要显示的内容，例如 \"你好\" 或 1 + 2"],
+          0, 0, "#4C97FF", "把内容输出到右侧控制台")
+def_block("comment", "基础", "注释", ["//", "%1"],
+          ["写一句说明，不会被执行"],
+          0, 0, "#7A8699", "给自己看的备注")
+def_block("clear", "基础", "清空控制台", ["清空控制台"], [],
+          0, 0, "#4C97FF", "把控制台里的旧输出擦掉")
+def_block("set", "变量", "设为", ["把", "%1", "设为", "%2"],
+          ["变量名", "新的值或算式"],
+          0, 0, "#FF8C1A", "新建一个变量或改写它")
+def_block("add", "变量", "增加", ["把", "%1", "增加", "%2"],
+          ["变量名", "增加多少"],
+          0, 0, "#FF8C1A", "在原来的数值上加上一个数")
+def_block("if", "控制", "如果", ["如果", "%1"],
+          ["条件，例如 a > 3"],
+          1, 1, "#FFAB19", "条件成立时执行里面的积木")
+def_block("repeat", "控制", "重复", ["重复", "%1", "次"],
+          ["次数，例如 3"],
+          1, 0, "#FFAB19", "里面的积木执行 n 遍，轮次存在「次数」里")
+def_block("while", "控制", "当…时重复", ["当", "%1", "时重复"],
+          ["条件，条件为真就一直重复"],
+          1, 0, "#FFAB19", "每轮开始前检查条件")
+def_block("until", "控制", "重复直到", ["重复直到", "%1"],
+          ["条件，条件为真就停下"],
+          1, 0, "#FFAB19", "先执行一轮，再检查条件")
+def_block("push", "数据", "加进列表", ["把", "%2", "加进列表", "%1"],
+          ["列表名", "要加进去的值"],
+          0, 0, "#CF63CF", "往列表尾部放一个新元素")
+def_block("ask", "交互", "询问", ["询问", "%1", "存到", "%2"],
+          ["提问的话", "变量名"],
+          0, 0, "#59C059", "弹出输入条，把回答存进变量")
+def_block("wait", "交互", "等待", ["等待", "%1", "毫秒"],
+          ["毫秒数，1000 = 1 秒"],
+          0, 0, "#59C059", "暂停一会儿再继续")
+
+// ---- 画笔：让程序能画图（舞台上的海龟） ----
+def_block("ps_clear", "画笔", "清空舞台", ["清空舞台"], [],
+          0, 0, "#0FBD8C", "擦掉舞台上的全部线条")
+def_block("ps_down", "画笔", "落笔", ["落笔"], [],
+          0, 0, "#0FBD8C", "从这里开始留线")
+def_block("ps_up", "画笔", "抬笔", ["抬笔"], [],
+          0, 0, "#0FBD8C", "移动时不画线")
+def_block("ps_move", "画笔", "移动", ["移动", "%1", "步"],
+          ["往前走多少步，例如 100"],
+          0, 0, "#0FBD8C", "沿箭头方向前进")
+def_block("ps_turn", "画笔", "转向", ["转向", "%1", "度"],
+          ["正数逆时针，负数顺时针"],
+          0, 0, "#0FBD8C", "转动箭头方向")
+def_block("ps_goto", "画笔", "移到", ["移到 x", "%1", "y", "%2"],
+          ["横坐标，0 是中心", "纵坐标，0 是中心"],
+          0, 0, "#0FBD8C", "跳到舞台上的某个点")
+def_block("ps_circle", "画笔", "画圆", ["画圆", "半径", "%1"],
+          ["半径，例如 40"],
+          0, 0, "#0FBD8C", "以当前位置为圆心画圆")
+def_block("ps_color", "画笔", "画笔颜色", ["画笔颜色", "%1"],
+          ["\"#FF5C5C\" 或 \"red\" 都行"],
+          0, 0, "#0FBD8C", "换一支彩色笔")
+def_block("ps_size", "画笔", "画笔粗细", ["画笔", "粗细", "%1"],
+          ["像素，例如 3"],
+          0, 0, "#0FBD8C", "笔迹有多粗")
+
+// ---- 自定义：把自己的积木串打包成新积木 ----
+def_block("defb", "自定义", "定义积木", ["定义", "%1"],
+          ["给这段积木起个名字"],
+          1, 0, "#FF6680", "把一串积木打包成新积木")
+def_block("callb", "自定义", "调用积木", ["调用", "%1"],
+          ["刚定义过的积木名"],
+          0, 0, "#FF6680", "执行打包好的那段积木")
+
+var CATS = ["基础", "变量", "控制", "数据", "画笔", "自定义", "交互"]
+
+// 每个积木里「哪几个输入框是表达式」，其余当作名字
+var EXPR_FIELDS = { "print": [0], "set": [1], "add": [1], "push": [1], "if": [0], "repeat": [0], "while": [0], "until": [0], "ask": [0], "wait": [0], "ps_move": [0], "ps_turn": [0], "ps_goto": [0, 1], "ps_circle": [0], "ps_color": [0], "ps_size": [0] }
+
+var DEFAULTS = { "print": ["\"你好，Impor！\""], "comment": ["这一步在做什么"], "set": ["a", "0"], "add": ["a", "1"], "push": ["列表", "\"新成员\""], "if": ["1 > 0"], "repeat": ["3"], "while": ["1 == 0"], "until": ["1 == 1"], "ask": ["\"请输入你的名字\"", "回答"], "wait": ["500"], "ps_move": ["100"], "ps_turn": ["90"], "ps_goto": ["0", "0"], "ps_circle": ["40"], "ps_color": ["\"#4C97FF\""], "ps_size": ["3"], "defb": ["画个方块"], "callb": ["画个方块"] }
+
+var NEXT_ID = 1
+
+def new_block(t)
+    var info = BLOCKS.get(t)
+    if info == none
+        fail("没有这种积木：" + t)
+    var f = []
+    var n = len(info["ph"])
+    var i = 0
+    while i < n
+        f.append("")
+        i = i + 1
+    var dft = DEFAULTS.get(t)
+    if dft != none
+        var j = 0
+        while j < len(dft)
+            if j < len(f)
+                f[j] = dft[j]
+            j = j + 1
+    var blk = { "id": NEXT_ID, "t": t, "f": f, "body": [], "els": [], "e": none }
+    NEXT_ID = NEXT_ID + 1
+    return blk
+
+def block_with(t, a, b)
+    var nb = new_block(t)
+    var f2 = nb["f"]
+    if a != none
+        f2[0] = a
+    if b != none
+        if len(f2) > 1
+            f2[1] = b
+    return nb
+
+// ------------------------------------------------------------
+// 二、表达式：词法
+// ------------------------------------------------------------
+
+def is_digit_ch(c)
+    var o = ord(c)
+    if o >= 48 and o <= 57
+        return true
+    return false
+
+def is_letter_ch(c)
+    var o = ord(c)
+    if o >= 65 and o <= 90
+        return true
+    if o >= 97 and o <= 122
+        return true
+    if o >= 19968 and o <= 40959
+        return true
+    return false
+
+def is_name_start_ch(c)
+    if is_letter_ch(c)
+        return true
+    if ord(c) == 95
+        return true
+    return false
+
+def is_name_ch(c)
+    if is_name_start_ch(c)
+        return true
+    if is_digit_ch(c)
+        return true
+    return false
+
+def tokenize(src)
+    var ts = []
+    var i = 0
+    var n = len(src)
+    while i < n
+        var c = src[i]
+        var o = ord(c)
+        if o == 32 or o == 9 or o == 10 or o == 13
+            i = i + 1
+        elif o == 34 or o == 39
+            var quote = o
+            i = i + 1
+            var v = ""
+            var closed = 0
+            while i < n
+                var d = src[i]
+                var od = ord(d)
+                if od == 92
+                    i = i + 1
+                    if i < n
+                        var e2 = src[i]
+                        var oe = ord(e2)
+                        if oe == 110
+                            v = v + "\n"
+                        elif oe == 116
+                            v = v + "\t"
+                        else
+                            v = v + e2
+                        i = i + 1
+                elif od == quote
+                    i = i + 1
+                    closed = 1
+                    break
+                else
+                    v = v + d
+                    i = i + 1
+            if closed == 0
+                fail("字符串少了结尾的引号")
+            ts.append({ "k": "str", "v": v })
+        elif is_digit_ch(c)
+            var val = 0
+            var dot = 0
+            var sc = 1.0
+            while i < n
+                var d2 = src[i]
+                var od2 = ord(d2)
+                if od2 >= 48 and od2 <= 57
+                    if dot == 1
+                        sc = sc * 0.1
+                        val = val + (od2 - 48) * sc
+                    else
+                        val = val * 10 + (od2 - 48)
+                    i = i + 1
+                elif od2 == 46 and dot == 0
+                    dot = 1
+                    i = i + 1
+                else
+                    break
+            ts.append({ "k": "num", "v": val })
+        elif is_name_start_ch(c)
+            var word = ""
+            while i < n and is_name_ch(src[i])
+                word = word + src[i]
+                i = i + 1
+            ts.append({ "k": "name", "v": word })
+        else
+            var two = ""
+            if i + 1 < n
+                two = src[i] + src[i + 1]
+            if two == "==" or two == "!=" or two == "<=" or two == ">="
+                ts.append({ "k": "op", "v": two })
+                i = i + 2
+            elif two == "//"
+                while i < n and ord(src[i]) != 10
+                    i = i + 1
+            else
+                ts.append({ "k": "op", "v": c })
+                i = i + 1
+    return ts
+
+// ------------------------------------------------------------
+// 三、表达式：递归下降语法分析
+// ------------------------------------------------------------
+
+class EP
+    def __init__(src)
+        set self.tk = tokenize(src)
+        set self.i = 0
+    def peek()
+        if self.i >= len(self.tk)
+            return none
+        return self.tk[self.i]
+    def take()
+        var t = self.peek()
+        set self.i = self.i + 1
+        return t
+    def op_is(t, name)
+        if t == none
+            return false
+        if t["k"] != "op"
+            return false
+        return t["v"] == name
+    def kw_is(t, name)
+        if t == none
+            return false
+        if t["k"] != "name"
+            return false
+        return t["v"] == name
+    def parse()
+        var nd = self.or_expr()
+        if self.peek() != none
+            fail("表达式后面多了内容，检查一下括号或运算符")
+        return nd
+    def or_expr()
+        var a = self.and_expr()
+        while self.kw_is(self.peek(), "or")
+            self.take()
+            var b = self.and_expr()
+            a = { "k": "or", "a": a, "b": b }
+        return a
+    def and_expr()
+        var a = self.cmp_expr()
+        while self.kw_is(self.peek(), "and")
+            self.take()
+            var b = self.cmp_expr()
+            a = { "k": "and", "a": a, "b": b }
+        return a
+    def cmp_expr()
+        var a = self.add_expr()
+        var t = self.peek()
+        if t != none and t["k"] == "op"
+            var tv = t["v"]
+            if tv == "==" or tv == "!=" or tv == "<" or tv == ">" or tv == "<=" or tv == ">="
+                self.take()
+                var b = self.add_expr()
+                return { "k": "cmp", "op": tv, "a": a, "b": b }
+        return a
+    def add_expr()
+        var a = self.mul_expr()
+        while true
+            var t = self.peek()
+            if self.op_is(t, "+")
+                self.take()
+                var b = self.mul_expr()
+                a = { "k": "bin", "op": "+", "a": a, "b": b }
+            elif self.op_is(t, "-")
+                self.take()
+                var b2 = self.mul_expr()
+                a = { "k": "bin", "op": "-", "a": a, "b": b2 }
+            else
+                break
+        return a
+    def mul_expr()
+        var a = self.un_expr()
+        while true
+            var t = self.peek()
+            if self.op_is(t, "*")
+                self.take()
+                var b = self.un_expr()
+                a = { "k": "bin", "op": "*", "a": a, "b": b }
+            elif self.op_is(t, "/")
+                self.take()
+                var b2 = self.un_expr()
+                a = { "k": "bin", "op": "/", "a": a, "b": b2 }
+            elif self.op_is(t, "%")
+                self.take()
+                var b3 = self.un_expr()
+                a = { "k": "bin", "op": "%", "a": a, "b": b3 }
+            else
+                break
+        return a
+    def un_expr()
+        var t = self.peek()
+        if self.op_is(t, "-")
+            self.take()
+            return { "k": "neg", "a": self.un_expr() }
+        if self.kw_is(t, "not")
+            self.take()
+            return { "k": "not", "a": self.un_expr() }
+        return self.post_expr()
+    def post_expr()
+        var a = self.prim()
+        while true
+            var t = self.peek()
+            if self.op_is(t, "[")
+                self.take()
+                var ix = self.or_expr()
+                if not self.op_is(self.peek(), "]")
+                    fail("下标缺少右方括号 ]")
+                self.take()
+                a = { "k": "idx", "obj": a, "ix": ix }
+            elif self.op_is(t, "(")
+                if a["k"] != "var"
+                    fail("只有函数名后面才能跟括号")
+                self.take()
+                var args = []
+                if not self.op_is(self.peek(), ")")
+                    args.append(self.or_expr())
+                    while self.op_is(self.peek(), ",")
+                        self.take()
+                        args.append(self.or_expr())
+                if not self.op_is(self.peek(), ")")
+                    fail("函数调用缺少右括号 )")
+                self.take()
+                a = { "k": "call", "fn": a["v"], "args": args }
+            else
+                break
+        return a
+    def prim()
+        var t = self.take()
+        if t == none
+            fail("表达式不完整，少了东西")
+        if t["k"] == "num"
+            return { "k": "num", "v": t["v"] }
+        if t["k"] == "str"
+            return { "k": "str", "v": t["v"] }
+        if t["k"] == "name"
+            var w = t["v"]
+            if w == "true"
+                return { "k": "num", "v": 1 }
+            if w == "false"
+                return { "k": "num", "v": 0 }
+            if w == "none"
+                return { "k": "str", "v": "" }
+            return { "k": "var", "v": w }
+        if self.op_is(t, "(")
+            var inner = self.or_expr()
+            if not self.op_is(self.peek(), ")")
+                fail("括号没闭合")
+            self.take()
+            return inner
+        if self.op_is(t, "[")
+            var items = []
+            if not self.op_is(self.peek(), "]")
+                items.append(self.or_expr())
+                while self.op_is(self.peek(), ",")
+                    self.take()
+                    items.append(self.or_expr())
+            if not self.op_is(self.peek(), "]")
+                fail("列表缺少右方括号 ]")
+            self.take()
+            return { "k": "list", "items": items }
+        fail("表达式里有不认识的部分：" + to_str(t["v"]))
+        return none
+
+def parse_text(src)
+    var p = new EP(src)
+    return p.parse()
+
+// ------------------------------------------------------------
+// 四、值的转换与求值
+// ------------------------------------------------------------
+
+def is_num(v)
+    var t = type(v)
+    if t == "int"
+        return true
+    if t == "float"
+        return true
+    return false
+
+def str_of(v)
+    var t = type(v)
+    if t == "str"
+        return v
+    if t == "bool"
+        if v
+            return "真"
+        return "假"
+    if t == "list"
+        var s = "["
+        var i = 0
+        while i < len(v)
+            if i > 0
+                s = s + ", "
+            s = s + str_of(v[i])
+            i = i + 1
+        return s + "]"
+    if t == "dict"
+        return "{字典}"
+    if t == "float"
+        var iv = int(v)
+        if iv * 1.0 == v
+            return to_str(iv)
+        return to_str(v)
+    return to_str(v)
+
+def truthy(v)
+    var t = type(v)
+    if t == "bool"
+        return v
+    if t == "int"
+        if v != 0
+            return true
+        return false
+    if t == "float"
+        if v != 0.0
+            return true
+        return false
+    if t == "str"
+        if len(v) > 0
+            return true
+        return false
+    if t == "list"
+        if len(v) > 0
+            return true
+        return false
+    return false
+
+def num_val(v, op)
+    if is_num(v)
+        return v
+    fail("「" + str_of(v) + "」不能做 " + op + " 运算，它不是一个数")
+    return 0
+
+def val_eq(a, b)
+    if is_num(a) and is_num(b)
+        if a == b
+            return true
+        return false
+    if str_of(a) == str_of(b)
+        return true
+    return false
+
+def call_builtin(fname, args)
+    var n = len(args)
+    if fname == "len"
+        if n != 1
+            fail("len 只要一个参数")
+        var v = args[0]
+        var t = type(v)
+        if t == "str" or t == "list"
+            return len(v)
+        if t == "dict"
+            return len(v)
+        fail("len 只能量文本、列表或字典的长度")
+    if fname == "str" or fname == "text"
+        if n != 1
+            fail("str 只要一个参数")
+        return str_of(args[0])
+    if fname == "int"
+        if n != 1
+            fail("int 只要一个参数")
+        var v2 = args[0]
+        if is_num(v2)
+            return int(v2)
+        if type(v2) == "str"
+            return int(to_num(v2))
+        fail("int 只能把数字或数字文本转成整数")
+    if fname == "num"
+        if n != 1
+            fail("num 只要一个参数")
+        return to_num(str_of(args[0]))
+    if fname == "abs"
+        if n != 1
+            fail("abs 只要一个参数")
+        var x = num_val(args[0], "abs")
+        if x < 0
+            return 0 - x
+        return x
+    if fname == "min"
+        if n < 2
+            fail("min 至少两个参数")
+        var m = num_val(args[0], "min")
+        var i = 1
+        while i < n
+            var y = num_val(args[i], "min")
+            if y < m
+                m = y
+            i = i + 1
+        return m
+    if fname == "max"
+        if n < 2
+            fail("max 至少两个参数")
+        var m2 = num_val(args[0], "max")
+        var j = 1
+        while j < n
+            var y2 = num_val(args[j], "max")
+            if y2 > m2
+                m2 = y2
+            j = j + 1
+        return m2
+    if fname == "rnd"
+        if n != 2
+            fail("rnd 要两个参数：rnd(最小, 最大)")
+        var lo = int(num_val(args[0], "rnd"))
+        var hi = int(num_val(args[1], "rnd"))
+        if hi < lo
+            var tmp = lo
+            lo = hi
+            hi = tmp
+        return randi(lo, hi)
+    if fname == "random"
+        if n != 0
+            fail("random() 不要参数")
+        return randi(0, 100) / 100.0
+    if fname == "upper"
+        if n != 1
+            fail("upper 只要一个参数")
+        return upper(str_of(args[0]))
+    if fname == "lower"
+        if n != 1
+            fail("lower 只要一个参数")
+        return lower(str_of(args[0]))
+    if fname == "trim"
+        if n != 1
+            fail("trim 只要一个参数")
+        return trim(str_of(args[0]))
+    if fname == "type"
+        if n != 1
+            fail("type 只要一个参数")
+        var tv = type(args[0])
+        if tv == "int" or tv == "float"
+            return "数字"
+        if tv == "str"
+            return "文本"
+        if tv == "list"
+            return "列表"
+        return tv
+    fail("没有叫「" + fname + "」的函数。能用的有 len、str、int、abs、min、max、rnd、upper、lower、trim、type")
+    return 0
+
+def eval_node(nd, vars)
+    var k = nd["k"]
+    if k == "num"
+        return nd["v"]
+    if k == "str"
+        return nd["v"]
+    if k == "list"
+        var l = []
+        var its = nd["items"]
+        var i = 0
+        while i < len(its)
+            l.append(eval_node(its[i], vars))
+            i = i + 1
+        return l
+    if k == "var"
+        var nm = nd["v"]
+        var got = vars.get(nm)
+        if got == none
+            fail("变量「" + nm + "」还没有值，先放一块「设为」积木")
+        return got
+    if k == "idx"
+        var base = eval_node(nd["obj"], vars)
+        var ixv = eval_node(nd["ix"], vars)
+        var tb = type(base)
+        if tb == "list"
+            var L = len(base)
+            var ix = int(num_val(ixv, "取列表项"))
+            if ix < 0
+                ix = L + ix
+            if ix < 0 or ix >= L
+                fail("列表第 " + to_str(ix) + " 项不存在（长度只有 " + to_str(L) + "）")
+            return base[ix]
+        if tb == "str"
+            var S = len(base)
+            var sx = int(num_val(ixv, "取文字"))
+            if sx < 0
+                sx = S + sx
+            if sx < 0 or sx >= S
+                fail("文字只有 " + to_str(S) + " 个字，取不到第 " + to_str(sx) + " 个")
+            return base[sx]
+        if tb == "dict"
+            return base.get(str_of(ixv))
+        fail("「" + str_of(base) + "」不能用 [ ] 取内容")
+    if k == "call"
+        var args = []
+        var an = nd["args"]
+        var ai = 0
+        while ai < len(an)
+            args.append(eval_node(an[ai], vars))
+            ai = ai + 1
+        return call_builtin(nd["fn"], args)
+    if k == "bin"
+        var op = nd["op"]
+        if op == "+"
+            var a1 = eval_node(nd["a"], vars)
+            var b1 = eval_node(nd["b"], vars)
+            if is_num(a1) and is_num(b1)
+                return a1 + b1
+            return str_of(a1) + str_of(b1)
+        var a2 = num_val(eval_node(nd["a"], vars), op)
+        var b2 = num_val(eval_node(nd["b"], vars), op)
+        if op == "-"
+            return a2 - b2
+        if op == "*"
+            return a2 * b2
+        if op == "/"
+            if b2 == 0
+                fail("不能除以 0")
+            return a2 / b2
+        if op == "%"
+            if b2 == 0
+                fail("不能对 0 取余数")
+            return a2 % b2
+        return 0
+    if k == "cmp"
+        var ca = eval_node(nd["a"], vars)
+        var cb = eval_node(nd["b"], vars)
+        var cop = nd["op"]
+        if cop == "=="
+            return val_eq(ca, cb)
+        if cop == "!="
+            if val_eq(ca, cb)
+                return false
+            return true
+        var cn1 = num_val(ca, cop)
+        var cn2 = num_val(cb, cop)
+        if cop == "<"
+            return cn1 < cn2
+        if cop == ">"
+            return cn1 > cn2
+        if cop == "<="
+            return cn1 <= cn2
+        if cop == ">="
+            return cn1 >= cn2
+        return false
+    if k == "neg"
+        var na = num_val(eval_node(nd["a"], vars), "-")
+        return 0 - na
+    if k == "not"
+        if truthy(eval_node(nd["a"], vars))
+            return false
+        return true
+    if k == "and"
+        if not truthy(eval_node(nd["a"], vars))
+            return false
+        return truthy(eval_node(nd["b"], vars))
+    if k == "or"
+        if truthy(eval_node(nd["a"], vars))
+            return true
+        return truthy(eval_node(nd["b"], vars))
+    fail("表达式节点坏了：" + to_str(k))
+    return 0
+
+// 纯数字文本自动转成数字（询问的回答用）
+def auto_value(s)
+    var t = trim(s)
+    if len(t) == 0
+        return ""
+    var i = 0
+    var ok = 1
+    var dot = 0
+    while i < len(t)
+        var o = ord(t[i])
+        if o >= 48 and o <= 57
+            i = i + 1
+        elif o == 45 and i == 0
+            i = i + 1
+        elif o == 46 and dot == 0
+            dot = 1
+            i = i + 1
+        else
+            ok = 0
+            i = len(t)
+    if ok == 1
+        return to_num(t)
+    return s
+
+// ------------------------------------------------------------
+// 五、执行器
+// ------------------------------------------------------------
+
+// ------------------------------------------------------------
+// 五、执行器（全局状态字典 + 函数，不用类实例）
+// ------------------------------------------------------------
+
+var RUN = { }
+
+// ---- 舞台（海龟绘图）的状态与动作 ----
+// 只记录「画了什么」，真正画到界面上由界面层根据 RUN["shapes"] 渲染，
+// 这样撤销、重画、窗口刷新都不会丢图形。
+def stage_reset()
+    RUN["shapes"] = []
+    RUN["pen"] = 1
+    RUN["px"] = 0.0
+    RUN["py"] = 0.0
+    RUN["ph"] = 0.0
+    RUN["pcolor"] = "#FFD166"
+    RUN["psize"] = 3
+    return true
+
+def stage_clear()
+    RUN["shapes"] = []
+    RUN["px"] = 0.0
+    RUN["py"] = 0.0
+    RUN["ph"] = 0.0
+    RUN["pen"] = 1
+    return true
+
+def stage_add(sh)
+    var s = RUN["shapes"]
+    s.append(sh)
+    if len(s) > 3000
+        var keep = []
+        var i = 600
+        while i < len(s)
+            keep.append(s[i])
+            i = i + 1
+        RUN["shapes"] = keep
+    return true
+
+// 世界坐标 → 屏幕坐标用的四个函数（界面层调用）
+def stage_cx()
+    return RUN["px"]
+
+def stage_cy()
+    return RUN["py"]
+
+def stage_hd()
+    return RUN["ph"]
+
+def stage_pcolor()
+    return RUN["pcolor"]
+
+def stage_psize()
+    return RUN["psize"]
+
+def stage_shapes()
+    return RUN["shapes"]
+
+def run_reset()
+    RUN["state"] = "idle"
+    RUN["stack"] = []
+    RUN["vars"] = { }
+    RUN["out"] = []
+    RUN["cur"] = 0
+    RUN["err"] = ""
+    RUN["steps"] = 0
+    RUN["maxsteps"] = 4000000
+    RUN["wake"] = 0.0
+    RUN["askvar"] = ""
+    RUN["askprompt"] = ""
+    RUN["trunc"] = 0
+    RUN["funcs"] = { }
+    RUN["depth"] = 0
+    stage_reset()
+    return true
+
+run_reset()
+
+def run_precompile(lst)
+    for b in lst
+        var t = b["t"]
+        var info = BLOCKS.get(t)
+        if info == none
+            fail("有块积木类型不认识：" + to_str(t))
+        var ef = EXPR_FIELDS.get(t)
+        var asts = []
+        if ef != none
+            var f = b["f"]
+            for fi in ef
+                var src = ""
+                if fi < len(f)
+                    src = f[fi]
+                if len(trim(src)) == 0
+                    fail("第 " + to_str(b["id"]) + " 号积木的输入框是空的，先填上")
+                try
+                    asts.append(parse_text(src))
+                catch BIError e2
+                    fail("第 " + to_str(b["id"]) + " 号积木：" + e2.msg)
+        b["es"] = asts
+        if len(asts) > 0
+            b["e"] = asts[0]
+        if t == "defb"
+            var dn = trim(b["f"][0])
+            if len(dn) == 0
+                fail("「定义积木」得先起个名字")
+            var fm = RUN["funcs"]
+            fm[dn] = b
+        if len(b["body"]) > 0
+            run_precompile(b["body"])
+        if len(b["els"]) > 0
+            run_precompile(b["els"])
+    return true
+
+def run_cond(b)
+    var nd = b["e"]
+    if nd == none
+        fail("第 " + to_str(b["id"]) + " 号积木的条件没填")
+    var V = RUN["vars"]
+    return truthy(eval_node(nd, V))
+
+def run_eval_of(b)
+    var nd = b["e"]
+    if nd == none
+        fail("第 " + to_str(b["id"]) + " 号积木的算式没填")
+    var V = RUN["vars"]
+    return eval_node(nd, V)
+
+// 取第 idx 个表达式输入框的值（一个积木可以有多个输入框）
+def run_eval_at(b, idx)
+    var a = b["es"]
+    if a == none or idx >= len(a)
+        fail("第 " + to_str(b["id"]) + " 号积木的输入没填完整")
+    var V = RUN["vars"]
+    return eval_node(a[idx], V)
+
+// 颜色校验：只放行 #RRGGBB 和常见的颜色名，避免 tkinter 报错把程序带崩
+def stage_color(s)
+    var t = trim(s)
+    var i = 0
+    var ok = 1
+    if len(t) == 7 and t[0] == "#"
+        i = 1
+        while i < 7
+            var o = ord(t[i])
+            var good = 0
+            if o >= 48 and o <= 57
+                good = 1
+            if o >= 97 and o <= 102
+                good = 1
+            if o >= 65 and o <= 70
+                good = 1
+            if good == 0
+                ok = 0
+            i = i + 1
+        if ok == 1
+            return t
+    var lt = lower(t)
+    var names = ["red", "green", "blue", "yellow", "orange", "purple", "pink", "cyan", "magenta", "white", "black", "gray", "grey", "gold", "brown", "navy", "teal", "lime", "olive", "maroon", "silver", "violet", "indigo", "coral", "salmon", "khaki", "plum", "tan", "beige", "ivory", "skyblue", "hotpink", "tomato", "turquoise"]
+    if in_list(names, lt)
+        return lt
+    fail("看不懂这个颜色：" + t + "（写成 \"#FF5C5C\" 这样的十六进制最稳）")
+    return "#FFD166"
+
+def run_push_out(s)
+    var o = RUN["out"]
+    o.append(s)
+    if len(o) > 300
+        var keep = []
+        var i = len(o) - 240
+        while i < len(o)
+            keep.append(o[i])
+            i = i + 1
+        RUN["out"] = keep
+        if RUN["trunc"] == 0
+            RUN["trunc"] = 1
+            var k = RUN["out"]
+            k.insert(0, "…（输出太多，只保留最近 240 行）")
+    return true
+
+def run_exec(b)
+    RUN["cur"] = b["id"]
+    var t = b["t"]
+    var f = b["f"]
+    if t == "print"
+        run_push_out(str_of(run_eval_of(b)))
+        return true
+    if t == "comment"
+        return true
+    if t == "clear"
+        RUN["out"] = []
+        return true
+    if t == "set"
+        var nm = trim(f[0])
+        if len(nm) == 0
+            fail("「设为」积木忘了写变量名")
+        var val = run_eval_of(b)
+        var V = RUN["vars"]
+        V[nm] = val
+        return true
+    if t == "add"
+        var nm2 = trim(f[0])
+        if len(nm2) == 0
+            fail("「增加」积木忘了写变量名")
+        var V2 = RUN["vars"]
+        var old = V2.get(nm2)
+        var inc = run_eval_of(b)
+        if old == none
+            V2[nm2] = inc
+            return true
+        if is_num(old) and is_num(inc)
+            V2[nm2] = old + inc
+            return true
+        V2[nm2] = str_of(old) + str_of(inc)
+        return true
+    if t == "push"
+        var ln = trim(f[0])
+        if len(ln) == 0
+            fail("「加进列表」积木忘了写列表名")
+        var V3 = RUN["vars"]
+        var lst = V3.get(ln)
+        if lst == none
+            var nl = []
+            V3[ln] = nl
+            lst = nl
+        if type(lst) != "list"
+            fail("「" + ln + "」不是列表，不能往里加东西")
+        var item = run_eval_of(b)
+        lst.append(item)
+        return true
+    if t == "ask"
+        var prompt = str_of(run_eval_of(b))
+        RUN["askprompt"] = prompt
+        RUN["askvar"] = trim(f[1])
+        if len(RUN["askvar"]) == 0
+            fail("「询问」积木忘了写存到哪个变量")
+        run_push_out(prompt + "  ▸ （等待输入）")
+        RUN["state"] = "input"
+        return true
+    if t == "wait"
+        var ms = int(num_val(run_eval_of(b), "等待"))
+        if ms < 0
+            ms = 0
+        RUN["wake"] = time.time() + ms / 1000.0
+        RUN["state"] = "waiting"
+        return true
+    if t == "if"
+        var st = RUN["stack"]
+        if run_cond(b)
+            st.append({ "k": "seq", "list": b["body"], "i": 0 })
+        elif len(b["els"]) > 0
+            st.append({ "k": "seq", "list": b["els"], "i": 0 })
+        return true
+    if t == "repeat"
+        var cnt = int(num_val(run_eval_of(b), "重复"))
+        if cnt < 0
+            cnt = 0
+        var st2 = RUN["stack"]
+        st2.append({ "k": "repeat", "body": b["body"], "left": cnt, "round": 0, "saved": 0, "has": 0 })
+        return true
+    if t == "while"
+        var st3 = RUN["stack"]
+        st3.append({ "k": "while", "body": b["body"], "cond": b })
+        return true
+    if t == "until"
+        var st4 = RUN["stack"]
+        st4.append({ "k": "until", "body": b["body"], "cond": b })
+        return true
+    if t == "ps_clear"
+        stage_clear()
+        return true
+    if t == "ps_down"
+        RUN["pen"] = 1
+        return true
+    if t == "ps_up"
+        RUN["pen"] = 0
+        return true
+    if t == "ps_move"
+        var dist = num_val(run_eval_at(b, 0), "移动")
+        var rad = RUN["ph"] * math.pi / 180.0
+        var nx = RUN["px"] + dist * math.cos(rad)
+        var ny = RUN["py"] + dist * math.sin(rad)
+        if RUN["pen"] == 1
+            stage_add({ "k": "line", "x1": RUN["px"], "y1": RUN["py"], "x2": nx, "y2": ny, "c": RUN["pcolor"], "w": RUN["psize"] })
+        RUN["px"] = nx
+        RUN["py"] = ny
+        return true
+    if t == "ps_turn"
+        RUN["ph"] = RUN["ph"] + num_val(run_eval_at(b, 0), "转向")
+        return true
+    if t == "ps_goto"
+        var gx = num_val(run_eval_at(b, 0), "移到")
+        var gy = num_val(run_eval_at(b, 1), "移到")
+        if RUN["pen"] == 1
+            stage_add({ "k": "line", "x1": RUN["px"], "y1": RUN["py"], "x2": gx, "y2": gy, "c": RUN["pcolor"], "w": RUN["psize"] })
+        RUN["px"] = gx
+        RUN["py"] = gy
+        return true
+    if t == "ps_circle"
+        var rad2 = num_val(run_eval_at(b, 0), "半径")
+        if rad2 < 0
+            rad2 = 0 - rad2
+        stage_add({ "k": "oval", "x": RUN["px"], "y": RUN["py"], "r": rad2, "c": RUN["pcolor"], "w": RUN["psize"] })
+        return true
+    if t == "ps_color"
+        RUN["pcolor"] = stage_color(str_of(run_eval_at(b, 0)))
+        return true
+    if t == "ps_size"
+        var pw = num_val(run_eval_at(b, 0), "粗细")
+        if pw < 1
+            pw = 1
+        if pw > 40
+            pw = 40
+        RUN["psize"] = pw
+        return true
+    if t == "defb"
+        return true
+    if t == "callb"
+        var fn = trim(f[0])
+        if len(fn) == 0
+            fail("「调用积木」忘了写名字")
+        var fm2 = RUN["funcs"]
+        var target = fm2.get(fn)
+        if target == none
+            fail("没有叫「" + fn + "」的自定义积木，先拖一个「定义 " + fn + "」")
+        RUN["depth"] = RUN["depth"] + 1
+        if RUN["depth"] > 60
+            RUN["depth"] = RUN["depth"] - 1
+            fail("自定义积木「" + fn + "」套得太深了，可能它在调用自己，先检查一下")
+        var st5 = RUN["stack"]
+        st5.append({ "k": "callend", "name": fn })
+        st5.append({ "k": "seq", "list": target["body"], "i": 0 })
+        return true
+    fail("不认识的积木类型：" + to_str(t))
+    return true
+
+def run_step()
+    if RUN["state"] != "running"
+        return true
+    var st = RUN["stack"]
+    if len(st) == 0
+        RUN["state"] = "done"
+        return true
+    var fr = st[len(st) - 1]
+    var k = fr["k"]
+    if k == "seq"
+        var lst = fr["list"]
+        var i = fr["i"]
+        if i >= len(lst)
+            st.pop()
+            return true
+        fr["i"] = i + 1
+        run_exec(lst[i])
+        return true
+    if k == "repeat"
+        if fr["left"] <= 0
+            if fr["has"] == 1
+                var V = RUN["vars"]
+                if fr["saved"] == none
+                    V.pop("次数")
+                else
+                    V["次数"] = fr["saved"]
+            st.pop()
+            return true
+        if fr["has"] == 0
+            var V2 = RUN["vars"]
+            fr["saved"] = V2.get("次数")
+            fr["has"] = 1
+        fr["left"] = fr["left"] - 1
+        fr["round"] = fr["round"] + 1
+        var V3 = RUN["vars"]
+        V3["次数"] = fr["round"]
+        st.append({ "k": "seq", "list": fr["body"], "i": 0 })
+        return true
+    if k == "while"
+        if not run_cond(fr["cond"])
+            st.pop()
+            return true
+        st.append({ "k": "seq", "list": fr["body"], "i": 0 })
+        return true
+    if k == "until"
+        if run_cond(fr["cond"])
+            st.pop()
+            return true
+        st.append({ "k": "seq", "list": fr["body"], "i": 0 })
+        return true
+    if k == "callend"
+        st.pop()
+        if RUN["depth"] > 0
+            RUN["depth"] = RUN["depth"] - 1
+        return true
+    st.pop()
+    return true
+
+def run_tick(budget)
+    if RUN["state"] == "waiting"
+        if time.time() >= RUN["wake"]
+            RUN["state"] = "running"
+        else
+            return RUN["state"]
+    if RUN["state"] != "running"
+        return RUN["state"]
+    var n = 0
+    while n < budget and RUN["state"] == "running"
+        try
+            run_step()
+        catch BIError e
+            RUN["state"] = "error"
+            RUN["err"] = e.msg
+        RUN["steps"] = RUN["steps"] + 1
+        if RUN["steps"] > RUN["maxsteps"]
+            RUN["state"] = "error"
+            RUN["err"] = "程序跑了 " + to_str(RUN["maxsteps"]) + " 步还没结束，可能卡在死循环了（检查「当…时重复」的条件）"
+        n = n + 1
+    return RUN["state"]
+
+def run_start(blocks)
+    run_reset()
+    RUN["state"] = "running"
+    try
+        run_precompile(blocks)
+        var fr0 = { "k": "seq", "list": blocks, "i": 0 }
+        RUN["stack"] = [fr0]
+    catch BIError e
+        RUN["state"] = "error"
+        RUN["err"] = e.msg
+    return RUN["state"]
+
+def run_resume(text)
+    var v = auto_value(text)
+    var V = RUN["vars"]
+    V[RUN["askvar"]] = v
+    run_push_out("  回答 → " + str_of(v))
+    RUN["askvar"] = ""
+    RUN["askprompt"] = ""
+    RUN["state"] = "running"
+    return v
+
+def run_stop()
+    RUN["state"] = "idle"
+    RUN["stack"] = []
+    return RUN["state"]
+
+def run_status()
+    return RUN["state"]
+
+def run_vars()
+    return RUN["vars"]
+
+def run_out()
+    return RUN["out"]
+
+def run_cur()
+    return RUN["cur"]
+
+def run_err()
+    return RUN["err"]
+
+def run_ask_prompt()
+    return RUN["askprompt"]
+
+def run_var_lines()
+    var lines = []
+    var V = RUN["vars"]
+    for k in V.keys()
+        lines.append(to_str(k) + " = " + str_of(V[k]))
+    return lines
+
+def in_list(lst, x)
+    for it in lst
+        if it == x
+            return true
+    return false
+
+def indent_str(n)
+    var s = ""
+    var i = 0
+    while i < n
+        s = s + "    "
+        i = i + 1
+    return s
+
+def collect_names(lst, names, lists)
+    for b in lst
+        var t = b["t"]
+        var f = b["f"]
+        if t == "set" or t == "add"
+            var nm = trim(f[0])
+            if len(nm) > 0 and not in_list(names, nm) and not in_list(lists, nm)
+                names.append(nm)
+        if t == "ask"
+            var nm2 = trim(f[1])
+            if len(nm2) > 0 and not in_list(names, nm2) and not in_list(lists, nm2)
+                names.append(nm2)
+        if t == "push"
+            var ln = trim(f[0])
+            if len(ln) > 0 and not in_list(lists, ln)
+                lists.append(ln)
+        if len(b["body"]) > 0
+            collect_names(b["body"], names, lists)
+        if len(b["els"]) > 0
+            collect_names(b["els"], names, lists)
+    return true
+
+def gen_list(lst, ind, ctr)
+    var s = ""
+    var pad = indent_str(ind)
+    for b in lst
+        var t = b["t"]
+        var f = b["f"]
+        if t == "print"
+            s = s + pad + "print(" + f[0] + ")\n"
+        elif t == "comment"
+            s = s + pad + "// " + f[0] + "\n"
+        elif t == "clear"
+            s = s + pad + "// （清空控制台）\n"
+        elif t == "set"
+            s = s + pad + "set " + f[0] + " = " + f[1] + "\n"
+        elif t == "add"
+            s = s + pad + "set " + f[0] + " = " + f[0] + " + (" + f[1] + ")\n"
+        elif t == "push"
+            s = s + pad + f[0] + ".append(" + f[1] + ")\n"
+        elif t == "ask"
+            s = s + pad + "set " + f[1] + " = input(" + f[0] + ")\n"
+        elif t == "wait"
+            s = s + pad + "sleep((" + f[0] + ") / 1000.0)\n"
+        elif t == "if"
+            s = s + pad + "if " + f[0] + "\n"
+            s = s + gen_list(b["body"], ind + 1, ctr)
+            if len(b["els"]) > 0
+                s = s + pad + "else\n"
+                s = s + gen_list(b["els"], ind + 1, ctr)
+        elif t == "repeat"
+            s = s + pad + "for 次数 in range(1, (" + f[0] + ") + 1)\n"
+            s = s + gen_list(b["body"], ind + 1, ctr)
+        elif t == "while"
+            s = s + pad + "while " + f[0] + "\n"
+            s = s + gen_list(b["body"], ind + 1, ctr)
+        elif t == "until"
+            s = s + pad + "while not (" + f[0] + ")\n"
+            s = s + gen_list(b["body"], ind + 1, ctr)
+        elif t == "ps_clear"
+            s = s + pad + "stage_clear()\n"
+        elif t == "ps_down"
+            s = s + pad + "stage_pen_down()\n"
+        elif t == "ps_up"
+            s = s + pad + "stage_pen_up()\n"
+        elif t == "ps_move"
+            s = s + pad + "stage_move((" + f[0] + "))\n"
+        elif t == "ps_turn"
+            s = s + pad + "stage_turn((" + f[0] + "))\n"
+        elif t == "ps_goto"
+            s = s + pad + "stage_goto((" + f[0] + "), (" + f[1] + "))\n"
+        elif t == "ps_circle"
+            s = s + pad + "stage_circle((" + f[0] + "))\n"
+        elif t == "ps_color"
+            s = s + pad + "stage_color((" + f[0] + "))\n"
+        elif t == "ps_size"
+            s = s + pad + "stage_size((" + f[0] + "))\n"
+        elif t == "defb"
+            s = s + pad + "// （自定义积木「" + f[0] + "」的定义挪到文件开头了）\n"
+        elif t == "callb"
+            s = s + pad + f[0] + "()\n"
+    return s
+
+def collect_defs(lst, out)
+    for b in lst
+        if b["t"] == "defb"
+            out.append(b)
+        collect_defs(b["body"], out)
+        collect_defs(b["els"], out)
+    return true
+
+def to_source(blocks)
+    var names = []
+    var lists = []
+    collect_names(blocks, names, lists)
+    var s = "// 由 BlockImpor 积木 Impor 图形化编程生成\n"
+    s = s + "// 图形版里「次数」是重复积木自带的轮次变量\n\n"
+    for v in names
+        if not in_list(lists, v)
+            s = s + "var " + v + " = 0\n"
+    for v in lists
+        s = s + "var " + v + " = []\n"
+    // 舞台动作在 .impor 里没有原生对应，导出成一组空接口，方便自己接绘图
+    var s2 = "// ---- 舞台接口：图形版专有动作，这里留成空壳，方便你接自己的绘图 ----\n"
+    s2 = s2 + "def stage_clear()\n    return 0\n"
+    s2 = s2 + "def stage_pen_down()\n    return 0\n"
+    s2 = s2 + "def stage_pen_up()\n    return 0\n"
+    s2 = s2 + "def stage_move(d)\n    return d\n"
+    s2 = s2 + "def stage_turn(a)\n    return a\n"
+    s2 = s2 + "def stage_goto(x, y)\n    return x\n"
+    s2 = s2 + "def stage_circle(r)\n    return r\n"
+    s2 = s2 + "def stage_color(c)\n    return c\n"
+    s2 = s2 + "def stage_size(w)\n    return w\n\n"
+    s = s + s2
+    // 自定义积木统一提到文件开头，保证「先调用后定义」也能跑
+    var defs = []
+    collect_defs(blocks, defs)
+    if len(defs) > 0
+        s = s + "\n"
+    for d in defs
+        s = s + "// 自定义积木：" + d["f"][0] + "\n"
+        s = s + "def " + d["f"][0] + "()\n"
+        var dbody = gen_list(d["body"], 1, [0])
+        if len(trim(dbody)) == 0
+            dbody = "    // 这个积木里还没放东西\n"
+        s = s + dbody + "\n"
+    s = s + "\n"
+    var body = gen_list(blocks, 0, [0])
+    if len(trim(body)) == 0
+        body = "// 空程序\n"
+    return s + body
+
+// ------------------------------------------------------------
+// 七、项目存取
+// ------------------------------------------------------------
+
+def clean_block(b)
+    var body = []
+    for c in b["body"]
+        body.append(clean_block(c))
+    var els = []
+    for c2 in b["els"]
+        els.append(clean_block(c2))
+    return { "id": b["id"], "t": b["t"], "f": b["f"], "body": body, "els": els }
+
+def clean_program(blocks)
+    var out = []
+    for b in blocks
+        out.append(clean_block(b))
+    return out
+
+def to_json(blocks)
+    var root = { "app": "BlockImpor", "v": 1, "blocks": clean_program(blocks) }
+    return json_encode(root)
+
+def from_json(text)
+    var got = json_decode(text)
+    if got == none
+        fail("项目文件不是有效的 JSON")
+    var arr = got.get("blocks")
+    if arr == none
+        fail("项目文件里没有 blocks")
+    set NEXT_ID = 1
+    return adopt(arr)
+
+def adopt(lst)
+    var out = []
+    for b in lst
+        var nb = { "id": NEXT_ID, "t": b["t"], "f": b["f"], "body": adopt(b["body"]), "els": adopt(b["els"]), "e": none }
+        NEXT_ID = NEXT_ID + 1
+        out.append(nb)
+    return out
+
+def new_program()
+    return []
+
+// ------------------------------------------------------------
+// 八、示例程序
+// ------------------------------------------------------------
+
+def demo_program()
+    set NEXT_ID = 1
+    var root = []
+    root.append(block_with("ps_clear", none, none))
+    root.append(block_with("ps_size", "3", none))
+    root.append(block_with("ps_color", "\"#FFD166\"", none))
+    root.append(block_with("ps_goto", "0", "0"))
+    var star = block_with("repeat", "5", none)
+    var sb = star["body"]
+    sb.append(block_with("ps_move", "90", none))
+    sb.append(block_with("ps_turn", "144", none))
+    root.append(star)
+    root.append(block_with("print", "\"五角星画好了：5 条边，每次转 144 度\"", none))
+    root.append(block_with("ps_up", none, none))
+    root.append(block_with("ps_goto", "-96", "62"))
+    root.append(block_with("ps_down", none, none))
+    root.append(block_with("ps_color", "\"#4C97FF\"", none))
+    root.append(block_with("callb", "画螺旋", none))
+    root.append(block_with("print", "\"自定义积木「画螺旋」也跑完了\"", none))
+    // 定义放在最后也能被调用：运行时先把所有「定义」收集起来再执行
+    var df = block_with("defb", "画螺旋", none)
+    var db = df["body"]
+    var sp = block_with("repeat", "18", none)
+    var spb = sp["body"]
+    spb.append(block_with("ps_move", "次数 * 3", none))
+    spb.append(block_with("ps_turn", "91", none))
+    db.append(sp)
+    root.append(df)
+    return root
+
+def example_program(idx)
+    if idx == 0
+        return demo_program()
+    set NEXT_ID = 1
+    if idx == 1
+        var r = []
+        r.append(block_with("ps_clear", none, none))
+        r.append(block_with("ps_size", "2", none))
+        r.append(block_with("ps_color", "\"#59C059\"", none))
+        var rep = block_with("repeat", "8", none)
+        var rb = rep["body"]
+        rb.append(block_with("ps_circle", "次数 * 12", none))
+        r.append(rep)
+        r.append(block_with("print", "\"半径 = 次数 × 12，一共 8 圈\"", none))
+        return r
+    var g = []
+    g.append(block_with("set", "目标", "rnd(1, 100)"))
+    g.append(block_with("set", "猜", "0"))
+    g.append(block_with("ask", "\"猜一个 1 到 100 的数\"", "猜"))
+    var wh = block_with("while", "猜 != 目标", none)
+    var wb = wh["body"]
+    var iff = block_with("if", "猜 > 目标", none)
+    var ib = iff["body"]
+    ib.append(block_with("print", "\"太大了\"", none))
+    var ie = iff["els"]
+    ie.append(block_with("print", "\"太小了\"", none))
+    wb.append(iff)
+    wb.append(block_with("ask", "\"再猜一次\"", "猜"))
+    g.append(wh)
+    g.append(block_with("print", "\"猜对了！答案是 \" + 目标", none))
+    return g
+
+// ------------------------------------------------------------
+// 十、界面（tkinter 单画布，Scratch / TurboWarp 风格）
+// ------------------------------------------------------------
+
+var UW = 1220
+var UH = 800
+var TOPH = 56
+var LEFTW = 224
+var SCRW = 660
+var RIGHTX = 896
+var RIGHTW = 324
+
+// 右栏从上到下：舞台 → 控制台 → 输入条 → 变量
+var STAGE_Y = TOPH + 10
+var STAGE_H = 250
+var STAGE_X0 = RIGHTX + 18
+var STAGE_Y0 = TOPH + 40
+var STAGE_W = RIGHTW - 36
+var STAGE_HH = 208
+var CONSY = TOPH + 268
+var CONEH = 258
+var CONLINES = 10
+var INPY = 588
+var VARY = 630
+var LCHIP = 42
+
+var C_BG = "#0f1219"
+var C_TOP = "#12161e"
+var C_PANEL = "#161b25"
+var C_SCRIPT = "#1a1f2a"
+var C_CARD = "#1e2432"
+var C_LINE = "#28303f"
+var C_TEXT = "#eef3fb"
+var C_MUTED = "#8f9cb3"
+var C_DIM = "#5f6a87"
+var C_ACCENT = "#4C97FF"
+var C_OK = "#4CBF56"
+var C_ERR = "#EC5959"
+var C_GOLD = "#FFD166"
+var C_NUM = "#CFE0FF"
+var C_FIELD_TXT = "#575E75"
+
+var F_BODY = "{Microsoft YaHei} 12"
+var F_SMALL = "{Microsoft YaHei} 10"
+var F_TIP = "{Microsoft YaHei} 9"
+var F_TITLE = "{Microsoft YaHei} 16 bold"
+var F_LABEL = "{Microsoft YaHei} 11 bold"
+var F_BLOCK = "{Microsoft YaHei} 13"
+var F_BTN = "{Microsoft YaHei} 11 bold"
+var F_MONO = "Consolas 11"
+
+var UI = { }
+var root = none
+var cv = none
+
+def est_w(s, size)
+    var w = 0
+    var i = 0
+    var n = len(s)
+    while i < n
+        var o = ord(s[i])
+        if o > 127
+            w = w + size * 1.32
+        else
+            w = w + size * 0.58
+        i = i + 1
+    return int(w)
+
+def ui_reset()
+    UI["blocks"] = []
+    UI["sel"] = 0
+    UI["drag"] = none
+    UI["ghost"] = []
+    UI["items"] = { }
+    UI["lays"] = { }
+    UI["ents"] = { }
+    UI["scroll"] = 0
+    UI["lscroll"] = 0
+    UI["lcontent"] = 0
+    UI["content"] = 0
+    UI["drawn"] = 0
+    UI["turtle"] = none
+    UI["demo"] = 0
+    UI["help"] = 0
+    UI["running"] = 0
+    UI["hl"] = 0
+    UI["chips"] = []
+    UI["btns"] = []
+    UI["con_text"] = none
+    UI["var_text"] = none
+    UI["badge"] = none
+    UI["badge_bg"] = none
+    UI["input_on"] = 0
+    UI["input_ent"] = none
+    UI["undo"] = []
+    UI["redo"] = []
+    return true
+
+// ------------------------------------------------------------
+// 撤销 / 重做
+// ------------------------------------------------------------
+
+def snap_undo()
+    UI["undo"].append(to_json(UI["blocks"]))
+    if len(UI["undo"]) > 24
+        UI["undo"].pop(0)
+    UI["redo"] = []
+    return true
+
+def do_undo()
+    var u = UI["undo"]
+    if len(u) == 0
+        run_push_out("没有可撤销的步骤了")
+        rebuild()
+        return true
+    UI["redo"].append(to_json(UI["blocks"]))
+    UI["blocks"] = from_json(u.pop())
+    UI["sel"] = 0
+    UI["scroll"] = 0
+    rebuild()
+    return true
+
+def do_redo()
+    var r = UI["redo"]
+    if len(r) == 0
+        run_push_out("没有可重做的步骤了")
+        rebuild()
+        return true
+    UI["undo"].append(to_json(UI["blocks"]))
+    UI["blocks"] = from_json(r.pop())
+    UI["sel"] = 0
+    UI["scroll"] = 0
+    rebuild()
+    return true
+
+// ------------------------------------------------------------
+// 积木树操作
+// ------------------------------------------------------------
+
+def find_block(lst, bid)
+    for b in lst
+        if b["id"] == bid
+            return b
+        var got = find_block(b["body"], bid)
+        if got != none
+            return got
+        var got2 = find_block(b["els"], bid)
+        if got2 != none
+            return got2
+    return none
+
+def remove_block(lst, bid)
+    var i = 0
+    while i < len(lst)
+        var b = lst[i]
+        if b["id"] == bid
+            lst.pop(i)
+            return b
+        var got = remove_block(b["body"], bid)
+        if got != none
+            return got
+        var got2 = remove_block(b["els"], bid)
+        if got2 != none
+            return got2
+        i = i + 1
+    return none
+
+def in_subtree(b, lst)
+    if b == none
+        return false
+    if b["body"] == lst or b["els"] == lst
+        return true
+    for c in b["body"]
+        if in_subtree(c, lst)
+            return true
+    for c2 in b["els"]
+        if in_subtree(c2, lst)
+            return true
+    return false
+
+def all_count(lst)
+    var n = 0
+    for b in lst
+        n = n + 1 + all_count(b["body"]) + all_count(b["els"])
+    return n
+
+// ------------------------------------------------------------
+// 布局
+// ------------------------------------------------------------
+
+def lay_script(lst, x, y, w, depth)
+    var hy = y
+    for b in lst
+        var info = BLOCKS[b["t"]]
+        var L = { }
+        L["x"] = x
+        L["y"] = hy
+        L["w"] = w
+        L["d"] = depth
+        var head = 44
+        if info["body"] == 1
+            var by = hy + head
+            var bh = 40
+            if len(b["body"]) > 0
+                bh = lay_script(b["body"], x + 16, by, w - 16, depth + 1)
+            L["by"] = by
+            L["bh"] = bh
+            var total = head + bh + 14
+            if info["els"] == 1
+                var ey = by + bh
+                var eh = 40
+                if len(b["els"]) > 0
+                    eh = lay_script(b["els"], x + 16, ey + 20, w - 16, depth + 1)
+                L["ey"] = ey
+                L["eh"] = eh
+                total = head + bh + 20 + eh + 14
+            L["h"] = total
+        else
+            L["h"] = head
+        UI["lays"][b["id"]] = L
+        hy = hy + L["h"] + 2
+    return hy - y
+
+// ------------------------------------------------------------
+// 绘制小工具
+// ------------------------------------------------------------
+
+def rr(x0, y0, x1, y1, r, fill)
+    cv.create_rectangle(x0 + r, y0, x1 - r, y1, { "fill": fill, "outline": fill })
+    cv.create_rectangle(x0, y0 + r, x1, y1 - r, { "fill": fill, "outline": fill })
+    cv.create_oval(x0, y0, x0 + 2 * r, y0 + 2 * r, { "fill": fill, "outline": fill })
+    cv.create_oval(x1 - 2 * r, y0, x1, y0 + 2 * r, { "fill": fill, "outline": fill })
+    cv.create_oval(x0, y1 - 2 * r, x0 + 2 * r, y1, { "fill": fill, "outline": fill })
+    cv.create_oval(x1 - 2 * r, y1 - 2 * r, x1, y1, { "fill": fill, "outline": fill })
+    return true
+
+def pill(x0, y0, w, ht)
+    var r = ht / 2.0
+    cv.create_rectangle(x0 + r, y0, x0 + w - r, y0 + ht, { "fill": "#ffffff", "outline": "#ffffff" })
+    cv.create_oval(x0, y0, x0 + ht, y0 + ht, { "fill": "#ffffff", "outline": "#ffffff" })
+    cv.create_oval(x0 + w - ht, y0, x0 + w, y0 + ht, { "fill": "#ffffff", "outline": "#ffffff" })
+    return true
+
+def txt(x, y, s, font, color, anch)
+    cv.create_text(x, y, { "text": s, "fill": color, "anchor": anch, "font": font })
+    return true
+
+def field_width(t, fi)
+    var FW = { "print": [410], "comment": [420], "set": [110, 150], "add": [110, 110], "push": [110, 150], "if": [330], "repeat": [64], "while": [300], "until": [240], "ask": [190, 100], "wait": [74], "ps_move": [70], "ps_turn": [70], "ps_goto": [58, 58], "ps_circle": [70], "ps_color": [130], "ps_size": [58], "defb": [160], "callb": [160] }
+    var arr = FW.get(t)
+    if arr == none
+        return 100
+    if fi < len(arr)
+        return arr[fi]
+    return 100
+
+// ------------------------------------------------------------
+// 画一个积木
+// ------------------------------------------------------------
+
+def draw_block(b)
+    var L = UI["lays"][b["id"]]
+    var info = BLOCKS[b["t"]]
+    var x = L["x"]
+    var y = L["y"]
+    var w = L["w"]
+    var h = L["h"]
+    var col = info["color"]
+    // 运行时高亮框（默认与背景同色，看不见）
+    var hlr = cv.create_rectangle(x - 4, y - 4, x + w + 4, y + h + 4, { "outline": C_SCRIPT, "width": 3 })
+    var its = { }
+    its["hl"] = hlr
+    UI["items"][b["id"]] = its
+    // 选中框
+    if b["id"] == UI["sel"]
+        cv.create_rectangle(x - 3, y - 3, x + w + 3, y + h + 3, { "outline": "#ffffff", "width": 3 })
+    // 主体
+    rr(x, y, x + w, y + h, 6, col)
+    // 头行：文字 + 药丸输入
+    var parts = info["parts"]
+    var cur = x + 18
+    for part in parts
+        if part[0] == "%"
+            var idx = int(part[1:2]) - 1
+            var fw = field_width(b["t"], idx)
+            pill(cur, y + 9, fw, 26)
+            var val = ""
+            var fld = b["f"]
+            if idx < len(fld)
+                val = fld[idx]
+            var ent = tkinter.Entry(cv, { "bg": "#ffffff", "fg": C_FIELD_TXT, "insertbackground": C_FIELD_TXT, "relief": "flat", "bd": 0, "font": F_BODY, "highlightthickness": 0 })
+            ent.insert(0, val)
+            cv.create_window(cur + 11, y + 12, { "window": ent, "anchor": "nw", "width": fw - 22, "height": 20 })
+            ent.bind("<KeyRelease>", make_edit(b["id"], idx, ent))
+            UI["ents"][to_str(b["id"]) + "_" + to_str(idx)] = ent
+            cur = cur + fw + 8
+        else
+            txt(cur, y + 22, part, F_BLOCK, "#ffffff", "w")
+            cur = cur + est_w(part, 13) + 7
+    // 删除按钮
+    txt(x + w - 11, y + 22, "×", "{Microsoft YaHei} 14", "#ffffff", "e")
+    // 子区（挖空成背景色 → C 形）
+    if info["body"] == 1
+        var bx = x + 16
+        cv.create_rectangle(bx, L["by"], x + w, L["by"] + L["bh"], { "fill": C_SCRIPT, "outline": C_SCRIPT })
+        if len(b["body"]) == 0
+            txt(bx + 12, L["by"] + 11, "把积木拖进这里", F_SMALL, "#7b8496", "w")
+    if info["els"] == 1
+        var ey = L["ey"]
+        cv.create_rectangle(x + 16, ey, x + w, ey + 20, { "fill": col, "outline": col })
+        txt(x + 24, ey + 10, "否则", F_LABEL, "#ffffff", "w")
+        cv.create_rectangle(x + 16, ey + 20, x + w, ey + 20 + L["eh"], { "fill": C_SCRIPT, "outline": C_SCRIPT })
+        if len(b["els"]) == 0
+            txt(x + 28, ey + 32, "条件不成立时做这些", F_SMALL, "#7b8496", "w")
+    return true
+
+def draw_children(lst)
+    for b in lst
+        draw_block(b)
+        draw_children(b["body"])
+        draw_children(b["els"])
+    return true
+
+// 积木底部的「舌片」：统一最后一层画，插进下一块顶部的缺口里
+def draw_notches(lst)
+    for b in lst
+        var L = UI["lays"].get(b["id"])
+        if L != none
+            var info = BLOCKS[b["t"]]
+            var nx = L["x"] + 14
+            var ny = L["y"] + L["h"]
+            rr(nx, ny, nx + 26, ny + 6, 3, info["color"])
+        draw_notches(b["body"])
+        draw_notches(b["els"])
+    return true
+
+// ------------------------------------------------------------
+// 顶栏
+// ------------------------------------------------------------
+
+def btn(x, y, w, h, label, act, fill)
+    rr(x, y, x + w, y + h, 9, fill)
+    txt(x + w / 2.0, y + h / 2.0, label, F_BTN, "#ffffff", "center")
+    UI["btns"].append({ "x": x, "y": y, "w": w, "h": h, "act": act })
+    return true
+
+def draw_top()
+    cv.create_rectangle(0, 0, UW, TOPH, { "fill": C_TOP, "outline": C_TOP })
+    cv.create_line(0, TOPH, UW, TOPH, { "fill": C_LINE })
+    // 标志：三个小方块，Scratch 味
+    rr(20, 14, 34, 28, 4, "#4C97FF")
+    rr(36, 14, 50, 28, 4, "#FFAB19")
+    rr(20, 30, 50, 44, 4, "#59C059")
+    txt(62, 12, "BlockImpor", F_TITLE, C_TEXT, "nw")
+    txt(63, 36, "积木 Impor · 图形化编程", F_SMALL, C_MUTED, "nw")
+    btn(318, 11, 46, 34, "撤销", "undo", "#2C3444")
+    btn(370, 11, 46, 34, "重做", "redo", "#2C3444")
+    var bx = 652
+    var gap = 5
+    var bw = 76
+    btn(bx, 12, bw, 32, "▶  运行", "run", "#4CBF56")
+    btn(bx + (bw + gap) * 1, 12, bw, 32, "■  停止", "stop", "#EC5959")
+    btn(bx + (bw + gap) * 2, 12, bw, 32, "保存", "save", "#2C3444")
+    btn(bx + (bw + gap) * 3, 12, bw, 32, "打开", "open", "#2C3444")
+    btn(bx + (bw + gap) * 4, 12, bw, 32, "导出", "export", "#2C3444")
+    btn(bx + (bw + gap) * 5, 12, bw, 32, "示例", "demo", "#2C3444")
+    btn(bx + (bw + gap) * 6, 12, bw, 32, "帮助", "help", "#2C3444")
+    return true
+
+// ------------------------------------------------------------
+// 左侧积木箱
+// ------------------------------------------------------------
+
+def draw_left()
+    cv.create_rectangle(0, TOPH, LEFTW, UH, { "fill": C_PANEL, "outline": C_PANEL })
+    cv.create_line(LEFTW, TOPH, LEFTW, UH, { "fill": C_LINE })
+    txt(16, TOPH + 12, "积木箱", F_LABEL, C_TEXT, "nw")
+    txt(16, TOPH + 32, "点一下加入；积木多时滚轮翻", F_TIP, C_MUTED, "nw")
+    var y = TOPH + 54 + UI["lscroll"]
+    var bottom = TOPH + 54
+    for cat in CATS
+        if y + LCHIP > TOPH + 46 and y < UH
+            txt(16, y + 1, cat, F_TIP, C_MUTED, "nw")
+        y = y + 18
+        for t in BLOCKS.keys()
+            var info = BLOCKS[t]
+            if info["cat"] == cat
+                var cw = 192
+                if y >= TOPH + 46 and y + LCHIP <= UH
+                    rr(14, y, 14 + cw, y + LCHIP, 8, info["color"])
+                    txt(24, y + 4, info["name"], "{Microsoft YaHei} 12", "#ffffff", "nw")
+                    var tp = info["tip"]
+                    if len(tp) > 12
+                        tp = tp[0:12] + "…"
+                    txt(24, y + 23, tp, F_TIP, "#F3F7FF", "nw")
+                    UI["chips"].append({ "x": 14, "y": y, "w": cw, "h": LCHIP, "t": t })
+                y = y + LCHIP + 4
+                bottom = y
+        y = y + 4
+        bottom = y
+    UI["lcontent"] = bottom - UI["lscroll"] - (TOPH + 54)
+    if UI["lcontent"] < 0
+        UI["lcontent"] = 0
+    return true
+
+// ------------------------------------------------------------
+// 脚本区
+// ------------------------------------------------------------
+
+def draw_script()
+    cv.create_rectangle(LEFTW, TOPH, RIGHTX, UH, { "fill": C_SCRIPT, "outline": C_SCRIPT })
+    var sx = LEFTW + 20
+    var sy = TOPH + 16 + UI["scroll"]
+    UI["lays"] = { }
+    UI["items"] = { }
+    var blocks = UI["blocks"]
+    if len(blocks) == 0
+        txt(LEFTW + SCRW / 2.0, TOPH + 200, "把左边积木拖到这里", "{Microsoft YaHei} 15", "#4d5668", "center")
+        txt(LEFTW + SCRW / 2.0, TOPH + 236, "也可以直接点一下积木，它会加到最后", F_SMALL, "#3d4553", "center")
+        UI["content"] = 0
+        return true
+    var h = lay_script(blocks, sx, sy, 600, 0)
+    UI["content"] = h
+    draw_children(blocks)
+    draw_notches(blocks)
+    return true
+
+// ------------------------------------------------------------
+// 右侧：控制台 + 变量
+// ------------------------------------------------------------
+
+def status_color(st)
+    if st == "running" or st == "waiting"
+        return C_ACCENT
+    if st == "done"
+        return C_OK
+    if st == "error"
+        return C_ERR
+    if st == "input"
+        return C_GOLD
+    return C_MUTED
+
+def status_text(st)
+    if st == "running" or st == "waiting"
+        return "运行中"
+    if st == "done"
+        return "已完成"
+    if st == "error"
+        return "出错"
+    if st == "input"
+        return "等你回答"
+    return "就绪"
+
+// ------------------------------------------------------------
+// 舞台渲染：把引擎里的 shapes 画成真图元
+// ------------------------------------------------------------
+
+def st_sx(x)
+    var v = STAGE_X0 + STAGE_W / 2.0 + x
+    if v < STAGE_X0 + 2
+        v = STAGE_X0 + 2
+    if v > STAGE_X0 + STAGE_W - 2
+        v = STAGE_X0 + STAGE_W - 2
+    return v
+
+def st_sy(y)
+    var v = STAGE_Y0 + STAGE_HH / 2.0 - y
+    if v < STAGE_Y0 + 2
+        v = STAGE_Y0 + 2
+    if v > STAGE_Y0 + STAGE_HH - 2
+        v = STAGE_Y0 + STAGE_HH - 2
+    return v
+
+def stage_paint_shape(sh)
+    var k = sh["k"]
+    if k == "line"
+        cv.create_line(st_sx(sh["x1"]), st_sy(sh["y1"]), st_sx(sh["x2"]), st_sy(sh["y2"]), { "fill": sh["c"], "width": sh["w"], "capstyle": "round", "tags": "shp" })
+    elif k == "oval"
+        var r = sh["r"]
+        cv.create_oval(st_sx(sh["x"] - r), st_sy(sh["y"] + r), st_sx(sh["x"] + r), st_sy(sh["y"] - r), { "outline": sh["c"], "width": sh["w"], "tags": "shp" })
+    return true
+
+// 海龟（画笔位置和朝向）
+def stage_turtle()
+    var rad = stage_hd() * math.pi / 180.0
+    var hx = math.cos(rad)
+    var hy = math.sin(rad)
+    var px = stage_cx()
+    var py = stage_cy()
+    var x1 = st_sx(px + 10 * hx)
+    var y1 = st_sy(py + 10 * hy)
+    var bx = px - 5 * hx
+    var by = py - 5 * hy
+    var x2 = st_sx(bx - 5 * hy)
+    var y2 = st_sy(by + 5 * hx)
+    var x3 = st_sx(bx + 5 * hy)
+    var y3 = st_sy(by - 5 * hx)
+    if UI["turtle"] == none
+        UI["turtle"] = cv.create_polygon(x1, y1, x2, y2, x3, y3, { "fill": "#ffffff", "outline": "#0b0f16", "width": 1, "tags": "turtle" })
+    else
+        cv.coords(UI["turtle"], x1, y1, x2, y2, x3, y3)
+        cv.tag_raise("turtle")
+    return true
+
+def stage_repaint()
+    cv.delete("shp")
+    var shs = stage_shapes()
+    var i = 0
+    while i < len(shs)
+        stage_paint_shape(shs[i])
+        i = i + 1
+    UI["drawn"] = len(shs)
+    stage_turtle()
+    return true
+
+def draw_right()
+    cv.create_rectangle(RIGHTX, TOPH, UW, UH, { "fill": C_BG, "outline": C_BG })
+    cv.create_line(RIGHTX, TOPH, RIGHTX, UH, { "fill": C_LINE })
+    // 舞台
+    rr(RIGHTX + 12, STAGE_Y, UW - 12, STAGE_Y + STAGE_H, 10, "#141924")
+    txt(RIGHTX + 26, STAGE_Y + 12, "舞台", F_LABEL, C_TEXT, "nw")
+    var st = run_status()
+    UI["badge"] = cv.create_text(UW - 26, STAGE_Y + 14, { "text": status_text(st), "fill": status_color(st), "anchor": "ne", "font": F_TIP })
+    UI["badge_bg"] = none
+    cv.create_rectangle(STAGE_X0, STAGE_Y0, STAGE_X0 + STAGE_W, STAGE_Y0 + STAGE_HH, { "fill": "#0b0f16", "outline": C_LINE })
+    cv.create_line(STAGE_X0 + STAGE_W / 2.0, STAGE_Y0 + 3, STAGE_X0 + STAGE_W / 2.0, STAGE_Y0 + STAGE_HH - 3, { "fill": "#151b26" })
+    cv.create_line(STAGE_X0 + 3, STAGE_Y0 + STAGE_HH / 2.0, STAGE_X0 + STAGE_W - 3, STAGE_Y0 + STAGE_HH / 2.0, { "fill": "#151b26" })
+    stage_repaint()
+    // 控制台
+    rr(RIGHTX + 12, CONSY, UW - 12, CONSY + CONEH, 10, "#141924")
+    txt(RIGHTX + 26, CONSY + 12, "控制台", F_LABEL, C_TEXT, "nw")
+    var lines = run_out()
+    var shown = []
+    var start = len(lines) - CONLINES
+    if start < 0
+        start = 0
+    var i = start
+    while i < len(lines)
+        shown.append(lines[i])
+        i = i + 1
+    var body = strjoin(shown, "\n")
+    if len(body) == 0
+        body = "点「▶ 运行」看结果"
+    var con = cv.create_text(RIGHTX + 26, CONSY + 38, { "text": body, "fill": "#dbe4f2", "anchor": "nw", "font": F_MONO, "width": RIGHTW - 52 })
+    UI["con_text"] = con
+    var err = run_err()
+    if len(err) > 0
+        cv.create_text(RIGHTX + 26, CONSY + 38 + 20 * (len(shown) + 1), { "text": "✕ " + err, "fill": C_ERR, "anchor": "nw", "font": F_SMALL, "width": RIGHTW - 52 })
+    // 输入条
+    if UI["input_on"] == 1
+        var iy = INPY
+        rr(RIGHTX + 12, iy, UW - 12, iy + 34, 10, "#20283a")
+        txt(RIGHTX + 26, iy + 3, "回答：" + run_ask_prompt(), F_TIP, C_GOLD, "nw")
+        var ent = tkinter.Entry(cv, { "bg": "#0f141c", "fg": C_TEXT, "insertbackground": C_TEXT, "relief": "flat", "bd": 1, "font": F_BODY, "highlightthickness": 0 })
+        cv.create_window(RIGHTX + 26, iy + 16, { "window": ent, "anchor": "nw", "width": RIGHTW - 70, "height": 16 })
+        ent.bind("<Return>", on_input_submit)
+        ent.focus_set()
+        UI["input_ent"] = ent
+    // 变量
+    rr(RIGHTX + 12, VARY, UW - 12, UH - 12, 10, "#141924")
+    txt(RIGHTX + 26, VARY + 12, "变量", F_LABEL, C_TEXT, "nw")
+    var vl = run_var_lines()
+    var vs = "运行时显示"
+    if len(vl) > 0
+        vs = strjoin(vl, "\n")
+    var vart = cv.create_text(RIGHTX + 26, VARY + 38, { "text": vs, "fill": "#b9c6dd", "anchor": "nw", "font": F_MONO, "width": RIGHTW - 52 })
+    UI["var_text"] = vart
+    return true
+
+// ------------------------------------------------------------
+// 示例浮层
+// ------------------------------------------------------------
+
+def draw_demo()
+    if UI["demo"] == 0
+        return true
+    var x = LEFTW + 26
+    var y = TOPH + 24
+    var w = SCRW - 52
+    var h = 320
+    rr(x, y, x + w, y + h, 12, "#161c28")
+    cv.create_rectangle(x, y, x + w, y + h, { "outline": "#3b4a68", "width": 1 })
+    txt(x + 28, y + 22, "示例程序", "{Microsoft YaHei} 17 bold", C_TEXT, "nw")
+    txt(x + 28, y + 50, "点一行就载入（会替换当前脚本，可用 Ctrl+Z 退回）", F_SMALL, C_MUTED, "nw")
+    var names = ["五角星 + 自定义积木", "同心圆（重复 + 画圆）", "猜数字（询问 + 当…时重复）"]
+    var descs = ["画笔走 5 条边、每次转 144°，再调用自定义积木画螺旋", "画圆积木以当前位置为圆心，半径随「次数」变大", "随机一个目标数，反复询问直到猜中"]
+    var i = 0
+    while i < 3
+        var ry = y + 78 + i * 66
+        rr(x + 20, ry, x + w - 20, ry + 56, 9, "#1f2637")
+        txt(x + 36, ry + 10, names[i], "{Microsoft YaHei} 13", C_TEXT, "nw")
+        txt(x + 36, ry + 32, descs[i], F_TIP, C_MUTED, "nw")
+        UI["btns"].append({ "x": x + 20, "y": ry, "w": w - 40, "h": 56, "act": "ex" + to_str(i) })
+        i = i + 1
+    txt(x + w - 28, y + h - 26, "点别处关闭", F_SMALL, C_MUTED, "ne")
+    return true
+
+def do_example(idx)
+    snap_undo()
+    UI["blocks"] = example_program(idx)
+    UI["demo"] = 0
+    UI["sel"] = 0
+    UI["scroll"] = 0
+    run_push_out("已载入示例 " + to_str(idx + 1) + "，点「▶ 运行」看看")
+    rebuild()
+    return true
+
+// ------------------------------------------------------------
+// 帮助浮层
+// ------------------------------------------------------------
+
+def draw_help()
+    if UI["help"] == 0
+        return true
+    var x = LEFTW + 26
+    var y = TOPH + 24
+    var w = SCRW - 52
+    var h = 500
+    rr(x, y, x + w, y + h, 12, "#161c28")
+    cv.create_rectangle(x, y, x + w, y + h, { "outline": "#3b4a68", "width": 1 })
+    txt(x + 28, y + 22, "怎么玩", "{Microsoft YaHei} 17 bold", C_TEXT, "nw")
+    var t = ""
+    t = t + "1. 左栏点一下 → 加到脚本最后；按住拖到右边 → 落在鼠标附近合适的位置。积木多的时候，鼠标放在左栏滚轮上下翻。\n"
+    t = t + "2. 白色胶囊框里可以直接打字，表达式示例：\n"
+    t = t + "      1 + 2      a * 3      \"你好\" + 名字      总分 >= 60\n"
+    t = t + "3. 「重复」积木自带变量「次数」，从 1 开始数；嵌套的重复会各自恢复。\n"
+    t = t + "4. 点「运行」，正在执行的那块会亮金边，右边舞台、控制台和变量同时更新。\n"
+    t = t + "5. 画笔类积木在「舞台」上画图：白色三角是笔尖，落笔后移动就留线；\n"
+    t = t + "     坐标 0,0 在舞台正中，x 向右、y 向上，范围大约 x ±144、y ±104。\n"
+    t = t + "6. 「自定义」里可以把自己的一串积木打包：先拖「定义 画方块」，里面放积木，\n"
+    t = t + "     再用「调用 画方块」执行它；定义放在调用后面也没关系。\n"
+    t = t + "7. 点「导出」把积木翻译成真正的 .impor 源码（画笔类会写成注释）。\n"
+    t = t + "8. Ctrl+Z 撤销、Ctrl+Y 重做（最多 24 步）；保存/打开是 JSON 项目文件。\n\n"
+    t = t + "内建函数：len · str · int · num · abs · min · max · rnd(a,b) · upper · lower · trim · type\n"
+    t = t + "「如果」带「否则」分支；「当…时重复」每轮前判条件；「重复直到」先做一轮再判。\n"
+    t = t + "写「当 1 == 1 时重复」又不改条件，会在 400 万步后自动停下并提示。"
+    cv.create_text(x + 28, y + 62, { "text": t, "fill": "#cfdaee", "anchor": "nw", "font": F_BODY, "width": w - 56 })
+    txt(x + w - 28, y + h - 30, "点空白处关闭", F_SMALL, C_MUTED, "ne")
+    return true
+
+// ------------------------------------------------------------
+// 整体重画
+// ------------------------------------------------------------
+
+def rebuild()
+    if cv == none
+        return true
+    for k in UI["ents"].keys()
+        var e = UI["ents"][k]
+        e.destroy()
+    UI["ents"] = { }
+    UI["btns"] = []
+    UI["chips"] = []
+    cv.delete("all")
+    UI["drawn"] = 0
+    UI["turtle"] = none
+    UI["con_text"] = none
+    UI["var_text"] = none
+    UI["badge"] = none
+    UI["badge_bg"] = none
+    draw_top()
+    draw_left()
+    draw_script()
+    draw_right()
+    draw_help()
+    draw_demo()
+    return true
+
+// ------------------------------------------------------------
+// 运行时只刷新文字 / 高亮
+// ------------------------------------------------------------
+
+def refresh_run()
+    if cv == none
+        return true
+    var st = run_status()
+    if UI["badge"] != none
+        cv.itemconfig(UI["badge"], { "text": status_text(st), "fill": status_color(st) })
+    if UI["badge_bg"] != none
+        cv.itemconfig(UI["badge_bg"], { "outline": status_color(st) })
+    var lines = run_out()
+    var shown = []
+    var start = len(lines) - CONLINES
+    if start < 0
+        start = 0
+    var i = start
+    while i < len(lines)
+        shown.append(lines[i])
+        i = i + 1
+    var body = strjoin(shown, "\n")
+    if len(body) == 0
+        body = "点「▶ 运行」看结果"
+    if UI["con_text"] != none
+        cv.itemconfig(UI["con_text"], { "text": body })
+    var vl = run_var_lines()
+    var vs = "运行时显示"
+    if len(vl) > 0
+        vs = strjoin(vl, "\n")
+    if UI["var_text"] != none
+        cv.itemconfig(UI["var_text"], { "text": vs })
+    var cur = run_cur()
+    if UI["hl"] != cur
+        if UI["hl"] != 0
+            var old = UI["items"].get(UI["hl"])
+            if old != none
+                cv.itemconfig(old["hl"], { "outline": C_SCRIPT })
+        if cur != 0
+            var itn = UI["items"].get(cur)
+            if itn != none
+                cv.itemconfig(itn["hl"], { "outline": C_GOLD })
+        UI["hl"] = cur
+    // 舞台：只补画新增的图形，画被清空时整体重绘
+    var shs = stage_shapes()
+    var n = len(shs)
+    if n < UI["drawn"]
+        stage_repaint()
+    elif n > UI["drawn"]
+        var j = UI["drawn"]
+        while j < n
+            stage_paint_shape(shs[j])
+            j = j + 1
+        UI["drawn"] = n
+    stage_turtle()
+    return true
+
+// ------------------------------------------------------------
+// 运行循环
+// ------------------------------------------------------------
+
+def run_loop()
+    if UI["running"] == 0
+        return true
+    var st = run_tick(2200)
+    if st == "input"
+        UI["input_on"] = 1
+        refresh_run()
+        rebuild()
+        return true
+    refresh_run()
+    if st == "running" or st == "waiting"
+        root.after(14, run_loop)
+        return true
+    UI["running"] = 0
+    UI["input_on"] = 0
+    if st == "error"
+        rebuild()
+    return true
+
+def do_run()
+    if UI["running"] == 1
+        return true
+    UI["input_on"] = 0
+    UI["hl"] = 0
+    var st = run_start(UI["blocks"])
+    UI["running"] = 1
+    if st == "error"
+        UI["running"] = 0
+        rebuild()
+        return true
+    rebuild()
+    run_loop()
+    return true
+
+def do_stop()
+    run_stop()
+    UI["running"] = 0
+    UI["input_on"] = 0
+    UI["hl"] = 0
+    rebuild()
+    return true
+
+def on_input_submit(ev)
+    if UI["input_ent"] == none
+        return true
+    var t = UI["input_ent"].get()
+    UI["input_on"] = 0
+    run_resume(t)
+    rebuild()
+    run_loop()
+    return true
+
+// ------------------------------------------------------------
+// 文件
+// ------------------------------------------------------------
+
+def do_save()
+    filewrite("BlockImpor项目.bimpor", to_json(UI["blocks"]))
+    run_push_out("已保存 BlockImpor项目.bimpor（" + to_str(all_count(UI["blocks"])) + " 块积木）")
+    rebuild()
+    return true
+
+def do_open()
+    if fileexists("BlockImpor项目.bimpor") == false
+        run_push_out("还没有保存过项目文件")
+        rebuild()
+        return true
+    try
+        var t = fileread("BlockImpor项目.bimpor")
+        UI["blocks"] = from_json(t)
+        UI["sel"] = 0
+        run_push_out("已读取项目文件（" + to_str(all_count(UI["blocks"])) + " 块积木）")
+    catch BIError e
+        run_push_out("打开失败：" + e.msg)
+    rebuild()
+    return true
+
+def do_export()
+    var src = to_source(UI["blocks"])
+    filewrite("导出的程序.impor", src)
+    run_push_out("已导出 导出的程序.impor（" + to_str(len(src)) + " 字符）")
+    rebuild()
+    return true
+
+def load_startup()
+    try
+        if fileexists("BlockImpor项目.bimpor")
+            var t = fileread("BlockImpor项目.bimpor")
+            var got = from_json(t)
+            if len(got) > 0
+                UI["blocks"] = got
+                return true
+    catch BIError e2
+        UI["blocks"] = demo_program()
+        return true
+    UI["blocks"] = demo_program()
+    return true
+
+// ------------------------------------------------------------
+// 命中测试
+// ------------------------------------------------------------
+
+def hit_button(mx, my)
+    for b in UI["btns"]
+        if mx >= b["x"] and mx <= b["x"] + b["w"] and my >= b["y"] and my <= b["y"] + b["h"]
+            return b["act"]
+    return ""
+
+def hit_chip(mx, my)
+    for c in UI["chips"]
+        if mx >= c["x"] and mx <= c["x"] + c["w"] and my >= c["y"] and my <= c["y"] + c["h"]
+            return c["t"]
+    return ""
+
+def hit_block(mx, my)
+    var best = 0
+    var bestd = -1
+    for k in UI["lays"].keys()
+        var L = UI["lays"][k]
+        if mx >= L["x"] and mx <= L["x"] + L["w"] and my >= L["y"] and my <= L["y"] + L["h"]
+            if L["d"] >= bestd
+                bestd = L["d"]
+                best = k
+    return best
+
+def hit_delete(bid, mx, my)
+    var L = UI["lays"][bid]
+    if mx >= L["x"] + L["w"] - 30 and mx <= L["x"] + L["w"] - 2
+        if my >= L["y"] + 4 and my <= L["y"] + 40
+            return true
+    return false
+
+// 找最近的插入位置
+def find_slot(mx, my)
+    var cand = { }
+    cand["d"] = 999999
+    cand["list"] = none
+    cand["i"] = 0
+    cand["anc"] = []
+    scan_slots(UI["blocks"], mx, my, cand, TOPH + 16 + UI["scroll"], [])
+    if cand["list"] == none
+        return none
+    return cand
+
+def clone_ids(lst)
+    var n = []
+    for a in lst
+        n.append(a)
+    return n
+
+def scan_slots(lst, mx, my, cand, fallback_y, anc)
+    var i = 0
+    var prev_y = fallback_y
+    while i < len(lst)
+        var b = lst[i]
+        var L = UI["lays"][b["id"]]
+        var info = BLOCKS[b["t"]]
+        var d = my - (L["y"] - 2)
+        if d < 0
+            d = -(d)
+        if d < cand["d"]
+            cand["d"] = d
+            cand["list"] = lst
+            cand["i"] = i
+            cand["anc"] = anc
+        if info["body"] == 1
+            if mx >= L["x"] + 6 and my >= L["by"] - 6 and my <= L["by"] + L["bh"] + 6
+                var na1 = clone_ids(anc)
+                na1.append(b["id"])
+                scan_slots(b["body"], mx, my, cand, L["by"] + 4, na1)
+            if info["els"] == 1
+                if mx >= L["x"] + 6 and my >= L["ey"] - 4 and my <= L["ey"] + 20 + L["eh"] + 6
+                    var na2 = clone_ids(anc)
+                    na2.append(b["id"])
+                    scan_slots(b["els"], mx, my, cand, L["ey"] + 22, na2)
+        prev_y = L["y"] + L["h"] + 3
+        i = i + 1
+    var dv = my - prev_y
+    if dv < 0
+        dv = -(dv)
+    if dv < cand["d"]
+        cand["d"] = dv
+        cand["list"] = lst
+        cand["i"] = len(lst)
+        cand["anc"] = anc
+    return true
+
+// ------------------------------------------------------------
+// 拖动幽灵
+// ------------------------------------------------------------
+
+// 落点指示条的位置：目标序列的第 i 个位置在哪条横线上
+def slot_mark(slot)
+    var lst = slot["list"]
+    var x = LEFTW + 20
+    var w = 600
+    var y = TOPH + 16 + UI["scroll"]
+    if len(lst) > 0
+        var L0 = UI["lays"].get(lst[0]["id"])
+        if L0 != none
+            x = L0["x"]
+            w = L0["w"]
+    var idx = slot["i"]
+    if idx < len(lst)
+        var L1 = UI["lays"].get(lst[idx]["id"])
+        if L1 != none
+            y = L1["y"]
+    else
+        if len(lst) > 0
+            var L2 = UI["lays"].get(lst[len(lst) - 1]["id"])
+            if L2 != none
+                y = L2["y"] + L2["h"] + 2
+    return [x, y, w]
+
+def ghost_clear()
+    for g in UI["ghost"]
+        cv.delete(g)
+    UI["ghost"] = []
+    return true
+
+def ghost_draw(t, mx, my)
+    ghost_clear()
+    if t == ""
+        return true
+    var info = BLOCKS[t]
+    var w = 240
+    var x = mx - 40
+    if x + w > RIGHTX - 8
+        x = RIGHTX - w - 8
+    if x < LEFTW + 8
+        x = LEFTW + 8
+    var y = my - 22
+    if y < TOPH + 4
+        y = TOPH + 4
+    var body = cv.create_rectangle(x, y, x + w, y + 44, { "fill": "#2b3344", "outline": "#FFD166", "width": 2 })
+    var lab = cv.create_text(x + 14, y + 22, { "text": info["name"], "fill": "#ffffff", "anchor": "w", "font": F_BLOCK })
+    UI["ghost"] = [body, lab]
+    return true
+
+// ------------------------------------------------------------
+// 事件
+// ------------------------------------------------------------
+
+def close_help()
+    UI["help"] = 0
+    rebuild()
+    return true
+
+def on_press(ev)
+    var mx = ev.x
+    var my = ev.y
+    if UI["demo"] == 1
+        var a2 = hit_button(mx, my)
+        if a2 == "ex0"
+            do_example(0)
+            return true
+        if a2 == "ex1"
+            do_example(1)
+            return true
+        if a2 == "ex2"
+            do_example(2)
+            return true
+        UI["demo"] = 0
+        rebuild()
+        return true
+    if my < TOPH
+        var act = hit_button(mx, my)
+        if act == "run"
+            do_run()
+            return true
+        if act == "stop"
+            do_stop()
+            return true
+        if act == "save"
+            do_save()
+            return true
+        if act == "undo"
+            do_undo()
+            return true
+        if act == "redo"
+            do_redo()
+            return true
+        if act == "open"
+            do_open()
+            return true
+        if act == "export"
+            do_export()
+            return true
+        if act == "help"
+            UI["help"] = 1
+            UI["demo"] = 0
+            rebuild()
+            return true
+        if act == "demo"
+            if UI["demo"] == 1
+                UI["demo"] = 0
+            else
+                UI["demo"] = 1
+                UI["help"] = 0
+            rebuild()
+            return true
+        return true
+    if UI["help"] == 1
+        close_help()
+        return true
+    if mx < LEFTW
+        var t = hit_chip(mx, my)
+        if t != ""
+            UI["drag"] = { "kind": "new", "t": t, "mx": mx, "my": my }
+            ghost_draw(t, mx, my)
+        return true
+    if mx >= RIGHTX
+        return true
+    var bid = hit_block(mx, my)
+    if bid != 0
+        if hit_delete(bid, mx, my) == true
+            snap_undo()
+            remove_block(UI["blocks"], bid)
+            if UI["sel"] == bid
+                UI["sel"] = 0
+            rebuild()
+            return true
+        UI["sel"] = bid
+        UI["drag"] = { "kind": "move", "bid": bid, "mx": mx, "my": my }
+        return true
+    UI["sel"] = 0
+    rebuild()
+    return true
+
+def on_motion(ev)
+    if UI["drag"] == none
+        return true
+    var d = UI["drag"]
+    d["mx"] = ev.x
+    d["my"] = ev.y
+    var t = ""
+    if d["kind"] == "move"
+        if ev.y <= TOPH or ev.x <= LEFTW
+            ghost_clear()
+            return true
+        var b = find_block(UI["blocks"], d["bid"])
+        if b != none
+            t = b["t"]
+    else
+        t = d["t"]
+    if t == ""
+        return true
+    ghost_draw(t, ev.x, ev.y)
+    if ev.x > LEFTW and ev.x < RIGHTX and ev.y > TOPH and UI["help"] == 0
+        var slot = find_slot(ev.x, ev.y)
+        if slot != none
+            var m = slot_mark(slot)
+            var mark = cv.create_rectangle(m[0], m[1] - 4, m[0] + m[2], m[1] + 4, { "fill": "#FFD166", "outline": "#FFD166" })
+            UI["ghost"].append(mark)
+    return true
+
+def on_release(ev)
+    if UI["drag"] == none
+        return true
+    var d = UI["drag"]
+    var mx = ev.x
+    var my = ev.y
+    var was_move = 0
+    var bid = 0
+    var t = ""
+    if d["kind"] == "move"
+        was_move = 1
+        bid = d["bid"]
+        var b = find_block(UI["blocks"], bid)
+        if b != none
+            t = b["t"]
+    else
+        t = d["t"]
+    UI["drag"] = none
+    ghost_clear()
+    if mx < LEFTW or my < TOPH or mx > RIGHTX
+        if was_move == 1
+            rebuild()
+        return true
+    var slot = find_slot(mx, my)
+    if slot == none
+        rebuild()
+        return true
+    var target = slot["list"]
+    if was_move == 1
+        var bad = 0
+        for a in slot["anc"]
+            if a == bid
+                bad = 1
+        if bad == 1
+            rebuild()
+            return true
+        snap_undo()
+        var bb = remove_block(UI["blocks"], bid)
+        var idx = slot["i"]
+        if idx > len(target)
+            idx = len(target)
+        target.insert(idx, bb)
+        UI["sel"] = bid
+    else
+        snap_undo()
+        var nb = new_block(t)
+        var idx2 = slot["i"]
+        if idx2 > len(target)
+            idx2 = len(target)
+        target.insert(idx2, nb)
+        UI["sel"] = nb["id"]
+    rebuild()
+    return true
+
+def on_wheel(ev)
+    var dy = 0
+    if ev.delta > 0
+        dy = 40
+    else
+        dy = -40
+    // 鼠标在左栏：滚动积木箱
+    if ev.x < LEFTW
+        var lmax = UI["lcontent"] - (UH - TOPH - 56)
+        if lmax < 0
+            lmax = 0
+        var ls = UI["lscroll"] + dy
+        if ls > 0
+            ls = 0
+        if ls < -lmax
+            ls = -lmax
+        if ls != UI["lscroll"]
+            UI["lscroll"] = ls
+            rebuild()
+        return true
+    var maxs = UI["content"] - (UH - TOPH - 40)
+    if maxs < 0
+        maxs = 0
+    var ns = UI["scroll"] + dy
+    if ns > 0
+        ns = 0
+    if ns < -maxs
+        ns = -maxs
+    if ns != UI["scroll"]
+        UI["scroll"] = ns
+        rebuild()
+    return true
+
+def on_key(ev)
+    var k = ev.keysym
+    if k == "F5"
+        do_run()
+        return true
+    if k == "Delete"
+        if UI["sel"] != 0
+            remove_block(UI["blocks"], UI["sel"])
+            UI["sel"] = 0
+            rebuild()
+        return true
+    if k == "Escape"
+        if UI["help"] == 1
+            close_help()
+        if UI["demo"] == 1
+            UI["demo"] = 0
+            rebuild()
+        return true
+    return true
+
+def make_edit(bid, fi, ent)
+    def handler(ev2)
+        var b = find_block(UI["blocks"], bid)
+        if b != none
+            var f = b["f"]
+            if fi < len(f)
+                f[fi] = ent.get()
+        return true
+    return handler
+
+def on_undo_key(ev)
+    do_undo()
+    return "break"
+
+def on_redo_key(ev)
+    do_redo()
+    return "break"
+
+// ------------------------------------------------------------
+// 启动
+// ------------------------------------------------------------
+
+def ui_boot()
+    ui_reset()
+    root = tkinter.Tk()
+    root.title("BlockImpor · 积木 Impor 图形化编程")
+    root.tk.call("tk", "scaling", 1.3333)
+    var sw = root.winfo_screenwidth()
+    var sh = root.winfo_screenheight()
+    var px = int((sw - UW) / 2)
+    var py = int((sh - UH - 90) / 2)
+    if py < 10
+        py = 10
+    root.geometry(to_str(UW) + "x" + to_str(UH) + "+" + to_str(px) + "+" + to_str(py))
+    root.resizable(0, 0)
+    cv = tkinter.Canvas(root, { "width": UW, "height": UH, "bg": C_BG, "highlightthickness": 0 })
+    cv.pack()
+    root.lift()
+    root.focus_force()
+    try
+        load_startup()
+    catch BIError e
+        UI["blocks"] = demo_program()
+    cv.bind("<Button-1>", on_press)
+    cv.bind("<B1-Motion>", on_motion)
+    cv.bind("<ButtonRelease-1>", on_release)
+    root.bind("<MouseWheel>", on_wheel)
+    root.bind("<KeyPress>", on_key)
+    root.bind_all("<Control-z>", on_undo_key)
+    root.bind_all("<Control-y>", on_redo_key)
+    rebuild()
+    return true
+
+ui_boot()
+root.mainloop()
+print("BlockImpor 已退出")

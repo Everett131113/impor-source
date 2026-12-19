@@ -1,0 +1,271 @@
+// ============================================================
+// Igame 核心 · iaudio（多路音频：BGM 与音效可同时发声）
+// ------------------------------------------------------------
+// 旧实现（isnd / ibgm / gaudio）都调 winmm 的 PlaySoundA，
+// 这个 API 一个进程同时只能播一个声音 —— 放音效会把 BGM 掐断。
+// 这里改用 mciSendStringA：每个声音一个别名（alias），各走一路，
+// BGM 循环 + 音效叠加可以同时听到。
+//
+// 实现要点：
+// 1. 每条 MCI 命令在 open 时编译成固定缓冲（ffi_alloc_str 自带结尾 NUL），
+//    以后只读不写，避免复用缓冲区时长度变短留下旧尾巴；
+// 2. 循环 BGM 用 tick() 兜底：waveaudio 不保证支持 repeat，
+//    每帧查一次播放状态，停了就从头再来，60 帧下几乎听不出接缝；
+// 3. 每帧只多一次 mciSendStringA（每个循环轨一次），开销可忽略。
+// ============================================================
+
+import iwav
+
+var WINMM = "C:/Windows/System32/winmm.dll"
+
+var ST = {
+    "lib": 0, "ready": false, "err": "",
+    "buf": 0, "bufsz": 255,
+    "aliases": { }, "loops": { }, "cmds": { }, "durs": { }, "starts": { },
+    "vol": 1000, "seq": 0, "poll": 0
+}
+
+def init()
+    if ST["ready"]
+        return true
+    try
+        ST["lib"] = ffi_open(WINMM)
+        ST["buf"] = ffi_alloc(256)
+        ST["ready"] = true
+        ST["err"] = ""
+    catch err
+        ST["ready"] = false
+        ST["err"] = to_str(err)
+    return ST["ready"]
+
+def is_ready()
+    init()
+    return ST["ready"]
+
+def last_err()
+    return ST["err"]
+
+// 编译一条命令缓冲（自带 NUL，之后不再改写）
+def _cb(cmd)
+    return ffi_alloc_str(cmd)
+
+def _send(token)
+    return ffi_call(ST["lib"], "mciSendStringA",[token, ST["buf"], ST["bufsz"], 0], "int",["ptr", "ptr", "int", "int"])
+
+def _ret()
+    return ffi_read_str(ST["buf"])
+
+def _alias(name)
+    var got = ST["aliases"].get(name)
+    if got != none
+        return got
+    ST["seq"] = ST["seq"] + 1
+    var a = "ig" + to_str(ST["seq"])
+    ST["aliases"][name] = a
+    return a
+
+def _cmd(name, key)
+    var t = ST["cmds"].get(name)
+    if t == none
+        return 0
+    return t.get(key)
+
+def _opened(name)
+    if ST["aliases"].get(name) == none
+        return false
+    if ST["cmds"].get(name) == none
+        return false
+    return true
+
+def open(name)
+    if is_ready() == false
+        return false
+    if _opened(name)
+        return true
+    var p = iwav.path_of(name)
+    if p == none
+        p = iwav.adopt(name)
+    if p == none
+        return false
+    var a = _alias(name)
+    ST["cmds"][name] = {
+        "open": _cb("open \"" + p + "\" type waveaudio alias " + a),
+        "play": _cb("play " + a),
+        "stop": _cb("stop " + a),
+        "seek": _cb("seek " + a + " to start"),
+        "close": _cb("close " + a),
+        "mode": _cb("status " + a + " mode"),
+        "fmt": _cb("set " + a + " time format milliseconds"),
+        "len": _cb("status " + a + " length"),
+        "vol": 0
+    }
+    if _send(_cmd(name, "open")) != 0
+        ST["err"] = _ret()
+        ST["aliases"][name] = none
+        ST["cmds"][name] = none
+        return false
+    // 记下时长（毫秒），循环续播靠它定时，不用每帧问状态
+    _send(_cmd(name, "fmt"))
+    _send(_cmd(name, "len"))
+    var raw = _ret()
+    var ms = to_num(raw)
+    if ms > 0
+        ST["durs"][name] = ms / 1000.0
+    else
+        ST["durs"][name] = 0.0
+    if ST["vol"] != 1000
+        set_track_volume(name, ST["vol"])
+    return true
+
+def _rewind(name)
+    _send(_cmd(name, "seek"))
+    _send(_cmd(name, "play"))
+    ST["starts"][name] = clock()
+
+// 播放；repeat 为 true 时登记为循环轨，由 tick() 负责续播
+def play(name, repeat)
+    if open(name) == false
+        return false
+    _rewind(name)
+    if repeat
+        ST["loops"][name] = true
+    return true
+
+def stop(name)
+    if is_ready() == false
+        return false
+    if _opened(name) == false
+        return false
+    _send(_cmd(name, "stop"))
+    ST["loops"][name] = none
+    return true
+
+def stop_all()
+    if is_ready() == false
+        return false
+    var ks = ST["aliases"].keys()
+    var i = 0
+    while i < len(ks)
+        if _opened(ks[i])
+            _send(_cmd(ks[i], "stop"))
+        ST["loops"][ks[i]] = none
+        i = i + 1
+    return true
+
+def release(name)
+    if is_ready() == false
+        return false
+    if _opened(name) == false
+        return false
+    _send(_cmd(name, "stop"))
+    _send(_cmd(name, "close"))
+    ST["aliases"][name] = none
+    ST["cmds"][name] = none
+    ST["loops"][name] = none
+    return true
+
+def release_all()
+    if is_ready() == false
+        return false
+    stop_all()
+    var ks = ST["cmds"].keys()
+    var i = 0
+    while i < len(ks)
+        if _opened(ks[i])
+            _send(_cmd(ks[i], "close"))
+        ST["aliases"][ks[i]] = none
+        ST["cmds"][ks[i]] = none
+        i = i + 1
+    ST["loops"] = { }
+    return true
+
+// 循环轨续播：每帧调一次。
+// 已知时长的轨按时长定时重播（零次 MCI 调用）；
+// 时长未知的轨才退回状态轮询，且每 12 帧才查一次，避免吃掉帧预算。
+def tick()
+    if is_ready() == false
+        return false
+    var ks = ST["loops"].keys()
+    if len(ks) == 0
+        return true
+    var now = clock()
+    ST["poll"] = ST["poll"] + 1
+    var do_poll = ST["poll"] % 12 == 0
+    var i = 0
+    while i < len(ks)
+        var nm = ks[i]
+        if ST["loops"].get(nm) == true
+            if _opened(nm)
+                var dur = ST["durs"].get(nm)
+                if dur != none and dur > 0.12
+                    var st = ST["starts"].get(nm)
+                    if st == none or now - st >= dur - 0.05
+                        _rewind(nm)
+                elif do_poll
+                    if mode(nm) != "playing"
+                        _rewind(nm)
+        i = i + 1
+    return true
+
+def mode(name)
+    if _opened(name) == false
+        return "none"
+    _send(_cmd(name, "mode"))
+    return _ret()
+
+def playing(name)
+    if mode(name) == "playing"
+        return true
+    return false
+
+// 单轨音量 0..1000
+def set_track_volume(name, v)
+    var n = int(v)
+    if n < 0
+        n = 0
+    if n > 1000
+        n = 1000
+    if _opened(name) == false
+        return n
+    var a = ST["aliases"].get(name)
+    var t = _cb("setaudio " + a + " volume to " + to_str(n))
+    _send(t)
+    ST["cmds"][name]["vol"] = t
+    return n
+
+// 全局音量 0..1000（对已打开的轨立刻生效）
+def set_volume(v)
+    var n = int(v)
+    if n < 0
+        n = 0
+    if n > 1000
+        n = 1000
+    ST["vol"] = n
+    if is_ready() == false
+        return n
+    var ks = ST["cmds"].keys()
+    var i = 0
+    while i < len(ks)
+        if _opened(ks[i])
+            set_track_volume(ks[i], n)
+        i = i + 1
+    return n
+
+def volume()
+    return ST["vol"]
+
+export init
+export is_ready
+export last_err
+export open
+export play
+export stop
+export stop_all
+export release
+export release_all
+export tick
+export mode
+export playing
+export set_track_volume
+export set_volume
+export volume

@@ -1,0 +1,252 @@
+// ============================================================
+// Igame 核心 · ipart（统一粒子系统，纯 Impor）
+// ------------------------------------------------------------
+// 一套池化粒子替代各游戏手写的特效列表：
+//   boom   爆炸（真放射，360°）   debris 碎片（带重力）
+//   spark  命中火花               flash  命中白闪
+//   smoke  烟尘                   ring   受击/漏线红环
+//   rain   雨线（可开关）          snow   雪点（可开关）
+//   coin   金色闪光               heal   绿色回复
+// 记录：[x, y, vx, vy, life, maxlife, kind, size, col]
+// 池上限 420，超出直接丢新粒子，保证核显机器不会因为特效堆爆帧。
+//
+// 用法：
+//     var fx = ipart.new_pool(W, H)
+//     ipart.boom(fx, x, y)
+//     ipart.update(fx, dt)
+//     ipart.draw(fx, cv)
+// ============================================================
+
+import igfx
+import imath
+
+var K_BOOM = "boom"
+var K_DEBRIS = "debris"
+var K_SPARK = "spark"
+var K_FLASH = "flash"
+var K_SMOKE = "smoke"
+var K_RAIN = "rain"
+var K_SNOW = "snow"
+var K_RING = "ring"
+var K_COIN = "coin"
+var K_HEAL = "heal"
+
+var RAIN_N = 40
+var SNOW_N = 30
+var MAX_PARTS = 420
+
+def new_pool(w, h)
+    var pool = { "parts": [], "w": w, "h": h, "rain": true, "snow": false, "tier": 0, "cap": MAX_PARTS }
+    var i = 0
+    while i < RAIN_N
+        arrappend(pool["parts"],[randi(0, w), randi(0, h), 0.0, 220.0, 99.0, 99.0, K_RAIN, 2,[120, 140, 170]])
+        i = i + 1
+    var j = 0
+    while j < SNOW_N
+        arrappend(pool["parts"],[randi(0, w), randi(0, h), 0.0, 28.0, 99.0, 99.0, K_SNOW, 3,[235, 238, 245]])
+        j = j + 1
+    return pool
+
+// 画质档位 0 high / 1 med / 2 low：档位越低，同屏粒子上限越低（核显保帧）。
+def _cap_for(tier)
+    if tier >= 2
+        return 140
+    if tier == 1
+        return 260
+    return MAX_PARTS
+
+def set_tier(pool, tier)
+    pool["tier"] = tier
+    pool["cap"] = _cap_for(tier)
+    return true
+
+def _add(pool, x, y, vx, vy, life, kind, size, col)
+    if len(pool["parts"]) >= pool["cap"]
+        return false
+    arrappend(pool["parts"],[x, y, vx, vy, life, life, kind, size, col])
+    return true
+
+// 天气开关：雨/雪只在需要时画
+def set_weather(pool, rain, snow)
+    pool["rain"] = rain
+    pool["snow"] = snow
+    return true
+
+def boom(pool, x, y)
+    var i = 0
+    while i < 14
+        var a = randi(0, 359)
+        var rad = a * 3.1415926 / 180.0
+        var sp = 70.0 + randi(0, 80)
+        var col = [245, 170, 84]
+        if i % 3 == 0
+            col = [255, 226, 158]
+        _add(pool, x, y, imath.cos(rad) * sp, imath.sin(rad) * sp, 0.5, K_BOOM, 6, col)
+        i = i + 1
+    return true
+
+def debris(pool, x, y, col)
+    var i = 0
+    while i < 6
+        var a = randi(0, 359)
+        var rad = a * 3.1415926 / 180.0
+        var sp = 40.0 + randi(0, 70)
+        _add(pool, x, y, imath.cos(rad) * sp, imath.sin(rad) * sp - 40.0, 0.7, K_DEBRIS, 3, col)
+        i = i + 1
+    return true
+
+def spark(pool, x, y, col)
+    var i = 0
+    while i < 3
+        _add(pool, x, y, randi(-60, 60), randi(-60, 60), 0.16, K_SPARK, 4, col)
+        i = i + 1
+    return true
+
+// 命中白闪：一帧白光小环 + 四向火花
+def flash(pool, x, y)
+    _add(pool, x, y, 0.0, 0.0, 0.12, K_FLASH, 9,[255, 252, 240])
+    return spark(pool, x, y,[255, 240, 200])
+
+def smoke(pool, x, y)
+    _add(pool, x, y, randi(-15, 15), 0.0 - 30.0, 0.8, K_SMOKE, 8,[90, 92, 96])
+    return true
+
+def ring(pool, x, y, col)
+    _add(pool, x, y, 0.0, 0.0, 0.40, K_RING, 6, col)
+    return true
+
+def coin(pool, x, y)
+    var i = 0
+    while i < 4
+        _add(pool, x, y, randi(-40, 40), 0.0 - randi(30, 70), 0.35, K_COIN, 4,[255, 224, 130])
+        i = i + 1
+    return true
+
+def heal(pool, x, y)
+    var i = 0
+    while i < 4
+        _add(pool, x, y, randi(-30, 30), 0.0 - randi(25, 55), 0.4, K_HEAL, 4,[110, 220, 150])
+        i = i + 1
+    return true
+
+// 通用爆发：任意颜色/数量/速度，给新游戏省得再写一份
+def burst(pool, x, y, col, n, speed)
+    var i = 0
+    while i < n
+        var a = randi(0, 359)
+        var rad = a * 3.1415926 / 180.0
+        var sp = speed *(0.4 + randi(0, 60) / 100.0)
+        _add(pool, x, y, imath.cos(rad) * sp, imath.sin(rad) * sp, 0.45, K_BOOM, 5, col)
+        i = i + 1
+    return true
+
+def update(pool, dt)
+    var kept = []
+    var parts = pool["parts"]
+    var i = 0
+    while i < len(parts)
+        var p = parts[i]
+        if p[6] == K_RAIN
+            if pool["rain"]
+                p[1] = p[1] + p[3] * dt
+                if p[1] > pool["h"]
+                    p[0] = randi(0, pool["w"])
+                    p[1] =-4.0
+            p[4] = 99.0
+            arrappend(kept, p)
+        elif p[6] == K_SNOW
+            if pool["snow"]
+                p[0] = p[0] + 12.0 * dt
+                p[1] = p[1] + p[3] * dt
+                if p[1] > pool["h"]
+                    p[0] = randi(0, pool["w"])
+                    p[1] =-4.0
+                if p[0] > pool["w"]
+                    p[0] = 0.0
+            p[4] = 99.0
+            arrappend(kept, p)
+        else
+            p[4] = p[4] - dt
+            if p[4] > 0.0
+                p[0] = p[0] + p[2] * dt
+                p[1] = p[1] + p[3] * dt
+                if p[6] == K_DEBRIS
+                    p[3] = p[3] + 420.0 * dt
+                    p[2] = p[2] * 0.98
+                else
+                    p[2] = p[2] * 0.92
+                    p[3] = p[3] * 0.92
+                arrappend(kept, p)
+        i = i + 1
+    pool["parts"] = kept
+    return true
+
+def draw(pool, cv)
+    var parts = pool["parts"]
+    var i = 0
+    while i < len(parts)
+        var p = parts[i]
+        var t = p[4] / p[5]
+        if t < 0.0
+            t = 0.0
+        var col = igfx.rgb(p[8][0], p[8][1], p[8][2])
+        if p[6] == K_RAIN
+            if pool["rain"]
+                igfx.line(cv, p[0], p[1], p[0], p[1] + 10, col)
+        elif p[6] == K_SNOW
+            if pool["snow"]
+                igfx.circle(cv, p[0], p[1], p[7], col)
+        elif p[6] == K_DEBRIS
+            var s = p[7]
+            if s < 1.0
+                s = 1.0
+            igfx.rect(cv, p[0], p[1], s, s, col)
+        elif p[6] == K_FLASH
+            igfx.circle(cv, p[0], p[1], 6.0 +(1.0 - t) * 12.0, col)
+        elif p[6] == K_RING
+            igfx.circle(cv, p[0], p[1], p[7] +(1.0 - t) * 16.0, col)
+        else
+            var rad = p[7] * t
+            if rad < 1.0
+                rad = 1.0
+            igfx.circle(cv, p[0], p[1], rad, col)
+        i = i + 1
+    return true
+
+def count(pool)
+    return len(pool["parts"])
+
+def clear(pool)
+    pool["parts"] = []
+    return true
+
+// 清掉一次性特效，保留雨雪（换关卡时用）
+def clear_fx(pool)
+    var kept = []
+    var parts = pool["parts"]
+    var i = 0
+    while i < len(parts)
+        var p = parts[i]
+        if p[6] == K_RAIN or p[6] == K_SNOW
+            arrappend(kept, p)
+        i = i + 1
+    pool["parts"] = kept
+    return true
+
+export new_pool
+export set_weather
+export set_tier
+export boom
+export debris
+export spark
+export flash
+export smoke
+export ring
+export coin
+export heal
+export burst
+export update
+export draw
+export count
+export clear
+export clear_fx

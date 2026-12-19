@@ -1,0 +1,26 @@
+// 临时探针：带参数的 FFI 调用成本（跑完删）
+var k = ffi_open("C:/Windows/System32/kernel32.dll")
+var u = ffi_open("C:/Windows/System32/user32.dll")
+
+def bench_muldiv(n)
+    var t0 = clock()
+    var i = 0
+    var acc = 0
+    while i < n
+        acc = ffi_call(k, "MulDiv", [i, 3, 2], "int", ["int", "int", "int"])
+        i = i + 1
+    var t1 = clock()
+    return int((t1 - t0) * 1000000)
+
+def bench_tick(n)
+    var t0 = clock()
+    var i = 0
+    while i < n
+        ffi_call(k, "GetTickCount", [], "int", [])
+        i = i + 1
+    var t1 = clock()
+    return int((t1 - t0) * 1000000)
+
+print("muldiv 100: " + to_str(bench_muldiv(100)) + "us")
+print("tick 100: " + to_str(bench_tick(100)) + "us")
+print("muldiv 100 again: " + to_str(bench_muldiv(100)) + "us")

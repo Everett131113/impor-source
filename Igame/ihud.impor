@@ -1,0 +1,77 @@
+// ============================================================
+// Igame 核心 · ihud（帧率 / 单帧耗时面板，纯 Impor）
+// ------------------------------------------------------------
+// 按「整帧间隔」统计，不只看 BitBlt 那一下：
+//   FPS  0.5 秒窗口平滑        ms  本窗口平均单帧
+//   峰   本窗口最慢的一帧（找卡顿用）
+// F3 开关；右上角一行小字。
+//
+// 用法：
+//     var hud = ihud.create()
+//     ihud.tick(hud, cv)
+//     ihud.draw(hud, cv)
+// ============================================================
+
+import igfx
+
+def create()
+    return { "frames": 0, "acc": 0.0, "elapsed": 0.0, "last": 0.0, "fps": 0.0,
+        "ms": 0.0, "worst": 0.0, "show": true }
+
+def tick(hud, cv)
+    var now = clock()
+    if hud["last"] == 0.0
+        hud["last"] = now
+    var dt = now - hud["last"]
+    hud["last"] = now
+    if dt <= 0.0
+        dt = 0.001
+    hud["frames"] = hud["frames"] + 1
+    hud["acc"] = hud["acc"] + dt
+    hud["elapsed"] = hud["elapsed"] + dt
+    if dt > hud["worst"]
+        hud["worst"] = dt
+    if hud["elapsed"] >= 0.5
+        hud["fps"] = int(hud["frames"] / hud["elapsed"])
+        hud["ms"] = hud["acc"] / hud["frames"] * 1000.0
+        hud["frames"] = 0
+        hud["acc"] = 0.0
+        hud["elapsed"] = 0.0
+        hud["worst"] = 0.0
+    return true
+
+// F3 切换；返回是否显示
+def hotkey(hud)
+    if igfx.pressed(114)
+        hud["show"] = hud["show"] == false
+    return hud["show"]
+
+def draw(hud, cv)
+    if hud["show"] == false
+        return false
+    var w = igfx.size_w(cv)
+    var txt = "FPS " + to_str(int(hud["fps"])) + " · " + to_str(int(hud["ms"] * 10) / 10.0) + "ms · 峰 " + to_str(int(hud["worst"] * 1000.0 * 10) / 10.0) + "ms"
+    var tw = igfx.measure(cv, txt, 11, 0)
+    igfx.rect(cv, w - tw - 24, 6, tw + 18, 19, igfx.rgb(12, 14, 18))
+    igfx.text(cv, w - tw - 16, 8, txt, 11, 0, igfx.rgb(150, 190, 170))
+    return true
+
+def toggle(hud)
+    hud["show"] = hud["show"] == false
+    return hud["show"]
+
+def show(hud)
+    hud["show"] = true
+    return true
+
+def hide(hud)
+    hud["show"] = false
+    return true
+
+export create
+export tick
+export hotkey
+export draw
+export toggle
+export show
+export hide

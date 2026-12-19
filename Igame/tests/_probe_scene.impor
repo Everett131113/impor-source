@@ -1,0 +1,25 @@
+// 临时探针：走 iscene 外壳看 DPI 是否生效（跑完删）
+import iscene
+
+var spec = { "w": 600, "h": 560, "title": "scene量化", "id": "probe_dpi", "name": "探针", "help": ["测试"] }
+var S = iscene.create(spec)
+var cv = iscene.cv(S)
+print("scene sc: " + to_str(cv["sc"]) + " sw/sh: " + to_str(cv["sw"]) + "x" + to_str(cv["sh"]))
+print("logical: " + to_str(cv["w"]) + "x" + to_str(cv["h"]))
+
+var U32 = "C:/Windows/System32/user32.dll"
+var u = ffi_open(U32)
+var rc = ffi_alloc(16)
+ffi_call(u, "GetClientRect", [cv["hwnd"], rc], "bool", ["int", "ptr"])
+var q = ffi_read_i64(rc, 8)
+print("client now: " + to_str(int(q % 4294967296)) + "x" + to_str(int(q / 4294967296)))
+
+var i = 0
+while i < 100
+    iscene.begin(S)
+    iscene.render(S)
+    var go = iscene.input(S)
+    if go == false
+        i = 999
+    sleep(0.03)
+    i = i + 1

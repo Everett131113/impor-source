@@ -1,0 +1,5 @@
+// 别名包："抢救生命线" -> lifeline
+// 用法：import 抢救生命线  或者双击同名的 玩《抢救生命线》.bat
+import launcher as lch
+
+lch.play_game("lifeline")

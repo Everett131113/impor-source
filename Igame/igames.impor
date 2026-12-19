@@ -1,0 +1,252 @@
+// ============================================================
+// Igame 核心 · igames（游戏清单，纯 Impor）
+// ------------------------------------------------------------
+// 大厅、帮助页、排行榜都从这里取同一份元数据，避免三处各写一遍。
+// 每项：[id, 中文名, 一句话简介, 脚本相对路径, 可执行名, 玩法标签]
+// 帮助正文放在 HELP 表里，按 id 取；H 键与暂停菜单的「操作说明」共用。
+//
+// 2026-12-12：接管后从 11 款扩到 31 款，原先散在 games\ 下没登记的
+// 20 款全部入册（大厅已改成分页，一页 9 行）。
+// ============================================================
+
+var GAMES = [
+    ["night", "Impor的午夜后宫", "守夜生存 · 盯紧摄像头与门口", "games/night/night.impor", "night", "生存"],
+    ["lex2048", "词法2048", "网格合成 · 数字叠叠乐", "games/lex2048/game.impor", "lex2048", "益智"],
+    ["lexrain", "词法雨躲袭", "弹幕躲避 · 左右闪避弹雨", "games/lexrain/game.impor", "lexrain", "躲避"],
+    ["rush", "狂奔 3D", "伪 3D 跑酷 · 跳跃越障", "games/rush/game.impor", "rush", "跑酷"],
+    ["lastdef", "最后的防线", "炮塔防守 · 拦截三路敌军", "games/lastdef/game.impor", "lastdef", "塔防"],
+    ["lifetree", "点亮生命树", "点灭光苞 · 点亮枝条", "games/lifetree/native.impor", "lifetree", "点击"],
+    ["lifeline", "抢救生命线", "抓准除颤时机 · 心电监护", "games/lifeline/game.impor", "lifeline", "节奏"],
+    ["biocomp", "生化公司", "经营进化 · 策略推演", "games/biocomp/game.impor", "biocomp", "策略"],
+    ["netduel", "联机对决", "局域网 1v1 · 乒乓对战", "games/netduel/game.impor", "netduel", "联机"],
+    ["coopdef", "协作守防线", "双人共享防线 · 局域网协作", "games/coopdef/game.impor", "coopdef", "协作"],
+    ["rogue", "地牢远征", "Roguelite 地牢 · 逐层下探", "games/rogue/game.impor", "rogue", "Roguelite"],
+    ["xiangqi", "中国象棋", "楚河汉界 · 点子走棋", "games/xiangqi/game.impor", "xiangqi", "棋类"],
+    ["lexmelon", "词法大西瓜", "合成判定 · 一路合到程序", "games/lexmelon/game.impor", "lexmelon", "益智"],
+    ["dawn", "当朝阳穿过地平线", "心与弹幕 · 叙事回合", "games/dawn/game.impor", "dawn", "叙事"],
+    ["radio", "雨夜电台", "接七通电话 · 电池六格", "games/radio/game.impor", "radio", "叙事"],
+    ["lasttrain", "末班车", "地铁一站 · 下车抉择", "games/lasttrain/lasttrain.impor", "lasttrain", "叙事"],
+    ["twentyfive", "二万五千里", "按住就走 · 一段路", "games/twentyfive/game.impor", "twentyfive", "叙事"],
+    ["lms3d", "二万五千里 3D", "第一人称行军 · 二十三站", "games/lms3d/game.impor", "lms3d", "叙事"],
+    ["longmarch", "伟大的长征", "历史行军 · 取舍博弈", "games/longmarch/game.impor", "longmarch", "模拟"],
+    ["jademaster", "解玉", "赌石看皮 · 一刀下去", "games/jademaster/game.impor", "jademaster", "模拟"],
+    ["civ", "万世", "文明式 4X · 回合经营", "games/civ/game.impor", "civ", "策略"],
+    ["moba", "雨夜峡谷 · 三路", "三线推塔 · 类 MOBA", "games/moba/game.impor", "moba", "对战"],
+    ["ring", "雨夜擂台", "格斗三局 · 巷战", "games/ring/game.impor", "ring", "格斗"],
+    ["delta", "雨夜行动", "潜入搜刮 · 撤走才算你的", "games/delta/game.impor", "delta", "射击"],
+    ["blackout", "跳闸", "跟鼓点推闸 · 别让街区黑掉", "games/blackout/game.impor", "blackout", "节奏"],
+    ["lastwater", "涨潮线", "水一直在涨 · 找高处", "games/lastwater/game.impor", "lastwater", "生存"],
+    ["rainwalk", "雨夜漫游", "旧城散步 · 没有任务", "games/rainwalk/game.impor", "rainwalk", "漫游"],
+    ["lamp", "灯", "镜子折光 · 把光递进窗", "games/lamp/game.impor", "lamp", "解谜"],
+    ["demolish", "拆", "铁球拆楼 · 自己选塌点", "games/demolish/game.impor", "demolish", "解谜"],
+    ["codecity", "指令之城", "写指令走路 · 元游戏", "games/codecity/game.impor", "codecity", "编程"],
+    ["tianwen", "观星", "天文台观测 · 星位流转", "games/tianwen/game.impor", "tianwen", "观赏"]
+]
+
+var HELP = {
+    "menu": [
+        "↑↓ 选择游戏，回车启动；鼠标点也行",
+        "PgUp / PgDn：翻页（一页 9 款，共 4 页）",
+        "H：看当前游戏的操作说明    Tab：看当前游戏的排行榜",
+        "设置里能改音量、静音、画质（核显选 low）、窗口档位、键位",
+        "F3：开关右上角帧率面板    Esc：关面板 / 退出大厅",
+        "启动优先跑 dist\\<游戏>.exe（原生打包产物），没有才回落到解释器"
+    ],
+    "night": [
+        "Q / E：左右卷帘门    A / D：左右门灯    C：监视器    1~9：指定摄像头",
+        "盯住摄像头里的怪物它就不动；溜到门口会拍门，别一直敞着",
+        "关门、开灯、看监控都耗电，电用完门就再也关不上；撑到 6AM",
+        "R：重来 / 进入下一夜    P / Esc：暂停    F3：帧率"
+    ],
+    "lex2048": [
+        "方向键 / WASD：四向滑动，同级块合并升级",
+        "目标合到 expr（第 11 级）通关；无路可走即失败",
+        "R：重开    P / Esc：暂停    F3：帧率"
+    ],
+    "lexrain": [
+        "方向键 / WASD：上下左右闪避落下的词法 token",
+        "躲过一块 +1 分，被砸中掉一条命，三条命耗尽即失败",
+        "R：重开    P / Esc：暂停    F3：帧率"
+    ],
+    "rush": [
+        "空格 / ↑ / W：跳跃越过障碍箱",
+        "三条命，撞一次掉一条；跑得越远越快越密",
+        "R：重开    P / Esc：暂停    F3：帧率"
+    ],
+    "lastdef": [
+        "W / ↑、S / ↓：炮塔上下移动    空格：开火",
+        "敌人沿三条车道压向左侧防线，漏一只掉耐久，耐久归零失守",
+        "第 2 波起有装甲车、第 3 波起有坦克",
+        "R：重开    P / Esc：暂停    F3：帧率"
+    ],
+    "lifetree": [
+        "鼠标当提灯：左键点掉飘起的光点给生命树添生长；灰雾是陷阱，误点扣能量",
+        "连击越高单颗光点能量越多；生长到 100% 点亮整棵树，时间耗尽未长完则失败",
+        "R：重开    P / Esc：暂停    F3：帧率"
+    ],
+    "lifeline": [
+        "空格 / 点击：除颤，在心电峰值滚进除颤窗口时按下",
+        "越靠窗口中心判定越精准；漏拍掉生命线，窗口内乱按算无效除颤",
+        "抢救进度满 100% 成功，生命线归零失败；R 重开，P / Esc 暂停"
+    ],
+    "biocomp": [
+        "按住培养舱持续产出菌株；1 / 2 / 3 / 4 投放市场换营收",
+        "点科技树提升产量毛利；E 诱导进化，从芽孢一路到 X-13 病毒",
+        "突发事件 12 秒内 1 / 2 二选一；警戒到 100% 被查封",
+        "R：重开    P / Esc：暂停 / 退出    F3：帧率"
+    ],
+    "netduel": [
+        "主机按 H 建主，客机按 J 加入（默认 127.0.0.1:50606）",
+        "主机 W / S 控制左拍，客机 ↑ / ↓ 控制右拍，先到 5 分胜",
+        "R：重开    P / Esc：暂停    F3：帧率"
+    ],
+    "coopdef": [
+        "一台按 H 建主，另一台按 J 加入（默认 127.0.0.1:50607，跨机改成主机 IP）",
+        "W / S 或 ↑ / ↓ 换道，空格 / 回车开火；两人各守一条车道，共享耐久",
+        "R：重开（主机）    P / Esc：暂停    F3：帧率"
+    ],
+    "rogue": [
+        "方向键 / WASD 走格；撞向怪物就是攻击，绿十字回血，黄圈金币",
+        "踩黄色楼梯下一层；每层敌人更多更强，生命归零永久死亡",
+        "R：重开    P / Esc：暂停    F3：帧率"
+    ],
+    "xiangqi": [
+        "点自己的棋子选中，再点目标格落子；点空白处取消",
+        "车走直、马走日、象走田、炮隔山、兵过河；右侧按钮可悔棋 / 重开 / 切双人",
+        "R：重开    P / Esc：暂停"
+    ],
+    "lexmelon": [
+        "鼠标瞄准，左键 / 空格落子；A / D 微调落点",
+        "两个同级判定撞在一起就升一级，一路合到「程序」",
+        "P：暂停    Tab：合成图鉴    R：重开    Esc：退出"
+    ],
+    "dawn": [
+        "方向键 / WASD：移动心、选择菜单    Z / 回车：确认    X：返回",
+        "回合制：选「行动」看对话，选「仁慈」放过，躲开弹幕框里的子弹",
+        "Esc：退回标题"
+    ],
+    "radio": [
+        "七通电话打进来，听他们说完，再决定要不要开口",
+        "每开口一次电池少一格，电用完就只能听；Space / 点击 推进",
+        "Esc：退出"
+    ],
+    "lasttrain": [
+        "W / S 前后 · A / D 横移 · ←/→ 转身 · ↑/↓ 抬头",
+        "E：在这一站下车    R：再坐一次    Esc：退出",
+        "窗外是雨夜，车厢里只剩你；下不下车都在你"
+    ],
+    "twentyfive": [
+        "→ / D：按住前进，松开就停；E：吃一口（炒面或皮带）",
+        "体力会耗光，雪山上停下体温会掉；队伍在你身后一个个变少",
+        "R：重来    Esc：退出"
+    ],
+    "lms3d": [
+        "→ / D：按住前进    E：吃一口    R：重来    Esc：退出",
+        "第一人称走完二十三个关键节点，每站换天换地换光",
+        "雪山上停下会冻僵，队伍人数会跟着减少"
+    ],
+    "longmarch": [
+        "数字键选，Enter / 空格 继续；关键战役是实时的（湘江、泸定桥、腊子口）",
+        "每一步都要在粮草、体力、士气、兵力之间取舍",
+        "R：重来    Esc：退出"
+    ],
+    "jademaster": [
+        "看皮、打灯、擦口，再决定切不切；鼠标点选",
+        "场口、松花、蟒带、癣、雾、绺都是真的看石头的话；种水从豆种到玻璃种",
+        "十二天，一天一刀；R 逐步推进    Esc：退出"
+    ],
+    "civ": [
+        "回合制 4X：选单位、下指令、结束回合，AI 也会动",
+        "地图 72×46 格；地形与底图由 zxciv64.dll 预渲染，Impor 管规则与 UI",
+        "鼠标点选 / 键盘指令；Esc：退出"
+    ],
+    "moba": [
+        "WASD 移动，鼠标瞄方向；J 普攻（自动锁最近敌人，没兵就砸塔）",
+        "K / L 随流派而变；空格 回泉水    R：重开    Esc：退出",
+        "三条街各三座塔，两边各一座水晶；巷子（野区）可以绕后偷袭"
+    ],
+    "ring": [
+        "A / D 前后走    W 跳    S 按住格挡",
+        "J 轻拳    K 重脚    L 必杀（气满才放）",
+        "打完三局定胜负；R：重开一场    Esc：退出"
+    ],
+    "delta": [
+        "WASD 移动，鼠标瞄准，左键开火；R 换弹    H 用医疗包    F 长按搜刮",
+        "站进撤离点 6 秒才能带走物资；死了全丢",
+        "Esc：退出"
+    ],
+    "blackout": [
+        "W / A / S / D：在街区里跑    空格：把闸推回去",
+        "鼓点每落一下有一段线短路，赶不上那一段就彻底黑掉，水还会涨",
+        "R：重来    Esc：退出"
+    ],
+    "lastwater": [
+        "W / S 前后    A / D 平移    ←/→ 转身    ↑/↓ 抬头",
+        "空格 跳    Shift 快走；水不商量，只往上，找更高的地方",
+        "Esc：退出"
+    ],
+    "rainwalk": [
+        "WASD / 方向键：走；下雨自动撑伞，走到檐下自动收伞",
+        "没有任务、没有失败、没有倒计时；右上角小地图走过才亮",
+        "Esc：退出"
+    ],
+    "lamp": [
+        "点空格子：放镜子 → 再点：翻转 → 再点：拿走",
+        "把光折进楼上的窗；镜子数量有限，路只有那么几条",
+        "H：求一手    R：重来本关    空格：下一关    Esc：退出"
+    ],
+    "demolish": [
+        "鼠标瞄准，按住左键蓄力，松手扔球",
+        "楼塌就塌在你选的那一格上；R 重来本关    空格 / N：下一关",
+        "Esc：退出"
+    ],
+    "codecity": [
+        "左边是城，右边写指令；F5 运行    F6 重置    F1 载入提示",
+        "指令：step / turn / turnl / take，以及 while / if / repeat … end",
+        "条件：wall / clear / gem / nogem；F7 / F8 换关    Esc：退出"
+    ],
+    "tianwen": [
+        "天文台观测：星位绕天极缓慢流转，每帧转 0.048 度",
+        "画面全部由 igfx 自绘，无外部素材、无音频",
+        "Esc：退出"
+    ]
+}
+
+def count()
+    return len(GAMES)
+
+def get(i)
+    return GAMES[i]
+
+def path_of(i)
+    return GAMES[i][3]
+
+def id_of(i)
+    return GAMES[i][0]
+
+def exe_of(i)
+    return GAMES[i][4]
+
+def help_of(id)
+    var v = HELP.get(id)
+    if v == none
+        return["这款游戏还没有写操作说明。"]
+    return v
+
+def index_of(id)
+    var i = 0
+    while i < len(GAMES)
+        if GAMES[i][0] == id
+            return i
+        i = i + 1
+    return - 1
+
+export GAMES
+export HELP
+export count
+export get
+export path_of
+export id_of
+export exe_of
+export help_of
+export index_of

@@ -1,0 +1,120 @@
+// ============================================================
+// Igame 核心 · ipause（游戏内暂停菜单，纯 Impor）
+// ------------------------------------------------------------
+// 5 项：继续 / 重新开始 / 设置 / 帮助 / 退出游戏。
+// 鼠标点也行、方向键选 + 回车也行，Esc 等价「继续」。
+// 只画面板、不自带主循环：游戏在暂停帧里调 draw + handle 即可。
+//
+// 用法：
+//     import ipause
+//     var pm = ipause.create()
+//     ipause.draw(pm, cv, "最高 120")
+//     var act = ipause.handle(pm, cv)   // "resume" / "restart" / "settings" / "help" / "quit" / ""
+// ============================================================
+
+import igfx
+
+var ACTIONS = ["resume", "restart", "settings", "help", "quit"]
+var LABELS = ["继续游戏", "重新开始", "设置", "操作说明", "退出游戏"]
+
+var PW = 340
+var ROW_H = 46
+var BAR_H = 56
+var FOOT_H = 34
+
+def create()
+    return { "sel": 0, "hits": [], "t": 0.0 }
+
+def _panel(w, h)
+    var ph = BAR_H + len(ACTIONS) * ROW_H + FOOT_H
+    var px = int(w / 2.0 - PW / 2.0)
+    var py = int(h / 2.0 - ph / 2.0)
+    return [px, py, PW, ph]
+
+def layout(p, w, h)
+    var r = _panel(w, h)
+    var hits = []
+    var i = 0
+    while i < len(ACTIONS)
+        arrappend(hits, [ACTIONS[i], r[0] + 22, r[1] + BAR_H + i * ROW_H, r[2] - 44, ROW_H - 8])
+        i = i + 1
+    p["hits"] = hits
+    return hits
+
+def draw(p, cv, note)
+    var w = igfx.size_w(cv)
+    var h = igfx.size_h(cv)
+    layout(p, w, h)
+    var r = _panel(w, h)
+    var px = r[0]
+    var py = r[1]
+    // 外描边 + 底板 + 标题条
+    igfx.rect(cv, px - 2, py - 2, r[2] + 4, r[3] + 4, igfx.rgb(10, 11, 16))
+    igfx.rect(cv, px, py, r[2], r[3], igfx.rgb(24, 26, 34))
+    igfx.rect(cv, px, py, r[2], BAR_H, igfx.rgb(40, 44, 58))
+    igfx.text_c(cv, w / 2.0, py + 16, "已暂停", 22, 1, igfx.rgb(240, 234, 216))
+    var sub = "P / Esc 继续 · ↑↓ 选择 · 回车确认"
+    if len(note) > 0
+        sub = note
+    igfx.text_c(cv, w / 2.0, py + BAR_H - 22, sub, 12, 0, igfx.rgb(150, 158, 172))
+
+    var i = 0
+    while i < len(ACTIONS)
+        var it = p["hits"][i]
+        var hot = p["sel"] == i
+        var bg = igfx.rgb(30, 33, 42)
+        var fg = igfx.rgb(206, 210, 220)
+        if hot
+            bg = igfx.rgb(52, 58, 74)
+            fg = igfx.rgb(245, 240, 224)
+        if ACTIONS[i] == "quit"
+            if hot
+                bg = igfx.rgb(70, 36, 42)
+                fg = igfx.rgb(246, 178, 178)
+        igfx.rect(cv, it[1], it[2], it[3], it[4], bg)
+        igfx.text_c(cv, w / 2.0, it[2] + 10, LABELS[i], 17, 1, fg)
+        if hot
+            igfx.rect(cv, it[1], it[2], 4, it[4], igfx.rgb(96, 200, 190))
+        i = i + 1
+    igfx.text_c(cv, w / 2.0, py + r[3] - 28, "暂停时后台音乐自动压低", 11, 0, igfx.rgb(120, 128, 140))
+    return true
+
+// 返回动作字符串；"" 表示本帧无操作
+def handle(p, cv)
+    var w = igfx.size_w(cv)
+    var h = igfx.size_h(cv)
+    layout(p, w, h)
+    var m = igfx.mouse(cv)
+    var i = 0
+    while i < len(p["hits"])
+        var it = p["hits"][i]
+        if m["x"] >= it[1] and m["x"] <= it[1] + it[3] and m["y"] >= it[2] and m["y"] <= it[2] + it[4]
+            p["sel"] = i
+        i = i + 1
+
+    if igfx.pressed(38)
+        p["sel"] = p["sel"] - 1
+        if p["sel"] < 0
+            p["sel"] = len(ACTIONS) - 1
+    if igfx.pressed(40)
+        p["sel"] = p["sel"] + 1
+        if p["sel"] >= len(ACTIONS)
+            p["sel"] = 0
+    if igfx.pressed(27)
+        return "resume"
+    if igfx.pressed(13) or igfx.pressed(32)
+        return ACTIONS[p["sel"]]
+    if igfx.click(cv)
+        var j = 0
+        while j < len(p["hits"])
+            var hb = p["hits"][j]
+            if m["x"] >= hb[1] and m["x"] <= hb[1] + hb[3] and m["y"] >= hb[2] and m["y"] <= hb[2] + hb[4]
+                p["sel"] = j
+                return ACTIONS[j]
+            j = j + 1
+    return ""
+
+export create
+export layout
+export draw
+export handle

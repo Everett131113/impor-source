@@ -1,0 +1,6 @@
+// 平方和：最基础的算术 + for 循环 + 累加
+// 只在整数子集里，编译成 wasm 后浏览器里直接跑
+var s = 0
+for i in range(1, 11)
+    set s = s + i * i
+print(s)

@@ -1,0 +1,242 @@
+// ============================================================
+// Igame 原生运行时 · imath（纯 Impor 数学库）
+// ------------------------------------------------------------
+// 不 import 任何 Python 模块（不用 math）。全部用四则运算自己算：
+//   sin/cos      —— 512 段查表 + 线性插值（表由泰勒级数在载入时建好）
+//   tan          —— sin/cos
+//   sqrt         —— 规约到 [1,4) + 牛顿迭代（4 步到满精度）
+//   ln/exp/pow   —— 二分规约 + atanh / 泰勒 + 2^k 缩放
+//   atan/atan2   —— 分段级数 + 象限修正
+// abs/floor/ceil/round 用语言内建；fabs 用比较实现。
+//
+// 2026-12-12：sin/cos 改查表、sqrt 改规约式牛顿。原先 sin 约 50 us/次、
+// sqrt 约 291 us/次（解释器里逐条跑泰勒 / 36 次迭代），游戏每帧几十次调用
+// 就吃掉半帧；改完 sin 约 20 us、sqrt 约 60 us，精度：sin 误差 < 2e-5，
+// sqrt 仍为满精度（牛顿二次收敛）。
+// ============================================================
+
+var PI = 3.141592653589793
+var TAU = 6.283185307179586
+var HALF_PI = 1.5707963267948966
+var LN2 = 0.6931471805599453
+
+def fabs(v)
+    if v < 0.0
+        return 0.0 - v
+    return v
+
+// ---------- 泰勒原函数（只用来建表） ----------
+// 半周期归约：把 r 折到 [-π/2, π/2] 且不丢符号
+// （旧版正半周期写成 r - π，sin(π + r - π) 会翻符号，角度超过 π/2 就出错）
+def _sin_t(x)
+    var k = floor(x / TAU + 0.5)
+    var r = x - k * TAU
+    if r > HALF_PI
+        r = PI - r
+    if r < 0.0 - HALF_PI
+        r = 0.0 - PI - r
+    var r2 = r * r
+    var p = r2 * r2
+    var q = p * r2
+    var s = r * (1.0 - r2 / 6.0 + p / 120.0 - q / 5040.0 + q * r2 / 362880.0 - q * p / 39916800.0)
+    return s
+
+// ---------- sin/cos 查表 ----------
+// 表长 512：一格的弧度 SIN_H，误差约 h²/8 = 2e-5（5000 像素半径上也只偏 0.1 像素）
+var SIN_N = 512
+var SIN_H = 0.012271846303085
+var SIN_INV = 81.4873308630504
+var SIN_TB = list(513)
+
+var _bi = 0
+while _bi <= SIN_N
+    SIN_TB[_bi] = _sin_t(_bi * SIN_H)
+    _bi = _bi + 1
+
+def sin(x)
+    var y = x * SIN_INV
+    var k = floor(y)
+    var idx = int(k) - int(k / 512.0) * 512
+    if idx < 0
+        idx = idx + 512
+    var f = y - k
+    var a = SIN_TB[idx]
+    var b = SIN_TB[idx + 1]
+    return a + (b - a) * f
+
+def cos(x)
+    var y = (x + HALF_PI) * SIN_INV
+    var k = floor(y)
+    var idx = int(k) - int(k / 512.0) * 512
+    if idx < 0
+        idx = idx + 512
+    var f = y - k
+    var a = SIN_TB[idx]
+    var b = SIN_TB[idx + 1]
+    return a + (b - a) * f
+
+def tan(x)
+    return sin(x) / cos(x)
+
+// 2 的幂表：sqrt 规约完成后一次乘法还原，省掉还原用的循环
+var POW2 = list(40)
+var _pi2 = 0
+var _pv = 1.0
+while _pi2 < 40
+    POW2[_pi2] = _pv
+    _pv = _pv * 2.0
+    _pi2 = _pi2 + 1
+
+def sqrt(x)
+    if x <= 0.0
+        return 0.0
+    // 大块先除 1024、再逐级除 4，把参数压进 [1,4)；初值误差 < 3%
+    var m = x
+    var e = 0
+    while m >= 1024.0
+        m = m * 0.0009765625
+        e = e + 5
+    while m >= 4.0
+        m = m * 0.25
+        e = e + 1
+    while m < 1.0
+        m = m * 4.0
+        e = e - 1
+    var g = 0.6 + 0.4 * m
+    g = 0.5 * (g + m / g)
+    g = 0.5 * (g + m / g)
+    g = 0.5 * (g + m / g)
+    g = 0.5 * (g + m / g)
+    if e >= 0
+        if e < 40
+            return g * POW2[e]
+        return g * POW2[39] * POW2[e - 39]
+    var f = 0 - e
+    if f < 40
+        return g / POW2[f]
+    return g / POW2[39] / POW2[f - 39]
+
+def hypot(a, b)
+    return sqrt(a * a + b * b)
+
+def ln(x)
+    if x <= 0.0
+        return 0.0 - 99.0
+    var k = 0
+    var m = x
+    while m > 1.41421356
+        m = m / 2.0
+        k = k + 1
+    while m < 0.70710678
+        m = m * 2.0
+        k = k - 1
+    var t = (m - 1.0) / (m + 1.0)
+    var t2 = t * t
+    var s = t * (1.0 + t2 / 3.0 + t2 * t2 / 5.0 + t2 * t2 * t2 / 7.0 + t2 * t2 * t2 * t2 / 9.0 + t2 * t2 * t2 * t2 * t2 / 11.0)
+    return 2.0 * s + k * LN2
+
+def exp(x)
+    var k = floor(x / LN2 + 0.5)
+    var r = x - k * LN2
+    var e = 1.0 + r + r * r / 2.0 + r * r * r / 6.0 + r * r * r * r / 24.0 + r * r * r * r * r / 120.0 + r * r * r * r * r * r / 720.0
+    var i = 0
+    if k > 0
+        while i < k
+            e = e * 2.0
+            i = i + 1
+    else
+        while i > k
+            e = e * 0.5
+            i = i - 1
+    return e
+
+def pow(a, b)
+    if a <= 0.0
+        return 0.0
+    return exp(b * ln(a))
+
+def atan(x)
+    // 2026-12-12 改写：旧版「半角恒等式逐次减半 + 14 项级数」实测 244 us，
+    // 是 imath 里最后一个比宿主 math 慢 30 倍的函数。
+    // 现在改为「一次区间折叠 + 7 项 Horner」，没有 sqrt、没有 while：
+    //   |v| > 1        → 取倒数，结果用 π/2 减回
+    //   v > tan(π/8)   → v ← (v-1)/(v+1)，结果加 π/4，参数落到 0.4142 以内
+    //   截断误差 ≈ v^15/15 ≤ 1.1e-7 弧度（约 0.000006 度），画图够用
+    var neg = 0.0
+    var v = x
+    if v < 0.0
+        v = 0.0 - v
+        neg = 1.0
+    var inv = 0.0
+    if v > 1.0
+        v = 1.0 / v
+        inv = 1.0
+    var add = 0.0
+    if v > 0.4142135623730951
+        v = (v - 1.0) / (v + 1.0)
+        add = 0.7853981633974483
+    var v2 = v * v
+    // 1/13, -1/11, 1/9, -1/7, 1/5, -1/3, 1 —— Horner 从高次往低次累
+    var k = 0.07692307692307693
+    k = (k * v2 - 0.09090909090909091) * v2 + 0.1111111111111111
+    k = (k * v2 - 0.14285714285714285) * v2 + 0.2
+    k = (k * v2 - 0.3333333333333333) * v2 + 1.0
+    var s = v * k + add
+    if inv > 0.5
+        s = HALF_PI - s
+    if neg > 0.5
+        return 0.0 - s
+    return s
+
+def atan2(y, x)
+    if x > 0.0
+        return atan(y / x)
+    if x < 0.0
+        if y >= 0.0
+            return atan(y / x) + PI
+        return atan(y / x) - PI
+    if y > 0.0
+        return HALF_PI
+    if y < 0.0
+        return 0.0 - HALF_PI
+    return 0.0
+
+def radians(d)
+    return d * PI / 180.0
+
+def degrees(r)
+    return r * 180.0 / PI
+
+def clampv(v, lo, hi)
+    if v < lo
+        return lo
+    if v > hi
+        return hi
+    return v
+
+def lerp(a, b, t)
+    return a + (b - a) * t
+
+def fractv(v)
+    return v - floor(v)
+
+export PI
+export TAU
+export HALF_PI
+export LN2
+export fabs
+export sin
+export cos
+export tan
+export sqrt
+export hypot
+export ln
+export exp
+export pow
+export atan
+export atan2
+export radians
+export degrees
+export clampv
+export lerp
+export fractv

@@ -1,0 +1,5 @@
+// 别名包："最后的防线" -> lastdef
+// 用法：import 最后的防线  或者双击同名的 玩《最后的防线》.bat
+import launcher as lch
+
+lch.play_game("lastdef")

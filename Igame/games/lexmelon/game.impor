@@ -1,0 +1,867 @@
+// ============================================================
+// 《词法大西瓜》 Lexical Watermelon
+// ------------------------------------------------------------
+// 合成的是「判定」：同一个 token 在不同上下文里被认成不同的东西。
+//   print  → 关键字
+//   "print" → 字符串（里面的 print 只是三个字）
+//   x      → 标识符
+//   x + 1  → 表达式
+// 两个同级判定撞在一起，就被重新判定为上一级，一路合到「程序」。
+//
+// 依赖：igfx（Win32 + GDI 双缓冲 / 离屏位图）、math、isave
+// 操作：鼠标瞄准 · 左键 / 空格 落子 · A D 微调
+//       P 暂停 · Tab 合成图鉴 · R 重开 · ESC 退出
+// ============================================================
+
+import igfx
+import imath as math
+import isave
+
+// ---------- 画面 ----------
+var W = 880
+var H = 620
+var PX = 222.0
+var PY = 84.0
+var PW = 414.0
+var PH = 486.0
+var FLOOR = PY + PH
+var TOPLINE = PY + 34.0
+var NHL = 12
+var GRAV = 1700.0
+
+// ---------- 词法阶梯（低 → 高） ----------
+var LV_CODE = ["·", "//", "+", ";", "x", "print", "42", "“p”", "x+1", "x=1", "def", "main"]
+var LV_NAME = ["空白", "注释", "运算符", "分隔符", "标识符", "关键字", "数字", "字符串", "表达式", "语句", "函数块", "程序"]
+var LV_COL = [[148, 163, 184], [52, 211, 153], [56, 189, 248], [167, 139, 250], [163, 230, 53], [250, 204, 21], [251, 146, 60], [244, 114, 182], [45, 212, 191], [129, 140, 248], [248, 113, 113], [253, 224, 71]]
+var LV_SCORE = [0, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048]
+var LV_RULE = [
+    "空格、换行、缩进：最轻的判定，扫过去什么都不算",
+    "// 之后到行尾，整段被吃掉，不产生任何 token",
+    "+ - * / =：算术与赋值，一个字符就是一个 token",
+    "( ) ; ,：它们只负责把程序断开，本身不表达意思",
+    "名字：变量名、函数名，这时它还什么都不是",
+    "print if while def：名字被语言占用了，判成关键字",
+    "42 3.14 0x1F：数字字面量，判定之后不再被拆开",
+    "“print”：一带引号，里面的 print 就只是三个字",
+    "x + 1：几个 token 连起来，被判定成一个值",
+    "x = 1;：表达式加上动作和结束符，是一条指令",
+    "def f(): 语句的集合，有自己的名字和作用域",
+    "整个 .impor 文件：最高一级的判定，从这里开始跑"
+]
+
+// ---------- 运行时 ----------
+var RAD = []
+var SP = []
+var SPR = []
+
+var BX = []
+var BY = []
+var BVX = []
+var BVY = []
+var BA = []
+var BL = []
+var BR = []
+
+var ST = "title"
+var SCORE = 0
+var BEST = 0
+var MAXLV = 0
+var MERGES = 0
+var CURLV = 0
+var NEXTLV = 0
+var COOL = 0.0
+var AIM = PX + PW / 2.0
+var OVERT = 0.0
+var MSG = ""
+var MSGT = 0.0
+var HELP_ON = false
+var WANTQ = false
+var FPS = 60.0
+
+var FXX = []
+var FYY = []
+var FXA = []
+var FXL = []
+var PPX = []
+var PPY = []
+var PPA = []
+var PPT = []
+
+var BG = none
+var CVT = none
+var CVH = none
+
+var RSEED = 20261211
+
+// ---------- 小工具 ----------
+def rnd()
+    RSEED = (RSEED * 1103515245 + 12345) % 2147483648
+    return RSEED
+
+def rnd_level()
+    var t = rnd() % 100
+    if t < 46
+        return 0
+    if t < 76
+        return 1
+    if t < 94
+        return 2
+    return 3
+
+def clampf(v, a, b)
+    if v < a
+        return a
+    if v > b
+        return b
+    return v
+
+def mixc(a, b, t)
+    var u = 1.0 - t
+    return [int(a[0] * u + b[0] * t), int(a[1] * u + b[1] * t), int(a[2] * u + b[2] * t)]
+
+def fc(r, g, b)
+    return igfx.rgb(int(r), int(g), int(b))
+
+def cc3(c)
+    return igfx.rgb(c[0], c[1], c[2])
+
+
+def round_rect(cv, x, y, w, h, r, color)
+    igfx.rect(cv, x + r, y, w - r * 2.0, h, color)
+    igfx.rect(cv, x, y + r, w, h - r * 2.0, color)
+    igfx.circle(cv, x + r, y + r, r, color)
+    igfx.circle(cv, x + w - r, y + r, r, color)
+    igfx.circle(cv, x + r, y + h - r, r, color)
+    igfx.circle(cv, x + w - r, y + h - r, r, color)
+    return true
+
+// ---------- 半径与精灵 ----------
+def build_tables()
+    var r = 28.0
+    var i = 0
+    while i < NHL
+        RAD.append(r)
+        r = r * 1.12
+        i = i + 1
+    RSEED = int(clock() * 10000.0) % 1000003
+    if RSEED < 1000
+        RSEED = 1000
+    return true
+
+def build_sprites()
+    var i = 0
+    while i < NHL
+        var r = RAD[i]
+        var sz = int(r * 2.0 + 34.0)
+        var sp = igfx.sub(sz, sz)
+        igfx.rect(sp, 0, 0, sz, sz, igfx.rgb(0, 0, 0))
+        var base = LV_COL[i]
+        var cx = sz / 2.0
+        var cy = sz / 2.0
+        // 外圈荧光边：比本体更亮，像自己发光
+        var rim = mixc(base, [255, 255, 255], 0.26)
+        var rw = r * 0.05
+        if rw < 1.5
+            rw = 1.5
+        igfx.circle(sp, cx, cy, r + rw, fc(rim[0], rim[1], rim[2]))
+        var rim2 = mixc(base, [255, 255, 255], 0.10)
+        igfx.circle(sp, cx, cy, r, fc(rim2[0], rim2[1], rim2[2]))
+        // 径向：心亮边沉，光心偏左上
+        var lay = 40
+        var j = 0
+        while j < lay
+            var k = j / (lay - 1.0)
+            var rr0 = r * (1.0 - k * 0.985)
+            var ox = 0.0 - r * 0.14 * k
+            var oy = 0.0 - r * 0.17 * k
+            var lum = 0.52 + 0.62 * k
+            var c2 = base
+            if lum < 1.0
+                c2 = mixc(base, [4, 6, 12], (1.0 - lum) * 0.95)
+            else
+                c2 = mixc(base, [255, 255, 255], (lum - 1.0) * 0.30)
+            igfx.circle(sp, cx + ox, cy + oy, rr0, fc(c2[0], c2[1], c2[2]))
+            j = j + 1
+        // 电子扫描线：只落在圆内，宽度按弦长算
+        var sc = mixc(base, [0, 0, 0], 0.042)
+        var scf = fc(sc[0], sc[1], sc[2])
+        var sl = 0
+        while sl < 20
+            var sy = cy - r * 0.10 + sl * (r * 1.00 / 20.0)
+            var dy = sy - cy
+            var w2 = r * r * 0.90 - dy * dy
+            if w2 > 0.0
+                var hw = math.sqrt(w2)
+                igfx.rect(sp, cx - hw, sy, hw * 2.0, 1.0, scf)
+            sl = sl + 1
+        // 顶部镜面
+        var h1 = mixc(base, [255, 255, 255], 0.72)
+        var h2 = [255, 255, 255]
+        igfx.circle(sp, cx - r * 0.29, cy - r * 0.38, r * 0.18, fc(h1[0], h1[1], h1[2]))
+        igfx.circle(sp, cx - r * 0.32, cy - r * 0.41, r * 0.085, fc(h2[0], h2[1], h2[2]))
+        // 字：白字 + 深影
+        var ts = int(r * 0.54)
+        if ts < 10
+            ts = 10
+        var ty = cy - ts * 0.60
+        igfx.text_c(sp, cx + r * 0.03, ty + r * 0.05, LV_CODE[i], ts, 1, fc(6, 8, 14))
+        igfx.text_c(sp, cx, ty, LV_CODE[i], ts, 1, fc(252, 253, 255))
+        SP.append(sp)
+        SPR.append(sz)
+        i = i + 1
+    return true
+
+def draw_ball(cv, lv, x, y)
+    var sp = SP[lv]
+    var h = SPR[lv] / 2.0
+    igfx.blit_key(cv, sp, x - h, y - h, 0)
+    return true
+
+// ---------- 静态背景（罐子 + 面板 + 图例） ----------
+def build_bg()
+    BG = igfx.sub(W, H)
+    igfx.vgrad(BG, 0, H, fc(11, 14, 24), fc(4, 5, 9), 26)
+    // 罐体
+    round_rect(BG, PX - 5.0, PY - 5.0, PW + 10.0, PH + 15.0, 12.0, fc(20, 26, 40))
+    round_rect(BG, PX - 3.0, PY - 3.0, PW + 6.0, PH + 11.0, 10.0, fc(14, 18, 28))
+    igfx.vgrad(BG, PY, FLOOR, fc(12, 16, 26), fc(7, 9, 15), 20)
+    // 网格
+    var g2 = 1
+    while g2 < 16
+        igfx.rect(BG, PX, PY + g2 * 30.0, PW, 1.0, fc(17, 23, 35))
+        g2 = g2 + 1
+    g2 = 0
+    // 玻璃反光
+    igfx.rect(BG, PX + 10.0, PY + 6.0, 2.0, PH - 26.0, fc(46, 62, 92))
+    igfx.rect(BG, PX + PW - 12.0, PY + 6.0, 1.0, PH - 26.0, fc(38, 52, 78))
+    igfx.rect(BG, PX + 8.0, FLOOR - 4.0, PW - 16.0, 1.0, fc(40, 54, 80))
+    // 罐壁霓虹
+    igfx.rect(BG, PX - 2.0, PY - 3.0, 2.0, PH + 11.0, fc(30, 42, 66))
+    igfx.rect(BG, PX + PW, PY - 3.0, 2.0, PH + 11.0, fc(30, 42, 66))
+    igfx.rect(BG, PX - 3.0, PY - 3.0, PW + 6.0, 2.0, fc(52, 74, 112))
+    igfx.rect(BG, PX - 3.0, FLOOR + 6.0, PW + 6.0, 2.0, fc(44, 62, 94))
+    // 危险带
+    igfx.rect(BG, PX, PY, PW, TOPLINE - PY, fc(26, 12, 20))
+    var dx = PX + 10.0
+    while dx < PX + PW - 10.0
+        igfx.rect(BG, dx, TOPLINE, 8.0, 2.0, fc(232, 62, 92))
+        dx = dx + 16.0
+    igfx.text(BG, PX + 8.0, PY + 6.0, "判定线 · 越过就结束", 9, 0, fc(206, 78, 104))
+    // 左面板
+    igfx.text(BG, 18.0, 16.0, "词法大西瓜", 22, 1, fc(236, 241, 250))
+    igfx.text(BG, 18.0, 46.0, "Lexical Watermelon", 9, 0, fc(92, 104, 128))
+    igfx.rect(BG, 18.0, 62.0, 26.0, 2.0, fc(34, 211, 238))
+    round_rect(BG, 16.0, 78.0, 184.0, 122.0, 10.0, fc(18, 23, 35))
+    round_rect(BG, 17.0, 79.0, 182.0, 120.0, 9.0, fc(13, 17, 26))
+    igfx.rect(BG, 28.0, 154.0, 158.0, 1.0, fc(26, 33, 48))
+    igfx.text(BG, 30.0, 88.0, "得分", 10, 0, fc(104, 118, 142))
+    igfx.text(BG, 30.0, 162.0, "最高分", 10, 0, fc(104, 118, 142))
+    round_rect(BG, 16.0, 208.0, 184.0, 124.0, 10.0, fc(18, 23, 35))
+    round_rect(BG, 17.0, 209.0, 182.0, 122.0, 9.0, fc(13, 17, 26))
+    igfx.text(BG, 30.0, 218.0, "下一个", 10, 0, fc(104, 118, 142))
+    round_rect(BG, 16.0, 340.0, 184.0, 98.0, 10.0, fc(18, 23, 35))
+    round_rect(BG, 17.0, 341.0, 182.0, 96.0, 9.0, fc(13, 17, 26))
+    igfx.text(BG, 30.0, 350.0, "合成次数", 10, 0, fc(104, 118, 142))
+    igfx.text(BG, 30.0, 400.0, "最高判定", 10, 0, fc(104, 118, 142))
+    igfx.text(BG, 18.0, 452.0, "鼠标瞄准 · 左键落子", 10, 0, fc(96, 108, 132))
+    igfx.text(BG, 18.0, 470.0, "空格落子 · A D 微调", 10, 0, fc(96, 108, 132))
+    igfx.text(BG, 18.0, 488.0, "P 暂停 · Tab 合成图鉴", 10, 0, fc(96, 108, 132))
+    igfx.text(BG, 18.0, 506.0, "R 重开 · ESC 退出", 10, 0, fc(96, 108, 132))
+    igfx.text(BG, 18.0, 538.0, "两个同级判定撞在一起，", 10, 0, fc(70, 80, 100))
+    igfx.text(BG, 18.0, 554.0, "就被重新判定成上一级。", 10, 0, fc(70, 80, 100))
+    // 右面板
+    igfx.text(BG, 652.0, 16.0, "判定阶梯", 14, 1, fc(226, 234, 248))
+    igfx.text(BG, 652.0, 42.0, "从最轻的空白，到整个程序", 9, 0, fc(88, 100, 124))
+    igfx.rect(BG, 666.0, PY + 22.0, 1.0, 10.0 * 40.0, fc(30, 40, 58))
+    var i = 0
+    while i < NHL
+        var y = PY + 8.0 + i * 40.0
+        round_rect(BG, 650.0, y - 4.0, 214.0, 36.0, 8.0, fc(15, 20, 30))
+        var c = LV_COL[i]
+        var rr = RAD[i] * 0.24
+        if rr > 10.0
+            rr = 10.0
+        if rr < 5.0
+            rr = 5.0
+        igfx.circle(BG, 666.0, y + 14.0, rr + 1.6, fc(c[0], c[1], c[2]))
+        var ck = mixc(c, [10, 14, 22], 0.45)
+        igfx.circle(BG, 666.0, y + 14.0, rr, fc(ck[0], ck[1], ck[2]))
+        igfx.text(BG, 684.0, y + 7.0, to_str(i), 9, 0, fc(78, 90, 112))
+        igfx.text(BG, 700.0, y + 2.0, LV_CODE[i], 15, 1, fc(226, 234, 248))
+        igfx.text(BG, 766.0, y + 8.0, LV_NAME[i], 11, 0, fc(126, 140, 164))
+        i = i + 1
+    igfx.text(BG, PX + 4.0, H - 14.0, "左键 / 空格落子 · P 暂停 · Tab 图鉴 · R 重开", 9, 0, fc(72, 82, 102))
+    return true
+
+def build_title()
+    CVT = igfx.sub(W, H)
+    igfx.vgrad(CVT, 0, H, fc(14, 18, 30), fc(4, 5, 9), 28)
+    var gx = 0
+    while gx < 12
+        igfx.rect(CVT, 0.0, 40.0 + gx * 48.0, W, 1.0, fc(12, 16, 26))
+        gx = gx + 1
+    igfx.text_c(CVT, W / 2.0, 60.0, "词法大西瓜", 56, 1, fc(10, 16, 28))
+    igfx.text_c(CVT, W / 2.0, 58.0, "词法大西瓜", 56, 1, fc(240, 246, 255))
+    igfx.rect(CVT, W / 2.0 - 130.0, 130.0, 260.0, 2.0, fc(34, 211, 238))
+    igfx.text_c(CVT, W / 2.0, 144.0, "Lexical Watermelon　·　合成的是判定", 12, 0, fc(96, 176, 210))
+    igfx.text_c(CVT, W / 2.0, 190.0, "两个同级判定撞在一起，就被重新判定成上一级", 16, 0, fc(178, 190, 210))
+    igfx.text_c(CVT, W / 2.0, 216.0, "一路合到最高级「程序」—— 一个能跑起来的 .impor 文件", 16, 0, fc(178, 190, 210))
+    round_rect(CVT, 30.0, 246.0, 820.0, 66.0, 12.0, fc(16, 21, 33))
+    igfx.rect(CVT, 30.0, 246.0, 820.0, 1.0, fc(34, 60, 90))
+    igfx.text_c(CVT, 140.0, 254.0, "print", 18, 1, fc(250, 204, 21))
+    igfx.text_c(CVT, 140.0, 280.0, "关键字", 10, 0, fc(110, 124, 148))
+    igfx.text_c(CVT, 250.0, 264.0, "→", 16, 0, fc(60, 74, 96))
+    igfx.text_c(CVT, 360.0, 254.0, "“print”", 18, 1, fc(244, 114, 182))
+    igfx.text_c(CVT, 360.0, 280.0, "字符串", 10, 0, fc(110, 124, 148))
+    igfx.text_c(CVT, 470.0, 264.0, "→", 16, 0, fc(60, 74, 96))
+    igfx.text_c(CVT, 580.0, 254.0, "x + 1", 18, 1, fc(45, 212, 191))
+    igfx.text_c(CVT, 580.0, 280.0, "表达式", 10, 0, fc(110, 124, 148))
+    igfx.text_c(CVT, 690.0, 264.0, "→", 16, 0, fc(60, 74, 96))
+    igfx.text_c(CVT, 790.0, 254.0, "main", 18, 1, fc(253, 224, 71))
+    igfx.text_c(CVT, 790.0, 280.0, "程序", 10, 0, fc(110, 124, 148))
+    var x = 96.0
+    var i = 0
+    while i < 7
+        var r = RAD[i]
+        draw_ball(CVT, i, x + r, 398.0)
+        igfx.text_c(CVT, x + r, 398.0 + r + 12.0, LV_NAME[i], 10, 0, fc(112, 126, 150))
+        x = x + r * 2.0 + 18.0
+        i = i + 1
+    igfx.text_c(CVT, W / 2.0, 512.0, "…… 再往上：表达式 · 语句 · 函数块 · 程序", 11, 0, fc(92, 106, 130))
+    igfx.rect(CVT, W / 2.0 - 100.0, 534.0, 200.0, 1.0, fc(30, 40, 58))
+    igfx.text_c(CVT, W / 2.0, 546.0, "把两个同样的写法，逼成更高一级的判定", 11, 0, fc(104, 118, 142))
+    return true
+
+def build_help()
+    CVH = igfx.sub(W, H)
+    igfx.vgrad(CVH, 0, H, fc(13, 17, 28), fc(5, 6, 10), 26)
+    igfx.text_c(CVH, W / 2.0, 24.0, "合成图鉴 · 十二级判定", 24, 1, fc(238, 244, 253))
+    igfx.text_c(CVH, W / 2.0, 58.0, "同一个写法，在不同的判定层级上，是完全不同的东西", 12, 0, fc(104, 118, 142))
+    igfx.rect(CVH, 46.0, 92.0, 1.0, 11.0 * 44.0, fc(32, 42, 60))
+    igfx.rect(CVH, 60.0, 78.0, W - 120.0, 1.0, fc(32, 42, 60))
+    var i = 0
+    while i < NHL
+        var y = 88.0 + i * 44.0
+        var c = LV_COL[i]
+        var r = RAD[i] * 0.26
+        if r > 12.0
+            r = 12.0
+        if r < 6.0
+            r = 6.0
+        igfx.circle(CVH, 46.0, y + 14.0, r + 1.6, fc(c[0], c[1], c[2]))
+        var ck = mixc(c, [10, 14, 22], 0.42)
+        igfx.circle(CVH, 46.0, y + 14.0, r, fc(ck[0], ck[1], ck[2]))
+        igfx.text(CVH, 72.0, y + 6.0, "Lv." + to_str(i), 10, 0, fc(78, 90, 112))
+        igfx.text(CVH, 116.0, y + 1.0, LV_CODE[i], 16, 1, fc(236, 242, 252))
+        igfx.text(CVH, 190.0, y + 6.0, LV_NAME[i], 12, 1, fc(150, 164, 188))
+        igfx.text(CVH, 254.0, y + 6.0, LV_RULE[i], 11, 0, fc(104, 118, 142))
+        i = i + 1
+    igfx.text_c(CVH, W / 2.0, H - 22.0, "Tab 收起图鉴", 11, 0, fc(88, 100, 124))
+    return true
+
+def reset_game()
+    BX = []
+    BY = []
+    BVX = []
+    BVY = []
+    BA = []
+    BL = []
+    BR = []
+    FXX = []
+    FYY = []
+    FXA = []
+    FXL = []
+    PPX = []
+    PPY = []
+    PPA = []
+    PPT = []
+    SCORE = 0
+    MERGES = 0
+    MAXLV = 0
+    OVERT = 0.0
+    COOL = 0.0
+    MSG = ""
+    MSGT = 0.0
+    CURLV = rnd_level()
+    NEXTLV = rnd_level()
+    AIM = PX + PW / 2.0
+    ST = "play"
+    return true
+
+def drop()
+    if COOL > 0.0
+        return false
+    var r = RAD[CURLV]
+    var x = clampf(AIM, PX + r + 2.0, PX + PW - r - 2.0)
+    BX.append(x)
+    BY.append(TOPLINE)
+    BVX.append(0.0)
+    BVY.append(40.0)
+    BA.append(0.0)
+    BL.append(CURLV)
+    BR.append(r)
+    CURLV = NEXTLV
+    NEXTLV = rnd_level()
+    COOL = 0.40
+    return true
+
+def add_ring(x, y, lv)
+    FXX.append(x)
+    FYY.append(y)
+    FXA.append(0.0)
+    FXL.append(lv)
+    if len(FXX) > 10
+        FXX.remove(FXX[0])
+        FYY.remove(FYY[0])
+        FXA.remove(FXA[0])
+        FXL.remove(FXL[0])
+    return true
+
+def add_pop(x, y, t)
+    PPX.append(x)
+    PPY.append(y)
+    PPA.append(0.0)
+    PPT.append(t)
+    if len(PPX) > 5
+        PPX.remove(PPX[0])
+        PPY.remove(PPY[0])
+        PPA.remove(PPA[0])
+        PPT.remove(PPT[0])
+    return true
+
+def apply_merges(mi, mj)
+    var n = len(BX)
+    if n == 0
+        return 0
+    var dead = []
+    var i = 0
+    while i < n
+        dead.append(false)
+        i = i + 1
+    var news = []
+    var k = 0
+    while k < len(mi)
+        var a = mi[k]
+        var b = mj[k]
+        if dead[a] == false
+            if dead[b] == false
+                dead[a] = true
+                dead[b] = true
+                var lv = BL[a] + 1
+                if lv > 11
+                    lv = 11
+                var nx = (BX[a] + BX[b]) / 2.0
+                var ny = (BY[a] + BY[b]) / 2.0
+                news.append([nx, ny, lv])
+        k = k + 1
+    if len(news) == 0
+        return 0
+    var nbx = []
+    var nby = []
+    var nvx = []
+    var nvy = []
+    var na = []
+    var nl = []
+    var nr = []
+    i = 0
+    while i < n
+        if dead[i] == false
+            nbx.append(BX[i])
+            nby.append(BY[i])
+            nvx.append(BVX[i])
+            nvy.append(BVY[i])
+            na.append(BA[i])
+            nl.append(BL[i])
+            nr.append(BR[i])
+        i = i + 1
+    k = 0
+    while k < len(news)
+        var px = news[k][0]
+        var py = news[k][1]
+        var lv2 = news[k][2]
+        nbx.append(px)
+        nby.append(py)
+        nvx.append(0.0)
+        nvy.append(-120.0)
+        na.append(0.0)
+        nl.append(lv2)
+        nr.append(RAD[lv2])
+        SCORE = SCORE + LV_SCORE[lv2]
+        MERGES = MERGES + 1
+        if lv2 > MAXLV
+            MAXLV = lv2
+            if lv2 >= 11
+                MSG = "整个文件跑通了 —— 最高判定：程序"
+                MSGT = 3.2
+        add_ring(px, py, lv2)
+        add_pop(px, py - RAD[lv2] * 0.4, "+" + to_str(LV_SCORE[lv2]))
+        k = k + 1
+    BX = nbx
+    BY = nby
+    BVX = nvx
+    BVY = nvy
+    BA = na
+    BL = nl
+    BR = nr
+    if SCORE > BEST
+        BEST = SCORE
+    return len(news)
+
+// ---------- 物理 ----------
+def physics(dt)
+    var n = len(BX)
+    if n == 0
+        return 0
+    var pass = 0
+    while pass < 4
+        var i = 0
+        while i < n
+            BVY[i] = BVY[i] + GRAV * dt
+            if BVY[i] > 2400.0
+                BVY[i] = 2400.0
+            BX[i] = BX[i] + BVX[i] * dt
+            BY[i] = BY[i] + BVY[i] * dt
+            BA[i] = BA[i] + dt
+            var r = BR[i]
+            var lo = PX + r
+            var hi = PX + PW - r
+            if BX[i] < lo
+                BX[i] = lo
+                if BVX[i] < 0.0
+                    BVX[i] = 0.0 - BVX[i] * 0.30
+            if BX[i] > hi
+                BX[i] = hi
+                if BVX[i] > 0.0
+                    BVX[i] = 0.0 - BVX[i] * 0.30
+            if BY[i] + r > FLOOR
+                BY[i] = FLOOR - r - 3.0
+                if BVY[i] > 0.0
+                    BVY[i] = 0.0 - BVY[i] * 0.16
+                if BVY[i] > -14.0
+                    if BVY[i] < 14.0
+                        BVY[i] = 0.0
+                BVX[i] = BVX[i] * 0.90
+            i = i + 1
+
+        var mi = []
+        var mj = []
+        i = 0
+        while i < n
+            var j = i + 1
+            while j < n
+                var dx = BX[j] - BX[i]
+                if dx < 0.0
+                    dx = 0.0 - dx
+                var rs = BR[i] + BR[j]
+                if dx < rs
+                    var dy = BY[j] - BY[i]
+                    var d2 = dx * dx + dy * dy
+                    if d2 < rs * rs
+                        if d2 < 0.0004
+                            d2 = 0.0004
+                        var d = math.sqrt(d2)
+                        var nx = 0.0
+                        var ny = 0.0
+                        var rx = BX[j] - BX[i]
+                        var ry = BY[j] - BY[i]
+                        nx = rx / d
+                        ny = ry / d
+                        if BL[i] == BL[j]
+                            if BL[i] < 11
+                                if d < rs * 0.92
+                                    mi.append(i)
+                                    mj.append(j)
+                                else
+                                    var ov0 = rs - d
+                                    BX[i] = BX[i] - nx * ov0 * 0.5
+                                    BY[i] = BY[i] - ny * ov0 * 0.5
+                                    BX[j] = BX[j] + nx * ov0 * 0.5
+                                    BY[j] = BY[j] + ny * ov0 * 0.5
+                            else
+                                var ov1 = rs - d
+                                BX[i] = BX[i] - nx * ov1 * 0.5
+                                BY[i] = BY[i] - ny * ov1 * 0.5
+                                BX[j] = BX[j] + nx * ov1 * 0.5
+                                BY[j] = BY[j] + ny * ov1 * 0.5
+                        else
+                            var ov = rs - d
+                            BX[i] = BX[i] - nx * ov * 0.5
+                            BY[i] = BY[i] - ny * ov * 0.5
+                            BX[j] = BX[j] + nx * ov * 0.5
+                            BY[j] = BY[j] + ny * ov * 0.5
+                            var rvx = BVX[j] - BVX[i]
+                            var rvy = BVY[j] - BVY[i]
+                            var vn = rvx * nx + rvy * ny
+                            if vn < 0.0
+                                var imp = 0.0 - vn * 0.56
+                                BVX[i] = BVX[i] - imp * nx
+                                BVY[i] = BVY[i] - imp * ny
+                                BVX[j] = BVX[j] + imp * nx
+                                BVY[j] = BVY[j] + imp * ny
+                j = j + 1
+            i = i + 1
+        if len(mi) > 0
+            apply_merges(mi, mj)
+            n = len(BX)
+        pass = pass + 1
+    // 阻尼
+    var q = 0
+    while q < len(BX)
+        BVX[q] = BVX[q] * 0.995
+        q = q + 1
+    // 收尾：兜住罐底与两侧，防止任何一帧漏判把球挤出去
+    q = 0
+    while q < len(BX)
+        var rr = BR[q]
+        var lim = FLOOR - rr - 3.0
+        if BY[q] > lim
+            BY[q] = lim
+            if BVY[q] > 0.0
+                BVY[q] = 0.0
+        var lo2 = PX + rr + 1.0
+        var hi2 = PX + PW - rr - 1.0
+        if BX[q] < lo2
+            BX[q] = lo2
+        if BX[q] > hi2
+            BX[q] = hi2
+        q = q + 1
+    return true
+
+def check_over(dt)
+    var n = len(BX)
+    var above = false
+    var i = 0
+    while i < n
+        if BA[i] > 0.8
+            if BY[i] - BR[i] < TOPLINE
+                var sp2 = BVY[i]
+                if sp2 < 0.0
+                    sp2 = 0.0 - sp2
+                if sp2 < 70.0
+                    above = true
+        i = i + 1
+    if above == true
+        OVERT = OVERT + dt
+    else
+        OVERT = 0.0
+    if OVERT > 1.3
+        ST = "over"
+        isave.set_best("lexmelon", SCORE)
+        isave.put("lexmelon", "maxlv", MAXLV)
+        isave.put("lexmelon", "merges", MERGES)
+        isave.touch("lexmelon")
+    return true
+
+// ---------- 输入 ----------
+def input(cv, dt)
+    var m = igfx.mouse(cv)
+    if ST == "title"
+        if igfx.pressed(13) or igfx.pressed(32)
+            reset_game()
+    elif ST == "play"
+        if HELP_ON == false
+            if m["on"]
+                AIM = m["x"]
+            if igfx.key(37) or igfx.key(65)
+                AIM = AIM - 320.0 * dt
+            if igfx.key(39) or igfx.key(68)
+                AIM = AIM + 320.0 * dt
+            if igfx.click(cv) or igfx.pressed(32)
+                drop()
+        if igfx.pressed(9)
+            if HELP_ON
+                HELP_ON = false
+            else
+                HELP_ON = true
+            if HELP_ON
+                if CVH == none
+                    build_help()
+        if igfx.pressed(80)
+            if HELP_ON == false
+                ST = "pause"
+        if igfx.pressed(82)
+            reset_game()
+    elif ST == "pause"
+        if igfx.pressed(9)
+            if HELP_ON
+                HELP_ON = false
+            else
+                HELP_ON = true
+            if HELP_ON
+                if CVH == none
+                    build_help()
+        if igfx.pressed(80) or igfx.pressed(27)
+            if HELP_ON
+                HELP_ON = false
+            else
+                ST = "play"
+        if igfx.pressed(82)
+            HELP_ON = false
+            reset_game()
+        if igfx.pressed(81)
+            WANTQ = true
+    elif ST == "over"
+        if igfx.pressed(82) or igfx.pressed(13) or igfx.pressed(32)
+            HELP_ON = false
+            reset_game()
+    if igfx.pressed(27)
+        if ST == "title"
+            WANTQ = true
+        elif ST == "over"
+            WANTQ = true
+    return true
+
+// ---------- 绘制 ----------
+def draw_game(cv)
+    igfx.blit(cv, BG, 0, 0)
+    if MAXLV > 0
+        var hy = PY + 8.0 + MAXLV * 40.0
+        igfx.rect(cv, 646.0, hy - 4.0, 3.0, 36.0, cc3(LV_COL[MAXLV]))
+    igfx.text(cv, 28.0, 100.0, to_str(SCORE), 36, 1, fc(240, 246, 255))
+    igfx.text(cv, 28.0, 174.0, to_str(BEST), 16, 0, fc(120, 134, 158))
+    draw_ball(cv, NEXTLV, 107.0, 264.0)
+    igfx.text_c(cv, 107.0, 302.0, LV_CODE[NEXTLV] + "  " + LV_NAME[NEXTLV], 11, 1, fc(136, 150, 174))
+    igfx.text(cv, 30.0, 372.0, to_str(MERGES) + " 次", 15, 1, fc(214, 224, 240))
+    var mn = "—"
+    if MAXLV > 0
+        mn = LV_NAME[MAXLV] + " Lv." + to_str(MAXLV)
+    igfx.text(cv, 30.0, 422.0, mn, 12, 0, fc(136, 150, 174))
+    if COOL <= 0.0
+        var ly = TOPLINE + 6.0
+        while ly < FLOOR - 6.0
+            igfx.rect(cv, AIM, ly, 1.0, 5.0, fc(44, 58, 82))
+            ly = ly + 11.0
+        var cr = RAD[CURLV]
+        var cxp = clampf(AIM, PX + cr + 2.0, PX + PW - cr - 2.0)
+        draw_ball(cv, CURLV, cxp, TOPLINE - 6.0)
+    var i = 0
+    while i < len(BX)
+        draw_ball(cv, BL[i], BX[i], BY[i])
+        i = i + 1
+    i = 0
+    while i < len(FXX)
+        var a = FXA[i]
+        var lv = FXL[i]
+        var c = LV_COL[lv]
+        var k = a / 0.34
+        if k < 1.0
+            var r0 = RAD[lv]
+            var cl1 = mixc(c, [10, 13, 22], k)
+            var cl2 = mixc([255, 255, 255], [10, 13, 22], k)
+            igfx.circle(cv, FXX[i], FYY[i], r0 * 1.04 + a * 180.0, fc(cl1[0], cl1[1], cl1[2]))
+            igfx.circle(cv, FXX[i], FYY[i], r0 * 0.55 + a * 110.0, fc(cl2[0], cl2[1], cl2[2]))
+        i = i + 1
+    i = 0
+    while i < len(PPX)
+        if PPA[i] < 0.9
+            igfx.text_c(cv, PPX[i] + 1.0, PPY[i] - PPA[i] * 46.0 + 2.0, PPT[i], 14, 1, fc(6, 10, 18))
+            igfx.text_c(cv, PPX[i], PPY[i] - PPA[i] * 46.0, PPT[i], 14, 1, fc(120, 236, 255))
+        i = i + 1
+    if MSGT > 0.0
+        var bw = igfx.measure(cv, MSG, 18, 1)
+        round_rect(cv, PX + PW / 2.0 - bw / 2.0 - 24.0, PY + PH / 2.0 - 28.0, bw + 48.0, 56.0, 12.0, fc(12, 18, 30))
+        igfx.text_c(cv, PX + PW / 2.0, PY + PH / 2.0 - 12.0, MSG, 18, 1, fc(120, 236, 255))
+    if HELP_ON
+        igfx.blit(cv, CVH, 0, 0)
+    return true
+
+def draw_pause(cv)
+    round_rect(cv, 244.0, 196.0, 392.0, 216.0, 12.0, fc(14, 19, 30))
+    igfx.rect(cv, 268.0, 196.0, 344.0, 2.0, fc(34, 211, 238))
+    igfx.text_c(cv, 440.0, 222.0, "暂停", 28, 1, fc(238, 244, 253))
+    igfx.text_c(cv, 440.0, 268.0, "P / Esc 继续　　R 重开", 14, 0, fc(150, 164, 188))
+    igfx.text_c(cv, 440.0, 298.0, "Tab 合成图鉴　　Q 退出", 14, 0, fc(150, 164, 188))
+    igfx.text_c(cv, 440.0, 344.0, "当前 " + to_str(SCORE) + " 分 · 最高 " + to_str(BEST) + " 分", 12, 0, fc(110, 124, 148))
+    return true
+
+def draw_over(cv)
+    round_rect(cv, 226.0, 146.0, 428.0, 306.0, 12.0, fc(13, 18, 29))
+    igfx.rect(cv, 252.0, 146.0, 376.0, 2.0, fc(232, 62, 92))
+    igfx.text_c(cv, 440.0, 174.0, "判定线被顶破了", 26, 1, fc(240, 246, 255))
+    igfx.text_c(cv, 440.0, 216.0, "这一局到这里", 12, 0, fc(120, 134, 158))
+    igfx.text_c(cv, 340.0, 258.0, "得分", 11, 0, fc(120, 134, 158))
+    igfx.text_c(cv, 340.0, 278.0, to_str(SCORE), 28, 1, fc(240, 246, 255))
+    igfx.text_c(cv, 552.0, 258.0, "最高", 11, 0, fc(120, 134, 158))
+    igfx.text_c(cv, 552.0, 278.0, to_str(BEST), 28, 1, fc(250, 204, 21))
+    var mn = "—"
+    if MAXLV > 0
+        mn = LV_NAME[MAXLV]
+    igfx.text_c(cv, 440.0, 330.0, "最高判定　" + mn + "　·　合成 " + to_str(MERGES) + " 次", 13, 0, fc(146, 160, 184))
+    igfx.text_c(cv, 440.0, 384.0, "R / Enter 再来一局　　Tab 图鉴　　Esc 退出", 12, 0, fc(110, 124, 148))
+    return true
+
+def draw_title_dyn(cv)
+    igfx.blit(cv, CVT, 0, 0)
+    var t = clock() * 2.2
+    var k = t - int(t / 2.0) * 2.0
+    if k > 1.0
+        k = 2.0 - k
+    var g = 170 + int(60 * k)
+    igfx.text_c(cv, W / 2.0, 576.0, "按 Enter 开始", 15, 1, fc(g, 246, 255))
+    return true
+
+def main()
+    var cv = igfx.init(W, H, "词法大西瓜 Lexical Watermelon")
+    if cv == none
+        print("窗口创建失败")
+        return 0
+    build_tables()
+    build_sprites()
+    build_bg()
+    build_title()
+    isave.load_all()
+    BEST = isave.best("lexmelon")
+    MAXLV = isave.get_int("lexmelon", "maxlv", 0)
+    MERGES = isave.get_int("lexmelon", "merges", 0)
+    var last = clock()
+    var fc2 = 0
+    var ft = 0.0
+    while igfx.quit(cv) == false
+        var now = clock()
+        var dt = now - last
+        last = now
+        if dt > 0.05
+            dt = 0.05
+        if dt < 0.0
+            dt = 0.0
+        fc2 = fc2 + 1
+        ft = ft + dt
+        if ft > 0.5
+            FPS = fc2 / ft
+            fc2 = 0
+            ft = 0.0
+        input(cv, dt)
+        if WANTQ == true
+            break
+        if MSGT > 0.0
+            MSGT = MSGT - dt
+        if ST == "play"
+            if COOL > 0.0
+                COOL = COOL - dt
+            if HELP_ON == false
+                physics(dt)
+                check_over(dt)
+        var i = 0
+        while i < len(FXA)
+            FXA[i] = FXA[i] + dt
+            i = i + 1
+        i = 0
+        while i < len(PPA)
+            PPA[i] = PPA[i] + dt
+            i = i + 1
+        if ST == "title"
+            draw_title_dyn(cv)
+        elif ST == "play"
+            draw_game(cv)
+        elif ST == "pause"
+            draw_game(cv)
+            draw_pause(cv)
+        elif ST == "over"
+            draw_game(cv)
+            draw_over(cv)
+        igfx.present(cv)
+    isave.set_best("lexmelon", BEST)
+    igfx.close(cv)
+    return 0
+
+main()

@@ -1,0 +1,406 @@
+// ============================================================
+// 《最后的防线》 Last Defense Line（接入 Igame 核心引擎）
+// ------------------------------------------------------------
+// 战争防守：敌方步兵 / 装甲车 / 坦克从右侧沿三条车道压向左侧防线，
+// 你操控炮塔上下移动、开火拦截；漏过的敌人会撕咬防线耐久，
+// 耐久归零即防线告破。波次越高，敌人越密、越快、越硬。
+//
+// 复用核心模块：istate 状态机 · ipart 粒子 · isave 存档/最高分 ·
+// iconfig 键位/音量/静音 · ibgm 循环 BGM · ihud 帧率面板 · irank 排行榜。
+//
+// 操作：上/W、下/S 移动 · 空格 开火 · P 暂停 · 空格/回车 开始 · R 重来 · ESC 退出
+// ============================================================
+
+import igfx
+import isnd
+import iwav
+import istate
+import ipart
+import isave
+import iconfig
+import iscene
+import ihud
+
+// ---- 画布与布局 ----
+var W = 600
+var H = 660
+var HUD_H = 56
+var LINE_X = 36
+var LANE = [150, 340, 530]
+var SHELL_V = 520.0
+var FIRE_CD = 0.28
+
+var ST = {
+    "enemies": [], "shells": [], "ty": 340.0, "hp": 100, "score": 0, "best": 0, "mile": 0,
+    "elapsed": 0.0, "wave": 1, "spawn_t": 0.8, "cd": 0.0, "frame": 0, "ranked": false
+}
+
+var SM = istate.create()
+var SC = none
+
+var HELP = [
+    "W / ↑、S / ↓：炮塔沿车道上下移动（键位可在设置里改）",
+    "空格：开火；按住连发，注意冷却",
+    "P / Esc：暂停（继续 / 重开 / 设置 / 帮助 / 退出）",
+    "R：重新开始    F3：开关帧率面板",
+    "敌人沿三条车道压向左侧防线，漏过一只就掉耐久，耐久归零即失守",
+    "第 2 波起出现装甲车，第 3 波起有坦克，波次越高刷新越快"
+]
+var FX = ipart.new_pool(W, H)
+var CFG = iconfig.load()
+var HUD = ihud.create()
+var BG = none
+var TITLE = none
+
+// ---------- 工具 ----------
+def box_hit(ax, ay, aw, ah, bx, by, bw, bh)
+    if ax < bx + bw
+        if bx < ax + aw
+            if ay < by + bh
+                if by < ay + ah
+                    return true
+    return false
+
+def enemy_damage(typ)
+    if typ == 1
+        return 15
+    if typ == 2
+        return 25
+    return 10
+
+def enemy_score(typ)
+    if typ == 1
+        return 25
+    if typ == 2
+        return 50
+    return 10
+
+def spawn_interval()
+    var iv = 1.1 - ST["wave"] * 0.06
+    if iv < 0.42
+        iv = 0.42
+    return iv
+
+def spawn_enemy()
+    var lane = randi(0, 2)
+    var y = LANE[lane] + randi(-12, 12)
+    var roll = randi(1, 100)
+    var wv = ST["wave"]
+    var typ = 0
+    var hp = 1
+    var w = 30
+    var h = 18
+    var spd = 46.0 + ST["elapsed"] * 0.6
+    var col = [150, 140, 90]
+    if wv >= 2
+        if roll <= 30
+            typ = 1
+            hp = 2
+            w = 38
+            h = 20
+            spd = 38.0 + ST["elapsed"] * 0.5
+            col = [110, 116, 124]
+    if wv >= 3
+        if roll <= 12
+            typ = 2
+            hp = 4
+            w = 46
+            h = 26
+            spd = 28.0 + ST["elapsed"] * 0.4
+            col = [80, 110, 86]
+    if spd > 120.0
+        spd = 120.0
+    ST["enemies"].append([W + 20.0, y, w, h, hp, hp, spd, typ, col])
+
+def new_match()
+    ST["enemies"] = []
+    ST["shells"] = []
+    ipart.clear(FX)
+    ST["ty"] = 340.0
+    ST["hp"] = 100
+    ST["score"] = 0
+    ST["mile"] = 0
+    ST["elapsed"] = 0.0
+    ST["wave"] = 1
+    ST["spawn_t"] = 0.8
+    ST["cd"] = 0.0
+    ST["frame"] = 0
+    ST["ranked"] = false
+    iscene.start(SC)
+    return true
+
+// ---------- 声音 ----------
+def build_sfx()
+    iwav.make("shoot", "square", 520.0, 0.05, 0.25)
+    iwav.make("hit", "noise", 300.0, 0.08, 0.6)
+    iwav.make("boom", "noise", 180.0, 0.25, 0.8)
+    iwav.make("leak", "noise", 200.0, 0.20, 0.7)
+    iwav.make("wave", "tri", 660.0, 0.12, 0.4)
+    iwav.make("lose", "sweep", 300.0, 0.50, 0.7)
+    iwav.make("coin", "square", 988.0, 0.07, 0.5)
+    return isnd.init()
+
+def sfx(n)
+    if iconfig.muted(CFG)
+        return false
+    isnd.play(n)
+    return true
+
+// ---------- 逻辑 ----------
+def fire()
+    ST["shells"].append([LINE_X + 16.0, ST["ty"], SHELL_V])
+    ST["cd"] = FIRE_CD
+    sfx("shoot")
+
+def update(dt)
+    ST["elapsed"] = ST["elapsed"] + dt
+    ST["frame"] = ST["frame"] + 1
+    var new_wave = int(ST["elapsed"] / 12.0) + 1
+    if new_wave > ST["wave"]
+        ST["wave"] = new_wave
+        sfx("wave")
+
+    // 炮塔上下移动（配置键位 + W/S 备用）
+    var mv = 0
+    if igfx.key(iconfig.binding(CFG, "up"))
+        mv = mv - 1
+    if igfx.key(87)
+        mv = mv - 1
+    if igfx.key(iconfig.binding(CFG, "down"))
+        mv = mv + 1
+    if igfx.key(83)
+        mv = mv + 1
+    ST["ty"] = ST["ty"] + mv * 300.0 * dt
+    if ST["ty"] < 70.0
+        ST["ty"] = 70.0
+    if ST["ty"] > H - 70.0
+        ST["ty"] = H - 70.0
+
+    // 按住开火（带冷却）
+    ST["cd"] = ST["cd"] - dt
+    if igfx.key(iconfig.binding(CFG, "fire"))
+        if ST["cd"] <= 0.0
+            fire()
+
+    // 生成敌人
+    ST["spawn_t"] = ST["spawn_t"] - dt
+    if ST["spawn_t"] <= 0.0
+        spawn_enemy()
+        ST["spawn_t"] = spawn_interval()
+
+    // 移动敌人与炮弹
+    var k = 0
+    while k < len(ST["enemies"])
+        var e = ST["enemies"][k]
+        e[0] = e[0] - e[6] * dt
+        k = k + 1
+    var k2 = 0
+    while k2 < len(ST["shells"])
+        var sh = ST["shells"][k2]
+        sh[0] = sh[0] + sh[2] * dt
+        k2 = k2 + 1
+
+    // 炮弹命中判定
+    var dead = []
+    var k3 = 0
+    while k3 < len(ST["enemies"])
+        dead.append(false)
+        k3 = k3 + 1
+    var kept_sh = []
+    var si = 0
+    while si < len(ST["shells"])
+        var sh = ST["shells"][si]
+        var consumed = false
+        var ei = 0
+        while ei < len(ST["enemies"])
+            if dead[ei] == false
+                var e = ST["enemies"][ei]
+                if box_hit(sh[0], sh[1], 10, 4, e[0], e[1], e[2], e[3])
+                    e[4] = e[4] - 1
+                    consumed = true
+                    if e[4] <= 0
+                        dead[ei] = true
+                        ST["score"] = ST["score"] + enemy_score(e[7])
+                        ipart.boom(FX, e[0] + e[2] / 2.0, e[1] + e[3] / 2.0)
+                        sfx("boom")
+                    else
+                        ipart.spark(FX, sh[0], sh[1], e[8])
+                        sfx("hit")
+            ei = ei + 1
+        if consumed == false
+            if sh[0] < W + 12.0
+                kept_sh.append(sh)
+        si = si + 1
+    ST["shells"] = kept_sh
+
+    var kept_en = []
+    var ei2 = 0
+    while ei2 < len(ST["enemies"])
+        if dead[ei2] == false
+            kept_en.append(ST["enemies"][ei2])
+        ei2 = ei2 + 1
+    ST["enemies"] = kept_en
+
+    // 漏过防线：扣耐久
+    var kept_en2 = []
+    var m = 0
+    while m < len(ST["enemies"])
+        var e = ST["enemies"][m]
+        if e[0] < LINE_X + 8.0
+            ST["hp"] = ST["hp"] - enemy_damage(e[7])
+            ipart.ring(FX, LINE_X + 10.0, e[1] + e[3] / 2.0,[226, 96, 110])
+            sfx("leak")
+        else
+            kept_en2.append(e)
+        m = m + 1
+    ST["enemies"] = kept_en2
+
+    // 粒子衰减
+    ipart.update(FX, dt)
+
+    // 里程碑提示音 + 金色闪光
+    var mile_now = ST["score"] / 100
+    if mile_now > ST["mile"]
+        ST["mile"] = mile_now
+        ipart.coin(FX, LINE_X + 30.0, ST["ty"])
+        sfx("coin")
+
+    if ST["score"] > ST["best"]
+        ST["best"] = ST["score"]
+        isave.set_best("lastdef", ST["best"])
+    if ST["hp"] <= 0.0
+        ST["hp"] = 0
+        sfx("lose")
+        iscene.end(SC, ST["score"])
+        isave.set_max("lastdef", "wave", ST["wave"])
+        isave.set_max("lastdef", "time", int(ST["elapsed"]))
+        ST["best"] = iscene.best(SC)
+
+def handle_input()
+    return true
+
+// ---------- 绘制 ----------
+def draw_enemy(cv, e)
+    var x = e[0]
+    var y = e[1]
+    var w = e[2]
+    var h = e[3]
+    var col = igfx.rgb(e[8][0], e[8][1], e[8][2])
+    igfx.rect(cv, x, y, w, h, col)
+    igfx.rect(cv, x + 3, y + h - 5, w - 6, 3, igfx.rgb(30, 32, 36))
+    if e[7] == 2
+        igfx.rect(cv, x + w / 2.0 - 3, y - 6, 6, 6, igfx.rgb(40, 44, 40))
+    var ratio = e[4] / e[5]
+    igfx.rect(cv, x, y - 7, w, 4, igfx.rgb(28, 30, 36))
+    var hc = igfx.rgb(96, 200, 120)
+    if ratio < 0.5
+        hc = igfx.rgb(226, 170, 80)
+    igfx.rect(cv, x, y - 7, w * ratio, 4, hc)
+
+def draw_turret(cv)
+    var ty = ST["ty"]
+    igfx.rect(cv, LINE_X, ty - 15, 26, 30, igfx.rgb(96, 200, 190))
+    igfx.rect(cv, LINE_X + 26, ty - 3, 18, 6, igfx.rgb(60, 120, 116))
+    igfx.circle(cv, LINE_X + 13, ty, 8, igfx.rgb(30, 70, 68))
+
+def draw_field(cv)
+    igfx.blit(cv, BG, 0, 0)
+    var l = 0
+    while l < 3
+        igfx.linew(cv, LINE_X + 16, LANE[l], W - 12, LANE[l], igfx.rgb(38, 42, 52), 1)
+        l = l + 1
+    igfx.rect(cv, LINE_X - 4, HUD_H, 8, H - HUD_H, igfx.rgb(90, 100, 112))
+    igfx.rect(cv, LINE_X - 14, ST["ty"] - 22, 12, 44, igfx.rgb(70, 78, 90))
+
+    var i = 0
+    while i < len(ST["enemies"])
+        draw_enemy(cv, ST["enemies"][i])
+        i = i + 1
+    var j = 0
+    while j < len(ST["shells"])
+        var sh = ST["shells"][j]
+        igfx.rect(cv, sh[0], sh[1] - 2, 10, 4, igfx.rgb(255, 224, 150))
+        j = j + 1
+    draw_turret(cv)
+    ipart.draw(FX, cv)
+    draw_hud(cv)
+
+def draw_hud(cv)
+    igfx.text(cv, 16, 16, "最后的防线", 20, 1, igfx.rgb(238, 232, 214))
+    igfx.rect(cv, 210, 16, 96, 34, igfx.rgb(28, 32, 42))
+    igfx.text_c(cv, 258, 22, "第 " + to_str(ST["wave"]) + " 波", 15, 1, igfx.rgb(236, 239, 245))
+    igfx.rect(cv, 316, 16, 100, 34, igfx.rgb(28, 32, 42))
+    igfx.text_c(cv, 366, 22, "得分 " + to_str(ST["score"]), 15, 1, igfx.rgb(236, 239, 245))
+    igfx.rect(cv, 426, 16, 110, 34, igfx.rgb(28, 32, 42))
+    igfx.text_c(cv, 481, 22, "最高 " + to_str(ST["best"]), 15, 1, igfx.rgb(236, 239, 245))
+
+    igfx.text(cv, 16, H - 24, "耐久", 12, 0, igfx.rgb(180, 186, 196))
+    igfx.rect(cv, 62, H - 22, 180, 12, igfx.rgb(28, 30, 36))
+    var ratio = ST["hp"] / 100.0
+    var hc = igfx.rgb(96, 200, 120)
+    if ratio < 0.5
+        hc = igfx.rgb(226, 170, 80)
+    if ratio < 0.25
+        hc = igfx.rgb(226, 96, 110)
+    igfx.rect(cv, 62, H - 22, 180 * ratio, 12, hc)
+    igfx.text(cv, 260, H - 24, "上下移动 · 空格开火 · P / Esc 暂停 · R 重来", 12, 0, igfx.rgb(140, 150, 160))
+
+def draw_title(sc)
+    igfx.vgrad(sc, 0, H, igfx.rgb(18, 18, 28), igfx.rgb(6, 6, 10), 14)
+    igfx.text_c(sc, W / 2.0, 170, "最后的防线", 52, 1, igfx.rgb(238, 232, 214))
+    igfx.text_c(sc, W / 2.0, 226, "Last Defense Line · Impor", 18, 0, igfx.rgb(150, 150, 170))
+    igfx.text_c(sc, W / 2.0, 292, "敌军沿三条车道压向防线，操控炮塔拦截，别让他们撕开缺口", 16, 0, igfx.rgb(190, 192, 200))
+    igfx.text_c(sc, W / 2.0, 338, "步兵 / 装甲车 / 坦克 · 波次越高越密集", 13, 0, igfx.rgb(120, 170, 156))
+    igfx.rect(sc, W / 2.0 - 120, 410, 240, 44, igfx.rgb(60, 52, 40))
+    igfx.text_c(sc, W / 2.0, 422, "按 空格 开始", 20, 1, igfx.rgb(255, 230, 176))
+    igfx.text_c(sc, W / 2.0, 516, "纯 Impor 核心引擎 · 状态机 / 粒子 / 存档 / 排行榜", 12, 0, igfx.rgb(110, 116, 128))
+
+def draw_over(cv)
+    igfx.rect(cv, 90, 220, 420, 180, igfx.rgb(28, 16, 18))
+    igfx.text_c(cv, W / 2.0, 254, "防线告破", 26, 1, igfx.rgb(242, 134, 134))
+    igfx.text_c(cv, W / 2.0, 302, "撑到第 " + to_str(ST["wave"]) + " 波 · 击毁 " + to_str(ST["score"]) + " 分", 17, 0, igfx.rgb(210, 200, 200))
+    igfx.text_c(cv, W / 2.0, 336, "最高 " + to_str(iscene.best(SC)) + " 分 · 空格 / R 再来一局", 16, 0, igfx.rgb(180, 170, 170))
+
+// ---------- 主循环 ----------
+def main()
+    var spec = {
+        "w": W, "h": H, "title": "最后的防线", "id": "lastdef", "name": "最后的防线",
+        "help": HELP,
+        "bgm": { "name": "def_bgm", "kind": "tri", "freq": 180.0, "dur": 2.0, "amp": 0.16 }
+    }
+    var S = iscene.create(spec)
+    SC = S
+    SM = iscene.hz(S)
+    if iscene.cv(S) == none
+        print("窗口创建失败")
+        return 0
+    var cv = iscene.cv(S)
+    var ok = build_sfx()
+    ST["best"] = iscene.best(SC)
+    BG = igfx.sub(W, H)
+    igfx.vgrad(BG, 0, H, igfx.rgb(22, 24, 30), igfx.rgb(10, 11, 15), 12)
+    TITLE = igfx.sub(W, H)
+    draw_title(TITLE)
+    isave.touch("lastdef")
+    print("音频:", ok, " 防线就绪")
+    while iscene.begin(S)
+        var act = iscene.input(S)
+        if act == "start" or act == "restart"
+            new_match()
+            sfx("shoot")
+        if iscene.playing(S)
+            igfx.blit(cv, BG, 0, 0)
+            draw_field(cv)
+        elif iscene.title(S)
+            igfx.blit(cv, TITLE, 0, 0)
+        else
+            igfx.blit(cv, BG, 0, 0)
+            draw_field(cv)
+            if iscene.over(S)
+                draw_over(cv)
+        iscene.render(S)
+    iscene.finish(S)
+    print("结束")
+    return 0
+
+main()

@@ -1,0 +1,33 @@
+// imath 改版后的精度核对（对照 Python math）
+import math
+import imath
+
+var worst_s = 0.0
+var worst_c = 0.0
+var i = 0
+while i < 4000
+    var a = (i - 2000) * 0.05
+    var ds = math.fabs(imath.sin(a) - math.sin(a))
+    var dc = math.fabs(imath.cos(a) - math.cos(a))
+    if ds > worst_s
+        worst_s = ds
+    if dc > worst_c
+        worst_c = dc
+    i = i + 1
+print("sin 最大误差", worst_s)
+print("cos 最大误差", worst_c)
+
+var worst_q = 0.0
+i = -6
+while i < 8
+    var x = math.pow(10.0, i) * 1.37
+    var e = math.fabs(imath.sqrt(x) - math.sqrt(x)) / math.sqrt(x)
+    if e > worst_q
+        worst_q = e
+    i = i + 1
+print("sqrt 最大相对误差", worst_q)
+print("sqrt(2) =", imath.sqrt(2.0), "  math:", math.sqrt(2.0))
+print("sin30° =", imath.sin(imath.radians(30.0)))
+print("sin(0) =", imath.sin(0.0), " cos(0) =", imath.cos(0.0))
+print("sin(-1.5) =", imath.sin(0.0 - 1.5), " math:", math.sin(0.0 - 1.5))
+print("sin(100.0) =", imath.sin(100.0), " math:", math.sin(100.0))

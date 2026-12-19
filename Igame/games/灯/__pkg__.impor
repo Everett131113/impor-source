@@ -1,0 +1,5 @@
+// 别名包："灯" -> lamp
+// 用法：import 灯  或者双击同名的 玩《灯》.bat
+import launcher as lch
+
+lch.play_game("lamp")

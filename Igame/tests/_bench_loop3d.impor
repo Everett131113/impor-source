@@ -1,0 +1,46 @@
+// 纯计算开销基准：解释器里循环 / 数组访问 / 面片剔除到底多贵
+import igfx
+
+var C = []
+var i = 0
+while i < 20000
+    C.append(0)
+    i = i + 1
+
+def loop1(n)
+    var t0 = clock()
+    var s = 0
+    var k = 0
+    var j = 0
+    while k < n
+        j = C[k % 20000]
+        s = s + j + 1
+        k = k + 1
+    var t1 = clock()
+    return (t1 - t0) * 1000000.0 / n
+
+def loop2(n)
+    // 模拟每个面片的剔除计算
+    var t0 = clock()
+    var k = 0
+    var acc = 0.0
+    var px = 100.0
+    var py = 200.0
+    var cf = 0.7071
+    var sf = 0.7071
+    while k < n
+        var cx = C[k % 20000] * 0.01 + k * 0.001
+        var cy = C[(k + 7) % 20000] * 0.01
+        var rx = cx - px
+        var ry = cy - py
+        var dz = rx * cf + ry * sf
+        var dxv = -rx * sf + ry * cf
+        if dz > 0.14
+            acc = acc + dxv / dz
+        k = k + 1
+    var t1 = clock()
+    return (t1 - t0) * 1000000.0 / n
+
+print("空转循环 + 数组取: " + to_str(int(loop1(200000))) + " us/次")
+print("面片剔除计算: " + to_str(int(loop2(200000))) + " us/次")
+print("LOOP3D BENCH DONE")

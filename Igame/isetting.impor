@@ -1,0 +1,174 @@
+// ============================================================
+// Igame 核心 · isetting（设置面板，纯 Impor）
+// ------------------------------------------------------------
+// 音量滑块、静音、画质档位、窗口档位、键位入口；改动即时写 iconfig。
+// 面板按画布尺寸居中，600×660 与 900×600 都不会跑偏。
+//
+// 用法：
+//     var sp = isetting.create(cfg)
+//     isetting.draw(sp, cv)
+//     var act = isetting.handle(sp, cv)   // "close" / "keys" / 音量类动作 / ""
+// ============================================================
+
+import igfx
+import iconfig
+
+var QUAL = ["high", "med", "low"]
+var WINS = ["600x660", "900x600", "1200x700"]
+var PW = 440
+var ROW = 46
+
+def create(cfg)
+    return { "open": true, "cfg": cfg, "hits": [] }
+
+def open_panel(sp)
+    sp["open"] = true
+    return true
+
+def close_panel(sp)
+    sp["open"] = false
+    return true
+
+def is_open(sp)
+    return sp["open"]
+
+def _index_of(lst, val)
+    var i = 0
+    while i < len(lst)
+        if lst[i] == val
+            return i
+        i = i + 1
+    return 0
+
+def _cycle(lst, cur)
+    var i = _index_of(lst, cur)
+    i = i + 1
+    if i >= len(lst)
+        i = 0
+    return lst[i]
+
+def _add_hit(sp, action, x, y, w, h)
+    arrappend(sp["hits"],[action, x, y, w, h])
+    return true
+
+def _rect_of(cv)
+    var ph = 70 + 5 * ROW + 96
+    var px = int(igfx.size_w(cv) / 2.0 - PW / 2.0)
+    var py = int(igfx.size_h(cv) / 2.0 - ph / 2.0)
+    return[px, py, PW, ph]
+
+def draw(sp, cv)
+    if sp["open"] == false
+        return false
+    var cfg = sp["cfg"]
+    sp["hits"] = []
+    var r = _rect_of(cv)
+    var px = r[0]
+    var py = r[1]
+    igfx.rect(cv, px - 2, py - 2, PW + 4, r[3] + 4, igfx.rgb(8, 9, 14))
+    igfx.rect(cv, px, py, PW, r[3], igfx.rgb(20, 22, 30))
+    igfx.rect(cv, px, py, PW, 48, igfx.rgb(36, 40, 52))
+    igfx.text_c(cv, px + PW / 2.0, py + 12, "设置", 19, 1, igfx.rgb(238, 232, 214))
+
+    var vol = iconfig.volume(cfg)
+    var mut = iconfig.muted(cfg)
+    var q = iconfig.quality(cfg)
+    var wl = iconfig.window_label(cfg)
+    var y0 = py + 72
+
+    // 音量
+    igfx.text(cv, px + 26, y0, "音量", 16, 1, igfx.rgb(210, 214, 222))
+    igfx.rect(cv, px + 106, y0 + 3, 216, 14, igfx.rgb(30, 32, 40))
+    var ratio = vol / 100.0
+    igfx.rect(cv, px + 106, y0 + 3, 216 * ratio, 14, igfx.rgb(96, 200, 190))
+    igfx.text(cv, px + 336, y0, to_str(vol), 15, 0, igfx.rgb(210, 214, 222))
+    _add_hit(sp, "vol_left", px + 66, y0 - 4, 34, 26)
+    _add_hit(sp, "vol_right", px + 370, y0 - 4, 34, 26)
+    igfx.text_c(cv, px + 83, y0, "-", 18, 1, igfx.rgb(180, 186, 196))
+    igfx.text_c(cv, px + 387, y0, "+", 18, 1, igfx.rgb(180, 186, 196))
+
+    // 静音
+    igfx.text(cv, px + 26, y0 + ROW, "静音", 16, 1, igfx.rgb(210, 214, 222))
+    var mut_txt = "关"
+    var mut_col = igfx.rgb(96, 200, 120)
+    if mut
+        mut_txt = "开"
+        mut_col = igfx.rgb(226, 96, 110)
+    igfx.rect(cv, px + 226, y0 + ROW - 6, 110, 28, igfx.rgb(30, 34, 44))
+    igfx.text_c(cv, px + 281, y0 + ROW, mut_txt, 16, 1, mut_col)
+    _add_hit(sp, "mute", px + 226, y0 + ROW - 6, 110, 28)
+
+    // 画质
+    igfx.text(cv, px + 26, y0 + ROW * 2, "画质", 16, 1, igfx.rgb(210, 214, 222))
+    igfx.rect(cv, px + 226, y0 + ROW * 2 - 6, 110, 28, igfx.rgb(30, 34, 44))
+    igfx.text_c(cv, px + 281, y0 + ROW * 2, q, 16, 1, igfx.rgb(236, 239, 245))
+    _add_hit(sp, "quality", px + 226, y0 + ROW * 2 - 6, 110, 28)
+    igfx.text(cv, px + 348, y0 + ROW * 2, "核显选 low", 11, 0, igfx.rgb(132, 140, 152))
+
+    // 窗口
+    igfx.text(cv, px + 26, y0 + ROW * 3, "窗口", 16, 1, igfx.rgb(210, 214, 222))
+    igfx.rect(cv, px + 226, y0 + ROW * 3 - 6, 110, 28, igfx.rgb(30, 34, 44))
+    igfx.text_c(cv, px + 281, y0 + ROW * 3, wl, 15, 1, igfx.rgb(236, 239, 245))
+    _add_hit(sp, "window", px + 226, y0 + ROW * 3 - 6, 110, 28)
+
+    // 键位
+    igfx.text(cv, px + 26, y0 + ROW * 4, "键位", 16, 1, igfx.rgb(210, 214, 222))
+    igfx.rect(cv, px + 226, y0 + ROW * 4 - 6, 110, 28, igfx.rgb(34, 40, 50))
+    igfx.text_c(cv, px + 281, y0 + ROW * 4, "改键 ›", 15, 1, igfx.rgb(150, 220, 200))
+    _add_hit(sp, "keys", px + 226, y0 + ROW * 4 - 6, 110, 28)
+
+    igfx.text(cv, px + 26, y0 + ROW * 4 + 34, "改动即时保存（save/igame.ini）", 12, 0, igfx.rgb(140, 150, 160))
+
+    var back_y = py + r[3] - 56
+    igfx.rect(cv, px + 110, back_y, PW - 220, 40, igfx.rgb(60, 52, 40))
+    igfx.text_c(cv, px + PW / 2.0, back_y + 10, "返回", 17, 1, igfx.rgb(255, 230, 176))
+    _add_hit(sp, "close", px + 110, back_y, PW - 220, 40)
+    return true
+
+def handle(sp, cv)
+    if sp["open"] == false
+        return ""
+    if igfx.pressed(27)
+        close_panel(sp)
+        return "close"
+    var m = igfx.mouse(cv)
+    if igfx.click(cv) == false
+        return ""
+    var i = 0
+    while i < len(sp["hits"])
+        var h = sp["hits"][i]
+        if m["x"] >= h[1] and m["x"] <= h[1] + h[3] and m["y"] >= h[2] and m["y"] <= h[2] + h[4]
+            _apply(sp, h[0])
+            return h[0]
+        i = i + 1
+    return ""
+
+def _apply(sp, action)
+    var cfg = sp["cfg"]
+    if action == "vol_left"
+        var v = iconfig.volume(cfg) - 5
+        if v < 0
+            v = 0
+        iconfig.put(cfg, "volume", v)
+    if action == "vol_right"
+        var v2 = iconfig.volume(cfg) + 5
+        if v2 > 100
+            v2 = 100
+        iconfig.put(cfg, "volume", v2)
+    if action == "mute"
+        var mut = iconfig.muted(cfg) == false
+        iconfig.put(cfg, "mute", mut)
+    if action == "quality"
+        iconfig.put(cfg, "quality", _cycle(QUAL, iconfig.quality(cfg)))
+    if action == "window"
+        iconfig.put(cfg, "window", _cycle(WINS, iconfig.window_label(cfg)))
+    if action == "keys" or action == "close"
+        close_panel(sp)
+    return true
+
+export create
+export open_panel
+export close_panel
+export is_open
+export draw
+export handle

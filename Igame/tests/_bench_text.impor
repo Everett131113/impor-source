@@ -1,0 +1,30 @@
+// 文字成本拆解：ASCII 与汉字各多少，是否与字号/字数相关
+import igfx
+
+var cv = igfx.init(600, 660, "bench text")
+if cv == none
+    print("窗口创建失败")
+    return 0
+var s = igfx.sub(600, 660)
+var N = 300
+var i = 0
+
+def bench_loop(cv, s, txt, size, N)
+    var i = 0
+    while i < 30
+        igfx.text(s, 20, 10, txt, size, 0, igfx.rgb(230, 230, 230))
+        i = i + 1
+    var t0 = clock()
+    i = 0
+    while i < N
+        igfx.text(s, 20, 10, txt, size, 0, igfx.rgb(230, 230, 230))
+        i = i + 1
+    var t1 = clock()
+    return int((t1 - t0) / N * 1000000.0)
+
+print("ASCII 5 字 17px   " + to_str(bench_loop(s, s, "FPS 60", 17, N)) + " us")
+print("汉字 4 字 17px    " + to_str(bench_loop(s, s, "雨夜擂台", 17, N)) + " us")
+print("汉字 4 字 12px    " + to_str(bench_loop(s, s, "雨夜擂台", 12, N)) + " us")
+print("汉字 12 字 17px   " + to_str(bench_loop(s, s, "雨夜擂台守夜生存排队大厅", 17, N)) + " us")
+print("数字 3 字 17px    " + to_str(bench_loop(s, s, "123", 17, N)) + " us")
+igfx.close(cv)

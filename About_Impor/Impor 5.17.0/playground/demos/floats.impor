@@ -1,0 +1,10 @@
+var x = 1.5
+var y = 2.25
+print(x * y)
+print(3.0 / 4.0)
+var r = 1.0
+var i = 1
+while i <= 4
+    r = r * 1.5
+    i = i + 1
+print(r)

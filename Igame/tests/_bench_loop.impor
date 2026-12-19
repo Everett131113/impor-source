@@ -1,0 +1,35 @@
+// 临时探针：sleep 粒度与整帧模拟（跑完删）
+import igfx
+
+var t0 = clock()
+var i = 0
+while i < 100
+    sleep(0.001)
+    i = i + 1
+var t1 = clock()
+print("sleep(0.001) x100: " + to_str(int((t1 - t0) * 1000)) + "ms total, " + to_str(int((t1 - t0) * 1000000 / 100)) + "us each")
+
+var cv = igfx.init(600, 560, "整帧模拟")
+if cv == none
+    print("无窗口")
+    exit()
+var layer = igfx.sub(600, 560)
+igfx.vgrad(layer, 0, 560, igfx.rgb(16, 18, 26), igfx.rgb(8, 9, 13), 12)
+
+t0 = clock()
+i = 0
+while i < 60
+    igfx.blit(cv, layer, 0, 0)
+    var e = 0
+    while e < 4
+        igfx.circle(cv, 100 + e * 50, 200, 12, igfx.rgb(200, 84, 96))
+        igfx.rect(cv, 95 + e * 50, 197, 3, 3, igfx.rgb(30, 16, 20))
+        igfx.rect(cv, 102 + e * 50, 197, 3, 3, igfx.rgb(30, 16, 20))
+        e = e + 1
+    igfx.text(cv, 300, 14, "深度 1", 15, 1, igfx.rgb(150, 196, 186))
+    igfx.present(cv)
+    sleep(0.001)
+    i = i + 1
+t1 = clock()
+print("sim frame x60: " + to_str(int((t1 - t0) * 1000)) + "ms total, " + to_str(int((t1 - t0) * 1000000 / 60)) + "us each")
+igfx.close(cv)

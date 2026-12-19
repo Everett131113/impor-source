@@ -1,0 +1,823 @@
+// ============================================================
+// 《指令之城》
+// ------------------------------------------------------------
+//   一个元游戏：你不能用手走，只能用代码走。
+//   左边是城，右边是你写的指令，按 F5，机器替你把它们跑一遍。
+//
+//   指令集（每行一条）：
+//     step      前进一格
+//     turn      右转
+//     turnl     左转
+//     take      拾取脚下的宝石
+//     while <条件> ... end
+//     if <条件> ... end
+//     repeat <次数> ... end
+//   条件：wall（前面是墙）clear（前面不是墙）gem（脚下有宝石）nogem
+//
+//   F5 运行   F6 重置   F1 载入提示   F7/F8 换关   ESC 退出
+//   纯 Impor + igfx，无音频
+// ============================================================
+
+import igfx
+import std.text as text
+
+var W = 960
+var H = 600
+
+var CV = none
+var C_BG = 0
+var C_PANEL = 0
+var C_TXT = 0
+var C_DIM = 0
+var C_LINE = 0
+var C_ACC = 0
+var C_GEM = 0
+var C_EXIT = 0
+var C_OK = 0
+var C_BAD = 0
+var C_CUR = 0
+var C_WALL = 0
+var C_FLOOR = 0
+var C_ROBOT = 0
+var C_GHOST = 0
+
+// 网格：9x9，格子 46 像素
+var GN = 9
+var CELL = 46
+var OX = 30
+var OY = 66
+
+// 右侧编辑器
+var PX = 462
+var PY = 66
+var PW = 470
+var PH = 414
+var LH = 22
+var MAXL = 14
+
+var LV = []
+var LVI = 0
+var GRID = []
+var GEMS = 0
+var EX = 0
+var EY = 0
+var RX = 1
+var RY = 1
+var RD = 0
+var CODE = []
+var CL = 0
+var CC = 0
+var SCROLL = 0
+var STATE = "edit"
+var MSG = ""
+var STEPS = 0
+var PROG = []
+var PC = 0
+var ACC = 0.0
+var BAD = false
+var GEMLEFT = 0
+var TRACE = []
+var REP = { }
+var CLEARED = false
+var BLINK = 0.0
+var LETTERS = "abcdefghijklmnopqrstuvwxyz"
+
+// ---------- 小工具 ----------
+def clampf(v, lo, hi)
+    if v < lo
+        return lo
+    if v > hi
+        return hi
+    return v
+
+def trim_line(s)
+    return text.trim(s)
+
+def is_word(s, w)
+    if s == w
+        return true
+    return false
+
+def starts(s, p)
+    return text.starts_with(s, p)
+
+// ---------- 关卡 ----------
+// 行用十进制数字串当编码：0 空 1 墙 2 宝石 3 出口 4 机器人
+def mk(n, d, rows, tip, sol)
+    return { "n": n, "d": d, "rows": rows, "tip": tip, "sol": sol }
+
+def build_levels()
+    LV = []
+    var r1 = [111111111, 100000001, 100000001, 100000001, 140000031, 100000001, 100000001, 100000001, 111111111]
+    var r2 = [111111111, 100000031, 100000001, 100000001, 140000001, 100000001, 100000001, 100000001, 111111111]
+    var r3 = [111111111, 100000001, 100000001, 100000001, 141110001, 100000001, 100000001, 100000031, 111111111]
+    var r4 = [111111111, 100000001, 100000001, 100000001, 140202031, 100000001, 100000001, 100000001, 111111111]
+    var r5 = [111111111, 100000001, 100000001, 100000001, 140000031, 100000001, 100000001, 100000001, 111111111]
+    var r6 = [111111111, 140000001, 111111101, 100000001, 100000001, 100000001, 100000001, 100000031, 111111111]
+    var r7 = [111111111, 140200001, 100000001, 100000001, 100000001, 100000001, 130200001, 100000001, 111111111]
+    arrappend(LV, mk("01 直线", 0, r1, "step 让机器前进一格。连写六行就行。", ["step", "step", "step", "step", "step", "step"]))
+    arrappend(LV, mk("02 拐弯", 0, r2, "turn 右转，turnl 左转。往北就是 turnl。", ["step", "step", "step", "step", "step", "step", "turnl", "step", "step", "step"]))
+    arrappend(LV, mk("03 绕路", 0, r3, "前面是墙，先往南，再往东。", ["turn", "step", "step", "step", "turnl", "step", "step", "step", "step", "step", "step"]))
+    arrappend(LV, mk("04 拾取", 0, r4, "take 拿走脚下的宝石。宝石不清空，出口不算数。", ["step", "step", "take", "step", "step", "take", "step", "step"]))
+    arrappend(LV, mk("05 循环", 0, r5, "while clear：前面能走就继续。中间写 step，最后 end。", ["while clear", "step", "end"]))
+    arrappend(LV, mk("06 迷宫", 0, r6, "一直往东，撞到缺口就往南。", ["repeat 6", "step", "end", "turn", "repeat 6", "step", "end"]))
+    arrappend(LV, mk("07 环线", 0, r7, "两颗宝石，出口在左下。东、南、西，顺手全捡了。", ["step", "step", "take", "step", "step", "turn", "step", "step", "step", "step", "step", "turn", "step", "step", "take", "step", "step"]))
+    return true
+def digit_at(row, k)
+    var p = 1
+    var i = 0
+    while i < (8 - k)
+        p = p * 10
+        i = i + 1
+    var q = int(row / p)
+    var v = q - int(q / 10) * 10
+    return int(v)
+
+def load_level(idx)
+    LVI = idx
+    var lv = LV[idx]
+    GRID = []
+    GEMS = 0
+    EX = 0
+    EY = 0
+    RX = 1
+    RY = 1
+    RD = lv["d"]
+    var y = 0
+    while y < GN
+        var row = lv["rows"][y]
+        var line = []
+        var x = 0
+        while x < GN
+            var c = digit_at(row, x)
+            if c == 4
+                RX = x
+                RY = y
+                c = 0
+            if c == 3
+                EX = x
+                EY = y
+            if c == 2
+                GEMS = GEMS + 1
+            arrappend(line, c)
+            x = x + 1
+        arrappend(GRID, line)
+        y = y + 1
+    GEMLEFT = GEMS
+    // 每题留一行注释，光标停在第二行
+    CODE = ["// " + lv["n"], ""]
+    CL = 1
+    CC = 0
+    SCROLL = 0
+    reset_run()
+    STATE = "edit"
+    MSG = lv["tip"]
+    return true
+
+def reset_run()
+    var lv = LV[LVI]
+    var y = 0
+    while y < GN
+        var row = lv["rows"][y]
+        var x = 0
+        while x < GN
+            var c = digit_at(row, x)
+            if c == 4
+                RX = x
+                RY = y
+                c = 0
+            GRID[y][x] = c
+            x = x + 1
+        y = y + 1
+    GEMLEFT = GEMS
+    STEPS = 0
+    PROG = []
+    PC = 0
+    ACC = 0.0
+    BAD = false
+    TRACE = []
+    REP = { }
+    STATE = "edit"
+    return true
+
+// ---------- 编译 ----------
+def fail(m)
+    BAD = true
+    STATE = "err"
+    MSG = m
+    return false
+
+def compile_prog()
+    PROG = []
+    var stack = []
+    var i = 0
+    while i < len(CODE)
+        var raw = trim_line(CODE[i])
+        if raw != ""
+            if starts(raw, "//") == false
+                var toks = text.split(raw, " ")
+                var words = []
+                var t = 0
+                while t < len(toks)
+                    if toks[t] != ""
+                        arrappend(words, toks[t])
+                    t = t + 1
+                if len(words) == 0
+                    i = i + 1
+                else
+                    var op = words[0]
+                    var nd = { "op": op, "arg": "", "jmp": -1, "sl": i }
+                    if len(words) > 1
+                        nd["arg"] = words[1]
+                    if op == "while" or op == "if" or op == "repeat"
+                        arrappend(PROG, nd)
+                        arrappend(stack, len(PROG) - 1)
+                    elif op == "end"
+                        if len(stack) == 0
+                            return fail("第 " + to_str(i + 1) + " 行：end 多了，前面没有 while/if/repeat")
+                        var st = arrpop(stack)
+                        PROG[st]["jmp"] = len(PROG)
+                        var en = { "op": "end", "arg": "", "jmp": st, "sl": i }
+                        arrappend(PROG, en)
+                    elif op == "step" or op == "turn" or op == "turnl" or op == "take" or op == "wait"
+                        arrappend(PROG, nd)
+                    else
+                        return fail("第 " + to_str(i + 1) + " 行：不认识「" + op + "」")
+        i = i + 1
+    if len(stack) > 0
+        return fail("有 " + to_str(len(stack)) + " 个块没写 end")
+    return true
+
+def cond_ok(c)
+    var fx = RX
+    var fy = RY
+    if RD == 0
+        fx = RX + 1
+    elif RD == 1
+        fy = RY + 1
+    elif RD == 2
+        fx = RX - 1
+    else
+        fy = RY - 1
+    var blocked = true
+    if fx < 0 or fx > 8
+        blocked = true
+    elif fy < 0 or fy > 8
+        blocked = true
+    else
+        if GRID[fy][fx] == 1
+            blocked = true
+        else
+            blocked = false
+    if c == "wall"
+        return blocked
+    if c == "clear"
+        return blocked == false
+    if c == "gem"
+        return GEMLEFT > 0 and GRID[RY][RX] == 2
+    if c == "nogem"
+        return GRID[RY][RX] != 2
+    return false
+
+def can_move()
+    var fx = RX
+    var fy = RY
+    if RD == 0
+        fx = RX + 1
+    elif RD == 1
+        fy = RY + 1
+    elif RD == 2
+        fx = RX - 1
+    else
+        fy = RY - 1
+    if fx < 0 or fx > 8
+        return false
+    if fy < 0 or fy > 8
+        return false
+    if GRID[fy][fx] == 1
+        return false
+    return true
+
+def do_move()
+    if RD == 0
+        RX = RX + 1
+    elif RD == 1
+        RY = RY + 1
+    elif RD == 2
+        RX = RX - 1
+    else
+        RY = RY - 1
+    return true
+
+def check_win()
+    if GEMLEFT == 0
+        if RX == EX
+            if RY == EY
+                STATE = "win"
+                MSG = "通过！用了 " + to_str(STEPS) + " 步指令。回车进下一题。"
+                return true
+    return false
+
+def exec_one()
+    if PC >= len(PROG)
+        STATE = "done"
+        if GEMLEFT > 0
+            MSG = "程序跑完了，但机器没停在出口上（还剩 " + to_str(GEMLEFT) + " 颗宝石）。"
+        else
+            MSG = "程序跑完了，机器还没到出口。"
+        return true
+    var nd = PROG[PC]
+    var op = nd["op"]
+    if op == "step"
+        if can_move() == false
+            BAD = true
+            STATE = "err"
+            MSG = "撞墙了。第 " + to_str(nd["sl"] + 1) + " 行"
+            return true
+        do_move()
+        arrappend(TRACE, [RX, RY])
+        PC = PC + 1
+        STEPS = STEPS + 1
+    elif op == "turn"
+        RD = RD + 1
+        if RD > 3
+            RD = 0
+        PC = PC + 1
+        STEPS = STEPS + 1
+    elif op == "turnl"
+        RD = RD - 1
+        if RD < 0
+            RD = 3
+        PC = PC + 1
+        STEPS = STEPS + 1
+    elif op == "take"
+        if GRID[RY][RX] == 2
+            GRID[RY][RX] = 0
+            GEMLEFT = GEMLEFT - 1
+            PC = PC + 1
+            STEPS = STEPS + 1
+        else
+            BAD = true
+            STATE = "err"
+            MSG = "脚下没有宝石可以拿。第 " + to_str(nd["sl"] + 1) + " 行"
+            return true
+    elif op == "wait"
+        PC = PC + 1
+        STEPS = STEPS + 1
+    elif op == "repeat"
+        var n = 0
+        if nd["arg"] == "2"
+            n = 2
+        elif nd["arg"] == "3"
+            n = 3
+        elif nd["arg"] == "4"
+            n = 4
+        elif nd["arg"] == "5"
+            n = 5
+        elif nd["arg"] == "6"
+            n = 6
+        elif nd["arg"] == "7"
+            n = 7
+        elif nd["arg"] == "8"
+            n = 8
+        else
+            BAD = true
+            STATE = "err"
+            MSG = "repeat 后面要写 2~8 的数字。第 " + to_str(nd["sl"] + 1) + " 行"
+            return true
+        var key = "r" + to_str(PC)
+        if REP.get(key) == none
+            REP[key] = n
+        PC = PC + 1
+    elif op == "while"
+        if cond_ok(nd["arg"])
+            PC = PC + 1
+        else
+            PC = nd["jmp"]
+    elif op == "if"
+        if cond_ok(nd["arg"])
+            PC = PC + 1
+        else
+            PC = nd["jmp"]
+    elif op == "end"
+        var st = nd["jmp"]
+        var sop = PROG[st]["op"]
+        if sop == "repeat"
+            var key2 = "r" + to_str(st)
+            var left = REP.get(key2)
+            left = left - 1
+            REP[key2] = left
+            if left > 0
+                PC = st + 1
+            else
+                REP[key2] = 0
+                PC = PC + 1
+        else
+            PC = st
+        STEPS = STEPS + 1
+    else
+        PC = PC + 1
+    if check_win()
+        return true
+    return false
+
+def start_run()
+    if compile_prog() == false
+        return false
+    reset_run()
+    if compile_prog() == false
+        return false
+    STATE = "run"
+    MSG = "运行中……"
+    PC = 0
+    ACC = 0.0
+    BAD = false
+    return true
+
+// ---------- 编辑器输入 ----------
+def cur_line()
+    return CODE[CL]
+
+def insert_char(ch)
+    var s = CODE[CL]
+    var l = len(s)
+    if CC > l
+        CC = l
+    if CC < 0
+        CC = 0
+    CODE[CL] = text.substring(s, 0, CC) + ch + text.substring(s, CC, l)
+    CC = CC + 1
+    STATE = "edit"
+    return true
+
+def newline_at()
+    var s = CODE[CL]
+    var l = len(s)
+    if CC > l
+        CC = l
+    var head = text.substring(s, 0, CC)
+    var tail = trim_line(text.substring(s, CC, l))
+    var pre = ""
+    var t = trim_line(head)
+    if text.starts_with(t, "while")
+        pre = "  "
+    if text.starts_with(t, "if")
+        pre = "  "
+    if text.starts_with(t, "repeat")
+        pre = "  "
+    if text.starts_with(t, "end")
+        pre = ""
+    CODE[CL] = head
+    CODE = arrinsert(CODE, CL + 1, pre + tail)
+    CL = CL + 1
+    CC = len(CODE[CL])
+    STATE = "edit"
+    return true
+
+def del_line(idx)
+    var out = []
+    var i = 0
+    while i < len(CODE)
+        if i != idx
+            arrappend(out, CODE[i])
+        i = i + 1
+    return out
+
+def backspace()
+    var s = CODE[CL]
+    var l = len(s)
+    if CC > l
+        CC = l
+    if CC > 0
+        CODE[CL] = text.substring(s, 0, CC - 1) + text.substring(s, CC, l)
+        CC = CC - 1
+    else
+        if CL > 0
+            var prev = CODE[CL - 1]
+            CODE[CL - 1] = prev + s
+            CODE = del_line(CL)
+            CL = CL - 1
+            CC = len(prev)
+    STATE = "edit"
+    return true
+
+def type_keys()
+    var i = 0
+    while i < 26
+        if igfx.pressed(65 + i)
+            var ch = text.char_at(LETTERS, i)
+            if igfx.key(16)
+                ch = text.upper(ch)
+            insert_char(ch)
+        i = i + 1
+    var d = 0
+    while d < 10
+        if igfx.pressed(48 + d)
+            insert_char(to_str(d))
+        d = d + 1
+    if igfx.pressed(32)
+        insert_char(" ")
+    if igfx.pressed(189)
+        insert_char("-")
+    if igfx.pressed(191)
+        insert_char("/")
+    if igfx.pressed(8)
+        backspace()
+    if igfx.pressed(13)
+        if STATE == "win"
+            next_level()
+            return true
+        newline_at()
+    if igfx.pressed(38)
+        if CL > 0
+            CL = CL - 1
+            CC = len(CODE[CL])
+    if igfx.pressed(40)
+        if CL < len(CODE) - 1
+            CL = CL + 1
+            CC = len(CODE[CL])
+    if igfx.pressed(37)
+        if CC > 0
+            CC = CC - 1
+    if igfx.pressed(39)
+        if CC < len(CODE[CL])
+            CC = CC + 1
+    return true
+
+def next_level()
+    if LVI < len(LV) - 1
+        load_level(LVI + 1)
+    else
+        load_level(0)
+    return true
+
+// ---------- 绘制 ----------
+def setup_colors()
+    C_BG = igfx.rgb(11, 12, 16)
+    C_PANEL = igfx.rgb(16, 18, 24)
+    C_TXT = igfx.rgb(226, 230, 236)
+    C_DIM = igfx.rgb(118, 124, 136)
+    C_LINE = igfx.rgb(44, 48, 58)
+    C_ACC = igfx.rgb(122, 176, 208)
+    C_GEM = igfx.rgb(108, 214, 214)
+    C_EXIT = igfx.rgb(232, 206, 132)
+    C_OK = igfx.rgb(132, 206, 152)
+    C_BAD = igfx.rgb(220, 104, 96)
+    C_CUR = igfx.rgb(96, 104, 120)
+    C_WALL = igfx.rgb(58, 64, 78)
+    C_FLOOR = igfx.rgb(23, 25, 33)
+    C_ROBOT = igfx.rgb(206, 210, 220)
+    C_GHOST = igfx.rgb(38, 46, 58)
+    return true
+
+def draw_grid(cv)
+    igfx.rect(cv, OX - 6, OY - 6, GN * CELL + 12, GN * CELL + 12, igfx.rgb(14, 16, 21))
+    var y = 0
+    while y < GN
+        var x = 0
+        while x < GN
+            var cx = OX + x * CELL
+            var cy = OY + y * CELL
+            var c = GRID[y][x]
+            if c == 1
+                igfx.rect(cv, cx, cy, CELL, CELL, igfx.rgb(34, 38, 48))
+                igfx.rect(cv, cx + 2, cy + 2, CELL - 4, CELL - 4, C_WALL)
+                igfx.rect(cv, cx + 2, cy + 2, CELL - 4, 6, igfx.rgb(78, 86, 102))
+                igfx.rect(cv, cx + 2, cy + CELL - 6, CELL - 4, 4, igfx.rgb(44, 49, 60))
+                igfx.rect(cv, cx + 2, cy + 2, 2, CELL - 4, igfx.rgb(70, 78, 92))
+                igfx.rect(cv, cx + CELL - 4, cy + 2, 2, CELL - 4, igfx.rgb(46, 52, 64))
+            else
+                igfx.rect(cv, cx, cy, CELL, CELL, C_FLOOR)
+                igfx.rect(cv, cx, cy, CELL, 1, igfx.rgb(31, 34, 44))
+                igfx.rect(cv, cx, cy, 1, CELL, igfx.rgb(31, 34, 44))
+            x = x + 1
+        y = y + 1
+    // 走过的路
+    var i = 0
+    while i < len(TRACE)
+        var t = TRACE[i]
+        var tx = OX + t[0] * CELL + 6
+        var ty = OY + t[1] * CELL + 6
+        igfx.rect(cv, tx, ty, 4, 4, C_GHOST)
+        i = i + 1
+    // 出口
+    var ex = OX + EX * CELL
+    var ey = OY + EY * CELL
+    igfx.rect(cv, ex + 2, ey + 2, CELL - 4, CELL - 4, igfx.rgb(38, 34, 22))
+    igfx.rect(cv, ex + 5, ey + 5, CELL - 10, CELL - 10, igfx.rgb(62, 54, 30))
+    igfx.rect(cv, ex + 9, ey + 9, CELL - 18, CELL - 14, igfx.rgb(18, 17, 14))
+    igfx.rect(cv, ex + 9, ey + 9, 4, CELL - 14, C_EXIT)
+    igfx.rect(cv, ex + CELL - 13, ey + 9, 4, CELL - 14, C_EXIT)
+    igfx.rect(cv, ex + 9, ey + 9, CELL - 18, 4, C_EXIT)
+    igfx.rect(cv, ex + 12, ey + CELL - 12, CELL - 24, 3, igfx.rgb(120, 106, 62))
+    // 宝石
+    y = 0
+    while y < GN
+        var x2 = 0
+        while x2 < GN
+            if GRID[y][x2] == 2
+                var gx = OX + x2 * CELL + CELL / 2
+                var gy = OY + y * CELL + CELL / 2
+                igfx.polyf(cv, [gx, gy - 10, gx + 10, gy, gx, gy + 10, gx - 10, gy], C_GEM)
+                igfx.polyf(cv, [gx, gy - 10, gx + 10, gy, gx, gy], igfx.rgb(168, 240, 240))
+            x2 = x2 + 1
+        y = y + 1
+    // 机器
+    var rx2 = OX + RX * CELL
+    var ry2 = OY + RY * CELL
+    var mx = rx2 + CELL / 2
+    var my = ry2 + CELL / 2
+    igfx.circle(cv, mx, my + 3, 18, igfx.rgb(15, 17, 23))
+    igfx.polyf(cv, [mx + 18, my, mx + 9, my + 16, mx - 9, my + 16, mx - 18, my, mx - 9, my - 16, mx + 9, my - 16], igfx.rgb(178, 186, 200))
+    igfx.polyf(cv, [mx + 14, my, mx + 7, my + 12, mx - 7, my + 12, mx - 14, my, mx - 7, my - 12, mx + 7, my - 12], igfx.rgb(30, 35, 45))
+    // 朝向箭头
+    var dx = 0
+    var dy = 0
+    var px = 0
+    var py = 0
+    if RD == 0
+        dx = 1
+        py = 1
+    elif RD == 1
+        dy = 1
+        px = -1
+    elif RD == 2
+        dx = -1
+        py = -1
+    else
+        dy = -1
+        px = 1
+    var tx = mx + dx * 25
+    var ty = my + dy * 25
+    var b1x = mx + dx * 16 + px * 7
+    var b1y = my + dy * 16 + py * 7
+    var b2x = mx + dx * 16 - px * 7
+    var b2y = my + dy * 16 - py * 7
+    igfx.polyf(cv, [tx, ty, b1x, b1y, b2x, b2y], C_ACC)
+    // 眼
+    igfx.circle(cv, mx, my, 6, C_ACC)
+    igfx.circle(cv, mx, my, 3, igfx.rgb(232, 246, 252))
+    return true
+
+def draw_panel(cv)
+    igfx.rect(cv, PX, PY, PW, PH, C_PANEL)
+    igfx.rect(cv, PX, PY, PW, 2, C_LINE)
+    igfx.rect(cv, PX, PY + PH - 2, PW, 2, C_LINE)
+    igfx.rect(cv, PX, PY, 2, PH, C_LINE)
+    igfx.rect(cv, PX + PW - 2, PY, 2, PH, C_LINE)
+    igfx.text(cv, PX + 16, PY + 12, "指令", 13, 0, C_DIM)
+    igfx.text(cv, PX + 70, PY + 12, "F5 跑一遍 · F6 重来 · F1 提示", 12, 0, igfx.rgb(88, 94, 106))
+    // 滚动：编辑时跟光标，运行时跟执行位置
+    if STATE == "run"
+        if PC < len(PROG)
+            var pl = PROG[PC]["sl"]
+            if pl < SCROLL
+                SCROLL = pl
+            if pl > SCROLL + MAXL - 1
+                SCROLL = pl - MAXL + 1
+    else
+        if CL < SCROLL
+            SCROLL = CL
+        if CL > SCROLL + MAXL - 1
+            SCROLL = CL - MAXL + 1
+    var i = 0
+    while i < MAXL
+        var li = SCROLL + i
+        if li < len(CODE)
+            var ly = PY + 42 + i * LH
+            var tag = to_str(li + 1)
+            if li < 9
+                tag = " " + tag
+            igfx.text(cv, PX + 12, ly, tag, 12, 0, igfx.rgb(70, 76, 90))
+            var col = C_TXT
+            var src = trim_line(CODE[li])
+            if starts(src, "//")
+                col = igfx.rgb(92, 100, 112)
+            elif src == "end"
+                col = igfx.rgb(196, 200, 210)
+            elif starts(src, "while") or starts(src, "if") or starts(src, "repeat")
+                col = igfx.rgb(168, 200, 216)
+            # 高亮正在执行的一行
+            if STATE == "run"
+                if PC < len(PROG)
+                    if PROG[PC]["sl"] == li
+                        igfx.rect(cv, PX + 34, ly - 3, PW - 48, LH - 2, igfx.rgb(34, 46, 56))
+                        col = C_ACC
+            igfx.text(cv, PX + 38, ly, CODE[li], 15, 0, col)
+            if li == CL
+                if STATE == "edit"
+                    var pre = CODE[li]
+                    if CC < len(pre)
+                        pre = text.substring(pre, 0, CC)
+                    var cw = igfx.measure(cv, pre, 15, 0)
+                    var cx = PX + 38 + cw
+                    if BLINK < 0.5
+                        igfx.rect(cv, cx, ly - 2, 2, 18, C_TXT)
+        i = i + 1
+    // 行尾提示
+    igfx.rect(cv, PX + 10, PY + PH - 58, PW - 20, 1, C_LINE)
+    igfx.text(cv, PX + 14, PY + PH - 46, "step 前进　turn 右转　turnl 左转　take 拾取", 11, 0, igfx.rgb(104, 112, 126))
+    igfx.text(cv, PX + 14, PY + PH - 26, "while 条件…end　if 条件…end　repeat 2~8…end", 11, 0, igfx.rgb(104, 112, 126))
+    igfx.text(cv, PX + PW - 96, PY + 12, to_str(len(CODE)) + " 行", 11, 0, igfx.rgb(84, 90, 102))
+    return true
+
+def draw(cv)
+    igfx.rect(cv, 0, 0, W, H, C_BG)
+    var lv = LV[LVI]
+    igfx.text(cv, 26, 20, "指令之城", 20, 1, C_TXT)
+    igfx.text(cv, 140, 26, "IMPOR META · 第 " + to_str(LVI + 1) + " / " + to_str(len(LV)) + " 题", 12, 0, C_DIM)
+    igfx.text_c(cv, 620, 22, lv["n"], 18, 1, C_ACC)
+    // 目标条
+    var goal = "目标：把机器开到金色出口上"
+    if GEMS > 0
+        goal = "目标：拿走全部宝石，再停在金色出口上"
+    var gsub = ""
+    if GEMS > 0
+        gsub = "　　（已取 " + to_str(GEMS - GEMLEFT) + " / " + to_str(GEMS) + "）"
+    igfx.text(cv, 26, 46, goal + gsub, 12, 0, igfx.rgb(140, 146, 158))
+    draw_grid(cv)
+    draw_panel(cv)
+    // 底部状态
+    var st = "编辑中"
+    var col = C_DIM
+    if STATE == "run"
+        st = "运行中"
+        col = C_ACC
+    elif STATE == "win"
+        st = "通过"
+        col = C_OK
+    elif STATE == "err"
+        st = "出错"
+        col = C_BAD
+    elif STATE == "done"
+        st = "停下了"
+        col = C_CUR
+    igfx.rect(cv, 0, 492, W, 108, igfx.rgb(14, 16, 21))
+    igfx.rect(cv, 0, 492, W, 2, C_LINE)
+    igfx.text(cv, 26, 504, "[" + st + "]", 14, 1, col)
+    igfx.text(cv, 108, 506, MSG, 14, 0, igfx.rgb(188, 194, 204))
+    igfx.text(cv, 26, 534, "步数 " + to_str(STEPS) + "　　关卡 " + to_str(LVI + 1) + "/" + to_str(len(LV)), 12, 0, C_DIM)
+    igfx.text(cv, 26, 560, "打字＝写指令　Enter 换行　Backspace 删　方向键 移光标", 12, 0, igfx.rgb(96, 102, 114))
+    igfx.text(cv, 26, 580, "F5 运行　F6 重置　F1 提示　F7 上一题　F8 下一题　ESC 退出", 12, 0, igfx.rgb(96, 102, 114))
+    return true
+
+// ---------- 主 ----------
+def main()
+    CV = igfx.init(W, H, "指令之城")
+    if CV == none
+        print("窗口创建失败")
+        return 0
+    setup_colors()
+    build_levels()
+    load_level(0)
+    print("《指令之城》起好了 · 无音频")
+    var last = clock()
+    while igfx.quit(CV) == false
+        var now = clock()
+        var dt = now - last
+        last = now
+        if dt > 0.08
+            dt = 0.08
+        BLINK = BLINK + dt
+        if BLINK > 1.0
+            BLINK = 0.0
+        if igfx.pressed(27)
+            break
+        if igfx.pressed(116)
+            if STATE != "win"
+                start_run()
+        if igfx.pressed(117)
+            reset_run()
+        if igfx.pressed(112)
+            if STATE != "run"
+                CODE = ["// " + LV[LVI]["n"]]
+                var s = LV[LVI]["sol"]
+                var i = 0
+                while i < len(s)
+                    arrappend(CODE, s[i])
+                    i = i + 1
+                CL = len(CODE) - 1
+                CC = len(CODE[CL])
+                STATE = "edit"
+                MSG = "已载入本题的参考解，按 F5 看它跑一遍。"
+        if igfx.pressed(118)
+            if LVI > 0
+                load_level(LVI - 1)
+        if igfx.pressed(119)
+            next_level()
+        if STATE == "run"
+            ACC = ACC + dt
+            while ACC > 0.085
+                ACC = ACC - 0.085
+                exec_one()
+                if STATE != "run"
+                    ACC = 0.0
+        else
+            type_keys()
+        draw(CV)
+        igfx.present(CV)
+    igfx.close(CV)
+    print("结束")
+    return 0
+
+main()

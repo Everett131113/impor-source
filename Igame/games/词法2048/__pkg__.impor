@@ -1,0 +1,5 @@
+// 别名包："词法2048" -> lex2048
+// 用法：import 词法2048  或者双击同名的 玩《词法2048》.bat
+import launcher as lch
+
+lch.play_game("lex2048")

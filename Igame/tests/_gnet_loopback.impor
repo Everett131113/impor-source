@@ -1,0 +1,73 @@
+// ============================================================
+// _gnet_loopback.impor —— gnet 封装层回环自检（纯 FFI，不开窗口）
+//    在 Igame 库根目录跑： py -3.11 Impor.py run _gnet_loopback.impor
+// 验证：主机/客机回环、分帧、广播、UDP 房间宣告经 gnet 走 inet 原生层。
+// ============================================================
+
+import gnet
+
+var PASS = 0
+var FAIL = 0
+
+def ver(name, cond)
+    if cond
+        PASS = PASS + 1
+        print("  ok   " + name)
+    else
+        FAIL = FAIL + 1
+        print("  FAIL " + name)
+    return true
+
+def main()
+    print("== gnet TCP 回环 ==")
+    var sv = gnet.server(50978)
+    ver("server 建立", gnet.is_open(sv))
+    var cl = gnet.connect("127.0.0.1", 50978)
+    ver("guest 连接", gnet.is_open(cl))
+    var c = gnet.accept(sv)
+    ver("主机接受客机", c != none)
+
+    gnet.send(cl, "hello 世界")
+    var host_lines = []
+    var k = 0
+    while k < 10 and len(host_lines) == 0
+        host_lines = gnet.poll_all(sv)
+        k = k + 1
+    ver("主机收到客机消息", len(host_lines) > 0)
+    if len(host_lines) > 0
+        ver("消息文本一致", host_lines[0] == "hello 世界")
+
+    gnet.broadcast(sv, "back 1")
+    var guest_lines = []
+    k = 0
+    while k < 10 and len(guest_lines) == 0
+        guest_lines = gnet.poll(cl)
+        k = k + 1
+    ver("客机收到广播", len(guest_lines) > 0)
+    if len(guest_lines) > 0
+        ver("广播文本一致", guest_lines[0] == "back 1")
+
+    print("== gnet UDP 回环 ==")
+    var u = gnet.udp_listen(gnet.UDP_PORT)
+    gnet.udp_announce("room demo 50978 房", "127.0.0.1", gnet.UDP_PORT)
+    var ugot = []
+    k = 0
+    while k < 10 and len(ugot) == 0
+        ugot = gnet.udp_poll(u)
+        k = k + 1
+    ver("gnet UDP 收到宣告", len(ugot) > 0)
+    if len(ugot) > 0
+        ver("UDP 房间行可解析", strcut(ugot[0]["msg"], 0, 4) == "room")
+    gnet.udp_close(u)
+
+    gnet.close(sv)
+    gnet.close(cl)
+
+    print("")
+    print("通过 " + to_str(PASS) + " 项，失败 " + to_str(FAIL) + " 项")
+    if FAIL > 0
+        exit(1)
+    exit(0)
+    return 0
+
+main()

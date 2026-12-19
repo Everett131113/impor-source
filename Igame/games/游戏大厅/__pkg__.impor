@@ -1,0 +1,5 @@
+// 别名包："游戏大厅" -> menu
+// 用法：import 游戏大厅  或者双击同名的 玩《游戏大厅》.bat
+import launcher as lch
+
+lch.play_game("menu")

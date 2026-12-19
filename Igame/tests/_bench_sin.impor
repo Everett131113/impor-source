@@ -1,0 +1,27 @@
+// iMath 与 Python math 的调用开销对比（Igame 接管体检用）
+import math
+import imath
+
+var N = 200000
+var acc = 0.0
+var i = 0
+
+var t0 = clock()
+i = 0
+while i < N
+    acc = acc + math.sin(i * 0.017)
+    i = i + 1
+var d1 = clock() - t0
+
+var t1 = clock()
+i = 0
+while i < N
+    acc = acc + imath.sin(i * 0.017)
+    i = i + 1
+var d2 = clock() - t1
+
+print("math.sin  ", d1, "秒")
+print("imath.sin ", d2, "秒")
+if d1 > 0.0
+    print("倍数", d2 / d1)
+print("校验和", acc)

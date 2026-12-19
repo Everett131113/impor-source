@@ -1,0 +1,690 @@
+// ============================================================
+// 《雨夜漫游》 Rain Walk
+// ------------------------------------------------------------
+// 一座下着雨的旧城，只有你一个人。没有任务、没有失败、没有倒计时。
+// 想走就走，想停就停：钻巷子、过骑楼檐廊、上桥、走高架桥下。
+// 下雨时自动撑伞，走到檐下自动收伞（雨声变小，音乐更清楚）。
+// 右上角是小地图：没走过的路是黑的，走过才会亮起来。
+//
+// 纯 Impor：igfx / iaudio / iwav，不引第三方库。
+// 操作：WASD / 方向键 走 · Esc 或点关闭 退出
+// BGM：wav/rainwalk_bgm.wav，循环播放
+// ============================================================
+
+import igfx
+import iaudio
+import iwav
+
+var W = 760
+var H = 560
+var TS = 18
+var MW = 104
+var MH = 72
+var PITCH = 14
+var ROADW = 4
+var BLK = 10
+var SPD = 124.0
+var BGM = "rainwalk_bgm"
+
+// ---------- 配色（夜雨，一律压暗） ----------
+var C_STREET = igfx.rgb(30, 34, 42)
+var C_WALK = igfx.rgb(37, 42, 51)
+var C_WALK2 = igfx.rgb(46, 52, 63)
+var C_BLD = igfx.rgb(15, 17, 22)
+var C_BLD2 = igfx.rgb(24, 27, 34)
+var C_EDGE = igfx.rgb(48, 55, 67)
+var C_STALL = igfx.rgb(48, 41, 35)
+var C_RIVER = igfx.rgb(11, 14, 20)
+var C_RIPPLE = igfx.rgb(30, 43, 58)
+var C_HW = igfx.rgb(14, 16, 21)
+var C_PILLAR = igfx.rgb(31, 34, 42)
+var C_DASH = igfx.rgb(48, 53, 64)
+var C_PUDDLE = igfx.rgb(34, 41, 51)
+var C_TOP = igfx.rgb(54, 60, 73)
+var C_BOT = igfx.rgb(8, 9, 12)
+var C_TREE = igfx.rgb(27, 37, 31)
+var C_TREE2 = igfx.rgb(36, 48, 40)
+var C_WARM = igfx.rgb(31, 28, 22)
+var C_WARM2 = igfx.rgb(42, 36, 27)
+var C_WARM3 = igfx.rgb(58, 49, 33)
+var C_WARM4 = igfx.rgb(86, 70, 45)
+
+var C_MM_STREET = igfx.rgb(32, 36, 44)
+var C_MM_WALK = igfx.rgb(52, 58, 69)
+var C_MM_BLD = igfx.rgb(13, 15, 19)
+var C_MM_WATER = igfx.rgb(14, 26, 38)
+var C_MM_HW = igfx.rgb(9, 10, 13)
+var C_MM_BRIDGE = igfx.rgb(60, 66, 78)
+var C_MM_MARK = igfx.rgb(206, 162, 100)
+var C_ME = igfx.rgb(244, 242, 232)
+
+// ---------- 静态资源 ----------
+var MAP = []
+var SEEN = []
+var BLKS = []
+var MARKS = []
+var MCV = none
+var MMCV = none
+var FRCV = none
+var RD = none
+var RL = none
+var WALK_N = 1
+var RS = 20261208
+
+var ST = {
+    "px": 100.0, "py": 100.0, "camx": 0, "camy": 0,
+    "seen_n": 0, "pct":- 1, "reveal_t": 0.0, "rain_t": 0.0,
+    "hint_t": 0.0, "shelter": false, "vol":- 1,
+    "riv0": 44, "riv1": 48, "hw0": 66, "hw1": 69
+}
+
+// ---------- 小工具 ----------
+
+// 固定种子伪随机：同一座城每次进来都一样，走过一次就认得路
+def rnd()
+    RS =(RS * 1103515245 + 12345) % 2147483648
+    return RS
+
+def rndi(n)
+    if n <= 0
+        return 0
+    return rnd() % n
+
+def idx(x, y)
+    return y * MW + x
+
+def tile_at(x, y)
+    if x < 0 or y < 0 or x >= MW or y >= MH
+        return 1
+    return MAP[idx(x, y)]
+
+def solid(t)
+    if t == 1 or t == 3 or t == 5
+        return true
+    return false
+
+// ---------- 生成 ----------
+
+def gen_city()
+    MAP = []
+    SEEN = []
+    BLKS = []
+    var total = MW * MH
+    var i = 0
+    var bx = 0
+    var by = 0
+    var x0 = 0
+    var y0 = 0
+    var style = 0
+    var xx = 0
+    var yy = 0
+    while i < total
+        MAP.append(0)
+        SEEN.append(0)
+        i = i + 1
+    by = 0
+    while by * PITCH + PITCH <= MH
+        bx = 0
+        while bx * PITCH + PITCH <= MW
+            x0 = bx * PITCH + ROADW
+            y0 = by * PITCH + ROADW
+            style = rndi(3)
+            yy = 0
+            while yy < BLK
+                xx = 0
+                while xx < BLK
+                    if style == 2
+                        MAP[idx(x0 + xx, y0 + yy)] = 2
+                    else
+                        MAP[idx(x0 + xx, y0 + yy)] = 1
+                    xx = xx + 1
+                yy = yy + 1
+            if style == 2
+                // 市集：四周全是棚，只留中间一小栋
+                yy = 4
+                while yy < 8
+                    xx = 4
+                    while xx < 8
+                        MAP[idx(x0 + xx, y0 + yy)] = 1
+                        xx = xx + 1
+                    yy = yy + 1
+            else
+                // 十字巷：把街区切成四块
+                yy = 0
+                while yy < BLK
+                    MAP[idx(x0 + 4, y0 + yy)] = 0
+                    yy = yy + 1
+                xx = 0
+                while xx < BLK
+                    MAP[idx(x0 + xx, y0 + 5)] = 0
+                    xx = xx + 1
+                if style == 1
+                    // 骑楼：外圈一层退成有顶檐廊
+                    yy = 0
+                    while yy < BLK
+                        xx = 0
+                        while xx < BLK
+                            if xx == 0 or yy == 0 or xx == 9 or yy == 9
+                                MAP[idx(x0 + xx, y0 + yy)] = 2
+                            xx = xx + 1
+                        yy = yy + 1
+            BLKS.append([x0, y0, style])
+            bx = bx + 1
+        by = by + 1
+    // 河：横贯全城，只在马路处架桥
+    var ry = ST["riv0"]
+    var rix = 0
+    while ry <= ST["riv1"]
+        rix = 0
+        while rix < MW
+            if rix % PITCH < ROADW
+                MAP[idx(rix, ry)] = 6
+            else
+                MAP[idx(rix, ry)] = 3
+            rix = rix + 1
+        ry = ry + 1
+    // 高架桥：一道竖直的走廊，桥墩挡路
+    var hx = ST["hw0"]
+    var hy = 0
+    while hx <= ST["hw1"]
+        hy = 0
+        while hy < MH
+            MAP[idx(hx, hy)] = 4
+            hy = hy + 1
+        hx = hx + 1
+    hy = 3
+    while hy < MH
+        MAP[idx(ST["hw0"] + 1, hy)] = 1
+        hy = hy + 10
+    WALK_N = 1
+    var wy = 0
+    var wx = 0
+    while wy < MH
+        wx = 0
+        while wx < MW
+            if solid(tile_at(wx, wy)) == false
+                WALK_N = WALK_N + 1
+            wx = wx + 1
+        wy = wy + 1
+    return true
+
+// 亮着的窗：楼边一盏灯，光摊在地上
+def pick_marks()
+    MARKS = []
+    var tries = 0
+    while len(MARKS) < 5 and tries < 6000
+        var mx = 3 + rndi(MW - 6)
+        var my = 3 + rndi(MH - 6)
+        if tile_at(mx, my) == 1
+            var lx = mx
+            var ly = my
+            var got = false
+            if solid(tile_at(mx + 1, my)) == false
+                lx = mx + 1
+                ly = my
+                got = true
+            elif solid(tile_at(mx, my + 1)) == false
+                lx = mx
+                ly = my + 1
+                got = true
+            elif solid(tile_at(mx - 1, my)) == false
+                lx = mx - 1
+                ly = my
+                got = true
+            elif solid(tile_at(mx, my - 1)) == false
+                lx = mx
+                ly = my - 1
+                got = true
+            if got
+                MARKS.append([mx, my, lx, ly])
+        tries = tries + 1
+    return true
+
+// 出生点：城中间偏南的一段路面
+def find_start()
+    var gy = MH - 8
+    while gy > 3
+        var gx = int(MW / 2)
+        while gx < int(MW / 2) + 8
+            if solid(tile_at(gx, gy)) == false
+                ST["px"] = gx * TS + int(TS / 2) + 0.0
+                ST["py"] = gy * TS + int(TS / 2) + 0.0
+                return true
+            gx = gx + 1
+        gy = gy - 1
+    return false
+
+// ---------- 烘焙 ----------
+
+// 一块楼顶：主体 + 内缩一层 + 屋脊线 + 上左受光 / 下右背光的立面边
+def roof(c, x, y, w, h)
+    if w < 10 or h < 10
+        return false
+    igfx.rect(c, x, y, w, h, C_BLD)
+    igfx.rect(c, x + 4, y + 4, w - 8, h - 8, C_BLD2)
+    igfx.line(c, x + 4, y + int(h / 2), x + w - 4, y + int(h / 2), C_BLD)
+    igfx.rect(c, x, y, w, 2, C_TOP)
+    igfx.rect(c, x, y, 2, h, C_TOP)
+    igfx.rect(c, x, y + h - 3, w, 3, C_BOT)
+    igfx.rect(c, x + w - 3, y, 3, h, C_BOT)
+    return true
+
+def bake_city()
+    var c = igfx.sub(MW * TS, MH * TS)
+    if c == none
+        return none
+    igfx.rect(c, 0, 0, MW * TS, MH * TS, C_STREET)
+    var i = 0
+    while i < len(BLKS)
+        var b = BLKS[i]
+        var bx = b[0] * TS
+        var by = b[1] * TS
+        var style = b[2]
+        var bw = BLK * TS
+        igfx.rect(c, bx, by, bw, bw, C_WALK)
+        if style == 1
+            // 骑楼顶：四边一圈浅色廊道
+            igfx.rect(c, bx, by, bw, TS, C_WALK2)
+            igfx.rect(c, bx, by + bw - TS, bw, TS, C_WALK2)
+            igfx.rect(c, bx, by, TS, bw, C_WALK2)
+            igfx.rect(c, bx + bw - TS, by, TS, bw, C_WALK2)
+        if style == 2
+            roof(c, bx + 4 * TS, by + 4 * TS, 4 * TS, 4 * TS)
+            igfx.rect(c, bx + TS, by + TS, 3 * TS, 2 * TS, C_STALL)
+            igfx.rect(c, bx + 6 * TS, by + 6 * TS, 3 * TS, TS, C_STALL)
+            igfx.rect(c, bx + 6 * TS, by + TS, 2 * TS, TS, C_STALL)
+            igfx.rect(c, bx + TS, by + 6 * TS, 2 * TS, TS, C_STALL)
+        else
+            var gx = [0, 5, 0, 5]
+            var gy = [0, 0, 6, 6]
+            var gw = [4, 5, 4, 5]
+            var gh = [5, 5, 4, 4]
+            if style == 1
+                gx = [1, 5, 1, 5]
+                gy = [1, 1, 6, 6]
+                gw = [3, 4, 3, 4]
+                gh = [4, 4, 3, 3]
+            var q = 0
+            while q < 4
+                roof(c, bx + gx[q] * TS, by + gy[q] * TS, gw[q] * TS, gh[q] * TS)
+                q = q + 1
+            // 楼顶零碎：水箱、通风口、檐口高光
+            igfx.circle(c, bx + 2 * TS, by + 2 * TS, 7, C_BLD2)
+            igfx.rect(c, bx + 6 * TS + 3, by + 7 * TS, 8, 8, C_BLD2)
+            igfx.rect(c, bx + 8 * TS, by + TS + 5, 6, 6, C_BLD2)
+        i = i + 1
+    // 路面虚线
+    var rx = 0
+    var dy = 2
+    while rx < MW
+        dy = 2
+        while dy < MH
+            igfx.rect(c,(rx + 2) * TS + 8, dy * TS, 2, 10, C_DASH)
+            dy = dy + 3
+        rx = rx + PITCH
+    var ry2 = 0
+    var dx2 = 2
+    while ry2 < MH
+        dx2 = 2
+        while dx2 < MW
+            igfx.rect(c, dx2 * TS,(ry2 + 2) * TS + 8, 10, 2, C_DASH)
+            dx2 = dx2 + 3
+        ry2 = ry2 + PITCH
+    // 行道树：贴着街区边缘长，破一破方方正正的网格
+    var tr = 0
+    var tx2 = 0
+    var ty2 = 0
+    var tt = 0
+    while tr < 260
+        tx2 = 3 + rndi(MW - 6)
+        ty2 = 3 + rndi(MH - 6)
+        tt = MAP[idx(tx2, ty2)]
+        if tt == 0
+            if tile_at(tx2 + 1, ty2) == 1 or tile_at(tx2 - 1, ty2) == 1 or tile_at(tx2, ty2 + 1) == 1 or tile_at(tx2, ty2 - 1) == 1
+                igfx.circle(c, tx2 * TS + 9, ty2 * TS + 9, 8, C_TREE)
+                igfx.circle(c, tx2 * TS + 7, ty2 * TS + 7, 4, C_TREE2)
+        tr = tr + 1
+    // 积水
+    var pd = 0
+    var pwx = 0
+    var pwy = 0
+    while pd < 200
+        pwx = rndi(MW * TS)
+        pwy = rndi(MH * TS)
+        if MAP[idx(int(pwx / TS), int(pwy / TS))] == 0
+            igfx.circle(c, pwx, pwy, 3 + rndi(6), C_PUDDLE)
+        pd = pd + 1
+    // 河
+    var rivy = ST["riv0"] * TS
+    var rivh =(ST["riv1"] - ST["riv0"] + 1) * TS
+    igfx.rect(c, 0, rivy, MW * TS, rivh, C_RIVER)
+    var k = 0
+    var wx = 0
+    var wy = 0
+    while k < 80
+        wx = rndi(MW * TS)
+        wy = rivy + 4 + rndi(rivh - 8)
+        igfx.line(c, wx, wy, wx + 18 + rndi(34), wy, C_RIPPLE)
+        k = k + 1
+    // 桥
+    var byy = ST["riv0"]
+    var bxx = 0
+    while byy <= ST["riv1"]
+        bxx = 0
+        while bxx < MW
+            if MAP[idx(bxx, byy)] == 6
+                igfx.rect(c, bxx * TS, byy * TS, TS, TS, C_STREET)
+                igfx.rect(c, bxx * TS, byy * TS, TS, 2, C_EDGE)
+            bxx = bxx + 1
+        byy = byy + 1
+    // 高架桥下
+    var hx0 = ST["hw0"] * TS
+    var hw =(ST["hw1"] - ST["hw0"] + 1) * TS
+    igfx.rect(c, hx0, 0, hw, MH * TS, C_HW)
+    igfx.rect(c, hx0, 0, 2, MH * TS, C_PILLAR)
+    igfx.rect(c, hx0 + hw - 2, 0, 2, MH * TS, C_PILLAR)
+    var py = 3
+    while py < MH
+        igfx.rect(c, hx0 + TS, py * TS - 5, TS, 11, C_PILLAR)
+        igfx.rect(c, hx0 + TS + 3, py * TS - 1, TS - 6, 3, C_HW)
+        py = py + 10
+    // 亮窗的灯摊在地上 + 湿地反光
+    var m = 0
+    var cx = 0
+    var cy = 0
+    while m < len(MARKS)
+        var mk = MARKS[m]
+        cx = mk[2] * TS + int(TS / 2)
+        cy = mk[3] * TS + int(TS / 2)
+        igfx.circle(c, cx, cy, 26, C_WARM)
+        igfx.circle(c, cx, cy, 18, C_WARM2)
+        igfx.circle(c, cx, cy, 11, C_WARM3)
+        igfx.circle(c, cx, cy, 6, C_WARM4)
+        igfx.rect(c, cx - 2, cy + 7, 1, 16, C_WARM2)
+        igfx.rect(c, cx + 6, cy + 5, 1, 11, C_WARM3)
+        igfx.rect(c, cx - 2, cy - 20, 1, 9, C_WARM2)
+        m = m + 1
+    return c
+
+def bake_rain(count, cr, cg, cb)
+    var c = igfx.sub(W, H)
+    if c == none
+        return none
+    igfx.rect(c, 0, 0, W, H, igfx.rgb(0, 0, 0))
+    var i = 0
+    var x = 0
+    var y = 0
+    var ln = 0
+    while i < count
+        x = rndi(W + 80) - 40
+        y = rndi(H)
+        ln = 9 + rndi(11)
+        igfx.line(c, x, y, x + 3, y + ln, igfx.rgb(cr, cg, cb))
+        if y + ln > H
+            igfx.line(c, x, y - H, x + 3, y + ln - H, igfx.rgb(cr, cg, cb))
+        i = i + 1
+    return c
+
+def make_frame()
+    var f = igfx.sub(124, 94)
+    if f == none
+        return none
+    igfx.rect(f, 0, 0, 124, 94, igfx.rgb(9, 11, 15))
+    igfx.rect(f, 1, 1, 122, 92, igfx.rgb(16, 19, 25))
+    igfx.rect(f, 8, 8, 104, 72, igfx.rgb(6, 8, 11))
+    igfx.rect(f, 1, 1, 122, 1, igfx.rgb(62, 68, 80))
+    igfx.rect(f, 1, 1, 1, 92, igfx.rgb(62, 68, 80))
+    return f
+
+// ---------- 探索与记录 ----------
+
+def is_mark(x, y)
+    var i = 0
+    while i < len(MARKS)
+        var m = MARKS[i]
+        if m[0] == x and m[1] == y
+            return true
+        i = i + 1
+    return false
+
+def paint_mm(x, y)
+    if MMCV == none
+        return false
+    var t = MAP[idx(x, y)]
+    var col = C_MM_STREET
+    if t == 1
+        col = C_MM_BLD
+    elif t == 2
+        col = C_MM_WALK
+    elif t == 3
+        col = C_MM_WATER
+    elif t == 4
+        col = C_MM_HW
+    elif t == 6
+        col = C_MM_BRIDGE
+    if is_mark(x, y)
+        col = C_MM_MARK
+    igfx.rect(MMCV, x, y, 1, 1, col)
+    return true
+
+def reveal_at()
+    var tx = int(ST["px"] / TS)
+    var ty = int(ST["py"] / TS)
+    var y = ty - 3
+    var x = 0
+    var i = 0
+    while y <= ty + 3
+        x = tx - 3
+        while x <= tx + 3
+            if x >= 0 and y >= 0 and x < MW and y < MH
+                i = y * MW + x
+                if SEEN[i] == 0
+                    SEEN[i] = 1
+                    if solid(MAP[i]) == false
+                        ST["seen_n"] = ST["seen_n"] + 1
+                    paint_mm(x, y)
+            x = x + 1
+        y = y + 1
+    return true
+
+def paint_pct()
+    var pct = int(ST["seen_n"] * 100 / WALK_N)
+    if pct > 100
+        pct = 100
+    if pct == ST["pct"]
+        return false
+    ST["pct"] = pct
+    if FRCV == none
+        return false
+    igfx.rect(FRCV, 6, 80, 112, 13, igfx.rgb(16, 19, 25))
+    igfx.text(FRCV, 8, 81, "走过 " + to_str(pct) + "%", 11, 0, igfx.rgb(126, 136, 152))
+    if pct >= 100
+        igfx.text(FRCV, 66, 81, "整城", 11, 0, C_MM_MARK)
+    return true
+
+// ---------- 行走 ----------
+
+def can_stand(x, y)
+    if x < 6.0 or y < 6.0
+        return false
+    if x > MW * TS - 6 or y > MH * TS - 6
+        return false
+    if solid(tile_at(int((x - 5.0) / TS), int((y - 5.0) / TS)))
+        return false
+    if solid(tile_at(int((x + 5.0) / TS), int((y - 5.0) / TS)))
+        return false
+    if solid(tile_at(int((x - 5.0) / TS), int((y + 5.0) / TS)))
+        return false
+    if solid(tile_at(int((x + 5.0) / TS), int((y + 5.0) / TS)))
+        return false
+    return true
+
+def walk(mx, my)
+    var nx = ST["px"] + mx
+    if can_stand(nx, ST["py"])
+        ST["px"] = nx
+    var ny = ST["py"] + my
+    if can_stand(ST["px"], ny)
+        ST["py"] = ny
+    return true
+
+def sync_vol()
+    var want = 620
+    if ST["shelter"]
+        want = 810
+    if want == ST["vol"]
+        return false
+    ST["vol"] = want
+    if iaudio.is_ready() == false
+        return false
+    iaudio.set_track_volume(BGM, want)
+    return true
+
+def step(dt)
+    var dx = 0.0
+    var dy = 0.0
+    if igfx.key(87) or igfx.key(38)
+        dy = dy - 1.0
+    if igfx.key(83) or igfx.key(40)
+        dy = dy + 1.0
+    if igfx.key(65) or igfx.key(37)
+        dx = dx - 1.0
+    if igfx.key(68) or igfx.key(39)
+        dx = dx + 1.0
+    if dx != 0.0 and dy != 0.0
+        dx = dx * 0.7071
+        dy = dy * 0.7071
+    if dx != 0.0 or dy != 0.0
+        walk(dx * SPD * dt, dy * SPD * dt)
+    var t = tile_at(int(ST["px"] / TS), int(ST["py"] / TS))
+    var sh = false
+    if t == 2 or t == 4
+        sh = true
+    if sh != ST["shelter"]
+        ST["shelter"] = sh
+    sync_vol()
+    ST["rain_t"] = ST["rain_t"] + dt
+    ST["hint_t"] = ST["hint_t"] + dt
+    ST["reveal_t"] = ST["reveal_t"] + dt
+    if ST["reveal_t"] >= 0.12
+        ST["reveal_t"] = 0.0
+        reveal_at()
+    return true
+
+// ---------- 画 ----------
+
+def draw_player(cv)
+    var sx = int(ST["px"]) - ST["camx"]
+    var sy = int(ST["py"]) - ST["camy"]
+    igfx.circle(cv, sx, sy + 2, 13, igfx.rgb(11, 13, 17))
+    if ST["shelter"]
+        // 收伞：一个人，伞收起来夹在腋下
+        igfx.rect(cv, sx - 4, sy - 4, 8, 12, igfx.rgb(24, 28, 35))
+        igfx.rect(cv, sx - 4, sy - 4, 8, 1, igfx.rgb(58, 65, 78))
+        igfx.circle(cv, sx, sy - 7, 3, igfx.rgb(52, 56, 64))
+        igfx.rect(cv, sx + 5, sy - 8, 2, 15, igfx.rgb(58, 65, 78))
+        igfx.rect(cv, sx + 6, sy - 10, 1, 4, igfx.rgb(112, 122, 140))
+    else
+        // 撑伞：俯视就是一顶圆伞，边缘一圈冷光让它从暗街上浮出来
+        igfx.circle(cv, sx, sy - 2, 12, igfx.rgb(78, 88, 104))
+        igfx.circle(cv, sx, sy - 2, 10, igfx.rgb(19, 22, 28))
+        igfx.circle(cv, sx - 2, sy - 5, 5, igfx.rgb(37, 43, 53))
+        igfx.rect(cv, sx - 1, sy + 9, 2, 5, igfx.rgb(64, 72, 86))
+    return true
+
+def draw_minimap(cv)
+    var mx = W - 136
+    var my = 12
+    paint_pct()
+    if FRCV != none
+        igfx.blit(cv, FRCV, mx, my)
+    if MMCV != none
+        igfx.blit(cv, MMCV, mx + 8, my + 8)
+    var px = mx + 8 + int(ST["px"] / TS)
+    var py = my + 8 + int(ST["py"] / TS)
+    igfx.rect(cv, px - 1, py - 1, 3, 3, C_ME)
+    return true
+
+def draw(cv)
+    var camx = int(ST["px"] - W / 2)
+    var camy = int(ST["py"] - H / 2)
+    if camx < 0
+        camx = 0
+    if camy < 0
+        camy = 0
+    if camx > MW * TS - W
+        camx = MW * TS - W
+    if camy > MH * TS - H
+        camy = MH * TS - H
+    ST["camx"] = camx
+    ST["camy"] = camy
+    igfx.blit_part(cv, MCV, 0, 0, W, H, camx, camy)
+    // 雨幕：抠色贴整张雨网，两层竖向拼接，滚动就是下个不停
+    var sheet = RD
+    if ST["shelter"]
+        sheet = RL
+    if sheet != none
+        var sy = int(ST["rain_t"] * 320) % H
+        igfx.blit_key(cv, sheet, 0, sy - H, 0)
+        igfx.blit_key(cv, sheet, 0, sy, 0)
+    draw_player(cv)
+    if ST["hint_t"] < 11.0
+        igfx.text(cv, 22, H - 34, "WASD / 方向键：走　　外面在下雨，走进檐下就收伞", 12, 0, igfx.rgb(132, 142, 158))
+    draw_minimap(cv)
+    return true
+
+// ---------- 音频 ----------
+
+def start_bgm()
+    if iwav.adopt(BGM) == none
+        return false
+    if iaudio.init() == false
+        return false
+    if iaudio.play(BGM, true) == false
+        return false
+    ST["vol"] = 620
+    iaudio.set_track_volume(BGM, 620)
+    return true
+
+// ---------- 主循环 ----------
+
+def main()
+    var cv = igfx.init(W, H, "雨夜漫游")
+    if cv == none
+        print("窗口创建失败")
+        return 0
+    print("正在生成雨夜旧城…")
+    gen_city()
+    pick_marks()
+    find_start()
+    print("正在烘焙城市静态层（只做一次）…")
+    MCV = bake_city()
+    MMCV = igfx.sub(MW, MH)
+    if MMCV != none
+        igfx.rect(MMCV, 0, 0, MW, MH, igfx.rgb(6, 8, 11))
+    FRCV = make_frame()
+    print("正在烘焙雨幕…")
+    RD = bake_rain(260, 104, 124, 148)
+    RL = bake_rain(90, 84, 100, 120)
+    reveal_at()
+    paint_pct()
+    print("BGM: " + to_str(start_bgm()))
+    print("WASD / 方向键走；右上角是小地图，走过才会亮。")
+    var last = clock()
+    while igfx.quit(cv) == false
+        var now = clock()
+        var dt = now - last
+        last = now
+        if dt > 0.08
+            dt = 0.08
+        step(dt)
+        draw(cv)
+        igfx.present(cv)
+        iaudio.tick()
+        sleep(0.001)
+    iaudio.stop_all()
+    igfx.close(cv)
+    print("雨停了。")
+    return 0
+
+main()

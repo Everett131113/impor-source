@@ -1,0 +1,299 @@
+// ============================================================
+// Igame 扩展库 · gphys（2D 物理）
+// ------------------------------------------------------------
+// 纯 Impor 实现的轻量 2D 刚体：重力、速度积分、边界墙、静态平台、
+// 圆-圆碰撞、圆-矩形碰撞、盒子-矩形碰撞，带弹性与摩擦。
+// 全部用 dict 表示物体（Impor 不支持 class）。
+//
+// 用法：
+//     import gphys as ph
+//     var w = ph.world(0.0, 900.0, 0.0, 0.0, 1440.0, 880.0)   // 重力向下
+//     var b = ph.ball(w, 700.0, 200.0, 18.0, 1.0)
+//     ph.wall(w, 720.0, 820.0, 300.0, 14.0, 0.0)               // 地面平台
+//     // 每帧：
+//     ph.step(w, 1.0 / 60.0)
+//     画 b["x"], b["y"], b["r"]
+// ------------------------------------------------------------
+// 只做「圆 / 轴对齐盒子」两类形状 + 静态 AABB 平台，够做弹球、
+// 平台跳跃、堆叠、下落物。没有旋转刚体。
+// ============================================================
+
+import math
+import random
+
+def world(gx, gy, bx0, by0, bx1, by1)
+    return {"gx": gx, "gy": gy, "bodies": [], "walls": [], "b": [bx0, by0, bx1, by1], "n": 0}
+
+def _new(w, t, x, y, hw, hh, m)
+    w["n"] = w["n"] + 1
+    var o = {"t": t, "x": x, "y": y, "vx": 0.0, "vy": 0.0, "hw": hw, "hh": hh, "r": hw, "m": m, "imn": 1.0 / m, "bounce": 0.45, "fric": 0.0, "fixed": false, "id": w["n"], "sleep": false, "on_ground": false}
+    w["bodies"].append(o)
+    return o
+
+def ball(w, x, y, r, m)
+    var o = _new(w, "c", x, y, r, r, m)
+    o["bounce"] = 0.55
+    return o
+
+def box(w, x, y, hw, hh, m)
+    var o = _new(w, "b", x, y, hw, hh, m)
+    o["bounce"] = 0.2
+    o["fric"] = 0.35
+    return o
+
+def wall(w, x, y, hw, hh, bounce)
+    w["walls"].append({"x": x, "y": y, "hw": hw, "hh": hh, "bounce": bounce})
+
+def kick(o, vx, vy)
+    o["vx"] = vx
+    o["vy"] = vy
+    o["sleep"] = false
+
+def teleport(o, x, y)
+    o["x"] = x
+    o["y"] = y
+    o["vx"] = 0.0
+    o["vy"] = 0.0
+
+def _clampf(v, lo, hi)
+    if v < lo
+        return lo
+    if v > hi
+        return hi
+    return v
+
+def _solve_axis(o, pen, nx, ny)
+    # 沿法线把物体推出并反射速度
+    o["x"] = o["x"] + nx * pen
+    o["y"] = o["y"] + ny * pen
+    var vn = o["vx"] * nx + o["vy"] * ny
+    if vn < 0.0
+        var bb = o["bounce"]
+        o["vx"] = o["vx"] - (1.0 + bb) * vn * nx
+        o["vy"] = o["vy"] - (1.0 + bb) * vn * ny
+        # 切向摩擦
+        var tx = -ny
+        var ty = nx
+        var vt = o["vx"] * tx + o["vy"] * ty
+        var f = o["fric"]
+        o["vx"] = o["vx"] - vt * f * tx
+        o["vy"] = o["vy"] - vt * f * ty
+    if ny > 0.5 and math.fabs(vn) < 240.0
+        o["on_ground"] = true
+
+def _vs_wall(o, wx, wy, whw, whh, bounce)
+    if o["t"] == "c"
+        var cx = _clampf(o["x"], wx - whw, wx + whw)
+        var cy = _clampf(o["y"], wy - whh, wy + whh)
+        var dx = o["x"] - cx
+        var dy = o["y"] - cy
+        var d2 = dx * dx + dy * dy
+        var r = o["r"]
+        if d2 > r * r
+            return 0
+        var d = math.sqrt(d2)
+        if d < 0.0001
+            # 圆心落在矩形内部：沿最小穿透方向推出
+            var l = o["x"] - (wx - whw)
+            var rr = (wx + whw) - o["x"]
+            var t2 = o["y"] - (wy - whh)
+            var b2 = (wy + whh) - o["y"]
+            var mn = l
+            var nx = -1.0
+            var ny = 0.0
+            if rr < mn
+                mn = rr
+                nx = 1.0
+                ny = 0.0
+            if t2 < mn
+                mn = t2
+                nx = 0.0
+                ny = -1.0
+            if b2 < mn
+                mn = b2
+                nx = 0.0
+                ny = 1.0
+            _solve_axis(o, mn + r, nx, ny)
+            o["bounce"] = bounce
+            return 1
+        var nx2 = dx / d
+        var ny2 = dy / d
+        _solve_axis(o, r - d, nx2, ny2)
+        o["bounce"] = bounce
+        return 1
+    # 盒子 vs 静态矩形（AABB）
+    var ox = (o["hw"] + whw) - math.fabs(o["x"] - wx)
+    var oy = (o["hh"] + whh) - math.fabs(o["y"] - wy)
+    if ox <= 0.0 or oy <= 0.0
+        return 0
+    if ox < oy
+        var nx3 = 1.0
+        if o["x"] < wx
+            nx3 = -1.0
+        _solve_axis(o, ox, nx3, 0.0)
+    else
+        var ny3 = 1.0
+        if o["y"] < wy
+            ny3 = -1.0
+        _solve_axis(o, oy, 0.0, ny3)
+    o["bounce"] = bounce
+    return 1
+
+def _vs_ball(a, b)
+    var dx = b["x"] - a["x"]
+    var dy = b["y"] - a["y"]
+    var rr = a["r"] + b["r"]
+    var d2 = dx * dx + dy * dy
+    if d2 > rr * rr or d2 < 0.000001
+        return 0
+    var d = math.sqrt(d2)
+    var nx = dx / d
+    var ny = dy / d
+    var pen = rr - d
+    var ms = a["imn"] + b["imn"]
+    if ms <= 0.0
+        return 0
+    a["x"] = a["x"] - nx * pen * (a["imn"] / ms)
+    a["y"] = a["y"] - ny * pen * (a["imn"] / ms)
+    b["x"] = b["x"] + nx * pen * (b["imn"] / ms)
+    b["y"] = b["y"] + ny * pen * (b["imn"] / ms)
+    var rvx = b["vx"] - a["vx"]
+    var rvy = b["vy"] - a["vy"]
+    var vn = rvx * nx + rvy * ny
+    if vn > 0.0
+        return 1
+    var e = 0.5
+    if a["bounce"] < e
+        e = a["bounce"]
+    if b["bounce"] < e
+        e = b["bounce"]
+    var j = -(1.0 + e) * vn / ms
+    a["vx"] = a["vx"] - j * nx * a["imn"]
+    a["vy"] = a["vy"] - j * ny * a["imn"]
+    b["vx"] = b["vx"] + j * nx * b["imn"]
+    b["vy"] = b["vy"] + j * ny * b["imn"]
+    return 1
+
+def _integrate(w, h)
+    var bs = w["bodies"]
+    var i = 0
+    while i < len(bs)
+        var o = bs[i]
+        o["on_ground"] = false
+        if not o["fixed"]
+            o["vx"] = o["vx"] + w["gx"] * h
+            o["vy"] = o["vy"] + w["gy"] * h
+            o["x"] = o["x"] + o["vx"] * h
+            o["y"] = o["y"] + o["vy"] * h
+        i = i + 1
+
+def _vs_bounds(w)
+    var bd = w["b"]
+    var bs = w["bodies"]
+    var i = 0
+    while i < len(bs)
+        var o = bs[i]
+        if not o["fixed"]
+            if o["t"] == "c"
+                if o["x"] - o["r"] < bd[0]
+                    o["x"] = bd[0] + o["r"]
+                    if o["vx"] < 0.0
+                        o["vx"] = -o["vx"] * o["bounce"]
+                if o["x"] + o["r"] > bd[2]
+                    o["x"] = bd[2] - o["r"]
+                    if o["vx"] > 0.0
+                        o["vx"] = -o["vx"] * o["bounce"]
+                if o["y"] - o["r"] < bd[1]
+                    o["y"] = bd[1] + o["r"]
+                    if o["vy"] < 0.0
+                        o["vy"] = -o["vy"] * o["bounce"]
+                if o["y"] + o["r"] > bd[3]
+                    o["y"] = bd[3] - o["r"]
+                    o["on_ground"] = true
+                    if o["vy"] > 0.0
+                        o["vy"] = -o["vy"] * o["bounce"]
+                        if math.fabs(o["vy"]) < 60.0
+                            o["vy"] = 0.0
+            else
+                if o["x"] - o["hw"] < bd[0]
+                    o["x"] = bd[0] + o["hw"]
+                    o["vx"] = -o["vx"] * o["bounce"]
+                if o["x"] + o["hw"] > bd[2]
+                    o["x"] = bd[2] - o["hw"]
+                    o["vx"] = -o["vx"] * o["bounce"]
+                if o["y"] + o["hh"] > bd[3]
+                    o["y"] = bd[3] - o["hh"]
+                    o["on_ground"] = true
+                    if o["vy"] > 0.0
+                        o["vy"] = -o["vy"] * o["bounce"]
+        i = i + 1
+
+def step(w, dt)
+    var sub = 2
+    var h = dt / sub
+    var s = 0
+    while s < sub
+        _integrate(w, h)
+        _vs_bounds(w)
+        var bs = w["bodies"]
+        var ws = w["walls"]
+        var i = 0
+        while i < len(bs)
+            var o = bs[i]
+            if not o["fixed"]
+                var j = 0
+                while j < len(ws)
+                    var wl = ws[j]
+                    _vs_wall(o, wl["x"], wl["y"], wl["hw"], wl["hh"], wl["bounce"])
+                    j = j + 1
+            i = i + 1
+        # 圆-圆
+        i = 0
+        while i < len(bs)
+            var a = bs[i]
+            if a["t"] == "c" and not a["fixed"]
+                var k = i + 1
+                while k < len(bs)
+                    var b2 = bs[k]
+                    if b2["t"] == "c" and not b2["fixed"]
+                        _vs_ball(a, b2)
+                    k = k + 1
+            i = i + 1
+        s = s + 1
+    return w
+
+def count(w)
+    return len(w["bodies"])
+
+def rand_kick(w, vmax)
+    var bs = w["bodies"]
+    var i = 0
+    while i < len(bs)
+        var o = bs[i]
+        if not o["fixed"]
+            o["vx"] = (random.random() - 0.5) * vmax
+            o["vy"] = (random.random() - 0.5) * vmax
+        i = i + 1
+    return len(bs)
+
+def energy(w)
+    var e = 0.0
+    var bs = w["bodies"]
+    var i = 0
+    while i < len(bs)
+        var o = bs[i]
+        if not o["fixed"]
+            e = e + 0.5 * o["m"] * (o["vx"] * o["vx"] + o["vy"] * o["vy"])
+        i = i + 1
+    return e
+
+export world
+export ball
+export box
+export wall
+export kick
+export teleport
+export step
+export count
+export rand_kick
+export energy

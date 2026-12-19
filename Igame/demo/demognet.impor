@@ -1,0 +1,122 @@
+// ============================================================
+// gnet 演示 · 本机联机聊天（TCP 行协议，主机 + 客机在同一进程回环）
+// 运行： Impor run demognet.impor
+// 操作： 输入框回车发送 · Q 退出
+// 加 --smoke 自动收发 4 条消息后退出
+// 局域网联机：把 connect("127.0.0.1", ...) 改成主机 IP（gnet.local_ip() 能查到）
+// ============================================================
+
+import tkinter as tk
+import sys
+import time
+import gnet
+
+var W = 1000
+var H = 620
+var PORT = 50612
+
+var root = tk.Tk()
+root.title("gnet · 联机聊天")
+root.geometry("1000x620")
+var cv = tk.Canvas(root, {"width": W, "height": H, "bg": "#0a1018", "highlightthickness": 0})
+cv.pack()
+
+cv.create_text(40, 32, {"text": "gnet · 联机聊天", "anchor": "w", "fill": "#8ec7ff", "font": "{Microsoft YaHei} 24 bold"})
+var ip_txt = gnet.local_ip()
+cv.create_text(40, 68, {"text": "本机 IP " + ip_txt + " · 端口 " + to_str(PORT) + " · TCP 行协议（每行一条消息）", "anchor": "w", "fill": "#5b7794", "font": "{Microsoft YaHei} 13"})
+cv.create_rectangle(40, 96, 960, 470, {"fill": "#0e1622", "outline": "#1d2c3e"})
+
+var entry = tk.Entry(root, {"width": 60, "bg": "#131f2e", "fg": "#cfe4ff", "insertbackground": "#8ec7ff", "font": "{Microsoft YaHei} 13", "relief": "flat"})
+entry.place({"x": 40, "y": 496, "width": 760, "height": 40})
+var send_btn = tk.Button(root, {"text": "发送", "bg": "#2563a8", "fg": "#eaf4ff", "relief": "flat", "font": "{Microsoft YaHei} 13 bold"})
+send_btn.place({"x": 812, "y": 496, "width": 148, "height": 40})
+var status = cv.create_text(40, 560, {"text": "正在启动…", "anchor": "w", "fill": "#4d6680", "font": "{Microsoft YaHei} 12"})
+
+var sv = gnet.server(PORT)
+var cl = gnet.connect("127.0.0.1", PORT)
+var conn = none
+var line_y = 120
+var nmsg = 0
+
+def log(who, text)
+    var col = "#8ec7ff"
+    if who == "host"
+        col = "#ffcf7a"
+    if line_y > 440
+        line_y = 120
+    cv.create_text(60, line_y, {"text": "[" + who + "] " + text, "anchor": "w", "fill": col, "font": "{Microsoft YaHei} 13"})
+    line_y = line_y + 28
+    nmsg = nmsg + 1
+    return true
+
+def send_text(text)
+    if len(text) == 0
+        return false
+    var s = gnet.send(cl, text)
+    if s
+        log("client", text)
+    return s
+
+def do_send()
+    var t = entry.get()
+    entry.delete(0, "end")
+    send_text(t)
+    return true
+
+
+var smoke = false
+var argi = 1
+while argi < len(sys.argv)
+    if sys.argv[argi] == "--smoke"
+        smoke = true
+    argi = argi + 1
+
+var frames = 0
+var i = 0
+var running = true
+var script = ["你好，主机！", "这颗菌株有点强", "第三行测试", "收到，断开"]
+var script_i = 0
+var next_at = 40
+
+while running
+    frames = frames + 1
+    if conn == none
+        conn = gnet.accept(sv)
+        if conn != none
+            cv.itemconfigure(status, {"text": "已连接 " + conn["peer"] + " · 消息条数 " + to_str(nmsg)})
+    if conn != none
+        var lines = gnet.poll(conn)
+        i = 0
+        while i < len(lines)
+            log("host", lines[i])
+            gnet.send(conn, "回声:" + lines[i])
+            i = i + 1
+    var back = gnet.poll(cl)
+    i = 0
+    while i < len(back)
+        log("client←host", back[i])
+        i = i + 1
+    if frames == next_at
+        if script_i < len(script)
+            send_text(script[script_i])
+            script_i = script_i + 1
+            next_at = next_at + 26
+    if smoke
+        if frames > 170
+            running = false
+    else
+        try
+            root.update()
+        catch err
+            running = false
+    time.sleep(0.05)
+
+print("frames:", frames, "messages:", nmsg, "connected:", conn != none)
+gnet.close(cl)
+gnet.close(conn)
+gnet.close(sv)
+try
+    root.destroy()
+catch err
+    var z2 = 0
+print("DEMOGNET DONE")

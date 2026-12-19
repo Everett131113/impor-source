@@ -1,0 +1,212 @@
+// ============================================================
+// Igame 核心 · icollide（纯 Impor 2D 碰撞工具）
+// ------------------------------------------------------------
+// 不引第三方库，只靠 imath 做距离/钳制。给弹幕、塔防、跑酷、点击判定共用。
+// 矩形约定：[x, y, w, h]（左上角 + 宽高）；圆约定：[x, y, r]（圆心 + 半径）。
+//
+// 用法：
+//     import icollide
+//     if icollide.rects_hit(bullet, enemy)
+//         ...
+//     if icollide.circle_rect(player, wall)
+//         ...
+// ============================================================
+
+import imath
+
+// ---------- 位置参数版 AABB ----------
+def rects_overlap_pos(x1, y1, w1, h1, x2, y2, w2, h2)
+    if x1 < x2 + w2
+        if x1 + w1 > x2
+            if y1 < y2 + h2
+                if y1 + h1 > y2
+                    return true
+    return false
+
+// ---------- 矩形 vs 矩形（列表 [x,y,w,h]） ----------
+def rects_hit(a, b)
+    return rects_overlap_pos(a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3])
+
+// ---------- 圆 vs 圆（列表 [x,y,r]） ----------
+def circles_hit(a, b)
+    var dx = a[0] - b[0]
+    var dy = a[1] - b[1]
+    var rr = a[2] + b[2]
+    return imath.hypot(dx, dy) <= rr
+
+// ---------- 点在矩形内 ----------
+def point_rect(px, py, r)
+    if px >= r[0]
+        if px <= r[0] + r[2]
+            if py >= r[1]
+                if py <= r[1] + r[3]
+                    return true
+    return false
+
+// ---------- 点在圆内 ----------
+def point_circle(px, py, c)
+    var dx = px - c[0]
+    var dy = py - c[1]
+    return imath.hypot(dx, dy) <= c[2]
+
+// 矩形上离点 (px,py) 最近的点，返回 [cx, cy]
+def closest_point_rect(px, py, r)
+    var cx = imath.clampv(px, r[0], r[0] + r[2])
+    var cy = imath.clampv(py, r[1], r[1] + r[3])
+    return[cx, cy]
+
+// ---------- 圆 vs 矩形 ----------
+def circle_rect(c, r)
+    var cp = closest_point_rect(c[0], c[1], r)
+    var dx = c[0] - cp[0]
+    var dy = c[1] - cp[1]
+    return imath.hypot(dx, dy) <= c[2]
+
+// 圆与矩形是否相交（circle_rect 的别名，便于按语义调用）
+def circle_hit_rect(c, r)
+    return circle_rect(c, r)
+
+// ---------- 矩形中心 ----------
+def rect_center(r)
+    return[r[0] + r[2] / 2.0, r[1] + r[3] / 2.0]
+
+// 两矩形重叠面积（不相交返回 0）
+def rect_overlap_area(a, b)
+    var ox = a[0] + a[2]
+    var oy = a[1] + a[3]
+    var bx = b[0] + b[2]
+    var by = b[1] + b[3]
+    var ix = ox - b[0]
+    if bx - a[0] < ix
+        ix = bx - a[0]
+    if ix <= 0.0
+        return 0.0
+    var iy = oy - b[1]
+    if by - a[1] < iy
+        iy = by - a[1]
+    if iy <= 0.0
+        return 0.0
+    return ix * iy
+
+// ---------- 旋转矩形（OBB） ----------
+// 约定：[cx, cy, w, h, ang_deg]（中心 + 宽高 + 旋转角，度）。
+// 把世界坐标点旋回矩形局部坐标系，返回 [lx, ly]（相对中心）。
+def _rot_local(rr, px, py)
+    var rad = imath.radians(rr[4])
+    var ca = imath.cos(rad)
+    var sa = imath.sin(rad)
+    var dx = px - rr[0]
+    var dy = py - rr[1]
+    var lx = dx * ca + dy * sa
+    var ly = 0.0 - dx * sa
+    ly = ly + dy * ca
+    return[lx, ly]
+
+// 点是否在旋转矩形内
+def point_rotrect(px, py, rr)
+    var hw = rr[2] / 2.0
+    var hh = rr[3] / 2.0
+    var loc = _rot_local(rr, px, py)
+    if loc[0] >=-hw
+        if loc[0] <= hw
+            if loc[1] >=-hh
+                if loc[1] <= hh
+                    return true
+    return false
+
+// 圆 vs 旋转矩形（旋转保距，局部系内求最近点再算距离）
+def circle_rotrect(c, rr)
+    var hw = rr[2] / 2.0
+    var hh = rr[3] / 2.0
+    var loc = _rot_local(rr, c[0], c[1])
+    var cx = imath.clampv(loc[0],-hw, hw)
+    var cy = imath.clampv(loc[1],-hh, hh)
+    var dx = loc[0] - cx
+    var dy = loc[1] - cy
+    return imath.hypot(dx, dy) <= c[2]
+
+// ---------- 多边形 ----------
+// 点是否在多边形内（射线法 / 偶奇规则）。pts 为 [[x,y], ...]。
+def point_poly(px, py, pts)
+    var n = len(pts)
+    var inside = false
+    var j = n - 1
+    var i = 0
+    while i < n
+        var xi = pts[i][0]
+        var yi = pts[i][1]
+        var xj = pts[j][0]
+        var yj = pts[j][1]
+        var up_i = yi > py
+        var up_j = yj > py
+        if up_i == false
+            if up_j == true
+                var xint =(xj - xi) *(py - yi) /(yj - yi) + xi
+                if px < xint
+                    if inside
+                        inside = false
+                    else
+                        inside = true
+        else
+            if up_j == false
+                var xint2 =(xj - xi) *(py - yi) /(yj - yi) + xi
+                if px < xint2
+                    if inside
+                        inside = false
+                    else
+                        inside = true
+        j = i
+        i = i + 1
+    return inside
+
+// ---------- 线段 / 射线 ----------
+def _cross(x1, y1, x2, y2)
+    return x1 * y2 - y1 * x2
+
+// 两线段是否相交（位置参数：(x1,y1)-(x2,y2) 与 (x3,y3)-(x4,y4)）。
+def segments_hit(x1, y1, x2, y2, x3, y3, x4, y4)
+    var d1 = _cross(x2 - x1, y2 - y1, x3 - x1, y3 - y1)
+    var d2 = _cross(x2 - x1, y2 - y1, x4 - x1, y4 - y1)
+    var d3 = _cross(x4 - x3, y4 - y3, x1 - x3, y1 - y3)
+    var d4 = _cross(x4 - x3, y4 - y3, x2 - x3, y2 - y3)
+    if d1 * d2 < 0.0
+        if d3 * d4 < 0.0
+            return true
+    return false
+
+// 射线 O + t·D 与圆相交，返回最近的 t（>=0）；不相交返回 -1。
+// D 不必归一化，t 沿 D 的倍数。
+def ray_circle(ox, oy, dx, dy, c)
+    var fx = ox - c[0]
+    var fy = oy - c[1]
+    var a = dx * dx + dy * dy
+    if a <= 0.0
+        return - 1.0
+    var b = 2.0 *(fx * dx + fy * dy)
+    var cc = fx * fx + fy * fy - c[2] * c[2]
+    var disc = b * b - 4.0 * a * cc
+    if disc < 0.0
+        return - 1.0
+    var sq = imath.sqrt(disc)
+    var t =(-b - sq) /(2.0 * a)
+    if t < 0.0
+        t =(-b + sq) /(2.0 * a)
+    if t < 0.0
+        return - 1.0
+    return t
+
+export rects_overlap_pos
+export rects_hit
+export circles_hit
+export point_rect
+export point_circle
+export closest_point_rect
+export circle_rect
+export circle_hit_rect
+export rect_center
+export rect_overlap_area
+export point_rotrect
+export circle_rotrect
+export point_poly
+export segments_hit
+export ray_circle

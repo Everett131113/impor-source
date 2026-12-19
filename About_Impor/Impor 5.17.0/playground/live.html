@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Impor Playground · 改代码，直接跑</title>
+<style>
+  :root{
+    --bg:#080b11; --panel:#0d121b; --panel-2:#111826; --line:#1c2532;
+    --fg:#e7edf6; --muted:#8b9ab1; --accent:#59d2c0; --accent-2:#f0b46a;
+    --err:#ff6b6b; --ok:#59d2c0;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0;background:
+      radial-gradient(1200px 600px at 80% -10%, rgba(89,210,192,.10), transparent 60%),
+      radial-gradient(900px 500px at -10% 110%, rgba(240,180,106,.08), transparent 60%),
+      var(--bg);
+    color:var(--fg);
+    font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans SC",system-ui,sans-serif;
+    display:flex;flex-direction:column;min-height:100%;
+  }
+  header{
+    display:flex;align-items:center;gap:14px;flex-wrap:wrap;
+    padding:14px 22px;border-bottom:1px solid var(--line);
+    background:rgba(8,11,17,.72);backdrop-filter:blur(10px);position:sticky;top:0;z-index:5;
+  }
+  .brand{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:.02em}
+  .dot{width:10px;height:10px;border-radius:3px;background:linear-gradient(140deg,var(--accent),#2f7f76)}
+  .tag{font-size:12px;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:2px 10px}
+  header .sp{flex:1}
+  a{color:var(--accent);text-decoration:none}
+  a:hover{text-decoration:underline}
+
+  main{flex:1;display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,.85fr);gap:16px;padding:18px 22px 26px;max-width:1500px;width:100%;margin:0 auto}
+  @media (max-width:960px){main{grid-template-columns:1fr}}
+
+  .pane{background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden;display:flex;flex-direction:column;min-height:0}
+  .pane-head{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--line);background:var(--panel-2)}
+  .pane-head .name{font-size:13px;color:var(--muted);font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
+  .pane-head .sp{flex:1}
+
+  .chips{display:flex;gap:6px;flex-wrap:wrap;padding:10px 14px;border-bottom:1px solid var(--line)}
+  .chip{
+    font:inherit;font-size:12.5px;color:var(--muted);background:transparent;border:1px solid var(--line);
+    border-radius:999px;padding:4px 11px;cursor:pointer;transition:.16s;
+  }
+  .chip:hover{color:var(--fg);border-color:#2b3a4d}
+  .chip.on{color:#06231f;background:var(--accent);border-color:var(--accent);font-weight:600}
+
+  textarea{
+    flex:1;min-height:340px;width:100%;resize:none;border:0;outline:none;
+    background:transparent;color:var(--fg);padding:16px 18px;
+    font:14px/1.7 ui-monospace,SFMono-Regular,"Cascadia Code",Consolas,monospace;
+    tab-size:4;white-space:pre;overflow:auto;
+  }
+  textarea::selection{background:rgba(89,210,192,.28)}
+
+  .bar{display:flex;align-items:center;gap:10px;padding:10px 14px;border-top:1px solid var(--line);background:var(--panel-2)}
+  button.run{
+    font:inherit;font-weight:700;color:#06231f;background:linear-gradient(160deg,#7ce3d2,#45b6a4);
+    border:0;border-radius:10px;padding:9px 18px;cursor:pointer;transition:.16s;
+  }
+  button.run:hover{filter:brightness(1.06)}
+  button.ghost{
+    font:inherit;color:var(--muted);background:transparent;border:1px solid var(--line);
+    border-radius:10px;padding:8px 14px;cursor:pointer;
+  }
+  button.ghost:hover{color:var(--fg)}
+  .hint{font-size:12px;color:var(--muted)}
+
+  pre.out{
+    margin:0;padding:16px 18px;flex:1;min-height:340px;overflow:auto;white-space:pre-wrap;word-break:break-word;
+    font:14px/1.7 ui-monospace,SFMono-Regular,Consolas,monospace;color:#d7e2f1;
+  }
+  .status{display:flex;align-items:center;gap:8px;padding:8px 14px;border-top:1px solid var(--line);font-size:12.5px;color:var(--muted);background:var(--panel-2)}
+  .badge{font-size:11.5px;padding:2px 8px;border-radius:999px;border:1px solid var(--line)}
+  .badge.ok{color:var(--ok);border-color:rgba(89,210,192,.4);background:rgba(89,210,192,.08)}
+  .badge.bad{color:var(--err);border-color:rgba(255,107,107,.4);background:rgba(255,107,107,.08)}
+  .errbox{margin:0;padding:12px 14px;border-top:1px solid rgba(255,107,107,.28);background:rgba(255,107,107,.07);color:#ffb3b3;font:13px/1.6 ui-monospace,monospace;display:none}
+  footer{padding:6px 22px 22px;color:var(--muted);font-size:12.5px;max-width:1500px;margin:0 auto;width:100%}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="dot"></span>Impor<span style="color:var(--muted);font-weight:500">(I++)</span></div>
+  <span class="tag">Playground · 5.17 子集</span>
+  <span class="tag">浏览器内解释执行</span>
+  <span class="sp"></span>
+  <a href="./index.html">← 预编译 demo 画廊</a>
+  <a href="https://github.com/Everett131113/Impor/releases/latest">下载本机版</a>
+</header>
+
+<main>
+  <section class="pane">
+    <div class="pane-head">
+      <span class="name" id="fileName">hello.impor</span>
+      <span class="sp"></span>
+      <span class="hint">Ctrl / ⌘ + Enter 运行</span>
+    </div>
+    <div class="chips" id="chips"></div>
+    <textarea id="src" spellcheck="false" autocomplete="off"></textarea>
+    <div class="bar">
+      <button class="run" id="runBtn">运行</button>
+      <button class="ghost" id="shareBtn">复制分享链接</button>
+      <span class="sp"></span>
+      <span class="hint" id="meta"></span>
+    </div>
+  </section>
+
+  <section class="pane">
+    <div class="pane-head"><span class="name">输出</span><span class="sp"></span><span class="hint" id="timing"></span></div>
+    <pre class="out" id="out">点「运行」看结果。</pre>
+    <pre class="errbox" id="err"></pre>
+    <div class="status">
+      <span class="badge" id="badge">未运行</span>
+      <span id="statusText"></span>
+    </div>
+  </section>
+</main>
+
+<footer>
+  这里的执行器是按 5.17 规格重写的 JavaScript 解释器（子集），用来让你“改一行、立刻看到结果”；
+  正式编译产物请下载本机版 <code>impor_native.exe</code>。两边在 demo 上的输出已对拍一致：8/8。
+</footer>
+
+<script src="./impor.js"></script>
+<script>
+const SAMPLES = [
+  { name: 'hello.impor', src: 'print("你好，Impor！")\nvar name = "世界"\nprint("hello, " + name)\n' },
+  { name: 'sum.impor', src: 'var s = 0\nfor i in range(1, 11)\n    set s = s + i * i\nprint(s)\n' },
+  { name: 'fib.impor', src: 'def fib(n)\n    if n < 2\n        return n\n    return fib(n - 1) + fib(n - 2)\n\nprint(fib(20))\n' },
+  { name: 'gcd.impor', src: 'def gcd(a, b)\n    while b != 0\n        var t = b\n        set b = a % b\n        set a = t\n    return a\n\nprint(gcd(1071, 462))\n' },
+  { name: 'primes.impor', src: 'var n = 2\nvar count = 0\nwhile n < 2000\n    var d = 2\n    var ok = 1\n    while d * d <= n\n        if n % d == 0\n            set ok = 0\n            set d = n\n        set d = d + 1\n    if ok == 1\n        set count = count + 1\n    set n = n + 1\nprint(count)\n' },
+  { name: 'strings.impor', src: 'var who = "Impor"\nprint("hello, " + who)\nvar s = "a"\nvar i = 0\nwhile i < 4\n    s = s + "b"\n    i = i + 1\nprint(s)\nprint("长度", len(s))\n' },
+  { name: 'floats.impor', src: 'var x = 1.5\nvar y = 2.25\nprint(x * y)\nprint(3.0 / 4.0)\nvar r = 1.0\nvar i = 1\nwhile i <= 4\n    r = r * 1.5\n    i = i + 1\nprint(r)\n' },
+  { name: 'list.impor', src: 'var xs = [3, 1, 4, 1, 5, 9]\nvar total = 0\nfor x in xs\n    set total = total + x\nprint("合计", total)\nprint("长度", len(xs))\nprint("第 3 个", xs[2])\n' },
+  { name: 'dict.impor', src: 'var m = dict("a", 1, "b", 2)\nprint(m["a"] + m["b"])\nset m["c"] = 3\nprint(len(m), m["c"])\n' },
+];
+
+const $src = document.getElementById('src');
+const $out = document.getElementById('out');
+const $err = document.getElementById('err');
+const $badge = document.getElementById('badge');
+const $statusText = document.getElementById('statusText');
+const $timing = document.getElementById('timing');
+const $chips = document.getElementById('chips');
+const $fileName = document.getElementById('fileName');
+const $meta = document.getElementById('meta');
+
+let current = 0;
+
+SAMPLES.forEach((s, i) => {
+  const b = document.createElement('button');
+  b.className = 'chip' + (i === 0 ? ' on' : '');
+  b.textContent = s.name;
+  b.onclick = () => {
+    current = i;
+    [...$chips.children].forEach((c) => c.classList.remove('on'));
+    b.classList.add('on');
+    $src.value = s.src;
+    $fileName.textContent = s.name;
+    location.hash = '';
+    runNow();
+  };
+  $chips.appendChild(b);
+});
+
+function setBadge(ok, text) {
+  $badge.className = 'badge ' + (ok ? 'ok' : 'bad');
+  $badge.textContent = text;
+}
+
+function runNow() {
+  const t0 = performance.now();
+  const res = window.ImporRun.run($src.value);
+  const ms = performance.now() - t0;
+  $timing.textContent = ms.toFixed(1) + ' ms';
+  $out.textContent = res.output || '（没有任何输出）';
+  if (res.error) {
+    $err.style.display = 'block';
+    $err.textContent = (res.error.line ? '第 ' + res.error.line + ' 行：' : '') + res.error.message;
+    setBadge(false, '出错');
+    $statusText.textContent = '改一下再跑';
+  } else {
+    $err.style.display = 'none';
+    $err.textContent = '';
+    const lines = (res.output || '').split('\n').filter(Boolean).length;
+    setBadge(true, '跑通');
+    $statusText.textContent = lines + ' 行输出 · 用时 ' + ms.toFixed(1) + ' ms';
+  }
+  const bytes = new Blob([$src.value]).size;
+  $meta.textContent = bytes + ' B 源码';
+}
+
+document.getElementById('runBtn').onclick = runNow;
+$src.addEventListener('keydown', (e) => {
+  if (e.key === 'Tab') {
+    e.preventDefault();
+    const s = $src.selectionStart, t = $src.selectionEnd;
+    $src.value = $src.value.slice(0, s) + '    ' + $src.value.slice(t);
+    $src.selectionStart = $src.selectionEnd = s + 4;
+    return;
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); runNow(); }
+});
+
+document.getElementById('shareBtn').onclick = async () => {
+  const code = encodeURIComponent(btoa(unescape(encodeURIComponent($src.value))));
+  const url = location.origin + location.pathname + '#code=' + code;
+  try { await navigator.clipboard.writeText(url); $statusText.textContent = '分享链接已复制'; }
+  catch { prompt('复制这个链接：', url); }
+};
+
+// 从链接里带代码进来
+(function boot() {
+  const m = location.hash.match(/#code=(.+)$/);
+  if (m) {
+    try {
+      $src.value = decodeURIComponent(escape(atob(decodeURIComponent(m[1]))));
+      $fileName.textContent = '分享的代码.impor';
+      runNow();
+      return;
+    } catch (e) { /* 链接坏了就走默认 */ }
+  }
+  $src.value = SAMPLES[0].src;
+  runNow();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,126 @@
+// ============================================================
+// Igame 核心 · ihelp（操作说明 / 帮助页，纯 Impor）
+// ------------------------------------------------------------
+// 每款游戏把自己的说明行交给它，自动按像素宽度折行、自动分页。
+// 首页 / 暂停菜单 / 游戏大厅都调同一套绘制，说明只有一份。
+//
+// 用法：
+//     import ihelp
+//     var hp = ihelp.create("最后的防线 · 操作说明", HELP_LINES)
+//     ihelp.draw(hp, cv)
+//     if ihelp.handle(hp, cv)      // true = 关闭
+//         ...
+// ============================================================
+
+import igfx
+
+var PW = 540
+var LINE_H = 30
+var ROWS = 11
+var PAD = 30
+
+def create(title, lines)
+    return { "title": title, "lines": lines, "page": 0, "pages": 1, "rows": [], "hits": [] }
+
+// 按像素宽度折行：中文按整字断，ASCII 连续串尽量不拦腰切
+def wrap_line(cv, s, maxpx, size)
+    var out = []
+    var cur = ""
+    var i = 0
+    while i < len(s)
+        var ch = s[i]
+        var tstr = cur + ch
+        if igfx.measure(cv, tstr, size, 0) > maxpx
+            if len(cur) > 0
+                arrappend(out, cur)
+                cur = ch
+            else
+                cur = ch
+        else
+            cur = tstr
+        i = i + 1
+    if len(cur) > 0
+        arrappend(out, cur)
+    return out
+
+def _build(cv, hp)
+    var maxpx = PW - PAD * 2
+    var rows = []
+    var i = 0
+    while i < len(hp["lines"])
+        var ls = wrap_line(cv, hp["lines"][i], maxpx, 14)
+        var k = 0
+        while k < len(ls)
+            arrappend(rows, ls[k])
+            k = k + 1
+        i = i + 1
+    var pages = int(len(rows) / ROWS) + 1
+    if ROWS * (pages - 1) >= len(rows) and pages > 1
+        pages = pages - 1
+    if pages < 1
+        pages = 1
+    hp["rows"] = rows
+    hp["pages"] = pages
+    if hp["page"] >= pages
+        hp["page"] = pages - 1
+    return true
+
+def draw(hp, cv)
+    _build(cv, hp)
+    var w = igfx.size_w(cv)
+    var h = igfx.size_h(cv)
+    var ph = 100 + ROWS * LINE_H + 54
+    var px = int(w / 2.0 - PW / 2.0)
+    var py = int(h / 2.0 - ph / 2.0)
+    igfx.rect(cv, px - 2, py - 2, PW + 4, ph + 4, igfx.rgb(8, 9, 14))
+    igfx.rect(cv, px, py, PW, ph, igfx.rgb(20, 22, 30))
+    igfx.rect(cv, px, py, PW, 46, igfx.rgb(38, 42, 56))
+    igfx.text_c(cv, w / 2.0, py + 12, hp["title"], 19, 1, igfx.rgb(240, 234, 216))
+
+    var start = hp["page"] * ROWS
+    var i = 0
+    while i < ROWS
+        var idx = start + i
+        if idx < len(hp["rows"])
+            igfx.text(cv, px + PAD, py + 62 + i * LINE_H, hp["rows"][idx], 14, 0, igfx.rgb(198, 202, 212))
+        i = i + 1
+
+    var foot_y = py + ph - 44
+    igfx.text(cv, px + PAD, foot_y, "↑↓ 翻页 · Esc / 点击 返回", 12, 0, igfx.rgb(130, 138, 150))
+    var pg = "第 " + to_str(hp["page"] + 1) + " / " + to_str(hp["pages"]) + " 页"
+    igfx.text(cv, px + PW - PAD - igfx.measure(cv, pg, 12, 0), foot_y, pg, 12, 0, igfx.rgb(150, 190, 176))
+    hp["hits"] = [[px, py + ph - 56, PW, 50]]
+    return true
+
+// true = 关闭帮助
+def handle(hp, cv)
+    if igfx.pressed(27)
+        return true
+    if igfx.pressed(40) or igfx.pressed(34)
+        if hp["page"] < hp["pages"] - 1
+            hp["page"] = hp["page"] + 1
+    if igfx.pressed(38) or igfx.pressed(33)
+        if hp["page"] > 0
+            hp["page"] = hp["page"] - 1
+    if igfx.click(cv)
+        var m = igfx.mouse(cv)
+        var w = igfx.size_w(cv)
+        var h = igfx.size_h(cv)
+        var ph = 100 + ROWS * LINE_H + 54
+        var px = int(w / 2.0 - PW / 2.0)
+        var py = int(h / 2.0 - ph / 2.0)
+        if m["x"] < px or m["x"] > px + PW or m["y"] < py or m["y"] > py + ph
+            return true
+        if m["y"] > py + ph - 56
+            return true
+    return false
+
+def reset(hp)
+    hp["page"] = 0
+    return true
+
+export create
+export draw
+export handle
+export reset
+

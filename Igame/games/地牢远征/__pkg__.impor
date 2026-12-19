@@ -1,0 +1,5 @@
+// 别名包："地牢远征" -> rogue
+// 用法：import 地牢远征  或者双击同名的 玩《地牢远征》.bat
+import launcher as lch
+
+lch.play_game("rogue")
