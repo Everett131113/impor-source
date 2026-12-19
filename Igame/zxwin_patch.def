@@ -1,0 +1,10 @@
+LIBRARY zxwin_patch.dll
+
+EXPORTS
+zx_blt
+zx_font
+zx_fset
+zx_make
+zx_set
+zx_tblt
+zx_tset

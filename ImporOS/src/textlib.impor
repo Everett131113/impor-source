@@ -1,0 +1,534 @@
+# ImporOS · 文本库（textlib）
+#
+# 处理字符串的“业务层”：切词、折行、缩进、十六进制转储、带引号的命令切词。
+# 只用 Impor 内建 + lib + console，不碰 K、不碰文件。
+
+import lib
+
+# ---------------------------------------------------------------- 字符分类
+
+## 词分隔符：空白与常见中英文标点
+def is_sep(c) {
+    if c == " " or c == "\t" or c == "\n" or c == "\r" {
+        return true
+    }
+    if c == "," or c == "." or c == "!" or c == "?" or c == ";" or c == ":" {
+        return true
+    }
+    if c == "\"" or c == "'" or c == "(" or c == ")" or c == "[" or c == "]" {
+        return true
+    }
+    if c == "，" or c == "。" or c == "！" or c == "？" or c == "；" or c == "：" {
+        return true
+    }
+    if c == "、" or c == "“" or c == "”" or c == "‘" or c == "’" or c == "《" or c == "》" {
+        return true
+    }
+    if c == "-" or c == "_" or c == "/" or c == "\\" or c == "|" {
+        return true
+    }
+    return false
+}
+
+# ---------------------------------------------------------------- 统计
+
+## 切词：按空白与标点切，连续分隔符不产生空词
+def words(text) {
+    var out = []
+    var cur = ""
+    var t = to_str(text)
+    var i = 0
+    while i < len(t) {
+        var c = strcut(t, i, i + 1)
+        if is_sep(c) {
+            if len(cur) > 0 {
+                out = arrappend(out, cur)
+                cur = ""
+            }
+        } else {
+            cur = cur + c
+        }
+        i = i + 1
+    }
+    if len(cur) > 0 {
+        out = arrappend(out, cur)
+    }
+    return out
+}
+
+## 词数
+def count_words(text) {
+    return len(words(text))
+}
+
+## 行数（空文本算 0 行，末尾换行不多算一行）
+def count_lines(text) {
+    return len(lines_trim(text))
+}
+
+## 切行并丢掉末尾换行带来的空行（管道里最常用）
+def lines_trim(text) {
+    var t = to_str(text)
+    if len(t) == 0 {
+        return []
+    }
+    if lib.ends_with(t, "\n") {
+        t = strcut(t, 0, len(t) - 1)
+    }
+    if lib.ends_with(t, "\r") {
+        t = strcut(t, 0, len(t) - 1)
+    }
+    return strlines(t)
+}
+
+## 某个字符出现次数
+def count_char(text, ch) {
+    var t = to_str(text)
+    var c = to_str(ch)
+    if len(c) == 0 {
+        return 0
+    }
+    var n = 0
+    var i = 0
+    while i < len(t) {
+        if strcut(t, i, i + 1) == c {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return n
+}
+
+## 某个词出现次数（整词匹配）
+def count_word(text, w) {
+    var target = to_str(w)
+    var n = 0
+    for x in words(text) {
+        if x == target {
+            n = n + 1
+        }
+    }
+    return n
+}
+
+## 最长的一行/一个词（按显示宽度）
+def longest(arr) {
+    var best = ""
+    var bw = 0
+    for x in arr {
+        var t = to_str(x)
+        var w = lib.width(t)
+        if w > bw {
+            bw = w
+            best = t
+        }
+    }
+    return best
+}
+
+# ---------------------------------------------------------------- 改写
+
+## 反转字符串（按码点）
+def reverse(text) {
+    var t = to_str(text)
+    var out = ""
+    var i = len(t) - 1
+    while i >= 0 {
+        out = out + strcut(t, i, i + 1)
+        i = i - 1
+    }
+    return out
+}
+
+## 全部替换
+def replace(text, old, new_s) {
+    return strreplace(to_str(text), to_str(old), to_str(new_s))
+}
+
+## 去掉前缀（没有则原样返回）
+def strip_prefix(s, p) {
+    var t = to_str(s)
+    var q = to_str(p)
+    if len(q) > 0 and lib.starts_with(t, q) {
+        return strcut(t, len(q), len(t))
+    }
+    return t
+}
+
+## 去掉后缀（没有则原样返回）
+def strip_suffix(s, p) {
+    var t = to_str(s)
+    var q = to_str(p)
+    if len(q) > 0 and lib.ends_with(t, q) {
+        return strcut(t, 0, len(t) - len(q))
+    }
+    return t
+}
+
+## 首字母大写、其余小写
+def capitalize(s) {
+    var t = to_str(s)
+    if len(t) == 0 {
+        return ""
+    }
+    return upper(strcut(t, 0, 1)) + lower(strcut(t, 1, len(t)))
+}
+
+## 每个词首字母大写
+def title_case(s) {
+    var out = ""
+    var i = 0
+    for w in lib.split_ws(s) {
+        if i > 0 {
+            out = out + " "
+        }
+        out = out + capitalize(w)
+        i = i + 1
+    }
+    return out
+}
+
+## 重复一段文本并用分隔符连接
+def repeat_join(s, n, sep) {
+    var out = ""
+    var i = 0
+    while i < n {
+        if i > 0 {
+            out = out + to_str(sep)
+        }
+        out = out + to_str(s)
+        i = i + 1
+    }
+    return out
+}
+
+## 按显示宽度硬切（不按词）
+def cut_chunks(text, limit) {
+    var out = []
+    var rest = to_str(text)
+    if limit < 1 {
+        limit = 1
+    }
+    while lib.width(rest) > limit {
+        var cut = 0
+        var acc = 0
+        while cut < len(rest) {
+            var cw = lib.width(strcut(rest, cut, cut + 1))
+            if acc + cw > limit {
+                break
+            }
+            acc = acc + cw
+            cut = cut + 1
+        }
+        if cut == 0 {
+            cut = 1
+        }
+        out = arrappend(out, strcut(rest, 0, cut))
+        rest = strcut(rest, cut, len(rest))
+    }
+    if len(rest) > 0 {
+        out = arrappend(out, rest)
+    }
+    return out
+}
+
+## 按宽度折行（英文按词、中文按字，宽字符算两列）
+def wrap(text, limit) {
+    var out = []
+    if limit < 1 {
+        limit = 1
+    }
+    var line = ""
+    for w in words(text) {
+        var ww = lib.width(w)
+        if ww > limit {
+            if len(line) > 0 {
+                out = arrappend(out, line)
+                line = ""
+            }
+            for piece in cut_chunks(w, limit) {
+                out = arrappend(out, piece)
+            }
+        } else if len(line) == 0 {
+            line = w
+        } else if lib.width(line) + 1 + ww <= limit {
+            line = line + " " + w
+        } else {
+            out = arrappend(out, line)
+            line = w
+        }
+    }
+    if len(line) > 0 {
+        out = arrappend(out, line)
+    }
+    return out
+}
+
+## 每行加 n 个空格缩进
+def indent(text, n) {
+    var pad = lib.blank(n)
+    var out = ""
+    var first = true
+    for ln in strlines(to_str(text)) {
+        if not first {
+            out = out + "\n"
+        }
+        if len(ln) > 0 {
+            out = out + pad + ln
+        }
+        first = false
+    }
+    return out
+}
+
+## 去掉公共缩进
+def dedent(text) {
+    var lines = strlines(to_str(text))
+    var min_indent = -1
+    var i = 0
+    while i < len(lines) {
+        var ln = lines[i]
+        if len(trim(ln)) > 0 {
+            var sp = 0
+            while sp < len(ln) and strcut(ln, sp, sp + 1) == " " {
+                sp = sp + 1
+            }
+            if min_indent < 0 or sp < min_indent {
+                min_indent = sp
+            }
+        }
+        i = i + 1
+    }
+    if min_indent <= 0 {
+        return to_str(text)
+    }
+    var out = ""
+    var first = true
+    for ln in lines {
+        if not first {
+            out = out + "\n"
+        }
+        if len(ln) >= min_indent {
+            out = out + strcut(ln, min_indent, len(ln))
+        }
+        first = false
+    }
+    return out
+}
+
+## 是否回文（忽略大小写、空白与标点）
+def is_palindrome(text) {
+    var cleaned = ""
+    var t = lower(to_str(text))
+    var i = 0
+    while i < len(t) {
+        var c = strcut(t, i, i + 1)
+        if not is_sep(c) {
+            cleaned = cleaned + c
+        }
+        i = i + 1
+    }
+    return cleaned == reverse(cleaned)
+}
+
+## 整个字符串是否都是数字
+def only_digits(s) {
+    var t = trim(to_str(s))
+    if len(t) == 0 {
+        return false
+    }
+    var i = 0
+    while i < len(t) {
+        var o = ord(strcut(t, i, i + 1))
+        if o < 48 or o > 57 {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+## 是否全是字母（含中文）
+def only_alpha(s) {
+    var t = trim(to_str(s))
+    if len(t) == 0 {
+        return false
+    }
+    var i = 0
+    while i < len(t) {
+        var c = strcut(t, i, i + 1)
+        var o = ord(c)
+        var ok = false
+        if o >= 65 and o <= 90 {
+            ok = true
+        }
+        if o >= 97 and o <= 122 {
+            ok = true
+        }
+        if o >= 11904 {
+            ok = true
+        }
+        if not ok {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+## 解析布尔词
+def parse_bool(s) {
+    var t = lower(trim(to_str(s)))
+    if t == "1" or t == "true" or t == "yes" or t == "on" or t == "y" or t == "是" or t == "真" {
+        return true
+    }
+    return false
+}
+
+## 摘要：前 n 个字符 + 省略号
+def snippet(s, n) {
+    return lib.clip(s, n)
+}
+
+## 非空行
+def nonempty_lines(text) {
+    var out = []
+    for ln in strlines(to_str(text)) {
+        if len(trim(ln)) > 0 {
+            out = arrappend(out, ln)
+        }
+    }
+    return out
+}
+
+# ---------------------------------------------------------------- 十六进制转储
+
+## 4 位大写十六进制
+def hex4(n) {
+    var digits = "0123456789ABCDEF"
+    var v = int(to_num(n))
+    if v < 0 {
+        v = 0
+    }
+    var out = ""
+    var k = 0
+    while k < 4 {
+        var d = v % 16
+        out = strcut(digits, d, d + 1) + out
+        v = div(v, 16)
+        k = k + 1
+    }
+    return out
+}
+
+## 十六进制转储：每行 16 个码点
+def hex_dump(text) {
+    var out = []
+    var t = to_str(text)
+    var i = 0
+    while i < len(t) {
+        var hexs = ""
+        var ascii = ""
+        var j = 0
+        while j < 16 and i + j < len(t) {
+            var c = strcut(t, i + j, i + j + 1)
+            var o = ord(c)
+            hexs = hexs + hex4(o) + " "
+            if o >= 32 and o < 127 {
+                ascii = ascii + c
+            } else {
+                ascii = ascii + "."
+            }
+            j = j + 1
+        }
+        out = arrappend(out, lib.pad_num(i, 4) + "  " + lib.rpad(hexs, 80) + "|" + ascii + "|")
+        i = i + 16
+    }
+    return out
+}
+
+# ---------------------------------------------------------------- 命令切词
+
+## 命令行切词：引号内空格保留，> < | 单独成词
+def tokens(line) {
+    var out = []
+    var cur = ""
+    var quote = ""
+    var i = 0
+    while i < len(line) {
+        var c = strcut(line, i, i + 1)
+        if len(quote) > 0 {
+            if c == quote {
+                quote = ""
+            } else {
+                cur = cur + c
+            }
+        } else if c == "\"" or c == "'" {
+            quote = c
+        } else if c == " " or c == "\t" {
+            if len(cur) > 0 {
+                out = arrappend(out, cur)
+                cur = ""
+            }
+        } else if c == ">" or c == "<" or c == "|" {
+            if len(cur) > 0 {
+                out = arrappend(out, cur)
+                cur = ""
+            }
+            if c == ">" and strcut(line, i + 1, i + 2) == ">" {
+                out = arrappend(out, ">>")
+                i = i + 1
+            } else {
+                out = arrappend(out, c)
+            }
+        } else {
+            cur = cur + c
+        }
+        i = i + 1
+    }
+    if len(cur) > 0 {
+        out = arrappend(out, cur)
+    }
+    return out
+}
+
+## 用分隔符连接数组
+def join(arr, sep) {
+    return strjoin(arr, sep)
+}
+
+# ---------------------------------------------------------------- 自描述
+
+## 库函数清单：[名字, 签名, 说明]
+def api() {
+    return [
+        ["is_sep", "is_sep(c)", "词分隔符判断"],
+        ["words", "words(text)", "按空白与标点切词"],
+        ["count_words", "count_words(text)", "词数"],
+        ["count_lines", "count_lines(text)", "行数（空文本 0 行）"],
+        ["count_char", "count_char(text, ch)", "字符出现次数"],
+        ["count_word", "count_word(text, w)", "整词出现次数"],
+        ["longest", "longest(arr)", "最长的词/行"],
+        ["reverse", "reverse(text)", "按码点反转"],
+        ["replace", "replace(text, old, new)", "全部替换"],
+        ["strip_prefix", "strip_prefix(s, p)", "去掉前缀"],
+        ["strip_suffix", "strip_suffix(s, p)", "去掉后缀"],
+        ["capitalize", "capitalize(s)", "首字母大写"],
+        ["title_case", "title_case(s)", "每词首字母大写"],
+        ["repeat_join", "repeat_join(s, n, sep)", "重复并用分隔符连接"],
+        ["cut_chunks", "cut_chunks(text, limit)", "按显示宽度硬切"],
+        ["wrap", "wrap(text, limit)", "按宽度折行"],
+        ["indent", "indent(text, n)", "整段缩进 n 格"],
+        ["dedent", "dedent(text)", "去掉公共缩进"],
+        ["is_palindrome", "is_palindrome(text)", "是否回文"],
+        ["only_digits", "only_digits(s)", "是否全数字"],
+        ["only_alpha", "only_alpha(s)", "是否全字母"],
+        ["parse_bool", "parse_bool(s)", "解析 true/yes/是 等"],
+        ["snippet", "snippet(s, n)", "摘要截断"],
+        ["nonempty_lines", "nonempty_lines(text)", "取非空行"],
+        ["hex4", "hex4(n)", "4 位十六进制"],
+        ["hex_dump", "hex_dump(text)", "十六进制转储行数组"],
+        ["tokens", "tokens(line)", "命令行切词（引号/> < |）"],
+        ["join", "join(arr, sep)", "数组用分隔符连接"]
+    ]
+}

@@ -1,0 +1,384 @@
+# ImporOS · 虚拟文件系统（vfs）
+#
+# 三类挂载点：
+#   /            真实磁盘（宿主目录 ImporOS\root），读写真的文件
+#   /bin         虚拟：内置应用注册表
+#   /dev         虚拟：设备节点
+#   /proc        虚拟：内核运行时信息（ps / meminfo / uptime / version）
+
+import lib
+import pathlib
+
+var g_root = ""
+var g_tmp = ""
+var g_trash = ""
+var g_cache = {}
+
+## 清空目录缓存（任何写操作后调用）
+def clear_cache() {
+    global set g_cache = {}
+}
+
+## 审计：没走 syscall 层就直接碰 vfs，记一次“绕过”。
+## 只在 K["audit_on"] 打开、且不在 syscall.invoke 内部（syscall_ctx=0）时计数。
+def audit(K, op) {
+    if K["audit_on"] == true and K["syscall_ctx"] == 0 {
+        K["vfs_bypass"] = K["vfs_bypass"] + 1
+        if len(K["bypass_log"]) < 20 {
+            K["bypass_log"] = arrappend(K["bypass_log"], op)
+        }
+    }
+    return true
+}
+
+
+
+# 切分 / 去尾 / 前缀判断统一走 lib（1.1.0 起不再各写一份）
+
+## 折叠 . 与 ..，得到从 / 起的规范虚拟路径
+def norm(path) {
+    return pathlib.norm(path)
+}
+
+## 把相对参数解析成绝对虚拟路径
+def resolve(K, arg) {
+    if len(arg) == 0 {
+        return K["cwd"]
+    }
+    if arg[0] == "/" {
+        return norm(arg)
+    }
+    if len(K["cwd"]) == 0 {
+        return norm("/" + arg)
+    }
+    return norm(K["cwd"] + "/" + arg)
+}
+
+## 末段名字
+def base_name(path) {
+    return pathlib.base_name(norm(path))
+}
+
+## 父目录
+def dir_name(path) {
+    return pathlib.dir_name(norm(path))
+}
+
+## 虚拟路径 → 宿主路径
+def to_host(vpath) {
+    var p = norm(vpath)
+    var s = g_root
+    var parts = lib.split_char(p, "/")
+    for part in parts {
+        if len(part) > 0 {
+            s = s + "\\" + part
+        }
+    }
+    return s
+}
+
+## 是否虚拟挂载点（/bin /dev /proc）
+def is_virtual(vpath) {
+    var p = norm(vpath)
+    if p == "/bin" or p == "/dev" or p == "/proc" {
+        return true
+    }
+    if len(p) > 4 and (strcut(p, 0, 5) == "/bin/" or strcut(p, 0, 5) == "/dev/" or strcut(p, 0, 6) == "/proc/") {
+        return true
+    }
+    return false
+}
+
+## 初始化：建立根目录与基础结构
+def init(K, root) {
+    global set g_root = root
+    global set g_tmp = root + "\\.tmp"
+    global set g_trash = root + "\\.trash"
+    filemkdir(g_root)
+    filemkdir(g_tmp)
+    filemkdir(g_trash)
+    filemkdir(g_root + "\\home")
+    filemkdir(g_root + "\\etc")
+    filemkdir(g_root + "\\var")
+    filemkdir(g_root + "\\var\\log")
+    if not fileexists(g_root + "\\etc\\rc.boot") {
+        filewrite(g_root + "\\etc\\rc.boot", "# ImporOS 启动脚本：每行一条命令\n")
+        filewrite(g_root + "\\etc\\motd", "欢迎使用 ImporOS。输入 help 查看命令。\n")
+    }
+    if not fileexists(g_root + "\\home\\notes.txt") {
+        filewrite(g_root + "\\home\\notes.txt", "")
+    }
+    K["cwd"] = "/home"
+    return true
+}
+
+## 宿主目录里分类列举：返回 {dirs:[], files:[]}
+## 一次 filelist（FindFirstFileW，UTF-8 原生）就够，不再 fork cmd dir、不落临时文件。
+## 目录判别用 fileexists(路径 + "\")：Windows 上目录能解析尾反斜杠，文件不能。
+def scan_host(host) {
+    var dirs = []
+    var files = []
+    if not fileexists(host) {
+        return {"dirs": dirs, "files": files}
+    }
+    for name in filelist(host) {
+        if len(name) == 0 or lib.starts_with(name, ".") {
+            continue
+        }
+        if fileexists(host + "\\" + name + "\\") {
+            dirs = arrappend(dirs, name)
+        } else {
+            files = arrappend(files, name)
+        }
+    }
+    return {"dirs": dirs, "files": files}
+}
+
+## 列举目录：虚拟挂载点走内存，其余走磁盘
+def list(K, vpath) {
+    var p = norm(vpath)
+    K["vfs_ops"] = K["vfs_ops"] + 1
+    audit(K, "list")
+    if p == "/bin" {
+        var names = []
+        for app in K["apps"] {
+            names = arrappend(names, app["name"])
+        }
+        return {"dirs": [], "files": names}
+    }
+    if p == "/dev" {
+        var devs = []
+        for d in K["devices"] {
+            devs = arrappend(devs, d)
+        }
+        return {"dirs": [], "files": devs}
+    }
+    if p == "/proc" {
+        return {"dirs": [], "files": ["ps", "meminfo", "uptime", "version", "self"]}
+    }
+    if not exists(K, p) {
+        return {"dirs": [], "files": []}
+    }
+    if g_cache.has(p) {
+        return g_cache[p]
+    }
+    var scanned = scan_host(to_host(p))
+    g_cache[p] = scanned
+    return scanned
+}
+
+## 是否存在（真实路径直接问宿主；虚拟挂载走内存表）
+def exists(K, vpath) {
+    var p = norm(vpath)
+    if is_virtual(p) {
+        if p == "/bin" or p == "/dev" or p == "/proc" {
+            return true
+        }
+        var parent = dir_name(p)
+        var target = base_name(p)
+        var d = list(K, parent)
+        for n in d["files"] {
+            if n == target {
+                return true
+            }
+        }
+        return false
+    }
+    if p == "/" {
+        return true
+    }
+    return fileexists(to_host(p))
+}
+
+## 是否是目录（真实路径用尾反斜杠探测：目录 True、文件 False）
+def is_dir(K, vpath) {
+    var p = norm(vpath)
+    if p == "/" {
+        return true
+    }
+    if is_virtual(p) {
+        if p == "/bin" or p == "/dev" or p == "/proc" {
+            return true
+        }
+        return false
+    }
+    return fileexists(to_host(p) + "\\")
+}
+
+## 读文件
+def read(K, vpath) {
+    var p = norm(vpath)
+    K["vfs_ops"] = K["vfs_ops"] + 1
+    audit(K, "read")
+    if p == "/proc/ps" {
+        return proc_text(K)
+    }
+    if p == "/proc/meminfo" {
+        return mem_text(K)
+    }
+    if p == "/proc/uptime" {
+        return "up " + to_str(div(int(clock() * 1000), 1000)) + "s\n"
+    }
+    if p == "/proc/version" {
+        return "ImporOS " + K["version"] + "  (Impor I++ 原生后端)\n"
+    }
+    if p == "/proc/self" {
+        return "pid 1 (init)\ncwd " + K["cwd"] + "\n"
+    }
+    if is_virtual(p) {
+        return ""
+    }
+    if not fileexists(to_host(p)) {
+        return ""
+    }
+    return fileread(to_host(p))
+}
+
+## 写文件（父目录不存在时自动建）
+def write(K, vpath, text) {
+    var p = norm(vpath)
+    K["vfs_ops"] = K["vfs_ops"] + 1
+    audit(K, "write")
+    if is_virtual(p) {
+        return false
+    }
+    var parent = dir_name(p)
+    if not exists(K, parent) {
+        mkdir(K, parent)
+    }
+    filewrite(to_host(p), text)
+    clear_cache()
+    return true
+}
+
+## 追加写
+def append(K, vpath, text) {
+    var old = read(K, vpath)
+    return write(K, vpath, old + text)
+}
+
+## 建目录（递归）
+def mkdir(K, vpath) {
+    var p = norm(vpath)
+    audit(K, "mkdir")
+    if is_virtual(p) or p == "/" {
+        return false
+    }
+    var parent = dir_name(p)
+    if parent != "/" and not exists(K, parent) {
+        mkdir(K, parent)
+    }
+    filemkdir(to_host(p))
+    clear_cache()
+    return fileexists(to_host(p))
+}
+
+## 删除：不真删，移入 /.trash（可恢复的回收站）
+def remove(K, vpath) {
+    var p = norm(vpath)
+    audit(K, "remove")
+    if p == "/" or is_virtual(p) {
+        return false
+    }
+    if not exists(K, p) {
+        return false
+    }
+    var stamp = to_str(int(clock() * 1000))
+    var target = g_trash + "\\" + base_name(p) + "." + stamp
+    try {
+        filemv(to_host(p), target)
+        clear_cache()
+        return true
+    } catch e {
+        return false
+    }
+}
+
+## 改名 / 移动
+def rename(K, from_v, to_v) {
+    var a = norm(from_v)
+    var b = norm(to_v)
+    audit(K, "rename")
+    if is_virtual(a) or is_virtual(b) {
+        return false
+    }
+    if not exists(K, a) {
+        return false
+    }
+    var parent = dir_name(b)
+    if not exists(K, parent) {
+        mkdir(K, parent)
+    }
+    try {
+        filemv(to_host(a), to_host(b))
+        clear_cache()
+        return true
+    } catch e {
+        return false
+    }
+}
+
+## 文件信息
+def stat(K, vpath) {
+    var p = norm(vpath)
+    audit(K, "stat")
+    var kind = "file"
+    var size = 0
+    if is_dir(K, p) {
+        kind = "dir"
+    } else {
+        var text = read(K, p)
+        size = len(text)
+    }
+    return {"path": p, "kind": kind, "size": size}
+}
+
+## 递归树
+def tree(K, vpath, depth, maxdepth) {
+    var p = norm(vpath)
+    var d = list(K, p)
+    var out = []
+    var pad = ""
+    var i = 0
+    while i < depth {
+        pad = pad + "    "
+        i = i + 1
+    }
+    for sub in d["dirs"] {
+        out = arrappend(out, pad + "[+] " + sub)
+        if depth < maxdepth {
+            var child = p + "/" + sub
+            if p == "/" {
+                child = "/" + sub
+            }
+            for line in tree(K, child, depth + 1, maxdepth) {
+                out = arrappend(out, line)
+            }
+        }
+    }
+    for f in d["files"] {
+        out = arrappend(out, pad + "    " + f)
+    }
+    return out
+}
+
+## /proc/ps 内容
+def proc_text(K) {
+    var s = "PID   STATE     CPU   MEM   NAME\n"
+    for p in K["procs"] {
+        s = s + lib.lpad(p["pid"], 5) + " " + lib.rpad(p["state"], 9) + " " + lib.lpad(p["cpu"], 3) + "  " + lib.lpad(p["pages"], 3) + "   " + p["name"] + "\n"
+    }
+    return s
+}
+
+## /proc/meminfo 内容
+def mem_text(K) {
+    var used = 0
+    for f in K["frames"] {
+        if f != 0 {
+            used = used + 1
+        }
+    }
+    var total = len(K["frames"])
+    return "MemTotal: " + to_str(total * 4) + " KB\nMemUsed:  " + to_str(used * 4) + " KB\nMemFree:  " + to_str((total - used) * 4) + " KB\nPageSize: 4 KB\n"
+}

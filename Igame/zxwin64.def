@@ -1,0 +1,11 @@
+LIBRARY zxwin64.dll
+
+EXPORTS
+zx_blt2
+zx_font3
+zx_make3
+zx_mouse
+zx_open
+zx_resize
+zx_spos2
+zx_tblt2

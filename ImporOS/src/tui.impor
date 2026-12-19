@@ -1,0 +1,425 @@
+# tui.impor · 字符窗口系统（P5）
+#
+# 全屏字符界面底座：屏幕模型 + 窗口边框 + 定位写入 + ANSI 渲染。
+#
+# 屏幕不是"字符串数组"，而是"字符格数组"：每格占 1 列，宽字符（中文）占两格，
+# 第二格放 chr(1) 作为占位标记。这样中文标题、中文正文都能和边框对齐 ——
+# 直接按 len() 拼字符串会因为"中=2 列"而整体错位。
+#
+# 所有函数都是"返回新屏幕"的纯函数，不改入参 —— C 后端里 for 循环改数组元素
+# 改的是副本，重建数组才是可靠写法。
+
+import lib
+import win
+
+var g_rows = 0
+var g_cols = 0
+var g_probed = false
+var g_ok = false
+
+## 宽字符的占位标记（渲染时跳过，不输出）
+def mark() {
+    return chr(1)
+}
+
+## ESC（Impor 字符串没有 \x1b，只能 chr(27)）
+def esc() {
+    return chr(27)
+}
+
+def clear_seq() {
+    return esc() + "[2J" + esc() + "[H"
+}
+
+def goto(y, x) {
+    return esc() + "[" + to_str(y + 1) + ";" + to_str(x + 1) + "H"
+}
+
+def reset() {
+    return esc() + "[0m"
+}
+
+def fg(code) {
+    return esc() + "[" + to_str(code) + "m"
+}
+
+def rev() {
+    return esc() + "[7m"
+}
+
+def hide_cursor() {
+    return esc() + "[?25l"
+}
+
+def show_cursor() {
+    return esc() + "[?25h"
+}
+
+# ---------------------------------------------------------------- 字符格
+
+## 文本转字符格，补齐到 w 列
+def cells_of(text, w) {
+    var out = []
+    var t = to_str(text)
+    var i = 0
+    var full = false
+    while i < len(t) {
+        if not full {
+            var c = strcut(t, i, i + 1)
+            if lib.width(c) >= 2 {
+                if len(out) + 2 <= w {
+                    out = arrappend(out, c)
+                    out = arrappend(out, mark())
+                } else {
+                    full = true
+                }
+            } else {
+                if len(out) + 1 <= w {
+                    out = arrappend(out, c)
+                } else {
+                    full = true
+                }
+            }
+        }
+        i = i + 1
+    }
+    while len(out) < w {
+        out = arrappend(out, "")
+    }
+    return out
+}
+
+## 字符格转回字符串（空格 -> 空格，占位标记跳过）
+def row_text(row) {
+    var s = ""
+    for c in row {
+        if c == mark() {
+            s = s + ""
+        } else if c == "" {
+            s = s + " "
+        } else {
+            s = s + c
+        }
+    }
+    return s
+}
+
+## 清理被切断的宽字符对（孤立的占位标记变空格）
+def sanitize(row) {
+    var out = []
+    var i = 0
+    while i < len(row) {
+        var c = row[i]
+        if c == mark() {
+            var paired = false
+            if i > 0 {
+                if lib.width(row[i - 1]) >= 2 {
+                    paired = true
+                }
+            }
+            if paired {
+                out = arrappend(out, mark())
+            } else {
+                out = arrappend(out, "")
+            }
+        } else {
+            out = arrappend(out, c)
+        }
+        i = i + 1
+    }
+    while len(out) < len(row) {
+        out = arrappend(out, "")
+    }
+    return out
+}
+
+# ---------------------------------------------------------------- 屏幕
+
+def screen(rows, cols) {
+    var lines = []
+    var i = 0
+    while i < rows {
+        lines = arrappend(lines, cells_of("", cols))
+        i = i + 1
+    }
+    return {"rows": rows, "cols": cols, "cells": lines}
+}
+
+## 取一行字符格（越界返回空格行）
+def row_of(scr, y) {
+    if y < 0 or y >= scr["rows"] {
+        return cells_of("", scr["cols"])
+    }
+    return scr["cells"][y]
+}
+
+## 整行替换
+def set_row(scr, y, text) {
+    if y < 0 or y >= scr["rows"] {
+        return scr
+    }
+    var add = cells_of(text, scr["cols"])
+    var out = []
+    var i = 0
+    while i < scr["rows"] {
+        if i == y {
+            out = arrappend(out, add)
+        } else {
+            out = arrappend(out, scr["cells"][i])
+        }
+        i = i + 1
+    }
+    scr["cells"] = out
+    return scr
+}
+
+## 替换整行字符格（已是 cells 时用，省一次转换）
+def set_cells(scr, y, row) {
+    if y < 0 or y >= scr["rows"] {
+        return scr
+    }
+    var out = []
+    var i = 0
+    while i < scr["rows"] {
+        if i == y {
+            out = arrappend(out, row)
+        } else {
+            out = arrappend(out, scr["cells"][i])
+        }
+        i = i + 1
+    }
+    scr["cells"] = out
+    return scr
+}
+
+## 在第 y 行第 x 列写入 text，最多占 maxw 列
+def put(scr, y, x, text, maxw) {
+    if y < 0 or y >= scr["rows"] or x < 0 or x >= scr["cols"] {
+        return scr
+    }
+    var room = scr["cols"] - x
+    if maxw > 0 and maxw < room {
+        room = maxw
+    }
+    var add = cells_of(text, room)
+    var row = scr["cells"][y]
+    var out = []
+    var i = 0
+    while i < scr["cols"] {
+        if i >= x and i < x + room {
+            out = arrappend(out, add[i - x])
+        } else {
+            out = arrappend(out, row[i])
+        }
+        i = i + 1
+    }
+    return set_cells(scr, y, sanitize(out))
+}
+
+## 空格填矩形
+def fill(scr, y, x, h, w) {
+    var j = 0
+    while j < h {
+        scr = put(scr, y + j, x, "", w)
+        j = j + 1
+    }
+    return scr
+}
+
+# ---------------------------------------------------------------- 装饰
+
+## 居中标题条（按列宽居中，中文也算对）
+def center_bar(text, w) {
+    var t = " " + to_str(text) + " "
+    var tw = lib.width(t)
+    if tw >= w {
+        var cells = cells_of(t, w)
+        return row_text(cells)
+    }
+    var l = div(w - tw, 2)
+    var r = w - tw - l
+    return lib.blank(l) + t + lib.blank(r)
+}
+
+def left_bar(text, w) {
+    var t = " " + to_str(text)
+    if lib.width(t) > w {
+        return row_text(cells_of(t, w))
+    }
+    return t + lib.blank(w - lib.width(t))
+}
+
+# ---------------------------------------------------------------- 窗口
+
+## 带标题的边框窗口
+def frame(scr, y, x, h, w, title) {
+    if h < 3 or w < 6 {
+        return scr
+    }
+    scr = fill(scr, y, x, h, w)
+    var inner = w - 2
+    var head = " " + to_str(title) + " "
+    if lib.width(head) > inner - 2 {
+        head = row_text(cells_of(head, inner - 2))
+    }
+    var top = "┌" + "─" + head + lib.rep("─", inner - 1 - lib.width(head)) + "┐"
+    scr = put(scr, y, x, top, w)
+    scr = put(scr, y + h - 1, x, "└" + lib.rep("─", inner) + "┘", w)
+    var j = 1
+    while j < h - 1 {
+        scr = put(scr, y + j, x, "│", 1)
+        scr = put(scr, y + j, x + w - 1, "│", 1)
+        j = j + 1
+    }
+    return scr
+}
+
+## 窗口内写多行（窗口坐标是左上角）
+def body(scr, y, x, h, w, lines, scroll) {
+    var inner_h = h - 2
+    var inner_w = w - 2
+    var i = 0
+    while i < inner_h {
+        var idx = scroll + i
+        var t = ""
+        if idx >= 0 and idx < len(lines) {
+            t = lines[idx]
+        }
+        scr = put(scr, y + 1 + i, x + 1, t, inner_w)
+        i = i + 1
+    }
+    return scr
+}
+
+## 居中对话框
+def dialog(scr, title, text, hint) {
+    var w = 52
+    if lib.width(title) + 8 > w {
+        w = lib.width(title) + 8
+    }
+    if w > scr["cols"] - 4 {
+        w = scr["cols"] - 4
+    }
+    var h = 7
+    var y = div(scr["rows"] - h, 2)
+    var x = div(scr["cols"] - w, 2)
+    scr = frame(scr, y, x, h, w, title)
+    scr = put(scr, y + 2, x + 2, text, w - 4)
+    if len(hint) > 0 {
+        scr = put(scr, y + h - 2, x + 2, hint, w - 4)
+    }
+    return scr
+}
+
+# ---------------------------------------------------------------- 渲染
+
+def render(scr) {
+    var s = clear_seq()
+    var r = 0
+    while r < scr["rows"] {
+        var line = row_text(scr["cells"][r])
+        if r == 0 or r == scr["rows"] - 1 {
+            s = s + rev() + line + reset()
+        } else {
+            s = s + line
+        }
+        if r < scr["rows"] - 1 {
+            s = s + "\n"
+        }
+        r = r + 1
+    }
+    return s
+}
+
+## 整屏一次打印（print 补的换行落在最底行，下次清屏即覆盖）
+def flush(scr) {
+    print(render(scr))
+    return scr
+}
+
+## 探测真实控制台尺寸（带缓存）：{"ok","rows","cols"}；失败时 rows/cols 为 0
+## 真实尺寸夹在 12–60 行、40–200 列，避免超宽屏把整屏重绘拖成几万列
+def probe() {
+    if g_probed {
+        return {"ok": g_ok, "rows": g_rows, "cols": g_cols}
+    }
+    var p = win.con_probe()
+    g_probed = true
+    if p["ok"] == false {
+        g_ok = false
+        return {"ok": false, "rows": 0, "cols": 0}
+    }
+    var r = p["rows"]
+    var c = p["cols"]
+    if r < 12 {
+        r = 12
+    }
+    if r > 60 {
+        r = 60
+    }
+    if c < 40 {
+        c = 40
+    }
+    if c > 200 {
+        c = 200
+    }
+    g_rows = r
+    g_cols = c
+    g_ok = true
+    return {"ok": true, "rows": r, "cols": c}
+}
+
+## 探测结果怎么看：一行说明（gui size / tui size 直接用）
+def size_text() {
+    var p = probe()
+    if p["ok"] {
+        return "真实控制台 " + to_str(p["cols"]) + " 列 × " + to_str(p["rows"]) + " 行（自适应）"
+    }
+    return "探不到真控制台尺寸，兜底 " + to_str(default_cols()) + " 列 × " + to_str(default_rows()) + " 行"
+}
+
+## 屏幕行数：真控制台用真实值，探不到用 20
+def default_rows() {
+    var p = probe()
+    if p["ok"] {
+        return p["rows"]
+    }
+    return 20
+}
+
+## 屏幕列数：真控制台用真实值，探不到用 76
+def default_cols() {
+    var p = probe()
+    if p["ok"] {
+        return p["cols"]
+    }
+    return 76
+}
+
+def new_screen() {
+    return screen(default_rows(), default_cols())
+}
+
+def api() {
+    return [
+        ["esc", "esc()", "ESC 字符（chr(27)）"],
+        ["clear_seq", "clear_seq()", "清屏并回原点"],
+        ["goto", "goto(y, x)", "光标定位（0 基）"],
+        ["fg", "fg(code)", "前景色"],
+        ["rev", "rev()", "反显"],
+        ["cells_of", "cells_of(text, w)", "文本转字符格"],
+        ["row_text", "row_text(row)", "字符格转字符串"],
+        ["screen", "screen(rows, cols)", "造空屏"],
+        ["put", "put(scr, y, x, text, maxw)", "定位写入"],
+        ["fill", "fill(scr, y, x, h, w)", "空格填矩形"],
+        ["frame", "frame(scr, y, x, h, w, title)", "带标题边框窗口"],
+        ["body", "body(scr, y, x, h, w, lines, scroll)", "窗口内写多行"],
+        ["dialog", "dialog(scr, title, text, hint)", "居中对话框"],
+        ["render", "render(scr)", "整屏 ANSI 串"],
+        ["flush", "flush(scr)", "整屏打印"],
+        ["new_screen", "new_screen()", "默认尺寸空屏（自适应真控制台）"],
+        ["probe", "probe()", "探测真实控制台尺寸（带缓存）"],
+        ["size_text", "size_text()", "尺寸探测结果一行说明"],
+        ["api", "api()", "本模块函数表"]
+    ]
+}

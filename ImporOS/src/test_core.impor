@@ -1,0 +1,32 @@
+# 子系统测试：klog + vfs
+import klog
+import vfs
+
+var root = exedir() + "\\_testroot"
+var K = {"root": root, "cwd": "/", "vfs_ops": 0, "apps": [{"name": "help", "desc": "内置帮助"}], "devices": ["con", "kbd"], "procs": [], "frames": [0, 0, 0, 0]}
+
+klog.banner()
+klog.info("boot", "自检开始")
+klog.warn("vfs", "这是一条警告样例")
+
+vfs.init(K, root)
+print("A cwd=", K["cwd"])
+print("B list-home=", vfs.list(K, "/home"))
+vfs.write(K, "/home/a.txt", "hello\nworld\n")
+print("C read=", vfs.read(K, "/home/a.txt"))
+print("D exists=", vfs.exists(K, "/home/a.txt"), vfs.is_dir(K, "/home"), vfs.is_dir(K, "/home/a.txt"))
+print("E stat=", vfs.stat(K, "/home/a.txt"))
+print("F mkdir=", vfs.mkdir(K, "/home/docs/deep"))
+print("G list-docs=", vfs.list(K, "/home/docs"))
+vfs.write(K, "/home/docs/deep/x.txt", "1")
+print("H tree=", vfs.tree(K, "/home", 0, 2))
+print("I norm=", vfs.norm("/home/./docs/../docs/deep"), vfs.norm("/../../etc"))
+vfs.rename(K, "/home/a.txt", "/home/b.txt")
+print("J rename=", vfs.exists(K, "/home/b.txt"), vfs.exists(K, "/home/a.txt"))
+print("K remove=", vfs.remove(K, "/home/b.txt"), vfs.exists(K, "/home/b.txt"))
+print("L bin=", vfs.list(K, "/bin"))
+print("M proc=", vfs.read(K, "/proc/uptime"))
+print("N virt=", vfs.is_virtual("/proc/ps"), vfs.is_virtual("/home/x"))
+print("O base/dir=", vfs.base_name("/home/docs/deep"), vfs.dir_name("/home/docs/deep"))
+print("P host=", vfs.to_host("/home/a.txt"))
+print("Q stats=", klog.stats())

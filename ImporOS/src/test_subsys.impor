@@ -1,0 +1,43 @@
+# 子系统测试：mem / proc / syscall
+import klog
+import mem
+import proc
+import syscall
+
+var K = {"version": "1.0.0", "pages": 0, "tick": 0}
+
+mem.init(K, 128, 4)
+proc.init(K)
+syscall.init(K)
+
+var p1 = proc.spawn(K, "init", 3, 1)
+var p2 = proc.spawn(K, "shell", 4, 2)
+var p3 = proc.spawn(K, "idle", 1, 0)
+print("A pids=", p1, p2, p3)
+
+var a1 = mem.alloc(K, p1, 3)
+var a2 = mem.alloc(K, p2, 4)
+var a3 = mem.alloc(K, p3, 1)
+print("B alloc=", a1, a2, a3)
+print("C used=", mem.used(K), "free=", mem.free_pages(K), "holes=", mem.holes(K), "pct=", mem.percent(K))
+mem.report(K)
+
+var s = proc.step(K, 5)
+print("D step=", s, "current=", proc.current(K), "tick=", K["tick"])
+proc.report(K)
+
+var f = mem.free(K, p2)
+print("E freed=", f, "used=", mem.used(K))
+var ok = proc.kill(K, p3)
+print("F kill=", ok, "alive=", proc.alive(K))
+
+syscall.call(K, "sys_read")
+syscall.call(K, "sys_read")
+syscall.call(K, "sys_write")
+print("G total=", syscall.total(K), "busiest=", syscall.busiest(K))
+syscall.report(K)
+
+var bad = mem.alloc(K, p1, 200)
+print("H oom=", bad)
+print("I find=", proc.find(K, p1))
+print("J names=", proc.names(K))

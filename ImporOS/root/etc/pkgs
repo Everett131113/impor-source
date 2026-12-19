@@ -1,0 +1,3 @@
+# 名字|版本|指纹|说明
+base|0.9|f2f1d1f53c24e151b6a0ef4ac724a1948911bef68e98bb1c686afd4b34f76966|基础依赖包
+demo|1.0|ce28db07de8b4db50c8dde6e02bfc5229b40b8fc9158e8449332686acada9627|演示包，跑一段命令

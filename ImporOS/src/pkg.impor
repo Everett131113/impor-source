@@ -1,0 +1,299 @@
+# pkg.impor · 包管理器（P5）
+#
+# 目录约定：
+#   /repo/<包名>/main.imsh     本地仓库（源头，只读）
+#   /usr/pkg/<包名>/main.imsh  已安装
+#   /etc/pkgs                  注册表，一行一个：名字|版本|指纹|说明
+#
+# 包就是一个 .imsh 脚本，头部用注释声明元数据：
+#   # name: hello
+#   # version: 1.0
+#   # desc: 打招呼
+#   # deps: base
+# 正文是 ImporOS 命令，装完由 shell 逐行执行（pkg run）。
+#
+# 没有二进制包、没有压缩包：本系统只认明文本，指纹用 SHA-256 保证完整性。
+# 远程安装走 net.fetch，所以 `pkg install --url https://…/hello.imsh` 能直接拉。
+
+import vfs
+import lib
+import crypto
+import net
+import pathlib
+
+def repo_dir() {
+    return "/repo"
+}
+
+def install_dir() {
+    return "/usr/pkg"
+}
+
+def registry() {
+    return "/etc/pkgs"
+}
+
+## 初始化目录与注册表
+def init(K) {
+    if not vfs.exists(K, repo_dir()) {
+        vfs.mkdir(K, repo_dir())
+    }
+    if not vfs.exists(K, install_dir()) {
+        vfs.mkdir(K, install_dir())
+    }
+    if not vfs.exists(K, registry()) {
+        vfs.write(K, registry(), "# 名字|版本|指纹|说明\n")
+    }
+    return true
+}
+
+## 解析元数据（名字/版本/说明/依赖）
+def meta_of(text) {
+    var m = {"name": "", "version": "0", "desc": "", "deps": []}
+    for ln in strlines(text) {
+        var t = trim(ln)
+        if starts_with_probe(t, "# name:") {
+            m["name"] = trim(strcut(t, 7, len(t)))
+        } else if starts_with_probe(t, "# version:") {
+            m["version"] = trim(strcut(t, 10, len(t)))
+        } else if starts_with_probe(t, "# desc:") {
+            m["desc"] = trim(strcut(t, 7, len(t)))
+        } else if starts_with_probe(t, "# deps:") {
+            var raw = trim(strcut(t, 7, len(t)))
+            if len(raw) > 0 {
+                var items = []
+                for w in lib.split_char(raw, ",") {
+                    var s = trim(w)
+                    if len(s) > 0 {
+                        items = arrappend(items, s)
+                    }
+                }
+                m["deps"] = items
+            }
+        }
+    }
+    return m
+}
+
+def starts_with_probe(s, p) {
+    if len(s) < len(p) {
+        return false
+    }
+    if strcut(s, 0, len(p)) == p {
+        return true
+    }
+    return false
+}
+
+## 去掉头部注释，留正文
+def body_of(text) {
+    var out = []
+    for ln in strlines(text) {
+        if not starts_with_probe(trim(ln), "# name:") and not starts_with_probe(trim(ln), "# version:") and not starts_with_probe(trim(ln), "# desc:") and not starts_with_probe(trim(ln), "# deps:") {
+            out = arrappend(out, ln)
+        }
+    }
+    return strjoin(out, "\n")
+}
+
+## 读注册表为行数组
+def rows_of(K) {
+    var rows = []
+    if not vfs.exists(K, registry()) {
+        return rows
+    }
+    for ln in strlines(vfs.read(K, registry())) {
+        var t = trim(ln)
+        if len(t) > 0 and strcut(t, 0, 1) != "#" {
+            var f = lib.split_char(t, "|")
+            if len(f) >= 4 {
+                rows = arrappend(rows, {"name": f[0], "version": f[1], "sha": f[2], "desc": f[3]})
+            }
+        }
+    }
+    return rows
+}
+
+def save_rows(K, rows) {
+    var out = "# 名字|版本|指纹|说明"
+    for r in rows {
+        out = out + "\n" + r["name"] + "|" + r["version"] + "|" + r["sha"] + "|" + r["desc"]
+    }
+    vfs.write(K, registry(), out + "\n")
+    return true
+}
+
+## 查找已装包
+def find_row(rows, name) {
+    var hit = {"name": "", "version": "", "sha": "", "desc": ""}
+    for r in rows {
+        if r["name"] == name {
+            hit = r
+        }
+    }
+    return hit
+}
+
+def installed(K, name) {
+    for r in rows_of(K) {
+        if r["name"] == name {
+            return true
+        }
+    }
+    return false
+}
+
+## 本地仓库里有哪些包
+def available(K) {
+    var names = []
+    var d = vfs.list(K, repo_dir())
+    for n in d["dirs"] {
+        names = arrappend(names, n)
+    }
+    return names
+}
+
+## 安装一个包（含依赖，深度限 3）
+def install_depth(K, name, depth) {
+    if depth > 3 {
+        return {"ok": false, "msg": "依赖太深，可能成环"}
+    }
+    if installed(K, name) {
+        return {"ok": true, "msg": "已安装"}
+    }
+    var src = repo_dir() + "/" + name + "/main.imsh"
+    if not vfs.exists(K, src) {
+        return {"ok": false, "msg": "仓库里没有包 " + name}
+    }
+    var text = vfs.read(K, src)
+    var m = meta_of(text)
+    var i = 0
+    while i < len(m["deps"]) {
+        var dep = m["deps"][i]
+        var r = install_depth(K, dep, depth + 1)
+        if not r["ok"] {
+            return {"ok": false, "msg": "依赖 " + dep + " 装不上：" + r["msg"]}
+        }
+        i = i + 1
+    }
+    var dir = install_dir() + "/" + name
+    if not vfs.exists(K, dir) {
+        vfs.mkdir(K, dir)
+    }
+    var okw = vfs.write(K, dir + "/main.imsh", text)
+    if not okw {
+        return {"ok": false, "msg": "写不进 " + dir}
+    }
+    var sha = crypto.sha256(body_of(text))
+    var rows = rows_of(K)
+    if len(m["name"]) == 0 {
+        m["name"] = name
+    }
+    rows = arrappend(rows, {"name": name, "version": m["version"], "sha": sha, "desc": m["desc"]})
+    save_rows(K, rows)
+    return {"ok": true, "msg": "已安装 " + name + " " + m["version"] + "（" + to_str(len(rows)) + " 个包）"}
+}
+
+def install(K, name) {
+    return install_depth(K, name, 0)
+}
+
+## 从 URL 装：抓取明文本包，写进仓库再走本地安装
+def install_url(K, url) {
+    var res = net.fetch(url)
+    if not res["ok"] {
+        return {"ok": false, "msg": "下载失败：" + to_str(res["err"])}
+    }
+    var body = res["body"]
+    var m = meta_of(body)
+    var name = m["name"]
+    if len(name) == 0 {
+        name = "remote_" + to_str(len(available(K)) + 1)
+    }
+    var dir = repo_dir() + "/" + name
+    if not vfs.exists(K, dir) {
+        vfs.mkdir(K, dir)
+    }
+    vfs.write(K, dir + "/main.imsh", body)
+    return install(K, name)
+}
+
+## 卸载
+def remove(K, name) {
+    if not installed(K, name) {
+        return {"ok": false, "msg": "没装 " + name}
+    }
+    var rows = rows_of(K)
+    var keep = []
+    for r in rows {
+        if r["name"] != name {
+            keep = arrappend(keep, r)
+        }
+    }
+    save_rows(K, keep)
+    var f = install_dir() + "/" + name + "/main.imsh"
+    if vfs.exists(K, f) {
+        vfs.remove(K, f)
+    }
+    return {"ok": true, "msg": "已卸载 " + name}
+}
+
+## 校验指纹
+def verify(K, name) {
+    var row = find_row(rows_of(K), name)
+    if len(row["name"]) == 0 {
+        return {"ok": false, "msg": "没装 " + name}
+    }
+    var f = install_dir() + "/" + name + "/main.imsh"
+    if not vfs.exists(K, f) {
+        return {"ok": false, "msg": "文件不见了"}
+    }
+    var sha = crypto.sha256(body_of(vfs.read(K, f)))
+    if sha == row["sha"] {
+        return {"ok": true, "msg": "指纹一致 " + strcut(sha, 0, 12)}
+    }
+    return {"ok": false, "msg": "指纹不符：注册表 " + strcut(row["sha"], 0, 12) + " / 实测 " + strcut(sha, 0, 12)}
+}
+
+## 包的正文脚本（交给 shell 逐行执行）
+def script_of(K, name) {
+    var f = install_dir() + "/" + name + "/main.imsh"
+    if not vfs.exists(K, f) {
+        return ""
+    }
+    return body_of(vfs.read(K, f))
+}
+
+## 包信息
+def info(K, name) {
+    var row = find_row(rows_of(K), name)
+    if len(row["name"]) > 0 {
+        return row
+    }
+    var f = repo_dir() + "/" + name + "/main.imsh"
+    if vfs.exists(K, f) {
+        var m = meta_of(vfs.read(K, f))
+        return {"name": name, "version": m["version"], "sha": "未安装", "desc": m["desc"]}
+    }
+    return {"name": "", "version": "", "sha": "", "desc": ""}
+}
+
+def api() {
+    return [
+        ["init", "init(K)", "建目录与注册表"],
+        ["repo_dir", "repo_dir()", "仓库路径"],
+        ["install_dir", "install_dir()", "安装路径"],
+        ["meta_of", "meta_of(text)", "解析包头"],
+        ["body_of", "body_of(text)", "去头留正文"],
+        ["rows_of", "rows_of(K)", "注册表行"],
+        ["available", "available(K)", "仓库里有哪些包"],
+        ["install", "install(K, name)", "安装（含依赖）"],
+        ["install_url", "install_url(K, url)", "从 URL 安装"],
+        ["remove", "remove(K, name)", "卸载"],
+        ["verify", "verify(K, name)", "校验指纹"],
+        ["script_of", "script_of(K, name)", "取包脚本"],
+        ["info", "info(K, name)", "包信息"],
+        ["installed", "installed(K, name)", "是否已装"],
+        ["api", "api()", "本模块函数表"]
+    ]
+}

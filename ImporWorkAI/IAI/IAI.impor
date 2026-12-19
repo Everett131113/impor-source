@@ -1,0 +1,287 @@
+important<<DAY<<english("English"):
+// ============================================================
+// IAI — Impor 代码解释台（纯 Impor 实现，运行时不依赖 Python）
+// ------------------------------------------------------------
+// 用法：
+//   impor run IAI.impor 脚本.impor
+//   impor run IAI.impor -c "代码片段"
+// 功能：读入一段 Impor 代码，结合内建语法词典，逐句给出人话说明，
+//       并汇总程序总览与命中的词典条目。
+// 性能：词典启动时预载一次；源码单行扫描一次，不重复读文件。
+// ============================================================
+
+// ---------- 内建语法词典：关键字 ----------
+var KEYWORDS = {
+    "var": "声明一个变量并赋值",
+    "set": "给已有变量或对象属性重新赋值",
+    "const": "声明只读常量，之后不能再改写",
+    "readonly": "声明只读常量，之后不能再改写",
+    "def": "定义一个函数",
+    "return": "从函数返回一个值",
+    "if": "条件成立时执行对应分支",
+    "else": "前面条件都不成立时执行这里",
+    "elseif": "多分支：前面条件都不成立时再判断一次",
+    "elif": "elseif 的别名，多分支条件判断",
+    "while": "条件为真时反复执行循环体",
+    "for": "遍历数组或区间里的元素",
+    "in": "for 循环中连接循环变量与序列",
+    "of": "for 循环中 in 的别名",
+    "break": "跳出当前循环",
+    "continue": "跳过本轮，直接进入下一轮",
+    "import": "导入一个外部模块",
+    "from": "从指定模块引入符号",
+    "class": "定义一个类",
+    "new": "创建类的实例",
+    "super": "调用父类的构造方法",
+    "try": "尝试执行下面的语句，出错时进入 catch",
+    "catch": "捕获并处理 try 抛出的异常",
+    "finally": "无论是否出错都会执行的收尾块",
+    "raise": "主动抛出一个异常",
+    "assert": "断言条件成立，否则程序报错",
+    "match": "对表达式做模式匹配",
+    "case": "模式匹配中的一个分支",
+    "defer": "退出当前作用域时按后进先出执行",
+    "true": "布尔值：真",
+    "false": "布尔值：假",
+    "nil": "空值",
+    "null": "空值",
+    "none": "空值"
+}
+
+// ---------- 内建语法词典：常用内建函数 ----------
+var BUILTINS = {
+    "print": "在屏幕上输出内容，末尾换行",
+    "len": "返回数组或字符串的长度",
+    "int": "把值转换为整数",
+    "float": "把值转换为小数",
+    "str": "把值转换为字符串",
+    "abs": "取绝对值",
+    "round": "四舍五入取整",
+    "floor": "向下取整",
+    "ceil": "向上取整",
+    "min": "取最小值",
+    "max": "取最大值",
+    "append": "往数组末尾追加一个元素",
+    "arrappend": "往数组末尾追加一个元素",
+    "arrpop": "弹出数组末尾的元素",
+    "arrsort": "给数组排序",
+    "strsplit": "按分隔符把字符串切成数组",
+    "type": "返回值的类型名称",
+    "randi": "返回指定范围内的随机整数",
+    "rand": "返回 0 到 1 之间的随机小数"
+}
+
+
+def has_key(d, k)
+    for x in d
+        if x == k
+            return true
+    return false
+
+
+def ltrim(s)
+    var i = 0
+    var n = len(s)
+    while i < n and s[i] == " "
+        set i = i + 1
+    return strcut(s, i, n)
+
+
+def first_word(line)
+    var t = ltrim(line)
+    var parts = strsplit(t, " ")
+    if len(parts) > 0
+        return parts[0]
+    return ""
+
+
+def strip_comment(line)
+    var p1 = strfind(line, "//")
+    var p2 = strfind(line, "#")
+    var p = p1
+    if p < 0
+        set p = p2
+    if p2 >= 0 and (p < 0 or p2 < p)
+        set p = p2
+    if p >= 0
+        return strcut(line, 0, p)
+    return line
+
+
+def ids_of(line)
+    var out = []
+    var cur = ""
+    var i = 0
+    var n = len(line)
+    while i < n
+        var ch = line[i]
+        var is_id = (ch >= "a" and ch <= "z") or (ch >= "A" and ch <= "Z") or ch == "_" or (ch >= "0" and ch <= "9")
+        if is_id
+            set cur = cur + ch
+        else
+            if len(cur) > 0
+                arrappend(out, cur)
+                set cur = ""
+        set i = i + 1
+    if len(cur) > 0
+        arrappend(out, cur)
+    return out
+
+
+def classify(line)
+    var w = first_word(line)
+    if w == "print" or strfind(line, "print(") >= 0
+        return ["输出", "在屏幕上输出括号里的内容"]
+    if w == "def"
+        return ["函数", "定义一个函数，被调用时执行函数体"]
+    if w == "var" or w == "const" or w == "readonly" or w == "set"
+        return ["赋值", "把右侧表达式的结果保存到左侧变量"]
+    if w == "if"
+        return ["条件", "判断条件是否成立，成立时执行该分支"]
+    if w == "elseif" or w == "elif"
+        return ["条件", "前面条件都不成立时，再判断这一支"]
+    if w == "else"
+        return ["条件", "前面所有条件都不成立时，执行这里"]
+    if w == "while"
+        return ["循环", "条件为真时反复执行循环体"]
+    if w == "for"
+        return ["循环", "遍历序列，依次把元素赋给循环变量"]
+    if w == "return"
+        return ["返回", "把右侧表达式作为函数结果返回"]
+    if w == "break"
+        return ["控制", "跳出当前循环"]
+    if w == "continue"
+        return ["控制", "跳过本轮，进入下一轮"]
+    if w == "import" or w == "from"
+        return ["导入", "引入外部模块或其中的符号"]
+    if w == "class"
+        return ["类", "定义一个类"]
+    if w == "try"
+        return ["异常", "尝试执行下面的语句，出错则进入 catch"]
+    if w == "catch"
+        return ["异常", "捕获并处理异常"]
+    if w == "raise"
+        return ["异常", "主动抛出一个异常"]
+    if w == "assert"
+        return ["断言", "断言条件成立，否则程序报错"]
+    if w == "defer"
+        return ["延迟", "退出当前作用域时再执行这段语句"]
+    return ["语句", "一条表达式或普通语句"]
+
+
+def main()
+    var argv = args()
+    var target = ""
+    var inline = ""
+    var i = 0
+    while i < len(argv)
+        if argv[i] == "-c"
+            if i + 1 < len(argv)
+                set inline = argv[i + 1]
+        else
+            set target = argv[i]
+        set i = i + 1
+
+    var text = ""
+    var source_name = "<内联代码>"
+    if len(inline) > 0
+        set text = inline
+    else
+        if len(target) == 0
+            print("IAI · Impor 代码解释台")
+            print("用法：impor run IAI.impor 脚本.impor")
+            print("      impor run IAI.impor -c \"代码片段\"")
+            return
+        if fileexists(target) == false
+            print("找不到文件：" + target)
+            return
+        set text = fileread(target)
+        set source_name = target
+
+    var raw_lines = strsplit(text, "\n")
+    var ex_lines = []
+    var ex_kinds = []
+    var ex_texts = []
+    var used = {}
+
+    var c_func = 0
+    var c_assign = 0
+    var c_loop = 0
+    var c_cond = 0
+    var c_import = 0
+    var c_print = 0
+
+    var ln = 0
+    while ln < len(raw_lines)
+        var raw = raw_lines[ln]
+        var line = strip_comment(raw)
+        var w = first_word(line)
+        if len(w) > 0
+            var res = classify(line)
+            arrappend(ex_lines, ln + 1)
+            arrappend(ex_kinds, res[0])
+            arrappend(ex_texts, res[1])
+
+            if res[0] == "函数"
+                set c_func = c_func + 1
+            if res[0] == "赋值"
+                set c_assign = c_assign + 1
+            if res[0] == "循环"
+                set c_loop = c_loop + 1
+            if res[0] == "条件"
+                set c_cond = c_cond + 1
+            if res[0] == "导入"
+                set c_import = c_import + 1
+
+            var ids = ids_of(line)
+            var j = 0
+            while j < len(ids)
+                var name = ids[j]
+                var meaning = ""
+                if has_key(KEYWORDS, name)
+                    set meaning = KEYWORDS[name]
+                else
+                    if has_key(BUILTINS, name)
+                        set meaning = BUILTINS[name]
+                if len(meaning) > 0
+                    if has_key(used, name) == false
+                        set used[name] = meaning
+                set j = j + 1
+        set ln = ln + 1
+
+    // 汇总总览
+    var parts = []
+    if c_func > 0
+        arrappend(parts, "定义了 " + to_str(c_func) + " 个函数")
+    if c_assign > 0
+        arrappend(parts, "声明或赋值了 " + to_str(c_assign) + " 个变量")
+    if c_loop > 0
+        arrappend(parts, "包含 " + to_str(c_loop) + " 段循环")
+    if c_cond > 0
+        arrappend(parts, "包含 " + to_str(c_cond) + " 处条件判断")
+    if c_import > 0
+        arrappend(parts, "导入了 " + to_str(c_import) + " 个模块")
+
+    var summary = "这段代码没有可识别的可执行语句。"
+    if len(parts) > 0
+        var summary = "程序" + strjoin(parts, "；") + "。"
+
+    print("== IAI · Impor 代码解释 · " + source_name + " ==")
+    print("")
+    print("【总览】" + summary)
+    print("")
+    print("【逐句说明】")
+    var k = 0
+    while k < len(ex_lines)
+        print("L" + to_str(ex_lines[k]) + "  [" + ex_kinds[k] + "] " + ex_texts[k])
+        set k = k + 1
+    print("")
+    print("【词典速查】")
+    if len(used) == 0
+        print("（本片段没有命中词典中的关键字或内建函数）")
+    else
+        for name in used
+            print(name + " — " + used[name])
+
+
+main()

@@ -1,0 +1,2348 @@
+# ImporOS · 命令解释器（shell）
+#
+# 职责：提示符、切词、管道 |、重定向 > / <、分派到内建命令或用户态程序。
+# 输出统一走 console，所以任何命令都能被管道接住。
+
+import lib
+import console
+import textlib
+import mathlib
+import pathlib
+import fmtlib
+import crypto
+import libmap
+import test_lib
+import klog
+import vfs
+import mem
+import proc
+import syscall
+import apps
+import win
+import net
+import user
+import tui
+import drv
+import intr
+import edit
+import gui
+import pkg
+
+## 当前管道的标准输入（< 文件或上一段的输出）
+var g_in = ""
+
+## 统一输出口
+def say(text) {
+    console.out(text)
+}
+
+## 落盘前的路径护栏：合法返回空串，否则打印原因并返回原因
+def guard_path(path, who) {
+    var why = pathlib.valid_path(path)
+    if len(why) > 0 {
+        say("  " + who + ": 拒绝 " + path + " —— " + why)
+    }
+    return why
+}
+
+## 权限护栏：op 取 read / write；放行返回空串，拒绝时打印原因
+def guard_perm(K, path, op, who) {
+    var why = syscall.permit(K, path, op)
+    if len(why) > 0 {
+        say("  " + who + ": 拒绝 " + path + " —— " + why)
+    }
+    return why
+}
+
+
+
+## 命令表（help 用）
+def commands() {
+    return [
+        {"cmd": "help", "desc": "列出全部命令"},
+        {"cmd": "ver", "desc": "内核版本与后端信息"},
+        {"cmd": "pwd", "desc": "显示当前目录"},
+        {"cmd": "ls", "desc": "列目录（-l 显示大小）"},
+        {"cmd": "cd", "desc": "切换目录"},
+        {"cmd": "cat", "desc": "显示文件内容"},
+        {"cmd": "echo", "desc": "回显文本，可配合 > 写入文件"},
+        {"cmd": "touch", "desc": "新建空文件"},
+        {"cmd": "mkdir", "desc": "建目录"},
+        {"cmd": "rm", "desc": "删除（移入 .trash 回收站）"},
+        {"cmd": "mv", "desc": "改名 / 移动"},
+        {"cmd": "tree", "desc": "树形列目录"},
+        {"cmd": "stat", "desc": "查看文件类型与大小"},
+        {"cmd": "wc", "desc": "统计行/词/字符：wc [-l] [-w] [-c] [文件]"},
+        {"cmd": "grep", "desc": "按子串筛选行（-i 忽略大小写 -v 反选 -n 行号）"},
+        {"cmd": "head", "desc": "取前 N 行：head [-n N] [文件]"},
+        {"cmd": "tail", "desc": "取后 N 行：tail [-n N] [文件]"},
+        {"cmd": "sort", "desc": "按行排序（-r 降序 -n 按数值）"},
+        {"cmd": "uniq", "desc": "去掉相邻重复行"},
+        {"cmd": "cp", "desc": "复制文件：cp 源 目标"},
+        {"cmd": "du", "desc": "统计目录占用：du [路径]"},
+        {"cmd": "find", "desc": "递归查找：find [路径] [名字片段] [-d 深度]（默认 8，0=不限）"},
+        {"cmd": "lib", "desc": "浏览 ImporOS 库：lib [模块名]"},
+        {"cmd": "libtest", "desc": "跑库回归测试"},
+        {"cmd": "ps", "desc": "进程表（含外部真子进程作业）"},
+        {"cmd": "spawn", "desc": "启动一个内核调度进程：spawn 名字 [页数]"},
+        {"cmd": "run", "desc": "同步跑真子进程：run 程序 [参数]"},
+        {"cmd": "exec", "desc": "跑任意 Windows 程序 / cmd 命令：exec <整行命令>"},
+        {"cmd": "bg", "desc": "后台跑任意 Windows 命令：bg <整行命令>"},
+        {"cmd": "net", "desc": "网络栈状态（Winsock）"},
+        {"cmd": "dns", "desc": "域名解析：dns <域名>"},
+        {"cmd": "http", "desc": "取网页：http [-h 只看头] <url>"},
+        {"cmd": "wget", "desc": "下载到文件：wget <url> <路径>"},
+        {"cmd": "serve", "desc": "起 HTTP：serve [端口] [请求数，0=不限]"},
+        {"cmd": "login", "desc": "切换会话：login <用户> [口令]"},
+        {"cmd": "logout", "desc": "回到 root 会话"},
+        {"cmd": "whoami", "desc": "当前用户与角色"},
+        {"cmd": "su", "desc": "用口令切到别的账户：su <用户> [口令]"},
+        {"cmd": "useradd", "desc": "建账户（root）：useradd <名字> <角色> [口令]"},
+        {"cmd": "userdel", "desc": "删账户（root）：userdel <名字>"},
+        {"cmd": "passwd", "desc": "改口令（root）：passwd <名字> <新口令>"},
+        {"cmd": "users", "desc": "列账户与角色"},
+        {"cmd": "chown", "desc": "改属主（root）：chown <路径> <用户>"},
+{"cmd": "chmod", "desc": "改权限位：chmod <644|rwxr-xr-x> <路径>"},
+{"cmd": "hash", "desc": "SHA-256：hash <文本> 或 hash -f <文件>"},
+        {"cmd": "edit", "desc": "文本编辑器：edit <文件>（交互）  edit -b <文件> <命令>…"},
+        {"cmd": "gui", "desc": "图形界面：gui [demo|text|size|paint|win [标题]|msg <文本>]"},
+        {"cmd": "drv", "desc": "设备驱动：drv [list|probe|stats|read <设备>|ioctl <设备> <命令> <参数>]"},
+        {"cmd": "intr", "desc": "中断：intr [stats|step|mask <irq> on|off|fire <irq>]"},
+        {"cmd": "pkg", "desc": "包管理：pkg [list|avail|install <名>|install --url <url>|remove|info|verify|run]"},
+        {"cmd": "start", "desc": "异步起真子进程：start 程序 [参数]，用 wait 收结果"},
+        {"cmd": "wait", "desc": "等外部作业结束：wait <作业号>"},
+        {"cmd": "kill", "desc": "结束进程：kill <pid>"},
+        {"cmd": "mem", "desc": "内存页框统计"},
+        {"cmd": "free", "desc": "空闲页数"},
+        {"cmd": "sysmon", "desc": "系统总览"},
+        {"cmd": "syscall", "desc": "系统调用表与次数"},
+        {"cmd": "dmesg", "desc": "内核日志"},
+        {"cmd": "uptime", "desc": "开机时长"},
+        {"cmd": "date", "desc": "当前时间"},
+        {"cmd": "history", "desc": "命令历史"},
+        {"cmd": "calc", "desc": "表达式计算"},
+        {"cmd": "count", "desc": "文本统计"},
+        {"cmd": "note", "desc": "记一条笔记"},
+        {"cmd": "hello", "desc": "示例程序"},
+        {"cmd": "clear", "desc": "清屏"},
+        {"cmd": "exit", "desc": "退出（关机）"}
+    ]
+}
+
+## 提示符
+def prompt_text(K) {
+    var p = K["cwd"]
+    if len(p) == 0 {
+        p = "/"
+    }
+    var tag = "$ "
+    if K["role"] == "root" {
+        tag = "# "
+    }
+    return K["user"] + "@imporos:" + p + tag
+}
+
+## 切词：支持引号，> < | 单独成词（实现委托 textlib）
+def tokenize(line) {
+    return textlib.tokens(line)
+}
+
+## 执行一整行：a | b | c > out，首段可用 < in
+def exec_line(K, line) {
+    var t = trim(line)
+    if len(t) == 0 {
+        return 0
+    }
+    K["_cmdline"] = t
+    K["history"] = arrappend(K["history"], t)
+    if len(K["history"]) > 60 {
+        K["history"] = lib.drop_first(K["history"])
+    }
+    var tokens = tokenize(t)
+    if len(tokens) == 0 {
+        return 0
+    }
+    # 按 | 切成段
+    var segs = []
+    var seg = []
+    var i = 0
+    while i < len(tokens) {
+        if tokens[i] == "|" {
+            segs = arrappend(segs, seg)
+            seg = []
+        } else {
+            seg = arrappend(seg, tokens[i])
+        }
+        i = i + 1
+    }
+    segs = arrappend(segs, seg)
+    var s = 0
+    while s < len(segs) {
+        if len(segs[s]) == 0 {
+            say("  shell: 管道两边都要有命令")
+            return 1
+        }
+        s = s + 1
+    }
+    # 每段摘出 < 与 >，得到纯命令词表
+    var cmds = []
+    var stdin_text = ""
+    var out_path = ""
+    var out_append = false
+    var si = 0
+    while si < len(segs) {
+        var words = []
+        var sg = segs[si]
+        var j = 0
+        while j < len(sg) {
+            var w = sg[j]
+            if w == "<" {
+                if si > 0 {
+                    say("  shell: < 只能用在第一段")
+                    return 1
+                }
+                if j + 1 >= len(sg) {
+                    say("  shell: < 后面缺少文件名")
+                    return 1
+                }
+                var in_path = vfs.resolve(K, sg[j + 1])
+                if not vfs.exists(K, in_path) {
+                    say("  shell: 没有这个文件 " + in_path)
+                    return 1
+                }
+                stdin_text = syscall.rd(K, in_path)
+                j = j + 2
+            } else if w == ">" or w == ">>" {
+                if si < len(segs) - 1 {
+                    say("  shell: 重定向只能用在最后一段")
+                    return 1
+                }
+                if j + 1 >= len(sg) {
+                    say("  shell: 重定向后面缺少文件名")
+                    return 1
+                }
+                out_path = sg[j + 1]
+                out_append = w == ">>"
+                j = j + 2
+            } else {
+                words = arrappend(words, w)
+                j = j + 1
+            }
+        }
+        if len(words) == 0 {
+            say("  shell: 缺少命令")
+            return 1
+        }
+        cmds = arrappend(cmds, words)
+        si = si + 1
+    }
+    # 逐段执行，段间用输出当输入
+    var rc = 0
+    var piped = stdin_text
+    var ci = 0
+    while ci < len(cmds) {
+        var words2 = cmds[ci]
+        var name = words2[0]
+        var args = lib.slice_arr(words2, 1, len(words2))
+        global set g_in = piped
+        console.begin_capture()
+        rc = dispatch(K, name, args)
+        var captured = console.end_capture()
+        if console.truncated() {
+            captured = captured + "（管道输出超过 " + to_str(div(console.limit(), 1048576)) + " MB，已截断）\n"
+        }
+        if ci == len(cmds) - 1 {
+            if len(out_path) > 0 {
+                var path = vfs.resolve(K, out_path)
+                if len(guard_path(path, "重定向")) > 0 {
+                    global set g_in = ""
+                    return 1
+                }
+                if len(guard_perm(K, path, "write", "重定向")) > 0 {
+                    global set g_in = ""
+                    return 1
+                }
+                var wrote = false
+                if out_append {
+                    var old = syscall.rd(K, path)
+                    wrote = syscall.wr(K, path, old + captured)
+                } else {
+                    wrote = syscall.wr(K, path, captured)
+                }
+                if wrote {
+                    console.out("  已写入 " + path + "（" + to_str(len(captured)) + " 字节）")
+                } else {
+                    console.out("  shell: 写入失败 " + path)
+                    global set g_in = ""
+                    return 1
+                }
+            } else {
+                console.pour(captured)
+            }
+        } else {
+            if rc != 0 {
+                console.pour(captured)
+                break
+            }
+            piped = captured
+        }
+        ci = ci + 1
+    }
+    global set g_in = ""
+    return rc
+}
+
+## 分派：先看内建，再看 /bin 里的用户态程序
+def dispatch(K, name, args) {
+    if name == "help" {
+        return cmd_help(K, args)
+    }
+    if name == "ver" {
+        return cmd_ver(K, args)
+    }
+    if name == "pwd" {
+        return cmd_pwd(K, args)
+    }
+    if name == "ls" or name == "dir" {
+        return cmd_ls(K, args)
+    }
+    if name == "cd" {
+        return cmd_cd(K, args)
+    }
+    if name == "cat" or name == "type" {
+        return cmd_cat(K, args)
+    }
+    if name == "echo" {
+        return cmd_echo(K, args)
+    }
+    if name == "touch" {
+        return cmd_touch(K, args)
+    }
+    if name == "mkdir" {
+        return cmd_mkdir(K, args)
+    }
+    if name == "rm" or name == "del" {
+        return cmd_rm(K, args)
+    }
+    if name == "mv" {
+        return cmd_mv(K, args)
+    }
+    if name == "tree" {
+        return cmd_tree(K, args)
+    }
+    if name == "stat" {
+        return cmd_stat(K, args)
+    }
+    if name == "wc" {
+        return cmd_wc(K, args)
+    }
+    if name == "grep" {
+        return cmd_grep(K, args)
+    }
+    if name == "head" {
+        return cmd_head(K, args)
+    }
+    if name == "tail" {
+        return cmd_tail(K, args)
+    }
+    if name == "sort" {
+        return cmd_sort(K, args)
+    }
+    if name == "uniq" {
+        return cmd_uniq(K, args)
+    }
+    if name == "cp" {
+        return cmd_cp(K, args)
+    }
+    if name == "du" {
+        return cmd_du(K, args)
+    }
+    if name == "find" {
+        return cmd_find(K, args)
+    }
+    if name == "lib" {
+        return cmd_lib(K, args)
+    }
+    if name == "libtest" {
+        return cmd_libtest(K, args)
+    }
+    if name == "ps" {
+        syscall.call(K, "sys_getpid")
+        proc.report(K)
+        jobs_report(K)
+        return 0
+    }
+    if name == "spawn" {
+        return cmd_spawn(K, args)
+    }
+    if name == "run" {
+        return cmd_run(K, args)
+    }
+    if name == "exec" {
+        return cmd_exec(K, args)
+    }
+    if name == "bg" {
+        return cmd_bg(K, args)
+    }
+    if name == "net" {
+        return cmd_net(K, args)
+    }
+    if name == "dns" {
+        return cmd_dns(K, args)
+    }
+    if name == "http" or name == "fetch" {
+        return cmd_http(K, args)
+    }
+    if name == "wget" {
+        return cmd_wget(K, args)
+    }
+    if name == "serve" {
+        return cmd_serve(K, args)
+    }
+    if name == "login" {
+        return cmd_login(K, args)
+    }
+    if name == "logout" {
+        return cmd_logout(K, args)
+    }
+    if name == "whoami" {
+        return cmd_whoami(K, args)
+    }
+    if name == "su" {
+        return cmd_su(K, args)
+    }
+    if name == "useradd" {
+        return cmd_useradd(K, args)
+    }
+    if name == "userdel" {
+        return cmd_userdel(K, args)
+    }
+    if name == "passwd" {
+        return cmd_passwd(K, args)
+    }
+    if name == "users" {
+        return cmd_users(K, args)
+    }
+    if name == "chown" {
+        return cmd_chown(K, args)
+    }
+    if name == "chmod" {
+        return cmd_chmod(K, args)
+    }
+    if name == "hash" {
+        return cmd_hash(K, args)
+    }
+        if name == "edit" {
+            return cmd_edit(K, args)
+        }
+        if name == "gui" {
+            return cmd_gui(K, args)
+        }
+        if name == "drv" {
+            return cmd_drv(K, args)
+        }
+        if name == "intr" {
+            return cmd_intr(K, args)
+        }
+        if name == "pkg" {
+            return cmd_pkg(K, args)
+        }
+    if name == "start" {
+        return cmd_start(K, args)
+    }
+    if name == "wait" {
+        return cmd_wait(K, args)
+    }
+    if name == "kill" {
+        return cmd_kill(K, args)
+    }
+    if name == "mem" {
+        mem.report(K)
+        return 0
+    }
+    if name == "free" {
+        console.out("  空闲 " + to_str(mem.free_pages(K)) + " 页 / 共 " + to_str(len(K["frames"])) + " 页")
+        return 0
+    }
+    if name == "sysmon" {
+        return apps.run(K, "sysmon", args)
+    }
+    if name == "syscall" {
+        syscall.report(K)
+        return 0
+    }
+    if name == "dmesg" {
+        for line2 in klog.dmesg_lines() {
+            say(line2)
+        }
+        return 0
+    }
+    if name == "uptime" {
+        console.out("  已运行 " + to_str(div(int(clock() * 1000), 1000)) + " 秒")
+        return 0
+    }
+    if name == "date" {
+        console.out("  " + trim(now()))
+        return 0
+    }
+    if name == "history" {
+        var n = 1
+        for h in K["history"] {
+            say("  " + lib.lpad(n, 3) + "  " + h)
+            n = n + 1
+        }
+        return 0
+    }
+    if name == "clear" or name == "cls" {
+        var z = 0
+        while z < 40 {
+            console.out("")
+            z = z + 1
+        }
+        return 0
+    }
+    if name == "exit" or name == "shutdown" or name == "halt" {
+        K["halted"] = true
+        console.out("")
+        console.out("  正在关机：结束剩余进程，刷写日志 ...")
+        for p in proc.names(K) {
+            klog.info("shutdown", "结束进程 " + p)
+        }
+        console.out("  已关机。感谢使用 ImporOS。")
+        return 0
+    }
+    if name == "calc" or name == "count" or name == "note" or name == "hello" or name == "sysmon" {
+        return apps.run(K, name, args)
+    }
+    say("  shell: 未知命令 " + name + "，输入 help 查看可用命令")
+    return 127
+}
+
+# ---------------------------------------------------------------- 内建命令
+
+# ---------------------------------------------------------------- 管道 / 文本工具
+
+## 取输入：给了文件读文件，否则用管道输入
+def take_input(K, file, who) {
+    if len(file) == 0 {
+        return {"ok": true, "text": g_in, "label": "(标准输入)"}
+    }
+    var p = vfs.resolve(K, file)
+    if not vfs.exists(K, p) {
+        say("  " + who + ": " + p + " 不存在")
+        return {"ok": false, "text": "", "label": p}
+    }
+    if vfs.is_dir(K, p) {
+        say("  " + who + ": " + p + " 是目录")
+        return {"ok": false, "text": "", "label": p}
+    }
+    return {"ok": true, "text": syscall.rd(K, p), "label": p}
+}
+
+## 解析 [-n N] [文件]
+def parse_n_file(args, defn) {
+    var n = defn
+    var file = ""
+    var i = 0
+    while i < len(args) {
+        var a = args[i]
+        if a == "-n" and i + 1 < len(args) {
+            n = lib.parse_int(args[i + 1], defn)
+            i = i + 2
+        } else if lib.starts_with(a, "-") and textlib.only_digits(textlib.strip_prefix(a, "-")) {
+            n = lib.parse_int(textlib.strip_prefix(a, "-"), defn)
+            i = i + 1
+        } else {
+            file = a
+            i = i + 1
+        }
+    }
+    return {"n": n, "file": file}
+}
+
+def cmd_wc(K, args) {
+    var show_l = false
+    var show_w = false
+    var show_c = false
+    var file = ""
+    for a in args {
+        if a == "-l" {
+            show_l = true
+        } else if a == "-w" {
+            show_w = true
+        } else if a == "-c" {
+            show_c = true
+        } else if not lib.starts_with(a, "-") {
+            file = a
+        }
+    }
+    var r = take_input(K, file, "wc")
+    if not r["ok"] {
+        return 1
+    }
+    var lines = textlib.count_lines(r["text"])
+    var w = textlib.count_words(r["text"])
+    var c = len(r["text"])
+    if show_l or show_w or show_c {
+        var out = ""
+        if show_l {
+            out = out + lib.lpad(lines, 7)
+        }
+        if show_w {
+            out = out + lib.lpad(w, 8)
+        }
+        if show_c {
+            out = out + lib.lpad(c, 9)
+        }
+        say(out + "  " + r["label"])
+        return 0
+    }
+    say("  " + lib.lpad(lines, 6) + lib.lpad(w, 8) + lib.lpad(c, 9) + "  " + r["label"])
+    return 0
+}
+
+def cmd_grep(K, args) {
+    var icase = false
+    var inv = false
+    var num = false
+    var pattern = ""
+    var file = ""
+    for a in args {
+        if a == "-i" {
+            icase = true
+        } else if a == "-v" {
+            inv = true
+        } else if a == "-n" {
+            num = true
+        } else if len(pattern) == 0 {
+            pattern = a
+        } else if len(file) == 0 {
+            file = a
+        }
+    }
+    if len(pattern) == 0 {
+        say("  用法：grep [-i] [-v] [-n] 模式 [文件]")
+        return 1
+    }
+    var r = take_input(K, file, "grep")
+    if not r["ok"] {
+        return 1
+    }
+    var pat = pattern
+    if icase {
+        pat = lower(pat)
+    }
+    var n = 0
+    var hits = 0
+    for ln in textlib.lines_trim(r["text"]) {
+        n = n + 1
+        var hay = ln
+        if icase {
+            hay = lower(ln)
+        }
+        var is_hit = lib.contains(hay, pat)
+        if inv {
+            is_hit = not is_hit
+        }
+        if is_hit {
+            if num {
+                say(lib.lpad(n, 4) + ": " + ln)
+            } else {
+                say(ln)
+            }
+            hits = hits + 1
+        }
+    }
+    return 0
+}
+
+def cmd_head(K, args) {
+    var o = parse_n_file(args, 10)
+    var r = take_input(K, o["file"], "head")
+    if not r["ok"] {
+        return 1
+    }
+    var n = 0
+    for ln in textlib.lines_trim(r["text"]) {
+        if n < o["n"] {
+            say(ln)
+            n = n + 1
+        }
+    }
+    return 0
+}
+
+def cmd_tail(K, args) {
+    var o = parse_n_file(args, 10)
+    var r = take_input(K, o["file"], "tail")
+    if not r["ok"] {
+        return 1
+    }
+    var arr = textlib.lines_trim(r["text"])
+    var start = len(arr) - o["n"]
+    if start < 0 {
+        start = 0
+    }
+    var i = start
+    while i < len(arr) {
+        say(arr[i])
+        i = i + 1
+    }
+    return 0
+}
+
+def cmd_sort(K, args) {
+    var desc = false
+    var numeric = false
+    var file = ""
+    for a in args {
+        if a == "-r" {
+            desc = true
+        } else if a == "-n" {
+            numeric = true
+        } else if not lib.starts_with(a, "-") {
+            file = a
+        }
+    }
+    var r = take_input(K, file, "sort")
+    if not r["ok"] {
+        return 1
+    }
+    var arr = textlib.lines_trim(r["text"])
+    var i = 1
+    while i < len(arr) {
+        var cur = arr[i]
+        var j = i - 1
+        while j >= 0 {
+            var move = false
+            if numeric {
+                if lib.parse_int(arr[j], 0) > lib.parse_int(cur, 0) {
+                    move = true
+                }
+            } else if arr[j] > cur {
+                move = true
+            }
+            if not move {
+                break
+            }
+            arr[j + 1] = arr[j]
+            j = j - 1
+        }
+        arr[j + 1] = cur
+        i = i + 1
+    }
+    if desc {
+        arr = lib.rev_arr(arr)
+    }
+    for ln in arr {
+        say(ln)
+    }
+    return 0
+}
+
+def cmd_uniq(K, args) {
+    var file = ""
+    if len(args) > 0 {
+        file = args[0]
+    }
+    var r = take_input(K, file, "uniq")
+    if not r["ok"] {
+        return 1
+    }
+    var prev = ""
+    var first = true
+    for ln in textlib.lines_trim(r["text"]) {
+        if first or ln != prev {
+            say(ln)
+        }
+        prev = ln
+        first = false
+    }
+    return 0
+}
+
+def cmd_cp(K, args) {
+    if len(args) < 2 {
+        say("  用法：cp <源> <目标>")
+        return 1
+    }
+    var from_p = vfs.resolve(K, args[0])
+    if not vfs.exists(K, from_p) {
+        say("  cp: " + from_p + " 不存在")
+        return 1
+    }
+    if vfs.is_dir(K, from_p) {
+        say("  cp: 暂不支持复制目录")
+        return 1
+    }
+    var to_p = vfs.resolve(K, args[1])
+    if vfs.is_dir(K, to_p) {
+        to_p = pathlib.join(to_p, vfs.base_name(from_p))
+    }
+    if vfs.exists(K, to_p) {
+        say("  cp: " + to_p + " 已存在，请换个目标名")
+        return 1
+    }
+    if len(guard_path(to_p, "cp")) > 0 {
+        return 1
+    }
+    if len(guard_perm(K, from_p, "read", "cp")) > 0 {
+        return 1
+    }
+    if len(guard_perm(K, to_p, "write", "cp")) > 0 {
+        return 1
+    }
+    var text = syscall.rd(K, from_p)
+    if syscall.wr(K, to_p, text) {
+        say("  已复制 " + from_p + " → " + to_p + "（" + to_str(len(text)) + " 字节）")
+        return 0
+    }
+    say("  cp: 写入失败 " + to_p)
+    return 1
+}
+
+def child_of(base, nm) {
+    if base == "/" {
+        return "/" + nm
+    }
+    return base + "/" + nm
+}
+
+def size_of(K, path) {
+    if not vfs.exists(K, path) {
+        return 0
+    }
+    if not vfs.is_dir(K, path) {
+        return len(syscall.rd(K, path))
+    }
+    var total = 0
+    var d = syscall.ls_dir(K, path)
+    for f in d["files"] {
+        total = total + len(syscall.rd(K, child_of(path, f)))
+    }
+    for sub in d["dirs"] {
+        total = total + size_of(K, child_of(path, sub))
+    }
+    return total
+}
+
+def cmd_du(K, args) {
+    var target = "."
+    if len(args) > 0 {
+        target = args[0]
+    }
+    var p = vfs.resolve(K, target)
+    if not vfs.exists(K, p) {
+        say("  du: " + p + " 不存在")
+        return 1
+    }
+    var total = size_of(K, p)
+    say("  " + lib.lpad(lib.fmt_bytes(total), 10) + "  " + p)
+    return 0
+}
+
+def find_paths(K, path, pat, depth, maxd) {
+    var out = []
+    var d = syscall.ls_dir(K, path)
+    for f in d["files"] {
+        var fp = child_of(path, f)
+        if len(pat) == 0 or lib.contains(f, pat) {
+            out = arrappend(out, fp)
+        }
+    }
+    for sub in d["dirs"] {
+        var sp = child_of(path, sub)
+        if len(pat) == 0 or lib.contains(sub, pat) {
+            out = arrappend(out, sp)
+        }
+        if maxd <= 0 or depth + 1 < maxd {
+            for x in find_paths(K, sp, pat, depth + 1, maxd) {
+                out = arrappend(out, x)
+            }
+        }
+    }
+    return out
+}
+
+def cmd_find(K, args) {
+    var target = "."
+    var pat = ""
+    var maxd = 8
+    var got_target = false
+    var i = 0
+    while i < len(args) {
+        var a = args[i]
+        if a == "-d" and i + 1 < len(args) {
+            maxd = lib.parse_int(args[i + 1], 8)
+            i = i + 2
+        } else if not got_target {
+            target = a
+            got_target = true
+            i = i + 1
+        } else if len(pat) == 0 {
+            pat = a
+            i = i + 1
+        } else {
+            i = i + 1
+        }
+    }
+    if maxd < 0 {
+        maxd = 0
+    }
+    var p = vfs.resolve(K, target)
+    if not vfs.exists(K, p) {
+        say("  find: " + p + " 不存在")
+        return 1
+    }
+    var list = find_paths(K, p, pat, 0, maxd)
+    var n = 0
+    for x in list {
+        say("  " + x)
+        n = n + 1
+    }
+    if maxd > 0 {
+        say("  共 " + to_str(n) + " 项（深度上限 " + to_str(maxd) + "，-d 0 表示不限）")
+    } else {
+        say("  共 " + to_str(n) + " 项（深度不限）")
+    }
+    return 0
+}
+
+def cmd_lib(K, args) {
+    var mod_name = ""
+    if len(args) > 0 {
+        mod_name = args[0]
+    }
+    if len(mod_name) == 0 {
+        say("")
+        say("  ImporOS 公共库  v" + libmap.version() + "   共 " + to_str(libmap.total_funcs()) + " 个函数")
+        var rows = []
+        for m in libmap.modules() {
+            rows = arrappend(rows, [m["name"], to_str(m["count"]), m["title"], m["desc"]])
+        }
+        fmtlib.table_auto(["模块", "函数", "名称", "说明"], rows)
+        say("")
+        say("  用 lib <模块> 查看函数表；libtest 跑库回归。")
+        return 0
+    }
+    if mod_name == "all" {
+        for m in libmap.modules() {
+            say("")
+            say("  " + m["name"] + " · " + m["title"] + " · " + to_str(m["count"]) + " 个函数")
+            var all_rows = []
+            for f in m["api"] {
+                all_rows = arrappend(all_rows, [f[0], f[1], f[2]])
+            }
+            fmtlib.table_auto(["名字", "签名", "说明"], all_rows)
+        }
+        return 0
+    }
+    var m2 = libmap.find(mod_name)
+    if len(m2) == 0 {
+        say("  lib: 没有模块 " + mod_name + "（可选 " + textlib.join(libmap.names(), " / ") + " 或 all）")
+        return 1
+    }
+    say("")
+    say("  " + m2["name"] + " · " + m2["title"] + " · " + to_str(m2["count"]) + " 个函数")
+    say("  " + m2["desc"])
+    var rows2 = []
+    for f2 in m2["api"] {
+        rows2 = arrappend(rows2, [f2[0], f2[1], f2[2]])
+    }
+    fmtlib.table_auto(["名字", "签名", "说明"], rows2)
+    return 0
+}
+
+def cmd_libtest(K, args) {
+    var r = test_lib.run()
+    say("")
+    say("  库回归：通过 " + to_str(r["pass"]) + " 项，失败 " + to_str(r["fail"]) + " 项")
+    if r["fail"] == 0 {
+        say("  ImporOS 公共库全部正常。")
+        return 0
+    }
+    say("  有断言未通过，请查看上面的失败行。")
+    return 1
+}
+
+def cmd_help(K, args) {
+    say("")
+    say("  ImporOS 命令表")
+    say("  " + lib.rpad("命令", 12) + "说明")
+    say("  " + "--------------------------------------------------------")
+    for c in commands() {
+        say("  " + lib.rpad(c["cmd"], 12) + c["desc"])
+    }
+    say("")
+    say("  提示：命令可串联 —— ls / | grep home、cat a.txt | wc -l、ls | head -n 3")
+    say("        输出可用 > 文件 保存，输入可用 < 文件（或管道）喂给下一条命令。")
+    say("  内置程序位于 /bin：ls /bin 查看。")
+    say("")
+    return 0
+}
+
+def cmd_ver(K, args) {
+    say("")
+    say("  ImporOS 版本   " + K["version"])
+    say("  内核后端      Impor (I++) C 后端（gcc 自举编译，零 Python 依赖）")
+    say("  文件系统      / 真实目录，" + " /bin /dev /proc 为虚拟挂载")
+    say("  页面大小      4 KB    页框 " + to_str(len(K["frames"])) + " 个")
+    say("  进程上限      无硬限制（当前 " + to_str(proc.alive(K)) + " 个）")
+    say("  编译时间      " + K["started_at"])
+    say("")
+    return 0
+}
+
+def cmd_pwd(K, args) {
+    say("  " + K["cwd"])
+    return 0
+}
+
+def cmd_ls(K, args) {
+    var long = false
+    var targets = []
+    for a in args {
+        if a == "-l" {
+            long = true
+        } else {
+            targets = arrappend(targets, a)
+        }
+    }
+    if len(targets) == 0 {
+        targets = arrappend(targets, ".")
+    }
+    for t in targets {
+        var path = vfs.resolve(K, t)
+        if not vfs.exists(K, path) {
+            say("  ls: " + path + " 不存在")
+            continue
+        }
+        if vfs.is_dir(K, path) {
+            var d = syscall.ls_dir(K, path)
+            say("")
+            say("  " + path + "   (" + to_str(len(d["dirs"])) + " 目录 / " + to_str(len(d["files"])) + " 文件)")
+            for sub in d["dirs"] {
+                say("  [+] " + sub)
+            }
+            for f in d["files"] {
+                if long {
+                    var sz = 0
+                    if not vfs.is_dir(K, path + "/" + f) {
+                        sz = len(syscall.rd(K, path + "/" + f))
+                    }
+                    say("      " + lib.rpad(f, 26) + lib.lpad(sz, 9) + " B")
+                } else {
+                    say("      " + f)
+                }
+            }
+            say("")
+        } else {
+            var st = syscall.st(K, path)
+            say("  " + lib.rpad(vfs.base_name(path), 26) + lib.lpad(st["size"], 9) + " B")
+        }
+    }
+    return 0
+}
+
+def cmd_cd(K, args) {
+    var t = "."
+    if len(args) > 0 {
+        t = args[0]
+    }
+    var path = vfs.resolve(K, t)
+    if not vfs.exists(K, path) {
+        say("  cd: " + path + " 不存在")
+        return 1
+    }
+    if not vfs.is_dir(K, path) {
+        say("  cd: " + path + " 不是目录")
+        return 1
+    }
+    syscall.invoke(K, "sys_chdir", [path])
+    return 0
+}
+
+def cmd_cat(K, args) {
+    if len(args) == 0 {
+        if len(g_in) == 0 {
+            say("  用法：cat <文件>  或  cat 配合管道/<")
+            return 1
+        }
+        for ln2 in textlib.lines_trim(g_in) {
+            say(ln2)
+        }
+        return 0
+    }
+    for a in args {
+        var path = vfs.resolve(K, a)
+        if not vfs.exists(K, path) {
+            say("  cat: " + path + " 不存在")
+            continue
+        }
+        if vfs.is_dir(K, path) {
+            say("  cat: " + path + " 是目录")
+            continue
+        }
+        var text = syscall.rd(K, path)
+        for ln in textlib.lines_trim(text) {
+            say(ln)
+        }
+    }
+    return 0
+}
+
+def cmd_echo(K, args) {
+    var s = ""
+    var i = 0
+    while i < len(args) {
+        if i > 0 {
+            s = s + " "
+        }
+        s = s + args[i]
+        i = i + 1
+    }
+    say(s)
+    return 0
+}
+
+def cmd_touch(K, args) {
+    if len(args) == 0 {
+        say("  用法：touch <文件>")
+        return 1
+    }
+    var path = vfs.resolve(K, args[0])
+    if len(guard_path(path, "touch")) > 0 {
+        return 1
+    }
+    if len(guard_perm(K, path, "write", "touch")) > 0 {
+        return 1
+    }
+    if vfs.exists(K, path) {
+        say("  " + path + " 已存在，未改动")
+        return 0
+    }
+    if syscall.wr(K, path, "") {
+        say("  已创建 " + path)
+        return 0
+    }
+    say("  touch: 创建失败 " + path)
+    return 1
+}
+
+def cmd_mkdir(K, args) {
+    if len(args) == 0 {
+        say("  用法：mkdir <目录>")
+        return 1
+    }
+    for a in args {
+        var path = vfs.resolve(K, a)
+        if len(guard_path(path, "mkdir")) > 0 {
+            continue
+        }
+        if len(guard_perm(K, path, "write", "mkdir")) > 0 {
+            continue
+        }
+        if vfs.exists(K, path) {
+            say("  mkdir: " + path + " 已存在")
+        } else if syscall.mk(K, path) {
+            say("  已创建目录 " + path)
+        } else {
+            say("  mkdir: 创建失败 " + path)
+        }
+    }
+    return 0
+}
+
+def cmd_rm(K, args) {
+    if len(args) == 0 {
+        say("  用法：rm <路径>")
+        return 1
+    }
+    for a in args {
+        var path = vfs.resolve(K, a)
+        if path == "/" {
+            say("  rm: 拒绝删除根目录 /")
+            continue
+        }
+        if len(guard_path(path, "rm")) > 0 {
+            continue
+        }
+        if len(guard_perm(K, path, "write", "rm")) > 0 {
+            continue
+        }
+        if syscall.unlink(K, path) {
+            say("  已移入回收站 " + path)
+        } else {
+            say("  rm: 无法删除 " + path)
+        }
+    }
+    return 0
+}
+
+def cmd_mv(K, args) {
+    if len(args) < 2 {
+        say("  用法：mv <源> <目标>")
+        return 1
+    }
+    var a = vfs.resolve(K, args[0])
+    var b = vfs.resolve(K, args[1])
+    if len(guard_path(b, "mv")) > 0 {
+        return 1
+    }
+    if len(guard_perm(K, a, "write", "mv")) > 0 {
+        return 1
+    }
+    if len(guard_perm(K, b, "write", "mv")) > 0 {
+        return 1
+    }
+    if syscall.mv(K, a, b) {
+        say("  " + a + " -> " + b)
+        return 0
+    }
+    say("  mv: 失败 " + a + " -> " + b)
+    return 1
+}
+
+def cmd_tree(K, args) {
+    var t = "."
+    if len(args) > 0 {
+        t = args[0]
+    }
+    var path = vfs.resolve(K, t)
+    if not vfs.exists(K, path) {
+        say("  tree: " + path + " 不存在")
+        return 1
+    }
+    say("")
+    say("  " + path)
+    for ln in vfs.tree(K, path, 0, 4) {
+        say("  " + ln)
+    }
+    say("")
+    return 0
+}
+
+def cmd_stat(K, args) {
+    if len(args) == 0 {
+        say("  用法：stat <路径>")
+        return 1
+    }
+    var st = syscall.st(K, vfs.resolve(K, args[0]))
+    say("  路径  " + st["path"])
+    say("  类型  " + st["kind"])
+    say("  大小  " + to_str(st["size"]) + " B")
+    var p2 = st["path"]
+    var m2 = user.mode_of(K, p2)
+    if m2 == 0 {
+        if st["kind"] == "dir" {
+            m2 = 755
+        } else {
+            m2 = 644
+        }
+    }
+    say("  权限  " + user.mode_text(m2) + "  (" + to_str(m2) + ")")
+    say("  属主  " + user.owner_of(K, p2))
+    return 0
+}
+
+def cmd_spawn(K, args) {
+    if len(args) == 0 {
+        say("  用法：spawn <名字> [页数]")
+        return 1
+    }
+    var name = args[0]
+    var pages = 2
+    if len(args) > 1 {
+        pages = int(to_num(args[1]))
+    }
+    if pages < 1 or pages > 64 {
+        say("  spawn: 页数需在 1..64")
+        return 1
+    }
+    var pid = proc.spawn(K, name, pages, 1)
+    var base = mem.alloc(K, pid, pages)
+    if base < 0 {
+        proc.kill(K, pid)
+        say("  spawn: 内存不足，无法分配 " + to_str(pages) + " 页")
+        return 1
+    }
+    syscall.call(K, "sys_fork")
+    syscall.call(K, "sys_sbrk")
+    say("  已启动进程 pid=" + to_str(pid) + " " + name + "，占用 " + to_str(pages) + " 页（起始帧 " + to_str(base) + "）")
+    return 0
+}
+
+def cmd_kill(K, args) {
+    if len(args) == 0 {
+        say("  用法：kill <pid | 作业号>")
+        return 1
+    }
+    var pid = int(to_num(args[0]))
+    syscall.call(K, "sys_kill")
+    # 外部作业优先：先按 pid 精确匹配，再按作业号
+    var ext = {}
+    for j in K["jobs"] {
+        if j["pid"] == pid {
+            ext = j
+        }
+    }
+    if len(ext) == 0 {
+        ext = job_of(K, pid)
+    }
+    if len(ext) > 0 {
+        if not win.alive(ext["h"]) {
+            say("  kill: job=" + to_str(ext["id"]) + " 已经结束了，无需强杀")
+            return 1
+        }
+        if win.terminate(ext["h"]) {
+            for j in K["jobs"] {
+                if j["id"] == ext["id"] {
+                    j["state"] = "killed"
+                }
+            }
+            var code = win.exit_code(ext["h"])
+            win.close(ext["h"])
+            say("  kill: 已强杀 job=" + to_str(ext["id"]) + "（pid=" + to_str(ext["pid"]) + "，退出码 " + to_str(code) + "）")
+            return 0
+        }
+        say("  kill: job=" + to_str(ext["id"]) + " 强杀失败（句柄可能已失效）")
+        return 1
+    }
+    var freed = mem.free(K, pid)
+    if proc.kill(K, pid) {
+        syscall.call(K, "sys_munmap")
+        say("  已结束 pid=" + to_str(pid) + "，回收 " + to_str(freed) + " 页")
+        return 0
+    }
+    if pid == 1 {
+        say("  kill: pid 1 是 init 进程，受内核保护，不可结束")
+        return 1
+    }
+    say("  kill: 进程 " + to_str(pid) + " 不存在，用 ps 查看存活进程")
+    return 1
+}
+
+## 自己的 exe 路径（真子进程要重新启动它）
+def self_exe(K) {
+    var s = K["self"]
+    if len(s) == 0 {
+        return exedir() + "\\ImporOS.exe"
+    }
+    return s
+}
+
+## 子进程命令行：exe --app 名字 参数...
+def app_cmd(K, name, args) {
+    var cmd = "\"" + self_exe(K) + "\" --app " + name
+    for a in args {
+        cmd = cmd + " \"" + to_str(a) + "\""
+    }
+    return cmd
+}
+
+## 名字是否是 /bin 里的程序
+def known_app(K, name) {
+    for app in K["apps"] {
+        if app["name"] == name {
+            return true
+        }
+    }
+    return false
+}
+
+## 同步真子进程：跑完再回显它的输出与退出码（句柄来自 win.spawn）
+def cmd_run(K, args) {
+    if len(args) == 0 {
+        say("  用法：run <程序> [参数...]   例：run calc 1+2*3")
+        return 1
+    }
+    var name = args[0]
+    if not known_app(K, name) {
+        say("  run: /bin 里没有程序 " + name + "，用 ls /bin 查看")
+        return 1
+    }
+    var rest = lib.slice_arr(args, 1, len(args))
+    var out = K["root"] + "\\.tmp\\run.out"
+    var h = win.spawn(app_cmd(K, name, rest), out)
+    if h == 0 {
+        say("  run: 无法创建进程（cmd / 权限 / 路径）")
+        return 1
+    }
+    win.wait_ms(h, 600000)
+    var rc = win.exit_code(h)
+    var procid = win.pid(h)
+    win.close(h)
+    var text = ""
+    if fileexists(out) {
+        text = fileread(out)
+    }
+    for ln in textlib.lines_trim(text) {
+        say(ln)
+    }
+    say("  [run] " + name + " pid=" + to_str(procid) + " 退出码 " + to_str(rc))
+    if rc == 0 {
+        return 0
+    }
+    return 1
+}
+
+## 跑任意 Windows 程序或 cmd 命令（整行交给 cmd /c，管道重定向都按 Windows 语义）
+def cmd_exec(K, args) {
+    var line = trim(textlib.strip_prefix(trim(K["_cmdline"]), "exec"))
+    if len(line) == 0 {
+        say("  用法：exec <整行 Windows 命令>   例：exec dir /b C:\\Windows")
+        return 1
+    }
+    if K["role"] != "root" {
+        say("  exec: 需要 root 权限（当前 " + K["user"] + "），先 login root")
+        return 1
+    }
+    var out = K["root"] + "\\.tmp\\exec.out"
+    var r = win.run_line(line, out, 600000)
+    if r["rc"] < 0 {
+        say("  exec: 无法创建进程（cmd / 权限 / 路径）")
+        return 1
+    }
+    for ln in textlib.lines_trim(r["text"]) {
+        say(ln)
+    }
+    say("  [exec] 命令：" + line)
+    say("  [exec] 退出码 " + to_str(r["rc"]))
+    if r["rc"] == 0 {
+        return 0
+    }
+    return 1
+}
+
+## 后台跑任意 Windows 命令（异步；用 wait/kill 接管）
+def cmd_bg(K, args) {
+    var line = trim(textlib.strip_prefix(trim(K["_cmdline"]), "bg"))
+    if len(line) == 0 {
+        say("  用法：bg <整行 Windows 命令>   之后用 wait <作业号> / kill <pid>")
+        return 1
+    }
+    if K["role"] != "root" {
+        say("  bg: 需要 root 权限（当前 " + K["user"] + "）")
+        return 1
+    }
+    var id = K["job_next"]
+    K["job_next"] = id + 1
+    var out = K["root"] + "\\.tmp\\job_" + to_str(id) + ".out"
+    var h = win.spawn(line, out)
+    if h == 0 {
+        say("  bg: 无法创建进程")
+        return 1
+    }
+    var sp = strfind(line, " ")
+    var nm = line
+    if sp >= 0 {
+        nm = strcut(line, 0, sp)
+    }
+    K["jobs"] = arrappend(K["jobs"], {"id": id, "name": nm, "out": out, "h": h, "pid": win.pid(h), "state": "running"})
+    say("  已在后台启动 job=" + to_str(id) + "（" + nm + "，pid=" + to_str(win.pid(h)) + "），wait/kill 可接管")
+    return 0
+}
+
+## 网络栈状态
+def cmd_net(K, args) {
+    var rc = net.init()
+    say("  Winsock 初始化：rc=" + to_str(rc))
+    if net.started() {
+        say("  状态：就绪（ws2_32.dll 已加载，允许清单内）")
+    } else {
+        say("  状态：不可用；检查 .impor/ffi_allow.json 是否登记了 ws2_32.dll")
+        return 1
+    }
+    say("  能力：dns <域名> / http <url> / wget <url> <路径> / serve [端口] [请求数]")
+    say("  边界：只做明文 http 与原始 TCP，没有 TLS，没有 UDP")
+    return 0
+}
+
+## 域名解析
+def cmd_dns(K, args) {
+    if len(args) == 0 {
+        say("  用法：dns <域名或 IP>")
+        return 1
+    }
+    var ip = net.dns(args[0])
+    if len(ip) == 0 {
+        say("  dns: 解析失败 " + args[0])
+        return 1
+    }
+    say("  " + args[0] + " -> " + ip)
+    return 0
+}
+
+## 取网页
+def cmd_http(K, args) {
+    var head_only = false
+    var url = ""
+    for a in args {
+        if a == "-h" {
+            head_only = true
+        } else {
+            url = a
+        }
+    }
+    if len(url) == 0 {
+        say("  用法：http [-h] <http(s)://...>")
+        return 1
+    }
+    var r = net.fetch(url)
+    if len(r["err"]) > 0 {
+        say("  http: " + r["err"])
+        return 1
+    }
+    say("  状态 " + r["code"] + "    " + url)
+    for ln in textlib.lines_trim(r["head"]) {
+        say("  " + ln)
+    }
+    if not head_only {
+        say("")
+        say("  ---- 正文（" + to_str(len(r["body"])) + " 字符）----")
+        for ln in textlib.lines_trim(r["body"]) {
+            say(ln)
+        }
+    }
+    if r["ok"] {
+        return 0
+    }
+    return 1
+}
+
+## 下载到文件
+def cmd_wget(K, args) {
+    if len(args) < 2 {
+        say("  用法：wget <http(s)://...> <保存路径>")
+        return 1
+    }
+    var url = args[0]
+    var target = args[1]
+    var path = vfs.resolve(K, target)
+    if len(guard_path(path, "wget")) > 0 {
+        return 1
+    }
+    if len(guard_perm(K, path, "write", "wget")) > 0 {
+        return 1
+    }
+    var r = net.fetch(url)
+    if len(r["err"]) > 0 {
+        say("  wget: " + r["err"])
+        return 1
+    }
+    var wrote = syscall.wr(K, path, r["body"])
+    if not wrote {
+        say("  wget: 写入失败 " + path)
+        return 1
+    }
+    say("  已保存 " + path + "（" + to_str(len(r["body"])) + " 字符，状态 " + r["code"] + "）")
+    if r["ok"] {
+        return 0
+    }
+    return 1
+}
+
+## 起一个极简 HTTP 服务（阻塞；请求数 0 表示一直服务，Ctrl+C 结束）
+def cmd_serve(K, args) {
+    if K["role"] != "root" {
+        say("  serve: 需要 root 权限（当前 " + K["user"] + "）")
+        return 1
+    }
+    var port = 8080
+    var limit = 0
+    if len(args) >= 1 {
+        port = lib.parse_int(args[0], 8080)
+    }
+    if len(args) >= 2 {
+        limit = lib.parse_int(args[1], 0)
+    }
+    say("  serve: 监听 0.0.0.0:" + to_str(port) + "，根目录 " + K["root"] + "，请求数上限 " + to_str(limit))
+    say("         用浏览器或 http 命令访问 http://127.0.0.1:" + to_str(port) + "/ 路径")
+    var n = net.http_serve(port, K["root"], limit)
+    if n < 0 {
+        say("  serve: 端口被占用或绑定失败 " + to_str(port))
+        return 1
+    }
+    say("  serve: 已处理 " + to_str(n) + " 个请求")
+    return 0
+}
+
+## 找到外部作业
+def job_of(K, id) {
+    for j in K["jobs"] {
+        if j["id"] == id {
+            return j
+        }
+    }
+    return {}
+}
+
+## 异步真子进程：win.spawn 拿到真句柄（可强杀），立刻返回
+def cmd_start(K, args) {
+    if len(args) == 0 {
+        say("  用法：start <程序> [参数...]   之后用 wait <作业号> 收结果")
+        return 1
+    }
+    var name = args[0]
+    if not known_app(K, name) {
+        say("  start: /bin 里没有程序 " + name + "，用 ls /bin 查看")
+        return 1
+    }
+    var rest = lib.slice_arr(args, 1, len(args))
+    var id = K["job_next"]
+    K["job_next"] = id + 1
+    var out = K["root"] + "\\.tmp\\job_" + to_str(id) + ".out"
+    var h = win.spawn(app_cmd(K, name, rest), out)
+    if h == 0 {
+        say("  start: 无法创建进程（cmd / 权限 / 路径）")
+        return 1
+    }
+    var job = {"id": id, "name": name, "out": out, "h": h, "pid": win.pid(h), "state": "running"}
+    K["jobs"] = arrappend(K["jobs"], job)
+    say("  已启动外部子进程 job=" + to_str(id) + "（" + name + "，pid=" + to_str(win.pid(h)) + "），用 wait " + to_str(id) + " 收结果")
+    return 0
+}
+
+## 等外部作业结束：轮询句柄，最多 30 秒
+def cmd_wait(K, args) {
+    if len(args) == 0 {
+        say("  用法：wait <作业号>")
+        return 1
+    }
+    var id = int(to_num(args[0]))
+    var job = job_of(K, id)
+    if len(job) == 0 {
+        say("  wait: 没有作业 " + to_str(id) + "，用 ps 查看")
+        return 1
+    }
+    var ticks = 0
+    while win.alive(job["h"]) and ticks < 600 {
+        wait(0.05)
+        ticks = ticks + 1
+    }
+    var text = ""
+    if fileexists(job["out"]) {
+        text = fileread(job["out"])
+    }
+    for ln in textlib.lines_trim(text) {
+        say(ln)
+    }
+    if win.alive(job["h"]) {
+        say("  [wait] job=" + to_str(id) + " 仍在运行（已等 " + to_str(div(ticks, 20)) + " 秒）")
+        return 1
+    }
+    var code = win.exit_code(job["h"])
+    for j in K["jobs"] {
+        if j["id"] == id {
+            if j["state"] == "running" {
+                j["state"] = "done"
+            }
+        }
+    }
+    say("  [wait] job=" + to_str(id) + " 退出码 " + to_str(code))
+    if code == 0 {
+        return 0
+    }
+    return 1
+}
+
+## 外部作业表（ps 里附在后面）
+def jobs_report(K) {
+    if len(K["jobs"]) == 0 {
+        return 0
+    }
+    say("")
+    say("  外部子进程（真 exe 子进程，句柄可强杀）")
+    say("  " + lib.rpad("JOB", 6) + lib.rpad("PID", 8) + lib.rpad("程序", 12) + "状态")
+    say("  " + "----------------------------------------")
+    for j in K["jobs"] {
+        var st2 = j["state"]
+        if st2 == "running" {
+            if win.alive(j["h"]) {
+                st2 = "running"
+            } else {
+                st2 = "done"
+            }
+        }
+        say("  " + lib.rpad(j["id"], 6) + lib.rpad(j["pid"], 8) + lib.rpad(j["name"], 12) + st2)
+    }
+    return 0
+}
+
+## 当前用户
+def cmd_whoami(K, args) {
+    say("  " + K["user"] + "（" + K["role"] + "），家目录 " + K["home"])
+    return 0
+}
+
+## 会话切换后的落地动作：改 cwd 到新家目录
+def settle(K, name) {
+    var rec = user.find(K, name)
+    if len(rec["name"]) == 0 {
+        return 1
+    }
+    var h = rec["home"]
+    if vfs.is_dir(K, h) {
+        K["cwd"] = h
+    }
+    return 0
+}
+
+## 登录到已有账户
+def cmd_login(K, args) {
+    if len(args) == 0 {
+        say("  用法：login <用户> [口令]")
+        return 1
+    }
+    var name = args[0]
+    var pw = ""
+    if len(args) > 1 {
+        pw = args[1]
+    }
+    if not user.login(K, name, pw) {
+        say("  login: 用户名或口令不对")
+        return 1
+    }
+    settle(K, name)
+    klog.info("user", "登录 " + name + "（" + K["role"] + "）")
+    say("  已登录 " + name + "（" + K["role"] + "），家目录 " + K["home"])
+    if K["role"] != "root" {
+        say("  提示：现在只能在自己的家目录与 /tmp 读写，exec / serve 需要 root")
+    }
+    return 0
+}
+
+## 回到 root 会话
+def cmd_logout(K, args) {
+    user.logout(K)
+    K["cwd"] = "/"
+    klog.info("user", "会话回到 root")
+    say("  已回到 root 会话")
+    return 0
+}
+
+## 切账户（等同 login，语义上更短）
+def cmd_su(K, args) {
+    return cmd_login(K, args)
+}
+
+## 建账户（root）
+def cmd_useradd(K, args) {
+    if K["role"] != "root" {
+        say("  useradd: 需要 root 权限（当前 " + K["user"] + "）")
+        return 1
+    }
+    if len(args) < 2 {
+        say("  用法：useradd <名字> <root|user|guest> [口令]")
+        return 1
+    }
+    var pw = ""
+    if len(args) > 2 {
+        pw = args[2]
+    }
+    var why = user.add(K, args[0], args[1], pw)
+    if len(why) > 0 {
+        say("  useradd: " + why)
+        return 1
+    }
+    klog.info("user", "新建账户 " + args[0] + "（" + args[1] + "）")
+    say("  已建账户 " + args[0] + "（" + args[1] + "），家目录 /home/" + args[0])
+    return 0
+}
+
+## 删账户（root）
+def cmd_userdel(K, args) {
+    if K["role"] != "root" {
+        say("  userdel: 需要 root 权限（当前 " + K["user"] + "）")
+        return 1
+    }
+    if len(args) == 0 {
+        say("  用法：userdel <名字>")
+        return 1
+    }
+    var why = user.remove(K, args[0])
+    if len(why) > 0 {
+        say("  userdel: " + why)
+        return 1
+    }
+    say("  已删除账户 " + args[0])
+    return 0
+}
+
+## 改口令（root）
+def cmd_passwd(K, args) {
+    if K["role"] != "root" {
+        say("  passwd: 需要 root 权限（当前 " + K["user"] + "）")
+        return 1
+    }
+    if len(args) < 2 {
+        say("  用法：passwd <名字> <新口令>")
+        return 1
+    }
+    var why = user.set_password(K, args[0], args[1])
+    if len(why) > 0 {
+        say("  passwd: " + why)
+        return 1
+    }
+    say("  已更新 " + args[0] + " 的口令")
+    return 0
+}
+
+## 列账户
+def cmd_users(K, args) {
+    say("")
+    say("  " + lib.rpad("名字", 14) + lib.rpad("角色", 8) + lib.rpad("家目录", 20) + "口令")
+    say("  " + "---------------------------------------------------------")
+    for r in K["users"] {
+        var has = "无"
+        if len(r["hash"]) > 0 {
+            has = "有"
+        }
+        var mark = " "
+        if r["name"] == K["user"] {
+            mark = "*"
+        }
+        say("  " + lib.rpad(mark + r["name"], 14) + lib.rpad(r["role"], 8) + lib.rpad(r["home"], 20) + has)
+    }
+    return 0
+}
+
+## 改属主（root）：影响非 root 用户能不能写这个路径
+def cmd_hash(K, args) {
+    if len(args) == 0 {
+        say("  用法：hash <文本>   或   hash -f <文件>")
+        return 1
+    }
+    var txt = ""
+    if args[0] == "-f" and len(args) > 1 {
+        var p = vfs.resolve(K, args[1])
+        if len(guard_path(p, "hash")) > 0 {
+            return 1
+        }
+        txt = syscall.rd(K, p)
+    } else {
+        var i = 0
+        while i < len(args) {
+            if i > 0 {
+                txt = txt + " "
+            }
+            txt = txt + args[i]
+            i = i + 1
+        }
+    }
+    var h = crypto.sha256(txt)
+    say("  SHA-256  " + h)
+    say("  字节数   " + to_str(crypto.utf8_len(txt)))
+    return 0
+}
+def cmd_chmod(K, args) {
+    if len(args) < 2 {
+        say("  用法：chmod <644|rwxr-xr-x> <路径>")
+        return 1
+    }
+    var m = user.parse_mode(args[0])
+    if m < 0 {
+        say("  chmod: 权限位写法不对（644 或 rwxr-xr-x）")
+        return 1
+    }
+    var path = vfs.resolve(K, args[1])
+    if len(guard_path(path, "chmod")) > 0 {
+        return 1
+    }
+    if not vfs.exists(K, path) {
+        say("  chmod: 路径不存在 " + path)
+        return 1
+    }
+    if K["role"] != "root" and user.owner_of(K, path) != K["user"] {
+        say("  chmod: 只有属主或 root 能改权限位")
+        return 1
+    }
+    user.set_mode(K, path, m)
+    say("  " + path + " 权限改为 " + user.mode_text(m) + "（" + to_str(m) + "）")
+    return 0
+}
+
+## 从第 start 项起把参数拼回一行
+def rest_text(args, start) {
+    var s = ""
+    var i = start
+    while i < len(args) {
+        if i > start {
+            s = s + " "
+        }
+        s = s + args[i]
+        i = i + 1
+    }
+    return s
+}
+
+## 文本编辑器：edit <文件> / edit -b <文件> <命令>…
+def cmd_edit(K, args) {
+    if len(args) == 0 {
+        say("  用法：edit <文件>            交互全屏（Ctrl-S 存 / Ctrl-Q 退 / 方向键移动）")
+        say("        edit -b <文件> <命令>   批量：set 行 文本 / ins 行 文本 / del 行 / rep 旧 新 / save")
+        return 1
+    }
+    if args[0] == "-b" {
+        if len(args) < 2 {
+            say("  edit -b 需要文件名")
+            return 1
+        }
+        var pb = vfs.resolve(K, args[1])
+        if len(guard_path(pb, "edit")) > 0 {
+            return 1
+        }
+        var cmds = []
+        var cur = ""
+        var i = 2
+        while i < len(args) {
+            var tok = args[i]
+            var iskw = false
+            if tok == "set" or tok == "ins" or tok == "del" or tok == "rep" or tok == "find" or tok == "save" {
+                iskw = true
+            }
+            if iskw {
+                if len(cur) > 0 {
+                    cmds = arrappend(cmds, cur)
+                }
+                cur = tok
+            } else {
+                if len(cur) == 0 {
+                    cur = tok
+                } else {
+                    cur = cur + " " + tok
+                }
+            }
+            i = i + 1
+        }
+        if len(cur) > 0 {
+            cmds = arrappend(cmds, cur)
+        }
+        var ed = edit.headless(K, pb, cmds)
+        var mark = ""
+        if ed["dirty"] {
+            mark = "（未保存，加 save 落盘）"
+        }
+        say("  " + pb + "  " + to_str(edit.line_count(ed)) + " 行" + mark)
+        return 0
+    }
+    var p = vfs.resolve(K, args[0])
+    if len(guard_path(p, "edit")) > 0 {
+        return 1
+    }
+    if console.capturing() {
+        say("  edit: 交互模式不能在管道/重定向里跑，批量请用 edit -b")
+        return 1
+    }
+    edit.run(K, p)
+    return 0
+}
+
+## 图形界面：gui [demo|size|msg <文本>]
+def cmd_gui(K, args) {
+    var sub = ""
+    if len(args) > 0 {
+        sub = args[0]
+    }
+    if len(sub) == 0 or sub == "demo" {
+        if console.capturing() {
+            say("  gui: 交互模式不能在管道里跑（gui size 可以）")
+            return 1
+        }
+        gui.demo(K)
+        return 0
+    }
+    if sub == "text" {
+        say("")
+        for ln in gui.snapshot(K) {
+            say("  " + ln)
+        }
+        say("")
+        return 0
+    }
+    if sub == "size" {
+        say("  桌面 " + to_str(gui.desktop_width()) + "×" + to_str(gui.desktop_height()) + " 像素（GetSystemMetrics）")
+        say("  " + tui.size_text())
+        return 0
+    }
+    if sub == "paint" {
+        if console.capturing() {
+            say("  gui paint: 会直接画屏幕，管道里不跑")
+            return 1
+        }
+        var pr = gui.paint_screen(K)
+        if pr["ok"] {
+            say("  已用 GDI 在屏幕上画 3 块色（fill=" + to_str(pr["fill"]) + "，文字=" + to_str(pr["text"]) + "），1 秒后已让系统重画还原")
+            return 0
+        }
+        say("  gui paint: 拿不到屏幕 DC（当前会话没有可见桌面）")
+        return 1
+    }
+    if sub == "win" {
+        var t = rest_text(args, 1)
+        if len(t) == 0 {
+            t = "IMPOROS-P6-WIN"
+        }
+        say("  正在起真窗口（3 秒后自动关闭）…")
+        var ow = gui.open_window(K, t)
+        if ow["ok"] == false {
+            say("  gui win: 窗口宿主没起来（可能没有可见桌面会话）")
+            return 1
+        }
+        say("  窗口句柄 " + to_str(ow["hwnd"]) + "，改名 " + to_str(ow["title"]) + "，移动 " + to_str(ow["move"]) + "，客户区绘制 " + to_str(ow["paint"]) + "，关闭 " + to_str(ow["close"]))
+        return 0
+    }
+    if sub == "msg" {
+        var t = rest_text(args, 1)
+        if len(t) == 0 {
+            t = "ImporOS"
+        }
+        gui.message(t, "ImporOS " + to_str(K["version"]), 64)
+        say("  已弹出 Win32 消息框")
+        return 0
+    }
+    say("  用法：gui [demo|text|size|paint|win [标题]|msg <文本>]")
+    return 1
+}
+
+## 设备驱动：drv [list|probe|stats|read <设备>|ioctl <设备> <命令> <参数>]
+def cmd_drv(K, args) {
+    var sub = "list"
+    if len(args) > 0 {
+        sub = args[0]
+    }
+    if sub == "list" {
+        say("")
+        say("  " + lib.rpad("设备", 8) + lib.rpad("类型", 8) + lib.rpad("状态", 12) + "说明")
+        say("  " + lib.dashes(56))
+        for r in drv.list(K) {
+            say("  " + lib.rpad(r["name"], 8) + lib.rpad(r["kind"], 8) + lib.rpad(r["stat"], 12) + r["desc"])
+        }
+        return 0
+    }
+    if sub == "probe" {
+        say("")
+        for r in drv.probe(K) {
+            var st = "FAIL"
+            if r["ok"] {
+                st = " OK "
+            }
+            say("  [ " + st + " ] " + lib.rpad(r["name"], 8) + r["note"])
+        }
+        return 0
+    }
+    if sub == "stats" {
+        var s = drv.stats(K)
+        say("")
+        say("  打开   " + to_str(s["opens"]) + " 次")
+        say("  读     " + to_str(s["reads"]) + " 次")
+        say("  写     " + to_str(s["writes"]) + " 次（" + to_str(s["bytes"]) + " 字节）")
+        say("  ioctl  " + to_str(s["ioctls"]) + " 次")
+        return 0
+    }
+    if sub == "read" {
+        if len(args) < 2 {
+            say("  用法：drv read <设备>")
+            return 1
+        }
+        var dev = args[1]
+        if dev == "kbd" {
+            if win.kbhit() == 0 {
+                say("  kbd 缓冲区空（当前没有按键）")
+                return 0
+            }
+            var c = drv.ioctl(K, "kbd", "read", "")
+            say("  kbd 读到键码 " + to_str(c) + " 字符 " + chr(c))
+            return 0
+        }
+        say("  " + dev + " 不支持直接 read（用 drv ioctl）")
+        return 1
+    }
+    if sub == "ioctl" {
+        if len(args) < 3 {
+            say("  用法：drv ioctl <设备> <命令> [参数]")
+            return 1
+        }
+        var d2 = args[1]
+        var c2 = args[2]
+        var a2 = rest_text(args, 3)
+        if d2 == "disk" and (c2 == "read" or c2 == "size" or c2 == "exists") and len(a2) > 0 {
+            a2 = vfs.resolve(K, a2)
+        }
+        var r = drv.ioctl(K, d2, c2, a2)
+        say("  " + d2 + "." + c2 + " → " + to_str(r))
+        return 0
+    }
+    say("  用法：drv [list|probe|stats|read <设备>|ioctl <设备> <命令> <参数>]")
+    return 1
+}
+
+## 中断：intr [stats|step|mask <irq> on|off|fire <irq>]
+def cmd_intr(K, args) {
+    var sub = "stats"
+    if len(args) > 0 {
+        sub = args[0]
+    }
+    if sub == "stats" {
+        say("")
+        say("  " + lib.rpad("IRQ", 5) + lib.rpad("向量", 12) + lib.rpad("次数", 8) + lib.rpad("屏蔽", 8) + "处理")
+        say("  " + lib.dashes(52))
+        for r in intr.stats(K) {
+            say("  " + lib.rpad(to_str(r["irq"]), 5) + lib.rpad(r["name"], 12) + lib.rpad(to_str(r["count"]), 8) + lib.rpad(r["mask"], 8) + r["handler"])
+        }
+        say("  合计 " + to_str(intr.total(K)) + " 次，丢弃 " + to_str(intr.lost(K)) + " 次")
+        return 0
+    }
+    if sub == "step" {
+        var n = 0
+        var i = 0
+        while i < 5 {
+            n = n + intr.step(K)
+            i = i + 1
+        }
+        say("  五轮 poll+service，共处理 " + to_str(n) + " 条")
+        return 0
+    }
+    if sub == "mask" {
+        if len(args) < 3 {
+            say("  用法：intr mask <irq> on|off")
+            return 1
+        }
+        var irq = int(args[1])
+        var on = args[2] == "on"
+        intr.set_mask(K, irq, on)
+        var word = "屏蔽"
+        if on {
+            word = "启用"
+        }
+        say("  IRQ" + to_str(irq) + " " + word)
+        return 0
+    }
+    if sub == "fire" {
+        if len(args) < 2 {
+            say("  用法：intr fire <irq>")
+            return 1
+        }
+        var irq2 = int(args[1])
+        var ok = intr.fire(K, irq2, "manual")
+        var w2 = "已入队"
+        if not ok {
+            w2 = "被丢弃（已屏蔽）"
+        }
+        say("  IRQ" + to_str(irq2) + " " + w2)
+        return 0
+    }
+    if sub == "poll" {
+        say("  探测结果：新入队 " + to_str(intr.poll(K)) + " 条，队列现有 " + to_str(len(K["intr"]["queue"])) + " 条")
+        return 0
+    }
+    if sub == "service" {
+        var sv = intr.service(K)
+        say("  派发 " + to_str(sv) + " 条，累计 " + to_str(intr.total(K)) + " 次")
+        return 0
+    }
+    if sub == "install" {
+        if len(args) < 3 {
+            say("  用法：intr install <irq> <处理名>")
+            return 1
+        }
+        var irq3 = int(args[1])
+        intr.install(K, irq3, args[2])
+        say("  IRQ" + to_str(irq3) + " 处理函数改为 " + args[2])
+        return 0
+    }
+    if sub == "list" {
+        say("")
+        say("  " + lib.rpad("IRQ", 5) + lib.rpad("向量", 12) + lib.rpad("次数", 8) + lib.rpad("屏蔽", 8) + "处理")
+        say("  " + lib.dashes(52))
+        for r in intr.stats(K) {
+            say("  " + lib.rpad(to_str(r["irq"]), 5) + lib.rpad(r["name"], 12) + lib.rpad(to_str(r["count"]), 8) + lib.rpad(r["mask"], 8) + r["handler"])
+        }
+        say("  合计 " + to_str(intr.total(K)) + " 次，丢弃 " + to_str(intr.lost(K)) + " 次，队列 " + to_str(len(K["intr"]["queue"])) + " 条")
+        return 0
+    }
+    say("  用法：intr [list|stats|step|poll|service|fire <irq>|mask <irq> on|off|install <irq> <处理名>]")
+    return 1
+}
+
+## 包管理：pkg [list|avail|install <名>|install --url <url>|remove|info|verify|run]
+def cmd_pkg(K, args) {
+    pkg.init(K)
+    var sub = "list"
+    if len(args) > 0 {
+        sub = args[0]
+    }
+    if sub == "list" {
+        var rows = pkg.rows_of(K)
+        say("")
+        if len(rows) == 0 {
+            say("  还没有安装任何包")
+            return 0
+        }
+        say("  " + lib.rpad("包名", 14) + lib.rpad("版本", 8) + lib.rpad("指纹", 14) + "说明")
+        say("  " + lib.dashes(52))
+        for r in rows {
+            say("  " + lib.rpad(r["name"], 14) + lib.rpad(r["version"], 8) + lib.rpad(strcut(r["sha"], 0, 12), 14) + r["desc"])
+        }
+        return 0
+    }
+    if sub == "avail" {
+        var names = pkg.available(K)
+        say("")
+        if len(names) == 0 {
+            say("  仓库 /repo 是空的")
+            return 0
+        }
+        for n in names {
+            say("  " + n)
+        }
+        return 0
+    }
+    if sub == "install" {
+        if len(args) < 2 {
+            say("  用法：pkg install <包名>   或   pkg install --url <url>")
+            return 1
+        }
+        var r = {"ok": false, "msg": ""}
+        if args[1] == "--url" {
+            if len(args) < 3 {
+                say("  pkg install --url 需要 URL")
+                return 1
+            }
+            if not K["net_ready"] {
+                if net.init() != 0 {
+                    say("  pkg: 网络没起来")
+                    return 1
+                }
+                K["net_ready"] = true
+            }
+            r = pkg.install_url(K, args[2])
+        } else {
+            r = pkg.install(K, args[1])
+        }
+        say("  " + r["msg"])
+        if r["ok"] {
+            return 0
+        }
+        return 1
+    }
+    if sub == "remove" {
+        if len(args) < 2 {
+            say("  用法：pkg remove <包名>")
+            return 1
+        }
+        var rr = pkg.remove(K, args[1])
+        say("  " + rr["msg"])
+        if rr["ok"] {
+            return 0
+        }
+        return 1
+    }
+    if sub == "info" {
+        if len(args) < 2 {
+            say("  用法：pkg info <包名>")
+            return 1
+        }
+        var inf = pkg.info(K, args[1])
+        if len(inf["name"]) == 0 {
+            say("  没有这个包：" + args[1])
+            return 1
+        }
+        say("")
+        say("  名字  " + inf["name"])
+        say("  版本  " + inf["version"])
+        say("  指纹  " + inf["sha"])
+        say("  说明  " + inf["desc"])
+        return 0
+    }
+    if sub == "verify" {
+        if len(args) < 2 {
+            say("  用法：pkg verify <包名>")
+            return 1
+        }
+        var v = pkg.verify(K, args[1])
+        say("  " + v["msg"])
+        if v["ok"] {
+            return 0
+        }
+        return 1
+    }
+    if sub == "run" {
+        if len(args) < 2 {
+            say("  用法：pkg run <包名>")
+            return 1
+        }
+        var sc = pkg.script_of(K, args[1])
+        if len(trim(sc)) == 0 {
+            say("  没有已安装的包 " + args[1])
+            return 1
+        }
+        say("  [pkg] 执行 " + args[1])
+        for ln in strlines(sc) {
+            var t = trim(ln)
+            if len(t) > 0 and strcut(t, 0, 1) != "#" {
+                exec_line(K, t)
+            }
+        }
+        return 0
+    }
+    say("  用法：pkg [list|avail|install <名>|install --url <url>|remove|info|verify|run]")
+    return 1
+}
+def cmd_chown(K, args) {
+    if K["role"] != "root" {
+        say("  chown: 需要 root 权限（当前 " + K["user"] + "）")
+        return 1
+    }
+    if len(args) < 2 {
+        say("  用法：chown <路径> <用户>")
+        return 1
+    }
+    var path = vfs.resolve(K, args[0])
+    if not vfs.exists(K, path) {
+        say("  chown: " + path + " 不存在")
+        return 1
+    }
+    if not user.exists(K, args[1]) {
+        say("  chown: 没有账户 " + args[1])
+        return 1
+    }
+    user.set_owner(K, path, args[1])
+    say("  " + path + " 的属主改为 " + args[1])
+    return 0
+}
+
+# ---------------------------------------------------------------- 主循环
+
+def welcome(K) {
+    console.out("")
+    console.out("  " + "ImporOS " + K["version"] + "  已就绪   会话 " + K["user"] + "（" + K["role"] + "）")
+    var motd = syscall.rd(K, "/etc/motd")
+    for ln in strlines(motd) {
+        if len(trim(ln)) > 0 {
+            console.out("  " + trim(ln))
+        }
+    }
+    console.out("  " + lib.dashes(58))
+}
+
+def run(K) {
+    welcome(K)
+    var empty = 0
+    while not K["halted"] {
+        var line = input(prompt_text(K))
+        if len(trim(line)) == 0 {
+            empty = empty + 1
+            if empty >= 5 {
+                K["halted"] = true
+                console.out("")
+                console.out("  标准输入已结束（连续空行），shell 退出。")
+            }
+            continue
+        }
+        empty = 0
+        exec_line(K, line)
+        syscall.call(K, "sys_sched")
+        proc.step(K, 1)
+    }
+}

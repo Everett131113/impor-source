@@ -1,0 +1,135 @@
+# ImporOS · 库目录（libmap）
+#
+# 把十五个库模块的自描述聚在一起，供 `lib` 命令浏览。
+# 每个模块自己提供 api()（[名字, 签名, 说明] 的三元组），这里只做汇总。
+
+import lib
+import textlib
+import mathlib
+import pathlib
+import fmtlib
+import win
+import net
+import user
+import crypto
+import tui
+import drv
+import intr
+import edit
+import gui
+import pkg
+
+## 一条模块记录
+def meta(mod_name, title_text, desc) {
+    var r = {}
+    r["name"] = mod_name
+    r["title"] = title_text
+    r["desc"] = desc
+    r["api"] = api_of(mod_name)
+    r["count"] = len(r["api"])
+    return r
+}
+
+## 取某个模块的函数表
+def api_of(mod_name) {
+    if mod_name == "lib" {
+        return lib.api()
+    }
+    if mod_name == "textlib" {
+        return textlib.api()
+    }
+    if mod_name == "mathlib" {
+        return mathlib.api()
+    }
+    if mod_name == "pathlib" {
+        return pathlib.api()
+    }
+    if mod_name == "fmtlib" {
+        return fmtlib.api()
+    }
+    if mod_name == "win" {
+        return win.api()
+    }
+    if mod_name == "net" {
+        return net.api()
+    }
+    if mod_name == "user" {
+        return user.api()
+    }
+    if mod_name == "crypto" {
+        return crypto.api()
+    }
+    if mod_name == "tui" {
+        return tui.api()
+    }
+    if mod_name == "drv" {
+        return drv.api()
+    }
+    if mod_name == "intr" {
+        return intr.api()
+    }
+    if mod_name == "edit" {
+        return edit.api()
+    }
+    if mod_name == "gui" {
+        return gui.api()
+    }
+    if mod_name == "pkg" {
+        return pkg.api()
+    }
+    return []
+}
+
+## 全部模块
+def modules() {
+    var m = []
+    m = arrappend(m, meta("lib", "核心基础库", "排版宽字符、切分、数组、排序、数字与时长格式化"))
+    m = arrappend(m, meta("textlib", "文本库", "切词、折行、缩进、十六进制转储、命令切词"))
+    m = arrappend(m, meta("mathlib", "数学库", "数论、进制转换、中位数、伪随机、2 的幂"))
+    m = arrappend(m, meta("pathlib", "路径库", "折叠路径、拆分、扩展名、宿主路径互转"))
+    m = arrappend(m, meta("fmtlib", "排版库", "表格、方框、键值块、列表、进度条"))
+    m = arrappend(m, meta("win", "Windows 原生层", "FFI 起外部程序、拿句柄、取退出码、真强杀"))
+    m = arrappend(m, meta("net", "网络层", "Winsock 的 TCP 客户端/服务端、DNS、HTTP"))
+    m = arrappend(m, meta("user", "账户层", "账户、登录、口令摘要、属主与权限口径"))
+    m = arrappend(m, meta("crypto", "密码学层", "SHA-256/SHA-1/MD5、Base64、UTF-8 字节化"))
+    m = arrappend(m, meta("tui", "字符窗口系统", "字符格屏幕、边框窗口、对话框、ANSI 渲染"))
+    m = arrappend(m, meta("drv", "设备驱动层", "设备表、open/read/write/ioctl、/dev 挂载"))
+    m = arrappend(m, meta("intr", "中断层", "向量表、屏蔽字、软中断队列、poll/service"))
+    m = arrappend(m, meta("edit", "文本编辑器", "全屏编辑、批量命令、查找替换、存盘"))
+    m = arrappend(m, meta("gui", "图形界面", "桌面与多窗口、Win32 消息框与桌面度量"))
+    m = arrappend(m, meta("pkg", "包管理器", "本地仓库、依赖安装、指纹校验、远程安装"))
+    return m
+}
+
+## 按名字查模块，找不到返回空字典
+def find(mod_name) {
+    for m in modules() {
+        if m["name"] == mod_name {
+            return m
+        }
+    }
+    return {}
+}
+
+## 全部函数总数
+def total_funcs() {
+    var n = 0
+    for m in modules() {
+        n = n + m["count"]
+    }
+    return n
+}
+
+## 模块名数组
+def names() {
+    var out = []
+    for m in modules() {
+        out = arrappend(out, m["name"])
+    }
+    return out
+}
+
+## 版本
+def version() {
+    return "1.6.0"
+}

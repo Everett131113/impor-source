@@ -1,0 +1,46 @@
+name: ImporOS CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  static-check:
+    # Impor 编译器（About_Impor\Impor 5.6.0）不在本仓库里，
+    # 所以 CI 先跑“不需要编译器”的静态一致性检查：
+    # 版本号、命令数、api 计数、shell 是否绕过 syscall 层。
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 静态检查
+        shell: pwsh
+        run: ./ci/check.ps1
+
+  build:
+    # 仓库里带了 Impor 工具链（或把它放进 IMPOR_HOME 缓存）时才构建。
+    # 没放工具链时该 job 直接跳过，不影响 CI 结果。
+    needs: static-check
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 查找 Impor 工具链
+        id: toolchain
+        shell: pwsh
+        run: |
+          $home = Join-Path $PWD "About_Impor/Impor 5.6.0"
+          if (Test-Path $home) { "found=true" >> $env:GITHUB_OUTPUT } else { "found=false" >> $env:GITHUB_OUTPUT }
+      - name: 构建 + 自检
+        if: steps.toolchain.outputs.found == 'true'
+        shell: pwsh
+        run: ./build.ps1
+      - name: 上传自检输出
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selftest-output
+          path: |
+            ImporOS.exe
+            自检结果.txt
+          if-no-files-found: ignore

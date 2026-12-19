@@ -1,0 +1,482 @@
+# ImporOS · 数学库（mathlib）
+#
+# 纯整数工具：数论、进制、位宽、伪随机。C 后端是 int64 语义，
+# 这里的函数都刻意避开可能溢出的用法（大数会给出 -1 或钳制）。
+
+var g_seed = 20261129
+
+# ---------------------------------------------------------------- 基础
+
+## 绝对值
+def abs_i(n) {
+    var v = int(to_num(n))
+    if v < 0 {
+        return 0 - v
+    }
+    return v
+}
+
+## 符号：-1 / 0 / 1
+def sign_i(n) {
+    var v = int(to_num(n))
+    if v < 0 {
+        return -1
+    }
+    if v > 0 {
+        return 1
+    }
+    return 0
+}
+
+## 两个数的较小值
+def min2(a, b) {
+    if a < b {
+        return a
+    }
+    return b
+}
+
+## 两个数的较大值
+def max2(a, b) {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+## 三个数的最小值
+def min3(a, b, c) {
+    var m = a
+    if b < m {
+        m = b
+    }
+    if c < m {
+        m = c
+    }
+    return m
+}
+
+## 三个数的最大值
+def max3(a, b, c) {
+    var m = a
+    if b > m {
+        m = b
+    }
+    if c > m {
+        m = c
+    }
+    return m
+}
+
+## 最大公约数（欧几里得）
+def gcd(a, b) {
+    var x = abs_i(a)
+    var y = abs_i(b)
+    while y > 0 {
+        var t = y
+        y = x % y
+        x = t
+    }
+    return x
+}
+
+## 最小公倍数（0 参与时返回 0）
+def lcm(a, b) {
+    var x = abs_i(a)
+    var y = abs_i(b)
+    if x == 0 or y == 0 {
+        return 0
+    }
+    return div(x, gcd(x, y)) * y
+}
+
+## 整数幂（n<0 返回 0，n>30 做溢出保护）
+def pow_i(a, n) {
+    var v = int(to_num(a))
+    var e = int(to_num(n))
+    if e < 0 {
+        return 0
+    }
+    if e > 30 {
+        return -1
+    }
+    var out = 1
+    var i = 0
+    while i < e {
+        out = out * v
+        i = i + 1
+    }
+    return out
+}
+
+## 整数平方根（牛顿迭代，向下取整）
+def isqrt(n) {
+    var v = int(to_num(n))
+    if v <= 0 {
+        return 0
+    }
+    var x = v
+    var y = div(x + 1, 2)
+    while y < x {
+        x = y
+        y = div(x + div(v, x), 2)
+    }
+    return x
+}
+
+# ---------------------------------------------------------------- 数论
+
+## 是否素数
+def is_prime(n) {
+    var v = int(to_num(n))
+    if v < 2 {
+        return false
+    }
+    if v == 2 {
+        return true
+    }
+    if v % 2 == 0 {
+        return false
+    }
+    var i = 3
+    while i * i <= v {
+        if v % i == 0 {
+            return false
+        }
+        i = i + 2
+    }
+    return true
+}
+
+## 列出 [2, n] 的所有素数
+def primes_upto(n) {
+    var out = []
+    var i = 2
+    var top = int(to_num(n))
+    while i <= top {
+        if is_prime(i) {
+            out = arrappend(out, i)
+        }
+        i = i + 1
+    }
+    return out
+}
+
+## 阶乘（n<0 返回 0，n>20 返回 -1 防溢出）
+def factorial(n) {
+    var v = int(to_num(n))
+    if v < 0 {
+        return 0
+    }
+    if v > 20 {
+        return -1
+    }
+    var out = 1
+    var i = 2
+    while i <= v {
+        out = out * i
+        i = i + 1
+    }
+    return out
+}
+
+## 斐波那契（迭代；n>90 返回 -1 防溢出）
+def fib(n) {
+    var v = int(to_num(n))
+    if v < 0 {
+        return 0
+    }
+    if v > 90 {
+        return -1
+    }
+    if v == 0 {
+        return 0
+    }
+    if v == 1 {
+        return 1
+    }
+    var a = 0
+    var b = 1
+    var i = 2
+    while i <= v {
+        var t = a + b
+        a = b
+        b = t
+        i = i + 1
+    }
+    return b
+}
+
+# ---------------------------------------------------------------- 数位
+
+## 十进制数位之和
+def digit_sum(n) {
+    var v = abs_i(n)
+    var s = 0
+    while v > 0 {
+        s = s + v % 10
+        v = div(v, 10)
+    }
+    return s
+}
+
+## 十进制位数（0 算 1 位）
+def digit_count(n) {
+    var v = abs_i(n)
+    var c = 1
+    while v >= 10 {
+        v = div(v, 10)
+        c = c + 1
+    }
+    return c
+}
+
+## 反转十进制数（符号保留）
+def reverse_num(n) {
+    var v = int(to_num(n))
+    var neg = false
+    if v < 0 {
+        neg = true
+        v = 0 - v
+    }
+    var out = 0
+    while v > 0 {
+        out = out * 10 + v % 10
+        v = div(v, 10)
+    }
+    if neg {
+        return 0 - out
+    }
+    return out
+}
+
+# ---------------------------------------------------------------- 进制
+
+## 十进制转任意进制（2..36，超范围返回空串）
+def to_base(n, base) {
+    var v = int(to_num(n))
+    var b = int(to_num(base))
+    if b < 2 or b > 36 {
+        return ""
+    }
+    if v == 0 {
+        return "0"
+    }
+    var neg = false
+    if v < 0 {
+        neg = true
+        v = 0 - v
+    }
+    var digits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    var out = ""
+    while v > 0 {
+        var d = v % b
+        out = strcut(digits, d, d + 1) + out
+        v = div(v, b)
+    }
+    if neg {
+        return "-" + out
+    }
+    return out
+}
+
+## 任意进制转十进制（非法字符返回 0）
+def from_base(s, base) {
+    var t = upper(trim(to_str(s)))
+    var b = int(to_num(base))
+    if b < 2 or b > 36 {
+        return 0
+    }
+    var neg = false
+    if strcut(t, 0, 1) == "-" {
+        neg = true
+        t = strcut(t, 1, len(t))
+    }
+    var out = 0
+    var i = 0
+    while i < len(t) {
+        var c = strcut(t, i, i + 1)
+        var o = ord(c)
+        var d = -1
+        if o >= 48 and o <= 57 {
+            d = o - 48
+        } else if o >= 65 and o <= 90 {
+            d = o - 55
+        }
+        if d < 0 or d >= b {
+            return 0
+        }
+        out = out * b + d
+        i = i + 1
+    }
+    if neg {
+        return 0 - out
+    }
+    return out
+}
+
+## 十六进制字符串（大写，无前缀）
+def hex_str(n) {
+    return to_base(n, 16)
+}
+
+## 八进制字符串（无前缀）
+def oct_str(n) {
+    return to_base(n, 8)
+}
+
+## 二进制字符串（无前缀）
+def bin_str(n) {
+    return to_base(n, 2)
+}
+
+# ---------------------------------------------------------------- 统计
+
+## 平均值（空数组返回 0）
+def avg(arr) {
+    if len(arr) == 0 {
+        return 0
+    }
+    var s = 0
+    for x in arr {
+        s = s + int(to_num(x))
+    }
+    return div(s, len(arr))
+}
+
+## 中位数（偶数个取中间两个的平均）
+def median(arr) {
+    if len(arr) == 0 {
+        return 0
+    }
+    var a = []
+    for x in arr {
+        a = arrappend(a, int(to_num(x)))
+    }
+    var i = 1
+    while i < len(a) {
+        var cur = a[i]
+        var j = i - 1
+        while j >= 0 and a[j] > cur {
+            a[j + 1] = a[j]
+            j = j - 1
+        }
+        a[j + 1] = cur
+        i = i + 1
+    }
+    var n = len(a)
+    if n % 2 == 1 {
+        return a[div(n, 2)]
+    }
+    return div(a[div(n, 2) - 1] + a[div(n, 2)], 2)
+}
+
+# ---------------------------------------------------------------- 伪随机（LCG）
+
+## 重新播种
+def seed_rand(n) {
+    var v = int(to_num(n))
+    if v < 0 {
+        v = 0 - v
+    }
+    v = v % 2147483647
+    if v <= 0 {
+        v = 1
+    }
+    global set g_seed = v
+}
+
+## 下一个随机数（1 .. 2147483646）
+def next_rand() {
+    global set g_seed = (g_seed * 48271) % 2147483647
+    return g_seed
+}
+
+## 区间随机整数 [a, b]
+def rand_between(a, b) {
+    var lo = int(to_num(a))
+    var hi = int(to_num(b))
+    if hi < lo {
+        var t = lo
+        lo = hi
+        hi = t
+    }
+    var span = hi - lo + 1
+    return lo + next_rand() % span
+}
+
+## 从数组里随机取一个
+def rand_pick(arr) {
+    if len(arr) == 0 {
+        return ""
+    }
+    return arr[next_rand() % len(arr)]
+}
+
+# ---------------------------------------------------------------- 位宽
+
+## 是否 2 的幂
+def is_pow2(n) {
+    var v = int(to_num(n))
+    if v <= 0 {
+        return false
+    }
+    while v % 2 == 0 {
+        v = div(v, 2)
+    }
+    if v == 1 {
+        return true
+    }
+    return false
+}
+
+## 不小于 n 的最小 2 的幂
+def next_pow2(n) {
+    var v = int(to_num(n))
+    if v <= 1 {
+        return 1
+    }
+    var p = 1
+    while p < v {
+        p = p * 2
+    }
+    return p
+}
+
+# ---------------------------------------------------------------- 自描述
+
+## 库函数清单：[名字, 签名, 说明]
+def api() {
+    return [
+        ["abs_i", "abs_i(n)", "绝对值"],
+        ["sign_i", "sign_i(n)", "符号 -1/0/1"],
+        ["min2", "min2(a, b)", "较小值"],
+        ["max2", "max2(a, b)", "较大值"],
+        ["min3", "min3(a, b, c)", "三数最小"],
+        ["max3", "max3(a, b, c)", "三数最大"],
+        ["gcd", "gcd(a, b)", "最大公约数"],
+        ["lcm", "lcm(a, b)", "最小公倍数"],
+        ["pow_i", "pow_i(a, n)", "整数幂"],
+        ["isqrt", "isqrt(n)", "整数平方根"],
+        ["is_prime", "is_prime(n)", "是否素数"],
+        ["primes_upto", "primes_upto(n)", "列出素数"],
+        ["factorial", "factorial(n)", "阶乘（n<=20）"],
+        ["fib", "fib(n)", "斐波那契（n<=90）"],
+        ["digit_sum", "digit_sum(n)", "数位之和"],
+        ["digit_count", "digit_count(n)", "十进制位数"],
+        ["reverse_num", "reverse_num(n)", "反转十进制数"],
+        ["to_base", "to_base(n, base)", "转 2..36 进制"],
+        ["from_base", "from_base(s, base)", "2..36 进制转十进制"],
+        ["hex_str", "hex_str(n)", "十六进制字符串"],
+        ["oct_str", "oct_str(n)", "八进制字符串"],
+        ["bin_str", "bin_str(n)", "二进制字符串"],
+        ["avg", "avg(arr)", "平均值"],
+        ["median", "median(arr)", "中位数"],
+        ["seed_rand", "seed_rand(n)", "重新播种"],
+        ["next_rand", "next_rand()", "下一个随机数"],
+        ["rand_between", "rand_between(a, b)", "区间随机整数"],
+        ["rand_pick", "rand_pick(arr)", "随机取元素"],
+        ["is_pow2", "is_pow2(n)", "是否 2 的幂"],
+        ["next_pow2", "next_pow2(n)", "向上取 2 的幂"]
+    ]
+}

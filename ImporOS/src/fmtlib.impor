@@ -1,0 +1,183 @@
+# ImporOS · 排版库（fmtlib）
+#
+# 表格、方框、键值块、项目符号、进度条：把数据排成终端里看着舒服的样子。
+# 所有输出都走 console.out，因此同样能被管道捕获。
+
+import lib
+import console
+
+## 横线
+def hr(n, ch) {
+    return lib.rep(to_str(ch), n)
+}
+
+## 分节标题：== 标题 ----------
+def title(text, total) {
+    var t = to_str(text)
+    var rest = total - lib.width(t) - 4
+    if rest < 2 {
+        rest = 2
+    }
+    return "== " + t + " " + lib.dashes(rest)
+}
+
+## 根据内容算列宽（cap 为单列上限）
+def widths_of(cols, rows, cap) {
+    var w = []
+    var i = 0
+    while i < len(cols) {
+        var cw = lib.width(cols[i])
+        if cw > cap {
+            cw = cap
+        }
+        w = arrappend(w, cw + 1)
+        i = i + 1
+    }
+    for r in rows {
+        var j = 0
+        while j < len(r) and j < len(w) {
+            var cw2 = lib.width(r[j]) + 1
+            if cw2 > cap {
+                cw2 = cap
+            }
+            if cw2 > w[j] {
+                w[j] = cw2
+            }
+            j = j + 1
+        }
+    }
+    return w
+}
+
+## 打印定宽表格
+def table(cols, widths, rows) {
+    var line = "  "
+    var i = 0
+    while i < len(cols) {
+        var w = 0
+        if i < len(widths) {
+            w = widths[i]
+        }
+        line = line + lib.rpad(cols[i], w) + " "
+        i = i + 1
+    }
+    console.out(line)
+    var total = 1
+    for w in widths {
+        total = total + w + 1
+    }
+    console.out("  " + lib.dashes(total))
+    for r in rows {
+        var l2 = "  "
+        var j = 0
+        while j < len(r) {
+            var w2 = 0
+            if j < len(widths) {
+                w2 = widths[j]
+            }
+            l2 = l2 + lib.rpad(r[j], w2) + " "
+            j = j + 1
+        }
+        console.out(l2)
+    }
+}
+
+## 自动算列宽后打印表格（单列上限 34）
+def table_auto(cols, rows) {
+    var w = widths_of(cols, rows, 34)
+    table(cols, w, rows)
+}
+
+## 方框
+def box(head, lines) {
+    var inner = lib.width(head)
+    for ln in lines {
+        var w = lib.width(ln)
+        if w > inner {
+            inner = w
+        }
+    }
+    if inner < 4 {
+        inner = 4
+    }
+    console.out("  +" + hr(inner + 2, "-") + "+")
+    console.out("  | " + lib.rpad(head, inner) + " |")
+    console.out("  +" + hr(inner + 2, "-") + "+")
+    for ln in lines {
+        console.out("  | " + lib.rpad(ln, inner) + " |")
+    }
+    console.out("  +" + hr(inner + 2, "-") + "+")
+}
+
+## 键值块（pairs 是 [[键, 值], ...]）
+def kv(pairs, kw) {
+    for p in pairs {
+        var k = ""
+        var v = ""
+        if len(p) > 0 {
+            k = p[0]
+        }
+        if len(p) > 1 {
+            v = p[1]
+        }
+        console.out("  " + lib.rpad(k, kw) + "  " + to_str(v))
+    }
+}
+
+## 项目符号列表
+def bullet(items) {
+    for it in items {
+        console.out("  - " + to_str(it))
+    }
+}
+
+## 编号列表
+def numbered(items) {
+    var i = 0
+    while i < len(items) {
+        console.out("  " + lib.pad_num(i + 1, 2) + ". " + to_str(items[i]))
+        i = i + 1
+    }
+}
+
+## 进度行：标签 [####....] 40%
+def progress(label, part, total, w) {
+    var bar = lib.bar(part, total, w, "#", ".")
+    console.out("  " + lib.rpad(label, 14) + " [" + bar + "] " + lib.fmt_percent(part, total))
+}
+
+## 字节格式化
+def bytes(n) {
+    return lib.fmt_bytes(n)
+}
+
+## 百分比
+def percent(part, total) {
+    return lib.fmt_percent(part, total)
+}
+
+## 时长格式化
+def duration(ms) {
+    return lib.fmt_duration(ms)
+}
+
+# ---------------------------------------------------------------- 自描述
+
+## 库函数清单：[名字, 签名, 说明]
+def api() {
+    return [
+        ["hr", "hr(n, ch)", "生成 n 个字符的横线"],
+        ["title", "title(text, total)", "分节标题"],
+        ["widths_of", "widths_of(cols, rows, cap)", "按内容算列宽"],
+        ["table", "table(cols, widths, rows)", "打印定宽表格"],
+        ["table_auto", "table_auto(cols, rows)", "自动列宽表格"],
+        ["box", "box(head, lines)", "方框"],
+        ["kv", "kv(pairs, kw)", "键值块"],
+        ["bullet", "bullet(items)", "项目符号列表"],
+        ["numbered", "numbered(items)", "编号列表"],
+        ["progress", "progress(label, part, total, w)", "进度行"],
+        ["bytes", "bytes(n)", "字节数转 KB/MB"],
+        ["percent", "percent(part, total)", "百分比"],
+        ["duration", "duration(ms)", "毫秒转可读时长"]
+    ]
+}

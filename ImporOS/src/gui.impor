@@ -1,0 +1,212 @@
+# gui.impor · 图形界面（P5 起，P6 扩到真窗口 + 真像素）
+#
+# 三层：
+#   1. 真 Win32 窗口（P6 打通）：win_open 起"窗口宿主"子进程（ImporOS.exe --winhost），
+#      系统把对话框真的画在桌面上（边框、标题栏、按钮都是真的），
+#      父进程用 FindWindowA 抓到那个真句柄，之后改名、移动、客户区 GDI 绘制、
+#      发 WM_COMMAND 关闭，全部由 Impor 的 FFI 完成。
+#      CreateWindowEx 的 12 参超过 C 后端 8 参上限，这条路绕过它而不是假装能建。
+#   2. 真像素绘制：GetDC(0) + FillRect + TextOutA，直接在屏幕上画色块和字（gui paint）。
+#   3. 字符图形窗口系统（主力）：桌面 + 多窗口 + 菜单 + 状态栏，由 tui 渲染，
+#      屏幕尺寸按真控制台自适应（探不到才兜底 20×76），支持键盘和鼠标点击。
+#
+# GUI 主循环和编辑器一样靠 intr 的 poll/service 驱动，不阻塞等事件。
+
+import tui
+import lib
+import win
+import intr
+
+## 桌面尺寸（真 Win32 度量，单位像素）
+def desktop_width() {
+    return win.metric(0)
+}
+
+def desktop_height() {
+    return win.metric(1)
+}
+
+## 弹真消息框：flags 0=确定 4=是/否 16=错误图标 48=警告 64=信息
+def message(text, title, flags) {
+    return win.msgbox(text, title, flags)
+}
+
+## 桌面骨架：标题栏 + 工作区 + 状态栏
+def desktop(title, rows, cols) {
+    var scr = tui.screen(rows, cols)
+    scr = tui.put(scr, 0, 0, tui.center_bar(title, cols), cols)
+    var rail = "│"
+    var i = 1
+    while i < rows - 1 {
+        scr = tui.put(scr, i, 0, rail, 1)
+        i = i + 1
+    }
+    scr = tui.put(scr, rows - 1, 0, tui.left_bar("就绪", cols), cols)
+    return scr
+}
+
+## 侧边栏菜单
+def menu(scr, rows, items, active) {
+    var i = 0
+    while i < len(items) and i < rows - 2 {
+        var tag = "  "
+        if i == active {
+            tag = "> "
+        }
+        scr = tui.put(scr, 1 + i, 1, tag + items[i], 18)
+        i = i + 1
+    }
+    return scr
+}
+
+## 一个典型的多窗口界面（自检可断言结构，人也能看）
+def compose(title, panels, status, rows, cols) {
+    var scr = desktop(title, rows, cols)
+    var i = 0
+    while i < len(panels) {
+        var p = panels[i]
+        scr = tui.frame(scr, p["y"], p["x"], p["h"], p["w"], p["title"])
+        scr = tui.body(scr, p["y"], p["x"], p["h"], p["w"], p["lines"], 0)
+        i = i + 1
+    }
+    scr = tui.put(scr, rows - 1, 0, tui.left_bar(status, cols), cols)
+    return scr
+}
+
+## 演示界面：菜单 + 两个窗口 + 状态栏，键盘和鼠标都能操作
+def demo(K) {
+    var rows = tui.default_rows()
+    var cols = tui.default_cols()
+    var items = ["[1] 文件", "[2] 设置", "[3] 关于", "[Q] 退出"]
+    var active = 0
+    var panels = [
+        {"y": 1, "x": 20, "h": 8, "w": 26, "title": "文件", "lines": ["/etc/motd", "/home", "/proc/ps"]},
+        {"y": 9, "x": 48, "h": 9, "w": 26, "title": "系统", "lines": ["版本 " + to_str(K["version"]), "用户 " + K["user"], "进程 " + to_str(len(K["procs"])), "驱动 " + to_str(len(K["devices"]))]}
+    ]
+    var mouse_hint = "键盘 1/2/3/A/Q，或直接拿鼠标点菜单"
+    print(tui.clear_seq() + tui.hide_cursor())
+    var stop = false
+    while not stop {
+        var scr = compose("ImporOS GUI", panels, mouse_hint, rows, cols)
+        scr = menu(scr, rows, items, active)
+        print(tui.render(scr))
+        var got = false
+        var ev = {"type": 0, "vk": 0, "ch": 0, "mx": 0, "my": 0, "btn": 0, "flags": 0}
+        var spins = 0
+        while got == false {
+            var io = win.input_read()
+            if io["ok"] {
+                got = true
+                ev = io
+            }
+            if io["ok"] == false {
+                win.sleep(20)
+                intr.step(K)
+                spins = spins + 1
+                if spins > 60000 {
+                    stop = true
+                    got = true
+                }
+            }
+        }
+        if not stop {
+            var et = ev["type"]
+            if et == 1 {
+                var code = ev["vk"]
+                if code == 81 or code == 113 or code == 27 {
+                    stop = true
+                } else if code == 49 {
+                    active = 0
+                } else if code == 50 {
+                    active = 1
+                } else if code == 51 {
+                    active = 2
+                } else if code == 65 or code == 97 {
+                    message("ImporOS " + to_str(K["version"]) + "\n字符窗口系统 + 真 Win32 窗口 + 真像素\n驱动 " + to_str(len(K["devices"])) + " 个，中断 " + to_str(intr.total(K)) + " 次", "关于", 64)
+                }
+            }
+            if et == 2 {
+                # 鼠标左键按下（btn 最低位=左键，flags=0 表示普通点击，排除移动/滚轮）
+                if ev["btn"] % 2 == 1 and ev["flags"] == 0 {
+                    var my = ev["my"]
+                    var mx = ev["mx"]
+                    if my >= 1 and my <= len(items) and mx >= 1 and mx <= 18 {
+                        active = my - 1
+                        if my == len(items) {
+                            stop = true
+                        }
+                    }
+                }
+            }
+        }
+    }
+    print(tui.show_cursor() + tui.reset() + tui.clear_seq())
+    print("  已退出 GUI")
+    return 0
+}
+
+## 静帧快照：返回整屏纯文本行（不写终端，所以管道里也能看）
+def snapshot(K) {
+    var rows = tui.default_rows()
+    var cols = tui.default_cols()
+    var items = ["[1] 文件", "[2] 设置", "[3] 关于", "[Q] 退出"]
+    var panels = [
+        {"y": 1, "x": 20, "h": 8, "w": 26, "title": "文件", "lines": ["/etc/motd", "/home", "/proc/ps"]},
+        {"y": 9, "x": 48, "h": 9, "w": 26, "title": "系统", "lines": ["版本 " + to_str(K["version"]), "用户 " + K["user"], "进程 " + to_str(len(K["procs"])), "驱动 " + to_str(len(K["devices"]))]}
+    ]
+    var scr = compose("ImporOS GUI", panels, "菜单：1/2/3 切换  A 关于  Q 退出", rows, cols)
+    scr = menu(scr, rows, items, 0)
+    var out = []
+    var r = 0
+    while r < rows {
+        out = arrappend(out, tui.row_text(scr["cells"][r]))
+        r = r + 1
+    }
+    return out
+}
+
+## 真像素绘制演示：屏幕 DC 上画三块色 + 一行字，1 秒后让系统重画还原（不留痕）
+def paint_screen(K) {
+    var dc = win.screen_dc()
+    if dc == 0 {
+        return {"ok": false, "fill": 0, "text": 0}
+    }
+    var p1 = win.paint(dc, 120, 120, 320, 160, 33023, "IMPOROS GDI")
+    var p2 = win.paint(dc, 460, 120, 320, 160, 65535, "")
+    var p3 = win.paint(dc, 120, 300, 660, 90, 8421504, "pixels drawn by Impor FFI, desktop restored after 1s")
+    win.sleep(1000)
+    win.dc_release(dc)
+    win.screen_refresh()
+    return {"ok": true, "fill": p1["fill"] + p2["fill"] + p3["fill"], "text": p1["text"] + p3["text"]}
+}
+
+## 真窗口演示：起窗口宿主 → 抓真句柄 → 改名 → 移动 → 客户区绘制 → 关闭
+## title 必须是 ASCII，FindWindowA 按字节比标题；改名之后用中文没问题
+def open_window(K, title) {
+    var o = win.win_open(title, 40, 100)
+    if o["ok"] == false {
+        return {"ok": false, "hwnd": 0, "title": 0, "move": 0, "paint": 0, "close": 0}
+    }
+    var renamed = win.win_title(o["hwnd"], "ImporOS " + to_str(K["version"]) + " 真窗口")
+    var moved = win.win_move(o["hwnd"], 100, 100, 760, 320)
+    var wp = win.win_paint(o["hwnd"], 12, 12, 700, 240, 16776960, "This window lives in the OS; Impor drew here (v" + to_str(K["version"]) + ")")
+    win.sleep(2500)
+    var cl = win.win_close(o["hwnd"], o["h"])
+    return {"ok": true, "hwnd": o["hwnd"], "title": renamed, "move": moved, "paint": wp["fill"], "close": cl}
+}
+
+def api() {
+    return [
+        ["desktop_width", "desktop_width()", "桌面宽（像素）"],
+        ["desktop_height", "desktop_height()", "桌面高（像素）"],
+        ["message", "message(text, title, flags)", "真 Win32 消息框"],
+        ["desktop", "desktop(title, rows, cols)", "桌面骨架"],
+        ["menu", "menu(scr, rows, items, active)", "侧边菜单"],
+        ["compose", "compose(title, panels, status, rows, cols)", "多窗口合成"],
+        ["snapshot", "snapshot(K)", "整屏快照（纯文本行）"],
+        ["demo", "demo(K)", "交互演示（键鼠）"],
+        ["paint_screen", "paint_screen(K)", "GDI 真像素绘制演示"],
+        ["open_window", "open_window(K, title)", "真 Win32 窗口：起窗/改名/移动/绘制/关闭"],
+        ["api", "api()", "本模块函数表"]
+    ]
+}

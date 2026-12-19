@@ -1,0 +1,121 @@
+# ImporOS · 控制台输出层（console）
+#
+# 依赖最少的模块：不 import 任何模块，避免循环依赖。
+# 所有内核/用户态输出都从这里出去：
+#   · 平时        -> 直接打印到终端
+#   · 管道/重定向 -> 写进缓冲区，交给 shell 或写文件
+#
+# 支持嵌套捕获（自检里再跑 shell 管道时不会把外层缓冲冲掉）。
+# 这样 `ls / | grep home`、`cat a.txt | wc` 才能真正截住输出。
+
+var g_cap = false
+var g_buf = ""
+var g_stack = []
+var g_quiet = false
+var g_cut = false
+
+## 单段管道缓冲上限（8 MB）：超了就停止收集并标记截断，避免内存无限涨
+var g_limit = 8388608
+
+## 静默模式：启动横幅/内核日志不打印（--app 子进程用）
+def set_quiet(on) {
+    global set g_quiet = on
+    return g_quiet
+}
+
+def quiet() {
+    return g_quiet
+}
+
+## 本段捕获是否发生过截断
+def truncated() {
+    return g_cut
+}
+
+## 当前缓冲上限
+def limit() {
+    return g_limit
+}
+
+## 调整上限（自检用；默认 8 MB）
+def set_limit(n) {
+    global set g_limit = n
+    return g_limit
+}
+
+## 当前是否处于捕获状态
+def capturing() {
+    return g_cap
+}
+
+## 开始捕获：外层缓冲压栈，再开一段新缓冲
+def begin_capture() {
+    if g_cap {
+        global set g_stack = arrappend(g_stack, g_buf)
+    }
+    global set g_cap = true
+    global set g_buf = ""
+    global set g_cut = false
+}
+
+## 结束捕获：返回这段输出；有外层就恢复外层
+def end_capture() {
+    var got = g_buf
+    var n = len(g_stack)
+    if n > 0 {
+        var prev = g_stack[n - 1]
+        var st = []
+        var i = 0
+        while i < n - 1 {
+            st = arrappend(st, g_stack[i])
+            i = i + 1
+        }
+        global set g_stack = st
+        global set g_buf = prev
+        global set g_cap = true
+    } else {
+        global set g_buf = ""
+        global set g_cap = false
+    }
+    return got
+}
+
+## 看一眼缓冲（不结束捕获）
+def buffer() {
+    return g_buf
+}
+
+## 输出一行：捕获时进缓冲，否则立刻打印
+def out(text) {
+    if g_cap {
+        if len(g_buf) >= g_limit {
+            global set g_cut = true
+            return 0
+        }
+        global set g_buf = g_buf + to_str(text) + "\n"
+    } else if g_quiet {
+        return 0
+    } else {
+        print(text)
+    }
+}
+
+## 把一段已经带换行的文本逐行输出（管道结果落到终端/外层缓冲时用）
+def pour(text) {
+    var t = to_str(text)
+    if len(t) == 0 {
+        return 0
+    }
+    if strcut(t, len(t) - 1, len(t)) == "\n" {
+        t = strcut(t, 0, len(t) - 1)
+    }
+    if len(t) == 0 {
+        return 0
+    }
+    var n = 0
+    for ln in strlines(t) {
+        out(ln)
+        n = n + 1
+    }
+    return n
+}

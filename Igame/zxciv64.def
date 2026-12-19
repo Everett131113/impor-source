@@ -1,0 +1,13 @@
+LIBRARY zxciv64.dll
+
+EXPORTS
+zxciv_frame
+zxciv_init
+zxciv_mh
+zxciv_mw
+zxciv_owner
+zxciv_ph
+zxciv_pw
+zxciv_settile
+zxciv_terr
+zxciv_ts

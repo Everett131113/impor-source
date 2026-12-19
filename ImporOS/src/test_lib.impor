@@ -1,0 +1,104 @@
+# ImporOS · 库回归（test_lib）
+#
+# 覆盖 lib / textlib / mathlib / pathlib / fmtlib / libmap 的关键函数。
+# 由 kernel 的 --selftest（“公共库”一组）与 shell 的 libtest 命令调用。
+
+import lib
+import textlib
+import mathlib
+import pathlib
+import fmtlib
+import libmap
+
+var g_pass = 0
+var g_fail = 0
+var g_fails = []
+
+def check(name, ok) {
+    if ok {
+        global set g_pass = g_pass + 1
+    } else {
+        global set g_fail = g_fail + 1
+        global set g_fails = arrappend(g_fails, name)
+        print("  [ FAIL ] " + name)
+    }
+}
+
+## 跑全部库断言
+def run() {
+    global set g_pass = 0
+    global set g_fail = 0
+    global set g_fails = []
+
+    # ---- lib
+    check("lib.width 中文占两列", lib.width("中文ab") == 6)
+    check("lib.lpad 左补空格", lib.lpad("7", 4) == "   7")
+    check("lib.rpad 右补空格", lib.rpad("7", 4) == "7   ")
+    check("lib.split_char 切三段", len(lib.split_char("a/b/c", "/")) == 3)
+    check("lib.split_ws 两词", len(lib.split_ws(" a  b ")) == 2)
+    check("lib.starts_with", lib.starts_with("impor", "im"))
+    check("lib.ends_with", lib.ends_with("a.txt", ".txt"))
+    check("lib.count_of 三次", lib.count_of("ababab", "ab") == 3)
+    check("lib.join_args", lib.join_args(["a", "b"]) == "a b")
+    var lns = lib.lines_of("a\r\nb")
+    check("lib.lines_of 去掉回车", len(lns) == 2 and lns[0] == "a")
+    check("lib.drop_first", lib.drop_first([1, 2, 3])[0] == 2)
+    check("lib.drop_last 长度", len(lib.drop_last([1, 2, 3])) == 2)
+    check("lib.uniq 去重", len(lib.uniq(["a", "b", "a"])) == 2)
+    var r1 = {"k": "b", "n": 2}
+    var r2 = {"k": "a", "n": 9}
+    var s1 = lib.sort_rows_num([r1, r2], "n", true)
+    check("lib.sort_rows_num 降序", s1[0]["n"] == 9)
+    check("lib.fmt_thousands", lib.fmt_thousands(1234567) == "1,234,567")
+    check("lib.fmt_duration", lib.fmt_duration(187000) == "3m07s")
+    check("lib.parse_int", lib.parse_int("-12", 0) == -12 and lib.parse_int("x", 5) == 5)
+    check("lib.bar 五格", lib.bar(5, 10, 10, "#", ".") == "#####.....")
+    check("lib.fmt_bytes", lib.fmt_bytes(1536) == "1.5 KB")
+
+    # ---- textlib
+    check("textlib.words", len(textlib.words("Hi, 中文。ok")) == 3)
+    check("textlib.reverse", textlib.reverse("abc") == "cba")
+    check("textlib.is_palindrome 中文", textlib.is_palindrome("上海自来水来自海上"))
+    check("textlib.count_char", textlib.count_char("banana", "a") == 3)
+    check("textlib.wrap 两行", len(textlib.wrap("a b c d", 3)) == 2)
+    var tk = textlib.tokens("a \"b c\" > d")
+    check("textlib.tokens 引号", len(tk) == 4 and tk[1] == "b c" and tk[2] == ">")
+    var hd = textlib.hex_dump("AB")
+    check("textlib.hex_dump", len(hd) == 1 and lib.contains(hd[0], "0041"))
+    check("textlib.dedent", textlib.dedent("  a\n  b") == "a\nb")
+
+    # ---- mathlib
+    check("mathlib.gcd", mathlib.gcd(48, 18) == 6)
+    check("mathlib.is_prime", mathlib.is_prime(97) and not mathlib.is_prime(99))
+    check("mathlib.primes_upto", len(mathlib.primes_upto(30)) == 10)
+    check("mathlib.factorial", mathlib.factorial(10) == 3628800)
+    check("mathlib.fib", mathlib.fib(20) == 6765)
+    check("mathlib.to_base", mathlib.to_base(255, 16) == "FF")
+    check("mathlib.from_base", mathlib.from_base("FF", 16) == 255)
+    check("mathlib.isqrt", mathlib.isqrt(1000000) == 1000)
+    check("mathlib.median", mathlib.median([5, 1, 9, 3]) == 4)
+    mathlib.seed_rand(7)
+    var rv = mathlib.rand_between(1, 100)
+    check("mathlib.rand_between 区间", rv >= 1 and rv <= 100)
+    check("mathlib.next_pow2", mathlib.next_pow2(9) == 16)
+
+    # ---- pathlib
+    check("pathlib.norm 折叠", pathlib.norm("/a/./b/../c") == "/a/c")
+    check("pathlib.norm 钳制越界", pathlib.norm("/../../x") == "/x")
+    check("pathlib.base_name", pathlib.base_name("/home/a.txt") == "a.txt")
+    check("pathlib.dir_name", pathlib.dir_name("/home/a.txt") == "/home")
+    check("pathlib.ext", pathlib.ext("/a/b.impor") == ".impor")
+    check("pathlib.stem", pathlib.stem("/a/b.impor") == "b")
+    check("pathlib.ancestors 三段", len(pathlib.ancestors("/a/b/c")) == 3)
+    check("pathlib.is_under", pathlib.is_under("/home/x", "/home"))
+    check("pathlib.swap_ext", pathlib.swap_ext("/a.txt", "impor") == "/a.impor")
+    check("pathlib.to_host", pathlib.to_host("C:\\r", "/a/b") == "C:\\r\\a\\b")
+    check("pathlib.from_host", pathlib.from_host("C:\\r", "C:\\r\\a") == "/a")
+
+    # ---- fmtlib / libmap
+    check("fmtlib.percent", fmtlib.percent(1, 4) == "25%")
+    check("libmap 十五个模块", len(libmap.modules()) == 15)
+    check("libmap 函数总数 >= 250", libmap.total_funcs() >= 250)
+
+    return {"pass": g_pass, "fail": g_fail, "fails": g_fails}
+}

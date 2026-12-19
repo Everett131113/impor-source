@@ -1,0 +1,501 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Impor 自测 · 一百题与十三道加练</title>
+<style>
+:root{
+  --ink:#1b1b1f; --sub:#6b6b73; --line:#e3e0d8; --paper:#fbf9f4;
+  --accent:#9a3412; --ok:#2f6f4f; --bad:#a3311f; --warn:#8a6d1f;
+  --box:#f3efe4;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;background:var(--paper);color:var(--ink)}
+body{font-family:"Noto Sans SC","PingFang SC","Microsoft YaHei",system-ui,-apple-system,sans-serif;
+  font-size:15px;line-height:1.75;-webkit-font-smoothing:antialiased}
+a{color:var(--accent);text-decoration:none}
+
+header{position:sticky;top:0;z-index:20;background:rgba(251,249,244,.94);
+  backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
+.hd{max-width:1180px;margin:0 auto;padding:10px 20px;display:flex;flex-wrap:wrap;
+  align-items:center;gap:12px}
+.brand{font-weight:700;font-size:17px;letter-spacing:.02em}
+.brand span{color:var(--sub);font-weight:400;font-size:13px;margin-left:8px}
+.grow{flex:1 1 auto}
+.stat{font-size:13px;color:var(--sub);white-space:nowrap}
+.stat b{color:var(--ink);font-weight:700}
+.bar{height:6px;background:#e8e3d6;border-radius:99px;overflow:hidden;width:180px}
+.bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#b45309,#d97706);
+  transition:width .35s ease}
+button{font:inherit;cursor:pointer;border-radius:8px;border:1px solid var(--line);
+  background:#fff;color:var(--ink);padding:6px 12px;transition:.15s}
+button:hover{border-color:#c9c2b0;background:#fffdf8}
+button.primary{background:var(--ink);color:#fff;border-color:var(--ink)}
+button.primary:hover{background:#33333a;border-color:#33333a}
+button.ghost{background:transparent}
+button.mini{padding:2px 8px;font-size:12px;border-radius:6px}
+
+.wrap{max-width:1180px;margin:0 auto;padding:22px 20px 80px;display:grid;
+  grid-template-columns:230px minmax(0,1fr);gap:28px;align-items:start}
+nav.toc{position:sticky;top:74px;border-right:1px solid var(--line);padding-right:14px;
+  max-height:calc(100vh - 100px);overflow:auto}
+nav.toc h2{font-size:12px;letter-spacing:.14em;color:var(--sub);margin:0 0 10px;font-weight:600}
+nav.toc a{display:flex;gap:8px;align-items:baseline;padding:5px 8px;border-radius:7px;
+  color:var(--ink);font-size:13.5px}
+nav.toc a:hover{background:#f0ebdd}
+nav.toc a .n{color:var(--sub);font-variant-numeric:tabular-nums;min-width:20px;font-size:12px}
+nav.toc a.done .n::after{content:" ✓";color:var(--ok)}
+nav.toc a.extra{margin-top:10px;border-top:1px dashed var(--line);padding-top:10px}
+
+section.ch{margin:0 0 34px;scroll-margin-top:80px}
+.chhd{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;
+  border-bottom:2px solid var(--ink);padding-bottom:6px;margin-bottom:14px}
+.chhd h3{margin:0;font-size:19px;letter-spacing:.01em}
+.chhd .no{font-size:13px;color:var(--sub);letter-spacing:.1em}
+.chhd .stamp{margin-left:auto;font-size:12px;color:var(--ok);border:1px solid var(--ok);
+  border-radius:4px;padding:1px 8px;letter-spacing:.06em}
+
+.q{padding:10px 0 12px;border-bottom:1px dashed var(--line)}
+.q:last-child{border-bottom:0}
+.qhead{display:flex;gap:10px;align-items:flex-start}
+.qno{color:var(--sub);font-size:12.5px;font-variant-numeric:tabular-nums;padding-top:3px;
+  min-width:34px}
+.qtext{flex:1 1 auto;min-width:0}
+.ans{display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap}
+input[type=text]{font:inherit;padding:5px 9px;border:1px solid var(--line);border-radius:7px;
+  background:#fff;min-width:240px;flex:1 1 240px;color:var(--ink)}
+input[type=text]:focus{outline:2px solid #e7d9be;outline-offset:1px;border-color:#cbb894}
+.flag{font-size:12.5px;padding:1px 7px;border-radius:5px;white-space:nowrap}
+.flag.ok{color:var(--ok);background:#e8f2ea}
+.flag.bad{color:var(--bad);background:#f8e7e3}
+.flag.empty{color:var(--sub);background:#eeeade}
+.ref{font-size:13px;color:var(--warn);margin-top:6px}
+.ref b{color:var(--ink)}
+
+.note{background:var(--box);border-left:3px solid #c9bfa4;padding:10px 14px;border-radius:0 8px 8px 0;
+  font-size:13.5px;color:#4a4636;margin:0 0 24px}
+.note strong{color:var(--ink)}
+.ach{display:grid;grid-template-columns:repeat(auto-fill,minmax(196px,1fr));gap:10px;margin:14px 0 0}
+.card{border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:#fff}
+.card h4{margin:0 0 2px;font-size:14px}
+.card p{margin:0;font-size:12.5px;color:var(--sub)}
+.card.on{border-color:#d8b878;background:#fffaf0}
+.card.off{opacity:.55}
+.card .tag{float:right;font-size:11px;color:var(--warn)}
+
+footer{border-top:1px solid var(--line);margin-top:10px;padding:18px 0 0;color:var(--sub);font-size:13px}
+
+#toast{position:fixed;right:18px;bottom:18px;display:flex;flex-direction:column;gap:8px;z-index:50}
+.egg{position:fixed;width:11px;height:11px;border-radius:50%;background:#cbb894;
+  opacity:.05;cursor:pointer;z-index:30;transition:opacity .2s,background .2s}
+.egg:hover{opacity:.35}
+.egg.got{opacity:.55;background:#b45309}
+.toast{background:#1b1b1f;color:#fff;padding:9px 14px;border-radius:9px;font-size:13px;
+  box-shadow:0 8px 24px rgba(0,0,0,.18);animation:in .25s ease}
+@keyframes in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+
+@media (max-width:860px){
+  .wrap{grid-template-columns:1fr;gap:18px}
+  nav.toc{position:static;border-right:0;border-bottom:1px solid var(--line);
+    padding:0 0 10px;max-height:none}
+  nav.toc{display:flex;flex-wrap:wrap;gap:4px}
+  nav.toc h2{width:100%}
+  nav.toc a{border:1px solid var(--line);font-size:12.5px}
+  nav.toc a.extra{border-top:1px solid var(--line);margin-top:0;padding-top:5px}
+  .bar{width:110px}
+}
+@media print{
+  header,nav.toc,button,#toast{display:none!important}
+  .wrap{display:block;max-width:none;padding:0}
+  body{background:#fff;font-size:12pt}
+  section.ch{page-break-inside:avoid}
+  input[type=text]{border-bottom:1px solid #999;border-radius:0}
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="hd">
+    <div class="brand">Impor 自测<span>一百题 · 十三道加练</span></div>
+    <div class="grow"></div>
+    <div class="stat">章 <b id="s-stamp">0</b>/20</div>
+    <div class="bar"><i id="s-bar"></i></div>
+    <div class="stat">成就 <b id="s-ach">0</b>/12</div>
+    <button class="ghost mini" id="btn-reset">清空重来</button>
+  </div>
+</header>
+
+<div class="wrap">
+  <nav class="toc" id="toc"><h2>目录</h2></nav>
+
+  <main id="main">
+    <div class="note">
+      <strong>怎么用：</strong>每题在输入框里写答案，按回车或点「判这一章」。比对是逐字符的，
+      数字写 <code>7</code> 不要写 <code>7.0</code>，列表写 <code>[1, 2, 3]</code> 连空格照写。
+      答案存在你这台机器的浏览器里，换电脑不会跟过去；想从头再来按右上角「清空重来」。
+    </div>
+    <div id="chapters"></div>
+
+    <section class="ch" id="ach">
+      <div class="chhd"><span class="no">成就</span><h3>成就墙</h3></div>
+      <div class="ach" id="achgrid"></div>
+    </section>
+
+    <footer>
+      题目来自《Impor 从入门到精通》配套自测；网页版与 <code>自测.impor</code> 题库同源，
+      命令行版不存档，这一版存在浏览器本地。
+    </footer>
+  </main>
+</div>
+<div id="toast"></div>
+
+<script>
+const DATA = {"chapters": [{"no": 1, "name": "认识 Impor", "items": [["type_of(1.0) 返回什么类型名", "float"], ["1 + 2 * 3 的结果是多少", "7"], ["退出码 2 表示哪一类问题（答全，别只写一半）", "语法错误或文件不存在"], ["判断当前版本应该运行哪条命令", "python Impor.py version"], ["便携版没带标准库，use std.text 会报哪个错误码", "E1015"]]}, {"no": 2, "name": "值与变量", "items": [["字符串「你好」的长度是多少", "2"], ["type_of(1 == true) 返回什么", "bool"], ["变量 名字 的值是「小明」时，输出 你好，小明 的插值写法", "你好，{{名字}}"], ["64 位有符号整数的上限是多少", "9223372036854775807"], ["把字典转成 JSON 文本用哪个函数", "json_encode"]]}, {"no": 3, "name": "运算符与表达式", "items": [["div(-7, 2) 的结果", "-4"], ["-7 % 3 的结果", "-1"], ["7 / 2 的结果", "3.5"], ["「  Hi  」经过 |> trim |> len 之后的结果", "2"], ["分 = 58，用三元表达式判断是否及格", "不及格"]]}, {"no": 4, "name": "分支与循环", "items": [["用 for 求 1 到 5 的和", "15"], ["用 while 求 5 的阶乘", "120"], ["1 到 10 里第一个能被 3 整除的数", "3"], ["match 的兜底分支用哪个关键字", "default"], ["break 和 continue 的区别，一句话", "break 跳出循环，continue 跳过本次"]]}, {"no": 5, "name": "函数", "items": [["平均(88, 92, 90) 的结果", "90.0"], ["阶乘(5) 的结果", "120"], ["闭包计数器连续调用两次后的返回值", "2"], ["lambda 不带参数括号（lambda: ...）会报哪个错误码", "E2002"], ["函数内部要修改全局变量，用哪个关键字", "global"]]}, {"no": 6, "name": "容器：列表、字典、字符串", "items": [["arrsort([3, 1, 2]) 的结果", "[1, 2, 3]"], ["a = [3, 1, 2] 之后执行 arrsort(a)，a 变成什么", "[3, 1, 2]"], ["arrremove([1, 2, 3], 2) 的结果", "[1, 3]"], ["b = [1, 2, 3] 之后执行 arrpop(b)，b 变成什么", "[1, 2]"], ["哪两个函数会直接改原列表", "arrappend 和 arrpop"]]}, {"no": 7, "name": "类、struct、enum", "items": [["类里指代当前实例用哪个关键字", "self"], ["调用父类方法用哪个函数", "super"], ["struct 和 class 最直接的区别", "struct 只装字段，不带方法"], ["判断一个值是不是某个类型，用哪个函数", "have"], ["enum 最直接的用途", "给数字起名字"]]}, {"no": 8, "name": "错误处理", "items": [["try / catch / finally 里一定执行的是哪一段", "finally"], ["catch e 里拿错误消息用哪个字段", "e.msg"], ["裸 catch（不接变量）会发生什么", "静默吞掉异常"], ["断言失败用哪个关键字", "assert"], ["defer 里的代码什么时候执行", "退出当前作用域时"]]}, {"no": 9, "name": "模块与项目", "items": [["把模块里的名字直接引入当前作用域用哪个关键字", "use"], ["项目配置文件叫什么名字", "impor.toml"], ["包管理器对应哪个子命令", "pkg"], ["改了模块但没生效，用哪个子命令重载", "reload"], ["检查所有导入能否解析，用哪个子命令", "check-imports"]]}, {"no": 10, "name": "标准库全景", "items": [["标准库一共有多少个模块", "49"], ["字符串扩展在哪个模块", "std.text"], ["数学工具箱是哪个模块", "std.mathx"], ["函数式四件套在哪个模块", "std.collections"], ["std.text 里把字符串变大写的函数名", "upper"]]}, {"no": 11, "name": "文件、文本与数据", "items": [["一次读整个文件的内建函数", "fileread"], ["一次写整个文件的内建函数", "filewrite"], ["按行读文件的内建函数", "filelines"], ["在 Windows 上写文件，换行会被写成哪种格式", "CRLF"], ["正则里 {{n}} 这类量词在 Impor 里的表现", "静默失效"]]}, {"no": 12, "name": "并发", "items": [["线程模块叫什么", "std.thread"], ["起一个新线程用哪个函数", "spawn"], ["等线程结束用哪个函数", "join"], ["纯计算任务开多线程为什么不变快", "有全局解释锁"], ["线程之间传消息用什么机制", "通道"]]}, {"no": 13, "name": "工具链", "items": [["格式化代码用哪个子命令", "fmt"], ["查未定义和未使用变量用哪个子命令", "lint"], ["类型检查用哪个子命令", "check-types"], ["生成文档用哪个子命令", "doc"], ["查某个错误码是什么意思用哪个子命令", "explain"]]}, {"no": 14, "name": "七种跑法与性能", "items": [["fib(25) 用解释器跑大约多少秒", "2.39"], ["fib(25) 编成原生跑大约多少秒", "0.0164"], ["上面两者相差大约多少倍", "145"], ["把脚本编成 exe 用哪个子命令", "build"], ["原生后端会拒绝什么", "超出静态子集的写法"]]}, {"no": 15, "name": "与 C 互操作", "items": [["把 Impor 编成动态库用哪个参数", "--lib"], ["编出来的库要配什么文件给 C 用", ".h 头文件"], ["从 Impor 调系统 DLL 属于哪类能力", "FFI"], ["调 C 函数前必须先对齐的两件事", "参数类型与调用约定"], ["编出的 dll 运行时依赖 Python 吗", "不依赖"]]}, {"no": 16, "name": "读源码：语言是怎么长出来的", "items": [["源码到执行经过的四个阶段", "词法、语法、AST、求值"], ["看一条语句被降成什么，用哪个子命令", "ir"], ["能自己编译自己的编译器叫什么", "imporc"], ["词法分析在哪个文件里", "lexer.py"], ["语法树由哪个模块生成", "parser.py"]]}, {"no": 17, "name": "三个实战项目", "items": [["17.1 的实战项目是什么", "待办清单"], ["17.2 的实战项目是什么", "成绩报告"], ["17.3 的实战项目是什么", "词频统计"], ["三个项目的共同结构，三个词", "读入、处理、输出"], ["把项目打成可执行文件用哪个子命令", "build"]]}, {"no": 18, "name": "精通者的自检清单", "items": [["自检清单一共多少条", "20"], ["清单第 17 到 20 条答不上，说明缺什么", "实现者视角"], ["补的办法是从哪个文件开始追一个内建函数", "builtin_manifest.py"], ["二十条全过之后该做什么", "用 Impor 重写一个 Python 小工具"], ["作者说写教程的价值是什么", "教是最好的复习"]]}, {"no": 19, "name": "把程序交给别人", "items": [["对方电脑没有 Python，最彻底的办法", "编译成 exe"], ["便携版 exe 大约多少 MB", "13.5"], ["单文件 pyz 大约多少 MB", "1.9"], ["pyz 首次运行会解压到哪里", "%LOCALAPPDATA%"], ["交付前第一条检查是什么", "目标机有没有 Python"]]}, {"no": 20, "name": "一个命令是怎么跑起来的", "items": [["Impor 一共多少个可用子命令", "39"], ["Ctrl+C 中断的退出码", "130"], ["构建失败的退出码", "4"], ["命令行里 -- 之后的内容交给谁", "脚本自己"], ["加一个子命令要改哪两处", "写函数，并在 _COMMANDS 里加一行"]]}], "extra": [["默认路径下，for c in 「abc」 这段循环执行几次（填数字）", "0"], ["强制走解释器（IMPOR_RUN_NATIVE=0）时，同一段循环执行几次", "3"], ["len(「abc」) 的结果是多少", "3"], ["想在循环里拿到字符串 s 的第 i 个字符，写哪个表达式", "s[i]"], ["strsplit(s, 「」) 想按字符拆开会报哪个错误码", "E1005"], ["s 是 「abc」，s[1:3] 的结果", "bc"], ["5.17.2 里 c.add(1, 2) 调 def add(self, a, b)，打印出几", "3"], ["方法里想指代当前对象，写哪个名字（另一个别名不存在）", "self"], ["一个 try 后面最多能跟几个 catch（填数字）", "1"], ["中文类名在旧版 C 后端引发的 gcc 错误，关键词是哪个英文词", "stray"], ["print(报数(1), 报数(2)) 在 5.17.2 的解释器里最后一行打印什么", "1 2"], ["钉住求值顺序的 conformance 用例文件名", "100_eval_order"], ["自举成立的判据，四个字", "字节不变"]]};
+const EXTRA = {no: 0, name: "加练 · 5.17.2 新增与改口径", items: [["默认路径下，for c in 「abc」 这段循环执行几次（填数字）", "0"], ["强制走解释器（IMPOR_RUN_NATIVE=0）时，同一段循环执行几次", "3"], ["len(「abc」) 的结果是多少", "3"], ["想在循环里拿到字符串 s 的第 i 个字符，写哪个表达式", "s[i]"], ["strsplit(s, 「」) 想按字符拆开会报哪个错误码", "E1005"], ["s 是 「abc」，s[1:3] 的结果", "bc"], ["5.17.2 里 c.add(1, 2) 调 def add(self, a, b)，打印出几", "3"], ["方法里想指代当前对象，写哪个名字（另一个别名不存在）", "self"], ["一个 try 后面最多能跟几个 catch（填数字）", "1"], ["中文类名在旧版 C 后端引发的 gcc 错误，关键词是哪个英文词", "stray"], ["print(报数(1), 报数(2)) 在 5.17.2 的解释器里最后一行打印什么", "1 2"], ["钉住求值顺序的 conformance 用例文件名", "100_eval_order"], ["自举成立的判据，四个字", "字节不变"]]};
+const KEY = "impor_quiz_v1";
+/* 有些题写成完整说法才算对，但只答半句的人也确实知道答案，这里收这批「也接受」的写法 */
+const ALT = {"1-2": ["语法错误", "语法错误 / 文件不存在"]};
+
+let ST = load();
+
+function load(){
+  try{
+    const raw = localStorage.getItem(KEY);
+    if(raw) return JSON.parse(raw);
+  }catch(e){}
+  return {ans:{}, judged:{}, usedAnswer:false};
+}
+function save(){
+  try{ localStorage.setItem(KEY, JSON.stringify(ST)); }catch(e){}
+}
+function k(ch, i){ return ch + "-" + i; }
+function norm(s){ return (s == null ? "" : String(s)).replace(/^\s+|\s+$/g, ""); }
+
+/* ---------- 渲染 ---------- */
+function renderToc(){
+  const toc = document.getElementById("toc");
+  DATA.chapters.forEach(c=>{
+    const a = document.createElement("a");
+    a.href = "#ch" + c.no;
+    a.id = "toc" + c.no;
+    a.innerHTML = '<span class="n">' + String(c.no).padStart(2,"0") + '</span><span>' + esc(c.name) + '</span>';
+    toc.appendChild(a);
+  });
+  const a = document.createElement("a");
+  a.href = "#extra"; a.id = "toc-extra"; a.className = "extra";
+  a.innerHTML = '<span class="n">+</span><span>加练 13 题</span>';
+  toc.appendChild(a);
+  const b = document.createElement("a");
+  b.href = "#ach"; b.className = "extra";
+  b.innerHTML = '<span class="n">★</span><span>成就墙</span>';
+  toc.appendChild(b);
+}
+
+function renderChapters(){
+  const host = document.getElementById("chapters");
+  const list = DATA.chapters.concat([EXTRA]);
+  list.forEach(c=>{
+    const sec = document.createElement("section");
+    sec.className = "ch";
+    sec.id = c.no ? ("ch" + c.no) : "extra";
+    const head = document.createElement("div");
+    head.className = "chhd";
+    head.innerHTML = (c.no ? '<span class="no">第 ' + c.no + ' 章</span>' : '<span class="no">加练</span>')
+      + '<h3>' + esc(c.name) + '</h3>'
+      + '<span class="stamp" id="stamp' + (c.no || "x") + '" style="display:none">已盖章</span>';
+    sec.appendChild(head);
+    c.items.forEach((it, i)=>{
+      sec.appendChild(qNode(c, it, i));
+    });
+    const foot = document.createElement("div");
+    foot.style.marginTop = "12px";
+    const btn = document.createElement("button");
+    btn.className = "primary";
+    btn.textContent = "判这一章";
+    btn.onclick = ()=> judgeChapter(c);
+    foot.appendChild(btn);
+    sec.appendChild(foot);
+    host.appendChild(sec);
+  });
+}
+
+function qNode(c, it, i){
+  const id = k(c.no || "x", i);
+  const box = document.createElement("div");
+  box.className = "q";
+  const head = document.createElement("div");
+  head.className = "qhead";
+  head.innerHTML = '<span class="qno">' + (c.no ? (c.no + "-" + (i+1)) : ("加" + (i+1))) + '</span>'
+    + '<span class="qtext">' + esc(it[0]) + '</span>';
+  box.appendChild(head);
+
+  const row = document.createElement("div");
+  row.className = "ans";
+  const inp = document.createElement("input");
+  inp.type = "text";
+  inp.id = "in-" + id;
+  inp.value = ST.ans[id] || "";
+  inp.placeholder = "把答案写在这里";
+  inp.oninput = ()=>{ ST.ans[id] = inp.value; save(); };
+  inp.onkeydown = (e)=>{
+    if(e.key === "Enter"){
+      e.preventDefault();
+      const all = [...document.querySelectorAll("input[type=text]")];
+      const nxt = all[all.indexOf(inp) + 1];
+      if(nxt){ nxt.focus(); } else { judgeChapter(c); }
+    }
+  };
+  const flag = document.createElement("span");
+  flag.className = "flag empty";
+  flag.id = "fl-" + id;
+  flag.textContent = "未做";
+  const see = document.createElement("button");
+  see.className = "mini ghost";
+  see.textContent = "看答案";
+  see.onclick = ()=>{ ST.usedAnswer = true; save(); showRef(id, it[1]); paintAch(); };
+
+  row.appendChild(inp); row.appendChild(flag); row.appendChild(see);
+  box.appendChild(row);
+
+  const ref = document.createElement("div");
+  ref.className = "ref";
+  ref.id = "rf-" + id;
+  ref.style.display = "none";
+  box.appendChild(ref);
+
+  if(ST.judged[id]) applyFlag(id, judgeOne(id, inp.value, it[1]), it[1]);
+  return box;
+}
+
+function esc(s){
+  return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+}
+function judgeOne(id, got, ref){
+  const g = norm(got);
+  if(g === norm(ref)) return true;
+  const alt = ALT[id] || [];
+  return alt.some(a=>norm(a) === g);
+}
+
+function applyFlag(id, ok, ref){
+  const f = document.getElementById("fl-" + id);
+  if(!f) return;
+  if(norm(document.getElementById("in-" + id).value) === "" && !ok){
+    f.className = "flag empty"; f.textContent = "未做"; return;
+  }
+  if(ok){ f.className = "flag ok"; f.textContent = "对"; }
+  else{
+    f.className = "flag bad"; f.textContent = "错";
+    showRef(id, ref);
+  }
+}
+function showRef(id, ref){
+  const r = document.getElementById("rf-" + id);
+  if(!r) return;
+  r.style.display = "block";
+  const alt = ALT[id] || [];
+  const tail = alt.length ? "（也接受：" + alt.map(esc).join(" / ") + "）" : "";
+  r.innerHTML = "参考：<b>" + esc(ref) + "</b>" + tail;
+}
+
+/* ---------- 判分 ---------- */
+function judgeChapter(c){
+  let ok = 0, bad = 0, empty = 0;
+  c.items.forEach((it, i)=>{
+    const id = k(c.no || "x", i);
+    const v = document.getElementById("in-" + id).value;
+    ST.ans[id] = v;
+    const pass = judgeOne(id, v, it[1]);
+    ST.judged[id] = true;
+    if(norm(v) === ""){ empty++; }
+    else if(pass){ ok++; }
+    else { bad++; }
+    applyFlag(id, pass, it[1]);
+  });
+  save();
+  const cid = c.no || "x";
+  const st = document.getElementById("stamp" + cid);
+  const need = c.items.length;
+  if(empty === 0 && bad === 0 && ok === need){
+    st.style.display = "inline-block";
+    toast((c.no ? ("第 " + c.no + " 章") : "加练") + " 全对，盖章");
+  }else{
+    st.style.display = "none";
+  }
+  ST.stampExtra = ST.stampExtra || false;
+  if(c.no === 0 || c.no === undefined){ /* 加练单独处理 */ }
+  paintStats(); paintAch();
+  toast("本章：对 " + ok + "，错 " + bad + "，未做 " + empty);
+}
+
+function stamps(){
+  const out = [];
+  DATA.chapters.forEach(c=>{
+    const all = c.items.every((it, i)=>{
+      const id = k(c.no, i);
+      return ST.judged[id] && judgeOne(id, ST.ans[id] || "", it[1]);
+    });
+    if(all) out.push(c.no);
+  });
+  return out;
+}
+function extraFull(){
+  return EXTRA.items.every((it, i)=>{
+    const id = k("x", i);
+    return ST.judged[id] && judgeOne(id, ST.ans[id] || "", it[1]);
+  });
+}
+function answeredTotal(){
+  let n = 0;
+  DATA.chapters.forEach(c=>c.items.forEach((it,i)=>{
+    if(norm(ST.ans[k(c.no,i)] || "") !== "") n++;
+  }));
+  return n;
+}
+
+/* ---------- 成就 ---------- */
+const ACH = [
+  {id:"open",  name:"开卷有益", cond:"跑一次判分，哪怕一题没做", test:()=>Object.keys(ST.judged).length > 0},
+  {id:"first", name:"破零",     cond:"至少答对一题",           test:()=>anyOk()},
+  {id:"stamp", name:"盖章人",   cond:"拿到第一枚章",             test:()=>stamps().length >= 1},
+  {id:"three", name:"三连",     cond:"连续三章满分",             test:()=>streak() >= 3},
+  {id:"five",  name:"五连",     cond:"连续五章满分",             test:()=>streak() >= 5},
+  {id:"half",  name:"半程",     cond:"十枚章",                   test:()=>stamps().length >= 10},
+  {id:"wall",  name:"满墙",     cond:"二十枚章",                 test:()=>stamps().length >= 20},
+  {id:"extra", name:"加练通关", cond:"加练十三题全对",           test:()=>extraFull()},
+  {id:"perfect", name:"一字不差", cond:"一百题全对",             test:()=>perfect()},
+  {id:"nopeek", name:"不翻答案", cond:"一百题全部自己答完，一次没开答案（隐藏）",
+    test:()=>!ST.usedAnswer && answeredTotal() >= 100 && wrongCount() === 0, hidden:true},
+  {id:"legend", name:"跑一遍就懂了", cond:"满墙 + 加练全过（隐藏）",
+    test:()=>stamps().length >= 20 && extraFull(), hidden:true},
+  {id:"hunter", name:"彩蛋猎人", cond:"把页面里藏着的五枚小点全点出来（隐藏）",
+    test:()=>!!ST.eggs && Object.keys(ST.eggs).length >= 5, hidden:true}
+];
+function anyOk(){
+  let ok = false;
+  DATA.chapters.forEach(c=>c.items.forEach((it,i)=>{
+    const id = k(c.no,i);
+    if(ST.judged[id] && judgeOne(id, ST.ans[id] || "", it[1])) ok = true;
+  }));
+  return ok || (EXTRA.items.some((it,i)=>{
+    const id = k("x",i);
+    return ST.judged[id] && judgeOne(id, ST.ans[id] || "", it[1]);
+  }));
+}
+function streak(){
+  const s = stamps();
+  let best = 0, run = 0, prev = 0;
+  for(let n = 1; n <= 20; n++){
+    if(s.includes(n)){ run = (prev === n - 1) ? run + 1 : 1; prev = n; best = Math.max(best, run); }
+  }
+  return best;
+}
+function perfect(){
+  return DATA.chapters.every(c=>c.items.every((it,i)=>{
+    const id = k(c.no,i);
+    return ST.judged[id] && judgeOne(id, ST.ans[id] || "", it[1]);
+  }));
+}
+function wrongCount(){
+  let n = 0;
+  DATA.chapters.forEach(c=>c.items.forEach((it,i)=>{
+    const id = k(c.no,i);
+    if(ST.judged[id] && !judgeOne(id, ST.ans[id] || "", it[1])) n++;
+  }));
+  return n;
+}
+let seen = {};
+function paintAch(){
+  const grid = document.getElementById("achgrid");
+  const unlocked = [];
+  ACH.forEach(a=>{
+    if(a.test()) unlocked.push(a);
+  });
+  if(!grid.dataset.built){
+    grid.innerHTML = "";
+    ACH.forEach(a=>{
+      const d = document.createElement("div");
+      d.className = "card off"; d.id = "ac-" + a.id;
+      d.innerHTML = '<h4>' + (a.hidden ? "？？？" : esc(a.name)) + '</h4><p>'
+        + (a.hidden ? "隐藏成就：先做完再说" : esc(a.cond)) + '</p>';
+      grid.appendChild(d);
+    });
+    grid.dataset.built = "1";
+  }
+  ACH.forEach(a=>{
+    const d = document.getElementById("ac-" + a.id);
+    const on = unlocked.includes(a);
+    d.className = "card " + (on ? "on" : "off");
+    if(on && !seen[a.id]){
+      seen[a.id] = true;
+      if(Object.keys(seen).length > 0 && paintAch.ready) toast("解锁成就：" + a.name);
+    }
+    d.innerHTML = '<h4>' + (a.hidden && !on ? "？？？" : esc(a.name))
+      + (on ? '<span class="tag">已解锁</span>' : '') + '</h4><p>'
+      + esc(on ? a.cond : (a.hidden ? "隐藏成就：条件暂时不写" : a.cond)) + '</p>';
+  });
+  paintAch.ready = true;
+  document.getElementById("s-ach").textContent = unlocked.length;
+}
+
+function paintStats(){
+  const s = stamps();
+  document.getElementById("s-stamp").textContent = s.length;
+  document.getElementById("s-bar").style.width = (s.length / 20 * 100) + "%";
+  DATA.chapters.forEach(c=>{
+    const a = document.getElementById("toc" + c.no);
+    if(a) a.className = s.includes(c.no) ? "done" : "";
+  });
+  const ex = document.getElementById("toc-extra");
+  if(ex) ex.className = "extra" + (extraFull() ? " done" : "");
+}
+
+function toast(msg){
+  const host = document.getElementById("toast");
+  const d = document.createElement("div");
+  d.className = "toast"; d.textContent = msg;
+  host.appendChild(d);
+  setTimeout(()=>{ d.style.opacity = "0"; d.style.transition = "opacity .3s"; }, 2200);
+  setTimeout(()=>{ d.remove(); }, 2600);
+}
+
+document.getElementById("btn-reset").onclick = ()=>{
+  if(!confirm("清空所有答案和进度？这一步不能撤销。")) return;
+  ST = {ans:{}, judged:{}, usedAnswer:false};
+  save();
+  location.reload();
+};
+
+/* ---------- 页面彩蛋：五枚小点 ---------- */
+const EGG_POS = [[6,22],[88,38],[45,68],[12,84],[76,55]];
+function renderEggs(){
+  EGG_POS.forEach((p, i)=>{
+    const d = document.createElement("div");
+    d.className = "egg";
+    d.id = "egg" + i;
+    d.style.left = p[0] + "%";
+    d.style.top = p[1] + "%";
+    if(ST.eggs && ST.eggs[i]){ d.classList.add("got"); }
+    d.onclick = ()=>{
+      ST.eggs = ST.eggs || {};
+      ST.eggs[i] = 1;
+      save();
+      d.classList.add("got");
+      const n = Object.keys(ST.eggs).length;
+      toast(n < 5 ? ("彩蛋 " + n + " / 5") : "五枚齐了");
+      paintAch();
+    };
+    document.body.appendChild(d);
+  });
+}
+
+/* ---------- 初始化 ---------- */
+renderToc();
+renderChapters();
+renderEggs();
+paintStats();
+paintAch();
+</script>
+</body>
+</html>

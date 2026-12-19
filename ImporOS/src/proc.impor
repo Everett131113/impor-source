@@ -1,0 +1,138 @@
+# ImporOS · 进程与调度器（proc）
+#
+# 进程表是 K["procs"] 数组，每个元素是一个字典：
+#   pid / name / state / cpu / pages / prio
+# 调度器采用时间片轮转：step() 每被调用一次，就把 cpu 时间记到当前进程，并轮换到下一个。
+
+
+
+import lib
+import console
+
+def init(K) {
+    K["procs"] = []
+    K["pid_next"] = 1
+    K["tick"] = 0
+    K["run_index"] = 0
+    return true
+}
+
+## 按 pid 查找，找不到返回空字典
+def find(K, pid) {
+    for p in K["procs"] {
+        if p["pid"] == pid {
+            return p
+        }
+    }
+    return {}
+}
+
+## 创建进程，pages 为申请的页数；内存不足返回 -1
+def spawn(K, name, pages, prio) {
+    var pid = K["pid_next"]
+    K["pid_next"] = pid + 1
+    var rec = {"pid": pid, "name": name, "state": "ready", "cpu": 0, "pages": pages, "prio": prio, "born": clock()}
+    K["procs"] = arrappend(K["procs"], rec)
+    return pid
+}
+
+## 结束进程
+def kill(K, pid) {
+    if pid == 1 {
+        return false
+    }
+    var keep = []
+    var found = false
+    for p in K["procs"] {
+        if p["pid"] == pid {
+            found = true
+        } else {
+            keep = arrappend(keep, p)
+        }
+    }
+    K["procs"] = keep
+    if found {
+        if K["run_index"] >= len(keep) {
+            K["run_index"] = 0
+        }
+    }
+    return found
+}
+
+## 时间片轮转：给当前进程记 ticks 毫秒 CPU 时间，然后换下一个
+def step(K, ticks) {
+    var n = len(K["procs"])
+    if n == 0 {
+        return -1
+    }
+    var idx = K["run_index"]
+    if idx >= n {
+        idx = 0
+    }
+    var p = K["procs"][idx]
+    var pid = p["pid"]
+    var nm = p["name"]
+    var st = p["state"]
+    var cpu = p["cpu"]
+    var pg = p["pages"]
+    var pr = p["prio"]
+    var bd = p["born"]
+    if st == "sleep" {
+        return -1
+    }
+    var rec = {"pid": pid, "name": nm, "state": "ready", "cpu": cpu + ticks, "pages": pg, "prio": pr, "born": bd}
+    var arr = []
+    var j = 0
+    while j < n {
+        if j == idx {
+            arr = arrappend(arr, rec)
+        } else {
+            arr = arrappend(arr, K["procs"][j])
+        }
+        j = j + 1
+    }
+    K["procs"] = arr
+    K["run_index"] = (idx + 1) % n
+    K["tick"] = K["tick"] + 1
+    return pid
+}
+
+## 当前获得 CPU 的进程号
+def current(K) {
+    var n = len(K["procs"])
+    if n == 0 {
+        return 0
+    }
+    var idx = K["run_index"]
+    if idx >= n {
+        idx = 0
+    }
+    return K["procs"][idx]["pid"]
+}
+
+## 进程计数
+def alive(K) {
+    return len(K["procs"])
+}
+
+## ps 表格
+def report(K) {
+    console.out("")
+    console.out("  " + lib.rpad("PID", 5) + lib.rpad("STATE", 9) + lib.rpad("PRIO", 7) + lib.rpad("CPU(ms)", 10) + lib.rpad("MEM", 8) + "NAME")
+    console.out("  " + "-------------------------------------------------------")
+    for p in K["procs"] {
+        console.out("  " + lib.rpad(p["pid"], 5) + lib.rpad(p["state"], 9) + lib.rpad(p["prio"], 7) + lib.rpad(p["cpu"], 10) + lib.rpad(to_str(p["pages"]) + " 页", 8) + p["name"])
+    }
+    console.out("")
+    console.out("  共 " + to_str(len(K["procs"])) + " 个进程；调度器已完成 " + to_str(K["tick"]) + " 次时间片切换。")
+    console.out("")
+}
+
+## 名字列表（/proc 用）
+def names(K) {
+    var out = []
+    for p in K["procs"] {
+        out = arrappend(out, p["name"])
+    }
+    return out
+}

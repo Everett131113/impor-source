@@ -1,0 +1,279 @@
+# ImporOS · 路径库（pathlib）
+#
+# 只做“虚拟路径”的纯字符串运算：折叠 . 与 ..、拼路径、取父目录/扩展名、
+# 生成宿主路径。不读文件、不碰 K。
+
+import lib
+
+## 归一化：折叠 . 与 ..，永远从 / 起，越界的 .. 钳制在根
+def norm(path) {
+    var parts = lib.split_char(to_str(path), "/")
+    var stack = []
+    for p in parts {
+        if len(p) == 0 {
+            continue
+        }
+        if p == "." {
+            continue
+        }
+        if p == ".." {
+            if len(stack) > 0 {
+                stack = lib.drop_last(stack)
+            }
+            continue
+        }
+        stack = arrappend(stack, p)
+    }
+    var out = "/"
+    var i = 0
+    while i < len(stack) {
+        out = out + stack[i]
+        if i < len(stack) - 1 {
+            out = out + "/"
+        }
+        i = i + 1
+    }
+    return out
+}
+
+## 拆成路径段（不含空段）
+def parts(path) {
+    var out = []
+    for p in lib.split_char(norm(path), "/") {
+        if len(p) > 0 {
+            out = arrappend(out, p)
+        }
+    }
+    return out
+}
+
+## 拼接：b 是绝对路径则直接取 b
+def join(a, b) {
+    if is_abs(b) {
+        return norm(b)
+    }
+    if len(to_str(a)) == 0 {
+        return norm(b)
+    }
+    return norm(to_str(a) + "/" + to_str(b))
+}
+
+## 是否绝对路径
+def is_abs(path) {
+    return strcut(to_str(path), 0, 1) == "/"
+}
+
+## 末段名字
+def base_name(path) {
+    var p = parts(path)
+    if len(p) == 0 {
+        return "/"
+    }
+    return p[len(p) - 1]
+}
+
+## 父目录
+def dir_name(path) {
+    var p = parts(path)
+    if len(p) <= 1 {
+        return "/"
+    }
+    var out = "/"
+    var i = 0
+    while i < len(p) - 1 {
+        out = out + p[i]
+        if i < len(p) - 2 {
+            out = out + "/"
+        }
+        i = i + 1
+    }
+    return out
+}
+
+## 扩展名（含点；没有则空串）
+def ext(path) {
+    var name = base_name(path)
+    var at = strfind(name, ".")
+    if at <= 0 {
+        return ""
+    }
+    return strcut(name, at, len(name))
+}
+
+## 去掉扩展名的名字
+def stem(path) {
+    var name = base_name(path)
+    var at = strfind(name, ".")
+    if at <= 0 {
+        return name
+    }
+    return strcut(name, 0, at)
+}
+
+## 深度：/ 为 0，/a 为 1，/a/b 为 2
+def depth(path) {
+    return len(parts(path))
+}
+
+## 祖先路径数组：/a/b/c -> ["/", "/a", "/a/b"]
+def ancestors(path) {
+    var p = parts(path)
+    var out = []
+    var acc = "/"
+    out = arrappend(out, acc)
+    var i = 0
+    while i < len(p) - 1 {
+        if i == 0 {
+            acc = "/" + p[0]
+        } else {
+            acc = acc + "/" + p[i]
+        }
+        out = arrappend(out, acc)
+        i = i + 1
+    }
+    return out
+}
+
+## child 是否位于 parent 之下（含 parent 本身）
+def is_under(child, parent) {
+    var c = norm(child)
+    var p = norm(parent)
+    if p == "/" {
+        return true
+    }
+    if c == p {
+        return true
+    }
+    return lib.starts_with(c, p + "/")
+}
+
+## 换扩展名（new_ext 可带可不带点）
+def swap_ext(path, new_ext) {
+    var e = to_str(new_ext)
+    if len(e) > 0 and strcut(e, 0, 1) != "." {
+        e = "." + e
+    }
+    var d = dir_name(path)
+    var s = stem(path)
+    if d == "/" {
+        return "/" + s + e
+    }
+    return d + "/" + s + e
+}
+
+## 虚拟路径 -> 宿主路径（root 为宿主目录，无尾斜杠）
+def to_host(root, vpath) {
+    var s = to_str(root)
+    for p in parts(vpath) {
+        s = s + "\\" + p
+    }
+    return s
+}
+
+## 宿主路径 -> 虚拟路径（去掉 root 前缀，反斜杠转正斜杠）
+def from_host(root, host) {
+    var r = to_str(root)
+    var h = to_str(host)
+    if lib.starts_with(h, r) {
+        h = strcut(h, len(r), len(h))
+    }
+    h = strreplace(h, "\\", "/")
+    return norm(h)
+}
+
+## Windows 保留设备名（不分大小写，带扩展名也算，如 CON.txt）
+def is_reserved(seg) {
+    var s = upper(to_str(seg))
+    var at = strfind(s, ".")
+    if at > 0 {
+        s = strcut(s, 0, at)
+    }
+    if s == "CON" or s == "PRN" or s == "AUX" or s == "NUL" {
+        return true
+    }
+    var i = 1
+    while i <= 9 {
+        if s == "COM" + to_str(i) or s == "LPT" + to_str(i) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+## 检查一个虚拟路径能否安全落盘
+## 返回空串 = 合法；否则返回人类可读的原因（绝不抛异常）
+def valid_path(path) {
+    var p = to_str(path)
+    if len(p) == 0 {
+        return "路径为空"
+    }
+    if not is_abs(p) {
+        return "不是绝对路径"
+    }
+    var bad = "\\/:*?\"<>|"
+    for seg in parts(p) {
+        if len(seg) > 255 {
+            return "路径段超过 255 字符（" + to_str(len(seg)) + "）"
+        }
+        var i = 0
+        while i < len(bad) {
+            var ch = strcut(bad, i, i + 1)
+            if lib.contains(seg, ch) {
+                return "含 Windows 非法字符 " + ch
+            }
+            i = i + 1
+        }
+        var tail = strcut(seg, len(seg) - 1, len(seg))
+        if tail == " " or tail == "." {
+            return "路径段以空格或点结尾"
+        }
+        if is_reserved(seg) {
+            return "命中 Windows 保留名"
+        }
+    }
+    return ""
+}
+
+## 去掉文件名里的非法字符（用于新建文件）
+def sanitize(name) {
+    var t = to_str(name)
+    t = strreplace(t, "\\", "_")
+    t = strreplace(t, "/", "_")
+    t = strreplace(t, ":", "_")
+    t = strreplace(t, "*", "_")
+    t = strreplace(t, "?", "_")
+    t = strreplace(t, "\"", "_")
+    t = strreplace(t, "<", "_")
+    t = strreplace(t, ">", "_")
+    t = strreplace(t, "|", "_")
+    if len(t) == 0 {
+        t = "unnamed"
+    }
+    return t
+}
+
+# ---------------------------------------------------------------- 自描述
+
+## 库函数清单：[名字, 签名, 说明]
+def api() {
+    return [
+        ["norm", "norm(path)", "折叠 . 与 ..，钳制越界"],
+        ["parts", "parts(path)", "拆成路径段"],
+        ["join", "join(a, b)", "拼接虚拟路径"],
+        ["is_abs", "is_abs(path)", "是否绝对路径"],
+        ["base_name", "base_name(path)", "末段名字"],
+        ["dir_name", "dir_name(path)", "父目录"],
+        ["ext", "ext(path)", "扩展名（含点）"],
+        ["stem", "stem(path)", "去掉扩展名的名字"],
+        ["depth", "depth(path)", "路径深度"],
+        ["ancestors", "ancestors(path)", "祖先路径数组"],
+        ["is_under", "is_under(child, parent)", "是否位于某目录之下"],
+        ["swap_ext", "swap_ext(path, ext)", "换扩展名"],
+        ["to_host", "to_host(root, vpath)", "虚拟路径转宿主路径"],
+        ["from_host", "from_host(root, host)", "宿主路径转虚拟路径"],
+        ["is_reserved", "is_reserved(seg)", "是否 Windows 保留设备名"],
+        ["valid_path", "valid_path(path)", "路径能否落盘（空串=合法，否则原因）"],
+        ["sanitize", "sanitize(name)", "去掉文件名非法字符"]
+    ]
+}

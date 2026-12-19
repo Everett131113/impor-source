@@ -1,0 +1,1 @@
+{"allow":["msvcrt.dll","kernel32.dll","ws2_32.dll","winhttp.dll","bcrypt.dll","user32.dll","gdi32.dll"]}

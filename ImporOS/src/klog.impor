@@ -1,0 +1,103 @@
+# ImporOS · 内核日志子系统（klog）
+# 所有内核模块统一通过这里输出带时间戳的系统日志。
+
+import lib
+import console
+
+var g_lines = 0
+var g_warns = 0
+var g_errors = 0
+var g_log = []
+
+## 上电以来的毫秒数，用作日志时间戳
+def uptime_ms() {
+    return int(clock() * 1000)
+}
+
+
+
+## 8 字符时间戳，形如 "   1.234"
+def stamp() {
+    var ms = uptime_ms()
+    var whole = to_str(div(ms, 1000))
+    var frac = to_str(ms % 1000)
+    return lib.lpad(whole, 4) + "." + strpad(frac, 3, "0")
+}
+
+## 写一条内核日志：时间戳 · 级别 · 标签 · 正文
+def log(level, tag, msg) {
+    var line = "[" + stamp() + "] " + lib.rpad(level, 5) + lib.rpad(tag, 9) + msg
+    console.out(line)
+    global set g_lines = g_lines + 1
+    global set g_log = arrappend(g_log, line)
+    if len(g_log) > 400 {
+        global set g_log = lib.drop_first(g_log)
+    }
+    if level == "WARN" {
+        global set g_warns = g_warns + 1
+    }
+    if level == "ERR" {
+        global set g_errors = g_errors + 1
+    }
+}
+
+## dmesg：返回内核日志缓冲
+def dmesg_lines() {
+    return g_log
+}
+
+def info(tag, msg) {
+    log("INFO", tag, msg)
+}
+
+def warn(tag, msg) {
+    log("WARN", tag, msg)
+}
+
+def err(tag, msg) {
+    log("ERR", tag, msg)
+}
+
+## 开机横幅
+def banner() {
+    console.out("")
+    console.out("  ============================================================")
+    console.out("   I M P O R O S   1 . 6       原生 x86-64 系统外壳")
+    console.out("   Impor (I++) C 后端自举编译 · 零 Python 依赖")
+    console.out("   公共库 15 个模块已加载（lib 可查看函数表）")
+    console.out("  ============================================================")
+    console.out("")
+}
+
+## 分节标题
+def section(text) {
+    console.out("")
+    console.out("--- " + text + " " + repeat_dash(len(text)))
+}
+
+def repeat_dash(n) {
+    return lib.dashes(28 - n)
+}
+
+## 表头 + 分隔线（委托 lib）
+def table_head(cols, widths) {
+    lib.table_head(cols, widths)
+}
+
+## 表格一行（委托 lib）
+def table_row(vals, widths) {
+    lib.table_row(vals, widths)
+}
+
+## 启动阶段的 [ OK ] / [FAIL] 标记
+def check(label, okflag) {
+    var mark = "  OK  "
+    if not okflag {
+        mark = " FAIL "
+    }
+    console.out("[" + mark + "] " + label)
+}
+
+def stats() {
+    return {"lines": g_lines, "warns": g_warns, "errors": g_errors}
+}

@@ -1,0 +1,535 @@
+# win.impor · Windows 原生能力层（P3）
+#
+# 全部通过 Impor 自己的 FFI 调 Win32 / CRT，不用脚本、不用别的语言。
+# 能力：起任意外部程序（含 cmd 内建）、拿真进程句柄、等它、取退出码、
+#       取 pid、真强杀（TerminateProcess）、查存活。
+#
+# 为什么用 _spawnl 而不是 CreateProcessW：
+#   C 后端的 ffi_call 上限 8 个参数，CreateProcessW 要 10 个，塞不进去。
+#   CRT 的 _spawnl(_P_NOWAIT=1, ...) 拿得回进程句柄，够本层用。
+
+var g_crt = ""
+var g_k32 = ""
+var g_ready = false
+var g_u32 = ""
+var g_code = 0
+var g_g32 = ""
+
+## 进程还活着的 STILL_ACTIVE 值
+def still_active() {
+    return 259
+}
+
+## cmd.exe 的绝对路径（_spawnl 只按当前目录找相对名字，必须给全路径）
+def cmd_exe() {
+    if fileexists("C:\\Windows\\System32\\cmd.exe") {
+        return "C:\\Windows\\System32\\cmd.exe"
+    }
+    return "C:\\Windows\\SysWOW64\\cmd.exe"
+}
+
+def init() {
+    if g_ready {
+        return true
+    }
+    g_crt = ffi_open("msvcrt.dll")
+    g_k32 = ffi_open("kernel32.dll")
+    g_ready = true
+    return true
+}
+
+## 当前进程的真实 exe 全路径（GetModuleFileNameW → UTF-8，改名/临时构建也能认出来）
+## 为什么不用 A 版：A 版返回的是 ANSI(cp936) 字节，Impor 内部是 UTF-8，
+## 路径里只要有中文就会被按 UTF-8 解码成乱码；fileexists 与 _wspawnl 都会失败。
+def self_file() {
+    init()
+    var wb = ffi_alloc(2048)
+    ffi_call(g_k32, "GetModuleFileNameW", [0, wb, 1023], "int", ["int","addr","int"])
+    var ub = ffi_alloc(2048)
+    ffi_call(g_k32, "WideCharToMultiByte", [65001, 0, wb, -1, ub, 2047, 0, 0], "int", ["int","int","addr","int","addr","int","addr","addr"])
+    return ffi_read_str_at(ub)
+}
+
+def argv0() {
+    var a = args()
+    if len(a) > 0 {
+        return a[0]
+    }
+    return ""
+}
+
+## 起 `cmd /c <line>`，输出重定向到 out 文件；返回进程句柄（失败返回 0）
+## 命令行外面必须再包一层引号：cmd /c 会把首字符是引号的整串剥掉首尾引号，
+## 否则 `"C:\...\exe" --app ...` 这种带引号的程序路径会被 cmd 拆坏。
+##
+## 用 _wspawnl（宽字符版）而不是 _spawnl：_spawnl 走 ANSI 代码页，
+## exe 或输出路径里只要有中文就会变成乱码，cmd 报「系统找不到指定的路径」。
+## Impor 内部是 UTF-8，先用 MultiByteToWideChar(CP_UTF8) 转成宽串再交给 CRT。
+def to_wide(s) {
+    var cap = len(s) * 2 + 64
+    var b = ffi_alloc(cap)
+    ffi_call(g_k32, "MultiByteToWideChar", [65001, 0, s, -1, b, cap], "int", ["int","int","cstr","int","addr","int"])
+    return b
+}
+
+def spawn(line, out) {
+    init()
+    var full = "/c \"" + line + " > \"" + out + "\" 2>&1\""
+    var wp = to_wide(cmd_exe())
+    var wa = to_wide(full)
+    var h = ffi_call(g_crt, "_wspawnl", [1, wp, wa, 0], "ptr", ["i32","addr","addr","addr"])
+    var v = to_num(h)
+    if v < 0 {
+        return 0
+    }
+    return v
+}
+
+## 等句柄最多 ms 毫秒；返回 0 表示已结束，258 表示超时
+def wait_ms(h, ms) {
+    init()
+    return to_num(ffi_call(g_k32, "WaitForSingleObject", [h, ms], "int", ["addr","i32"]))
+}
+
+## 进程 pid
+def pid(h) {
+    init()
+    return to_num(ffi_call(g_k32, "GetProcessId", [h], "int", ["addr"]))
+}
+
+## 退出码（进程仍在跑时返回 259）
+def exit_code(h) {
+    init()
+    if g_code == 0 {
+        g_code = ffi_alloc(8)
+    }
+    ffi_call(g_k32, "GetExitCodeProcess", [h, g_code], "int", ["addr","addr"])
+    return ffi_read_i64(g_code)
+}
+
+## 是否还活着
+def alive(h) {
+    if h == 0 {
+        return false
+    }
+    return exit_code(h) == still_active()
+}
+
+## 真强杀：TerminateProcess；返回 true 表示调用成功
+def terminate(h) {
+    init()
+    if h == 0 {
+        return false
+    }
+    var rc = to_num(ffi_call(g_k32, "TerminateProcess", [h, 1], "int", ["addr","i32"]))
+    if rc != 0 {
+        return true
+    }
+    return false
+}
+
+## 关句柄（不杀进程）
+def close(h) {
+    init()
+    if h == 0 {
+        return 0
+    }
+    return to_num(ffi_call(g_k32, "CloseHandle", [h], "int", ["addr"]))
+}
+
+## 同步跑一行命令，返回 {"rc": 退出码, "text": 输出}
+def run_line(line, out, timeout_ms) {
+    var h = spawn(line, out)
+    if h == 0 {
+        return {"rc": -1, "text": ""}
+    }
+    wait_ms(h, timeout_ms)
+    var rc = exit_code(h)
+    close(h)
+    var text = ""
+    if fileexists(out) {
+        text = fileread(out)
+    }
+    return {"rc": rc, "text": text}
+}
+
+# ---------------------------------------------------------------- 控制台 / 桌面子集（P5）
+
+## 键盘缓冲区里有没有按键（不阻塞）
+def kbhit() {
+    init()
+    return to_num(ffi_call(g_crt, "_kbhit", [], "int", []))
+}
+
+## 读一个按键（阻塞；扩展键返回 0 或 224，需要再读一次）
+def getch() {
+    init()
+    return to_num(ffi_call(g_crt, "_getch", [], "int", []))
+}
+
+## 睡 ms 毫秒（真实 Sleep，定时器中断的粒度来源）
+def sleep(ms) {
+    init()
+    return to_num(ffi_call(g_k32, "Sleep", [ms], "int", ["i32"]))
+}
+
+## 桌面度量：0=屏宽 1=屏高 2=窗口边框宽 …
+def metric(i) {
+    init()
+    if g_u32 == "" {
+        g_u32 = ffi_open("user32.dll")
+    }
+    return to_num(ffi_call(g_u32, "GetSystemMetrics", [i], "int", ["int"]))
+}
+
+## 弹一个真正的 Win32 消息框（这是全系统唯一"真窗口"通道）
+def msgbox(text, title, flags) {
+    init()
+    if g_u32 == "" {
+        g_u32 = ffi_open("user32.dll")
+    }
+    return to_num(ffi_call(g_u32, "MessageBoxA", [0, text, title, flags], "int", ["addr", "cstr", "cstr", "int"]))
+}
+
+# ---------------------------------------------------------------- P6：真实尺寸 / 内存构造 / GDI / 真窗口 / 输入事件
+
+## 确保 user32 已打开
+def ensure_u32() {
+    init()
+    if g_u32 == "" {
+        g_u32 = ffi_open("user32.dll")
+    }
+    return g_u32
+}
+
+## 确保 gdi32 已打开
+def gdi_init() {
+    init()
+    if g_g32 == "" {
+        g_g32 = ffi_open("gdi32.dll")
+        ensure_u32()
+    }
+    return g_g32
+}
+
+## 探一个字节
+def byte_at(a, i) {
+    return ffi_read_i64(a + i) % 256
+}
+
+## 探一个 16 位字（小端）
+def word_at(a, i) {
+    return byte_at(a, i) + byte_at(a, i + 1) * 256
+}
+
+## 探一个 32 位字（小端）
+def dword_at(a, i) {
+    return byte_at(a, i) + byte_at(a, i + 1) * 256 + byte_at(a, i + 2) * 65536 + byte_at(a, i + 3) * 16777216
+}
+
+## 探测真实控制台尺寸：返回 {"ok":bool,"cols":int,"rows":int,"handle":int}
+## 真控制台（cmd / Windows Terminal）里 ok=1，管道/无控制台时 ok=0 由调用方兜底
+def con_probe() {
+    init()
+    var h = to_num(ffi_call(g_k32, "CreateFileA", ["CONOUT$", -1073741824, 0, 0, 3, 0, 0], "ptr", ["cstr","int","int","addr","int","int","addr"]))
+    if h <= 0 {
+        return {"ok": false, "cols": 0, "rows": 0, "handle": 0}
+    }
+    var b = ffi_alloc(64)
+    var ok = to_num(ffi_call(g_k32, "GetConsoleScreenBufferInfo", [h, b], "int", ["addr","addr"]))
+    if ok == 0 {
+        return {"ok": false, "cols": 0, "rows": 0, "handle": h}
+    }
+    var w0 = ffi_read_i64(b) % 4294967296
+    var cols = w0 % 65536
+    var hi = w0 - cols
+    var rows = 0
+    while hi >= 65536 {
+        rows = rows + 1
+        hi = hi - 65536
+    }
+    return {"ok": true, "cols": cols, "rows": rows, "handle": h}
+}
+
+## 分配一块内存（已清零），返回地址整数
+def mem_alloc(n) {
+    init()
+    return ffi_alloc(n)
+}
+
+## 把 a 起 n 字节清零
+def mem_clear(a, n) {
+    init()
+    return to_num(ffi_call(g_crt, "memset", [a, 0, n], "ptr", ["addr","int","int"]))
+}
+
+## 往地址写一个 int32
+def mem_put_int(a, v) {
+    init()
+    return to_num(ffi_call(g_crt, "sscanf", [to_str(v), "%d", a], "int", ["cstr","cstr","addr"]))
+}
+
+## 读一个 int32
+def mem_get_int(a) {
+    return ffi_read_i64(a) % 4294967296
+}
+
+## 把 UTF-8 字符串写成 UTF-16 宽串（近年 Windows API 的 W 版都吃这种），返回写入字符数
+def mem_put_wide(a, s, cap) {
+    init()
+    return to_num(ffi_call(g_k32, "MultiByteToWideChar", [65001, 0, s, -1, a, cap], "int", ["int","int","cstr","int","addr","int"]))
+}
+
+## 把 UTF-8 字符串按字节拷到地址（含结尾 0）
+def mem_put_str(a, s) {
+    init()
+    return to_num(ffi_call(g_crt, "memcpy", [a, s, len(s) + 1], "ptr", ["addr","cstr","int"]))
+}
+
+## 从地址读 C 字符串
+def mem_get_str(a) {
+    return ffi_read_str_at(a)
+}
+
+## 拿整块屏幕的绘图 DC（0 表示屏幕）
+def screen_dc() {
+    gdi_init()
+    return to_num(ffi_call(g_u32, "GetDC", [0], "ptr", ["addr"]))
+}
+
+## 还屏幕 DC
+def dc_release(dc) {
+    ensure_u32()
+    return to_num(ffi_call(g_u32, "ReleaseDC", [0, dc], "int", ["addr","addr"]))
+}
+
+## 造一支纯色画刷
+def brush(color) {
+    gdi_init()
+    return to_num(ffi_call(g_g32, "CreateSolidBrush", [color], "ptr", ["int"]))
+}
+
+## 销毁 GDI 对象
+def brush_free(b) {
+    gdi_init()
+    return to_num(ffi_call(g_g32, "DeleteObject", [b], "int", ["addr"]))
+}
+
+## 在 DC 上填一块矩形并写字；返回 {"fill":rc,"text":rc}
+def paint(dc, x, y, w, h, color, text) {
+    gdi_init()
+    var rc = ffi_alloc(32)
+    mem_put_int(rc, x)
+    mem_put_int(rc + 4, y)
+    mem_put_int(rc + 8, x + w)
+    mem_put_int(rc + 12, y + h)
+    var br = to_num(ffi_call(g_g32, "CreateSolidBrush", [color], "ptr", ["int"]))
+    var f = to_num(ffi_call(g_u32, "FillRect", [dc, rc, br], "int", ["addr","addr","addr"]))
+    var t = 0
+    if text != "" {
+        t = to_num(ffi_call(g_g32, "TextOutA", [dc, x + 8, y + 8, text, len(text)], "int", ["addr","int","int","cstr","int"]))
+    }
+    ffi_call(g_g32, "DeleteObject", [br], "int", ["addr"])
+    return {"fill": f, "text": t}
+}
+
+## 让系统按其默认桌面把屏幕重画一遍（擦掉上面直接画的东西）
+def screen_refresh() {
+    ensure_u32()
+    return to_num(ffi_call(g_u32, "RedrawWindow", [0, 0, 0, 133], "int", ["addr","addr","addr","int"]))
+}
+
+## 起一个"窗口宿主"子进程（当前 exe --winhost <标题>），等它把窗口弹出来并抓句柄
+## 返回 {"h":进程句柄,"hwnd":窗口句柄,"ok":bool}
+def win_open(title, tries, gap_ms) {
+    init()
+    ensure_u32()
+    var me = self_file()
+    var wp = to_wide(me)
+    var wa = to_wide("--winhost")
+    var wb = to_wide(title)
+    var h = to_num(ffi_call(g_crt, "_wspawnl", [1, wp, wp, wa, wb, 0], "ptr", ["i32","addr","addr","addr","addr","addr"]))
+    if h <= 0 {
+        return {"h": 0, "hwnd": 0, "ok": false}
+    }
+    var hwnd = 0
+    var i = 0
+    while i < tries {
+        var f = to_num(ffi_call(g_u32, "FindWindowA", [0, title], "ptr", ["addr","cstr"]))
+        if f != 0 {
+            hwnd = f
+            i = tries
+        }
+        if f == 0 {
+            sleep(gap_ms)
+            i = i + 1
+        }
+    }
+    return {"h": h, "hwnd": hwnd, "ok": hwnd != 0}
+}
+
+## 按标题查窗口（查不到返回 0）
+def win_find(title) {
+    ensure_u32()
+    return to_num(ffi_call(g_u32, "FindWindowA", [0, title], "ptr", ["addr","cstr"]))
+}
+
+## 改窗口标题
+def win_title(hwnd, t) {
+    ensure_u32()
+    return to_num(ffi_call(g_u32, "SetWindowTextA", [hwnd, t], "int", ["addr","cstr"]))
+}
+
+## 移动/改窗口尺寸
+def win_move(hwnd, x, y, w, h) {
+    ensure_u32()
+    return to_num(ffi_call(g_u32, "MoveWindow", [hwnd, x, y, w, h, 1], "int", ["addr","int","int","int","int","int"]))
+}
+
+## 读窗口矩形：返回 {"x":左,"y":顶,"w":宽,"h":高}
+def win_rect(hwnd) {
+    ensure_u32()
+    var rc = ffi_alloc(32)
+    var ok = to_num(ffi_call(g_u32, "GetWindowRect", [hwnd, rc], "int", ["addr","addr"]))
+    if ok == 0 {
+        return {"x": 0, "y": 0, "w": 0, "h": 0}
+    }
+    var lf = mem_get_int(rc)
+    var tp = mem_get_int(rc + 4)
+    var rt = mem_get_int(rc + 8)
+    var bt = mem_get_int(rc + 12)
+    return {"x": lf, "y": tp, "w": rt - lf, "h": bt - tp}
+}
+
+## 往窗口客户区里画一块矩形 + 一行字；返回 {"dc":dc,"fill":rc,"text":rc}
+def win_paint(hwnd, x, y, w, h, color, text) {
+    ensure_u32()
+    var dc = to_num(ffi_call(g_u32, "GetDC", [hwnd], "ptr", ["addr"]))
+    if dc == 0 {
+        return {"dc": 0, "fill": 0, "text": 0}
+    }
+    var pr = paint(dc, x, y, w, h, color, text)
+    ffi_call(g_u32, "ReleaseDC", [hwnd, dc], "int", ["addr","addr"])
+    return {"dc": dc, "fill": pr["fill"], "text": pr["text"]}
+}
+
+## 关掉 win_open 起的窗口（给对话框发 WM_COMMAND/IDOK），再清进程句柄
+def win_close(hwnd, h) {
+    ensure_u32()
+    var rc = to_num(ffi_call(g_u32, "PostMessageA", [hwnd, 273, 1, 0], "int", ["addr","int","addr","addr"]))
+    if h > 0 {
+        wait_ms(h, 1500)
+        if alive(h) {
+            terminate(h)
+        }
+        close(h)
+    }
+    return rc
+}
+
+## 读一条控制台输入事件（含鼠标）：返回 {"ok":bool,"type":int,"vk":int,"ch":int,"mx":int,"my":int,"btn":int,"flags":int}
+## type: 1=键盘 2=鼠标 4=缓冲区尺寸变化 8=焦点 16=菜单
+def input_read() {
+    init()
+    var h = to_num(ffi_call(g_k32, "CreateFileA", ["CONIN$", -1073741824, 0, 0, 3, 0, 0], "ptr", ["cstr","int","int","addr","int","int","addr"]))
+    if h <= 0 {
+        return {"ok": false, "type": 0, "vk": 0, "ch": 0, "mx": 0, "my": 0, "btn": 0, "flags": 0}
+    }
+    var rec = ffi_alloc(64)
+    var nb = ffi_alloc(8)
+    var pr = to_num(ffi_call(g_k32, "PeekConsoleInputW", [h, rec, 1, nb], "int", ["addr","addr","int","addr"]))
+    var n = ffi_read_i64(nb)
+    if pr == 0 {
+        return {"ok": false, "type": 0, "vk": 0, "ch": 0, "mx": 0, "my": 0, "btn": 0, "flags": 0}
+    }
+    if n == 0 {
+        return {"ok": false, "type": 0, "vk": 0, "ch": 0, "mx": 0, "my": 0, "btn": 0, "flags": 0}
+    }
+    ffi_call(g_k32, "ReadConsoleInputW", [h, rec, 1, nb], "int", ["addr","addr","int","addr"])
+    var et = word_at(rec, 0)
+    var vk = 0
+    var ch = 0
+    var mx = 0
+    var my = 0
+    var btn = 0
+    var fl = 0
+    if et == 1 {
+        vk = word_at(rec, 10)
+        ch = word_at(rec, 14)
+    }
+    if et == 2 {
+        mx = word_at(rec, 4)
+        my = word_at(rec, 6)
+        btn = dword_at(rec, 8)
+        fl = dword_at(rec, 16)
+    }
+    return {"ok": true, "type": et, "vk": vk, "ch": ch, "mx": mx, "my": my, "btn": btn, "flags": fl}
+}
+
+## 只看输入队列头部的事件类型（不消费，留给 CRT 的 kbhit/getch）：
+## 0=没有 1=键盘 2=鼠标 4=缓冲区尺寸变化 8=焦点 16=菜单
+def input_peek() {
+    init()
+    var h = to_num(ffi_call(g_k32, "CreateFileA", ["CONIN$", -1073741824, 0, 0, 3, 0, 0], "ptr", ["cstr","int","int","addr","int","int","addr"]))
+    if h <= 0 {
+        return 0
+    }
+    var rec = ffi_alloc(64)
+    var nb = ffi_alloc(8)
+    var pr = to_num(ffi_call(g_k32, "PeekConsoleInputW", [h, rec, 1, nb], "int", ["addr","addr","int","addr"]))
+    if pr == 0 {
+        return 0
+    }
+    if ffi_read_i64(nb) == 0 {
+        return 0
+    }
+    return word_at(rec, 0)
+}
+
+def api() {
+    return [
+        ["init", "init()", "加载 msvcrt / kernel32"],
+        ["spawn", "spawn(line, out)", "起 cmd /c line，返回句柄"],
+        ["wait_ms", "wait_ms(h, ms)", "等进程结束或超时"],
+        ["pid", "pid(h)", "取 pid"],
+        ["exit_code", "exit_code(h)", "取退出码"],
+        ["alive", "alive(h)", "是否仍在运行"],
+        ["terminate", "terminate(h)", "真强杀 TerminateProcess"],
+        ["close", "close(h)", "关句柄"],
+        ["run_line", "run_line(line, out, ms)", "同步跑并回收输出"],
+        ["cmd_exe", "cmd_exe()", "cmd.exe 绝对路径"],
+        ["api", "api()", "本模块函数表"],
+        ["argv0", "argv0()", "取第一个参数"],
+        ["kbhit", "kbhit()", "键盘缓冲区是否有键（不阻塞）"],
+        ["getch", "getch()", "读一个按键（阻塞）"],
+        ["sleep", "sleep(ms)", "Sleep 毫秒"],
+        ["metric", "metric(i)", "桌面度量 GetSystemMetrics"],
+        ["msgbox", "msgbox(text, title, flags)", "Win32 消息框 MessageBoxA"],
+        ["con_probe", "con_probe()", "探测真实控制台尺寸（CONOUT$ + GetConsoleScreenBufferInfo）"],
+        ["mem_alloc", "mem_alloc(n)", "分配清零内存，返回地址"],
+        ["mem_clear", "mem_clear(a, n)", "memset 清零"],
+        ["mem_put_int", "mem_put_int(a, v)", "往地址写 int32（sscanf）"],
+        ["mem_get_int", "mem_get_int(a)", "读 int32"],
+        ["mem_put_wide", "mem_put_wide(a, s, cap)", "UTF-8 写成 UTF-16 宽串"],
+        ["mem_put_str", "mem_put_str(a, s)", "按字节拷字符串"],
+        ["mem_get_str", "mem_get_str(a)", "读 C 字符串"],
+        ["byte_at", "byte_at(a, i)", "读一字节"],
+        ["word_at", "word_at(a, i)", "读 16 位小端字"],
+        ["dword_at", "dword_at(a, i)", "读 32 位小端字"],
+        ["screen_dc", "screen_dc()", "取屏幕 DC"],
+        ["dc_release", "dc_release(dc)", "还屏幕 DC"],
+        ["brush", "brush(color)", "造纯色画刷"],
+        ["brush_free", "brush_free(b)", "销毁 GDI 对象"],
+        ["paint", "paint(dc, x, y, w, h, color, text)", "GDI 填矩形 + 写字"],
+        ["screen_refresh", "screen_refresh()", "重画桌面，擦掉直接画的内容"],
+        ["win_open", "win_open(title, tries, gap)", "起窗口宿主子进程并抓句柄"],
+        ["win_find", "win_find(title)", "按标题查窗口"],
+        ["win_title", "win_title(hwnd, t)", "改窗口标题"],
+        ["win_move", "win_move(hwnd, x, y, w, h)", "移动/改尺寸"],
+        ["win_rect", "win_rect(hwnd)", "读窗口矩形"],
+        ["win_paint", "win_paint(hwnd, x, y, w, h, color, text)", "往窗口客户区绘制"],
+        ["win_close", "win_close(hwnd, h)", "关窗口并收子进程"],
+        ["input_read", "input_read()", "读一条控制台输入事件（键鼠）"],
+        ["input_peek", "input_peek()", "只看队首事件类型（不消费）"]
+    ]
+}

@@ -1,0 +1,243 @@
+# intr.impor · 用户态中断层（P5）
+#
+# 诚实定位：Windows 下的用户态程序装不了真内核驱动、也接管不了硬件中断控制器
+# （那需要 ring0 与 INF+驱动签名）。本层实现的是"软件中断"模型，形状与真中断一致：
+#
+#   向量表（IRQ 0..7）→ 中断屏蔽字 → 待处理队列（中断挂起）→ service 派发
+#
+# 中断源用非阻塞探测（键盘缓冲区、clock 差值、Winsock 状态），
+# 探测在 poll() 里完成，处理后算作"中断已服务"。可用来教学、也可实实在在
+# 驱动编辑器与 GUI 的主循环（它们就是靠 poll/service 跑的）。
+
+import win
+import drv
+
+## 中断向量表
+def vectors() {
+    return [
+        {"irq": 0, "name": "TIMER", "desc": "定时器中断（clock 差值，默认 200ms）"},
+        {"irq": 1, "name": "KEYBOARD", "desc": "键盘中断（缓冲区有待读按键）"},
+        {"irq": 2, "name": "NET", "desc": "网络中断（Winsock 就绪）"},
+        {"irq": 3, "name": "DISK", "desc": "磁盘中断（VFS 读写完成）"},
+        {"irq": 4, "name": "SYSCALL", "desc": "系统调用软中断"},
+        {"irq": 5, "name": "SIGNAL", "desc": "信号（Ctrl-C / 关闭窗口）"},
+        {"irq": 6, "name": "ERROR", "desc": "异常（除零、越界）"},
+        {"irq": 7, "name": "IDLE", "desc": "空闲中断（主循环一轮结束）"}
+    ]
+}
+
+def name_of(irq) {
+    for v in vectors() {
+        if v["irq"] == irq {
+            return v["name"]
+        }
+    }
+    return "IRQ" + to_str(irq)
+}
+
+def vector_count() {
+    return len(vectors())
+}
+
+## 初始化：计数、队列、屏蔽字、处理时限
+def init(K) {
+    var counts = []
+    var mask = []
+    var i = 0
+    while i < 8 {
+        counts = arrappend(counts, 0)
+        mask = arrappend(mask, 1)
+        i = i + 1
+    }
+    K["intr"] = {"counts": counts, "queue": [], "mask": mask, "total": 0, "lost": 0, "last_timer": 0.0, "handlers": []}
+    K["intr_ready"] = true
+    return true
+}
+
+def count_of(K, irq) {
+    if irq < 0 or irq >= 8 {
+        return 0
+    }
+    return K["intr"]["counts"][irq]
+}
+
+def total(K) {
+    return K["intr"]["total"]
+}
+
+def lost(K) {
+    return K["intr"]["lost"]
+}
+
+## 启用/屏蔽某个向量（on=true 表示启用）
+def set_mask(K, irq, on) {
+    if irq < 0 or irq >= 8 {
+        return false
+    }
+    var m = K["intr"]["mask"]
+    var out = []
+    var i = 0
+    while i < len(m) {
+        if i == irq {
+            if on {
+                out = arrappend(out, 1)
+            } else {
+                out = arrappend(out, 0)
+            }
+        } else {
+            out = arrappend(out, m[i])
+        }
+        i = i + 1
+    }
+    K["intr"]["mask"] = out
+    return true
+}
+
+def is_masked(K, irq) {
+    if irq < 0 or irq >= 8 {
+        return true
+    }
+    return K["intr"]["mask"][irq] == 0
+}
+
+## 登记处理程序名字（C 后端不能收函数指针，只登记名字用于展示与调度约定）
+def install(K, irq, name) {
+    if irq < 0 or irq >= 8 {
+        return false
+    }
+    var h = K["intr"]["handlers"]
+    var out = []
+    var i = 0
+    while i < len(h) {
+        if h[i]["irq"] != irq {
+            out = arrappend(out, h[i])
+        }
+        i = i + 1
+    }
+    out = arrappend(out, {"irq": irq, "name": name})
+    K["intr"]["handlers"] = out
+    return true
+}
+
+def handler_of(K, irq) {
+    for h in K["intr"]["handlers"] {
+        if h["irq"] == irq {
+            return h["name"]
+        }
+    }
+    return "default"
+}
+
+## 触发（软中断）：入队；队列满 64 条丢最旧
+def fire(K, irq, src) {
+    if irq < 0 or irq >= 8 or is_masked(K, irq) {
+        K["intr"]["lost"] = K["intr"]["lost"] + 1
+        return false
+    }
+    var q = K["intr"]["queue"]
+    if len(q) >= 64 {
+        q = arrappend([], q[len(q) - 1])
+        K["intr"]["lost"] = K["intr"]["lost"] + 1
+    }
+    q = arrappend(q, {"irq": irq, "name": name_of(irq), "src": to_str(src), "t": int(clock() * 1000)})
+    K["intr"]["queue"] = q
+    return true
+}
+
+## 探测中断源：键盘待读、定时器到点、网络就绪
+def poll(K) {
+    var n = 0
+    if not is_masked(K, 1) {
+        if win.kbhit() != 0 {
+            fire(K, 1, "keybuf")
+            n = n + 1
+        }
+    }
+    if not is_masked(K, 0) {
+        var now = clock()
+        var gap = now - K["intr"]["last_timer"]
+        if gap >= 0.2 {
+            K["intr"]["last_timer"] = now
+            fire(K, 0, "tick")
+            n = n + 1
+        }
+    }
+    if not is_masked(K, 2) {
+        if K["net_ready"] {
+            fire(K, 2, "winsock")
+            n = n + 1
+        }
+    }
+    return n
+}
+
+## 派发：消费队列，累加计数，返回处理条数
+def service(K) {
+    var q = K["intr"]["queue"]
+    if len(q) == 0 {
+        return 0
+    }
+    var counts = K["intr"]["counts"]
+    var out = []
+    var i = 0
+    while i < len(counts) {
+        out = arrappend(out, counts[i])
+        i = i + 1
+    }
+    var handled = 0
+    var todo = []
+    for e in q {
+        var irq = e["irq"]
+        if irq >= 0 and irq < 8 {
+            out[irq] = out[irq] + 1
+            handled = handled + 1
+        }
+        todo = arrappend(todo, e["name"])
+    }
+    K["intr"]["counts"] = out
+    K["intr"]["total"] = K["intr"]["total"] + handled
+    K["intr"]["queue"] = []
+    # 定时器中断顺带推进 tick 与调度器节奏
+    if len(todo) > 0 {
+        K["tick"] = K["tick"] + 1
+    }
+    return handled
+}
+
+## 主循环里一轮：poll + service
+def step(K) {
+    poll(K)
+    return service(K)
+}
+
+def stats(K) {
+    var rows = []
+    for v in vectors() {
+        var c = count_of(K, v["irq"])
+        var st = "开"
+        if is_masked(K, v["irq"]) {
+            st = "屏蔽"
+        }
+        rows = arrappend(rows, {"irq": v["irq"], "name": v["name"], "count": c, "mask": st, "handler": handler_of(K, v["irq"])})
+    }
+    return rows
+}
+
+def api() {
+    return [
+        ["vectors", "vectors()", "中断向量表"],
+        ["name_of", "name_of(irq)", "向量名"],
+        ["init", "init(K)", "初始化计数/队列/屏蔽字"],
+        ["count_of", "count_of(K, irq)", "某向量已服务次数"],
+        ["total", "total(K)", "总中断数"],
+        ["set_mask", "set_mask(K, irq, on)", "开/关屏蔽"],
+        ["is_masked", "is_masked(K, irq)", "是否被屏蔽"],
+        ["install", "install(K, irq, name)", "登记处理程序名"],
+        ["fire", "fire(K, irq, src)", "触发软中断"],
+        ["poll", "poll(K)", "探测中断源"],
+        ["service", "service(K)", "派发队列"],
+        ["step", "step(K)", "poll + service"],
+        ["stats", "stats(K)", "向量统计"],
+        ["api", "api()", "本模块函数表"]
+    ]
+}

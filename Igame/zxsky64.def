@@ -1,0 +1,8 @@
+LIBRARY zxsky64.dll
+
+EXPORTS
+zxsky_begin
+zxsky_cloud
+zxsky_cross
+zxsky_flush
+zxsky_star

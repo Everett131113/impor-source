@@ -1,0 +1,454 @@
+# net.impor · 网络层（P3）
+#
+# 全部用 Impor 的 FFI 调 ws2_32.dll：WSAStartup / socket / connect / send / recv /
+# bind / listen / accept / closesocket / gethostbyname / WSAStringToAddressA。
+#
+# 关键约束（C 后端 FFI）：没有 ffi 写接口，所以 sockaddr 不能自己拼字节，
+# 改成让系统 API 帮我们填：WSAStringToAddressA("ip:port") 输出 16 字节 sockaddr_in。
+# 它要求 lpAddressLength 预置为结构大小，而我们的缓冲区是 calloc 清零的（长度 0）——
+# 第一次调用会失败并把所需长度回填进缓冲区，第二次调用就成功。这是刻意的两步法。
+
+import textlib
+
+var g_ws = ""
+var g_k32 = ""
+var g_wh = ""
+var g_wd = 0
+var g_rbuf = 0
+var g_ready = false
+var g_inited = false
+var g_startup = -1
+
+def init() {
+    if g_inited {
+        return g_startup
+    }
+    g_ws = ffi_open("ws2_32.dll")
+    g_k32 = ffi_open("kernel32.dll")
+    g_wd = ffi_alloc(400)
+    g_startup = to_num(ffi_call(g_ws, "WSAStartup", [514, g_wd], "int", ["i32","addr"]))
+    g_inited = true
+    return g_startup
+}
+
+def startup_code() {
+    return g_startup
+}
+
+def started() {
+    return g_inited and g_startup == 0
+}
+
+## 只有数字和点，且非空 → 当作 IP 字面量
+def is_ip(s) {
+    var n = len(s)
+    if n == 0 {
+        return false
+    }
+    var dots = 0
+    var digits = 0
+    var i = 0
+    while i < n {
+        var c = s[i]
+        if c == "." {
+            dots = dots + 1
+        } else {
+            if c >= "0" and c <= "9" {
+                digits = digits + 1
+            } else {
+                return false
+            }
+        }
+        i = i + 1
+    }
+    if dots == 3 and digits > 0 {
+        return true
+    }
+    return false
+}
+
+## 域名解析：IP 直接返回；否则 gethostbyname 读 hostent.h_addr_list
+def dns(host) {
+    if is_ip(host) {
+        return host
+    }
+    init()
+    if not started() {
+        return ""
+    }
+    var hp = to_num(ffi_call(g_ws, "gethostbyname", [host], "ptr", ["cstr"]))
+    if hp == 0 {
+        return ""
+    }
+    var lst = ffi_read_i64(hp + 24)
+    if lst == 0 {
+        return ""
+    }
+    var ap = ffi_read_i64(lst)
+    if ap == 0 {
+        return ""
+    }
+    var v = ffi_read_i64(ap)
+    var a = v % 256
+    var b = div(v, 256) % 256
+    var c = div(v, 65536) % 256
+    var d = div(v, 16777216) % 256
+    return to_str(a) + "." + to_str(b) + "." + to_str(c) + "." + to_str(d)
+}
+
+## 造 16 字节 sockaddr_in，返回它的地址（整数）
+def sockaddr(ip, port) {
+    init()
+    var sa = ffi_alloc(16)
+    var ln = ffi_alloc(8)
+    var spec = ip + ":" + to_str(port)
+    ffi_call(g_ws, "WSAStringToAddressA", [spec, 2, 0, sa, ln], "int", ["cstr","i32","addr","addr","addr"])
+    var rc = to_num(ffi_call(g_ws, "WSAStringToAddressA", [spec, 2, 0, sa, ln], "int", ["cstr","i32","addr","addr","addr"]))
+    if rc != 0 {
+        return 0
+    }
+    return sa
+}
+
+def socket() {
+    init()
+    return to_num(ffi_call(g_ws, "socket", [2, 1, 0], "ptr", ["i32","i32","i32"]))
+}
+
+def connect(ip, port) {
+    var sa = sockaddr(ip, port)
+    if sa == 0 {
+        return -1
+    }
+    var s = socket()
+    if s < 0 {
+        return -1
+    }
+    var rc = to_num(ffi_call(g_ws, "connect", [s, sa, 16], "int", ["addr","addr","i32"]))
+    if rc != 0 {
+        ffi_call(g_ws, "closesocket", [s], "int", ["addr"])
+        return -1
+    }
+    return s
+}
+
+def listen_on(ip, port, backlog) {
+    var sa = sockaddr(ip, port)
+    if sa == 0 {
+        return -1
+    }
+    var s = socket()
+    if s < 0 {
+        return -1
+    }
+    var rc = to_num(ffi_call(g_ws, "bind", [s, sa, 16], "int", ["addr","addr","i32"]))
+    if rc != 0 {
+        ffi_call(g_ws, "closesocket", [s], "int", ["addr"])
+        return -1
+    }
+    ffi_call(g_ws, "listen", [s, backlog], "int", ["addr","i32"])
+    return s
+}
+
+def accept(srv) {
+    return to_num(ffi_call(g_ws, "accept", [srv, 0, 0], "ptr", ["addr","addr","addr"]))
+}
+
+def send_all(s, text) {
+    init()
+    var total = 0
+    var n2 = len(text)
+    while total < n2 {
+        var chunk = strcut(text, total, min(total + 2048, n2))
+        var n = to_num(ffi_call(g_ws, "send", [s, chunk, len(chunk), 0], "int", ["addr","cstr","i32","i32"]))
+        if n <= 0 {
+            return total
+        }
+        total = total + n
+    }
+    return total
+}
+
+def recv_once(s, maxlen) {
+    init()
+    if g_rbuf == 0 {
+        g_rbuf = ffi_alloc(8192)
+    }
+    var cap = 8191
+    if maxlen > 0 and maxlen < cap {
+        cap = maxlen
+    }
+    var n = to_num(ffi_call(g_ws, "recv", [s, g_rbuf, cap, 0], "int", ["addr","addr","i32","i32"]))
+    if n <= 0 {
+        return ""
+    }
+    return ffi_read_str_at(g_rbuf)
+}
+
+def recv_all(s, limit) {
+    var t = ""
+    while len(t) < limit {
+        var part = recv_once(s, limit - len(t))
+        if len(part) == 0 {
+            return t
+        }
+        t = t + part
+    }
+    return t
+}
+
+def close(s) {
+    init()
+    if s >= 0 {
+        ffi_call(g_ws, "closesocket", [s], "int", ["addr"])
+    }
+    return 0
+}
+
+## 解析 http://host[:port]/path
+def parse_url(url) {
+    var u = textlib.strip_prefix(url, "http://")
+    var slash = strfind(u, "/")
+    var auth = u
+    var path = "/"
+    if slash >= 0 {
+        auth = strcut(u, 0, slash)
+        path = strcut(u, slash, len(u))
+    }
+    var host = auth
+    var port = 80
+    var colon = strfind(auth, ":")
+    if colon >= 0 {
+        host = strcut(auth, 0, colon)
+        port = int(to_num(strcut(auth, colon + 1, len(auth))))
+    }
+    return {"host": host, "port": port, "path": path}
+}
+
+## HTTP GET：只支持明文 http，先解析状态行、头、体
+def http_get(url) {
+    var u = parse_url(url)
+    var ip = dns(u["host"])
+    if len(ip) == 0 {
+        return {"ok": false, "code": "", "head": "", "body": "", "err": "域名解析失败：" + u["host"]}
+    }
+    var s = connect(ip, u["port"])
+    if s < 0 {
+        return {"ok": false, "code": "", "head": "", "body": "", "err": "连不上 " + ip + ":" + to_str(u["port"])}
+    }
+    var req = "GET " + u["path"] + " HTTP/1.1\r\nHost: " + u["host"] + "\r\nUser-Agent: ImporOS/1.4\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+    send_all(s, req)
+    var resp = recv_all(s, 4194304)
+    close(s)
+    if len(resp) == 0 {
+        return {"ok": false, "code": "", "head": "", "body": "", "err": "服务端没有返回内容"}
+    }
+    var sep = strfind(resp, "\r\n\r\n")
+    var head = resp
+    var body = ""
+    if sep >= 0 {
+        head = strcut(resp, 0, sep)
+        body = strcut(resp, sep + 4, len(resp))
+    }
+    var eol = strfind(head, "\r\n")
+    var line1 = head
+    if eol >= 0 {
+        line1 = strcut(head, 0, eol)
+    }
+    var sp2 = strfind(line1, " ")
+    var code = ""
+    if sp2 >= 0 {
+        var rest = strcut(line1, sp2 + 1, len(line1))
+        var sp3 = strfind(rest, " ")
+        if sp3 >= 0 {
+            code = strcut(rest, 0, sp3)
+        } else {
+            code = rest
+        }
+    }
+    return {"ok": code == "200", "code": code, "head": head, "body": body, "err": ""}
+}
+
+## ---- https：走 WinHTTP（TLS 由系统实现，调用与数据流全在 .impor 里）----
+
+## UTF-8 字符串 → 宽字符串缓冲地址（WinHTTP 的 ...W 接口都收宽串）
+def to_wide(s) {
+    var cap = len(s) * 2 + 64
+    var b = ffi_alloc(cap)
+    ffi_call(g_k32, "MultiByteToWideChar", [65001, 0, s, -1, b, cap], "int", ["int","int","cstr","int","addr","int"])
+    return b
+}
+
+## 宽字符串（按字节数）→ UTF-8 文本
+def w2u(waddr, wbytes) {
+    var cap = wbytes * 2 + 16
+    var d = ffi_alloc(cap)
+    ffi_call(g_k32, "WideCharToMultiByte", [65001, 0, waddr, -1, d, cap, 0, 0], "int", ["int","int","addr","int","addr","int","addr","addr"])
+    return ffi_read_str_at(d)
+}
+
+## 往一段内存里写一个 32 位整数
+## C 后端没有 ffi_write_*，但 CRT 的 sscanf 会把 "%d" 解析结果写进目标地址
+def put_i32(addr, val) {
+    return ffi_call("msvcrt.dll", "sscanf", [to_str(val), "%d", addr], "int", ["cstr","cstr","addr"])
+}
+
+## https（以及 http 的 WinHTTP 版本）：返回与 http_get 相同的结构
+def https_get(url) {
+    init()
+    if len(g_wh) == 0 {
+        g_wh = ffi_open("winhttp.dll")
+    }
+    var rest = url
+    if len(url) >= 8 and strcut(url, 0, 8) == "https://" {
+        rest = strcut(url, 8, len(url))
+    } else if len(url) >= 7 and strcut(url, 0, 7) == "http://" {
+        rest = strcut(url, 7, len(url))
+    }
+    var u = parse_url("http://" + rest)
+    var port = u["port"]
+    if port == 80 {
+        port = 443
+    }
+    var ses = to_num(ffi_call(g_wh, "WinHttpOpen", [to_wide("ImporOS/1.4"), 0, 0, 0, 0], "ptr", ["addr","int","addr","addr","int"]))
+    if ses == 0 {
+        return {"ok": false, "code": "", "head": "", "body": "", "err": "WinHttpOpen 失败"}
+    }
+    var con = to_num(ffi_call(g_wh, "WinHttpConnect", [ses, to_wide(u["host"]), port, 0], "ptr", ["addr","addr","int","int"]))
+    if con == 0 {
+        return {"ok": false, "code": "", "head": "", "body": "", "err": "WinHttpConnect 失败：" + u["host"] + ":" + to_str(port)}
+    }
+    var req = to_num(ffi_call(g_wh, "WinHttpOpenRequest", [con, to_wide("GET"), to_wide(u["path"]), 0, 0, 0, 8388608], "ptr", ["addr","addr","addr","addr","addr","addr","int"]))
+    if req == 0 {
+        return {"ok": false, "code": "", "head": "", "body": "", "err": "WinHttpOpenRequest 失败"}
+    }
+    var s1 = to_num(ffi_call(g_wh, "WinHttpSendRequest", [req, 0, 4294967295, 0, 0, 0, 0], "int", ["addr","addr","int","addr","int","int","addr"]))
+    if s1 != 1 {
+        return {"ok": false, "code": "", "head": "", "body": "", "err": "发送请求失败（" + to_str(s1) + "）"}
+    }
+    var r1 = to_num(ffi_call(g_wh, "WinHttpReceiveResponse", [req, 0], "int", ["addr","addr"]))
+    if r1 != 1 {
+        return {"ok": false, "code": "", "head": "", "body": "", "err": "接收响应失败（" + to_str(r1) + "）"}
+    }
+    var hbuf = ffi_alloc(16384)
+    var hlen = ffi_alloc(8)
+    put_i32(hlen, 16300)
+    ffi_call(g_wh, "WinHttpQueryHeaders", [req, 22, 0, hbuf, hlen, 0], "int", ["addr","int","addr","addr","addr","addr"])
+    var head = w2u(hbuf, ffi_read_i64(hlen))
+    head = trim(head)
+    var body = ""
+    var buf = ffi_alloc(8192)
+    var cnt = ffi_alloc(8)
+    var got = 1
+    while got > 0 and len(body) < 4194304 {
+        var okrd = to_num(ffi_call(g_wh, "WinHttpReadData", [req, buf, 8000, cnt], "int", ["addr","addr","int","addr"]))
+        if okrd != 1 {
+            got = 0
+        } else {
+            got = ffi_read_i64(cnt)
+            if got > 0 {
+                body = body + ffi_read_str_at(buf)
+            }
+        }
+    }
+    var eol = strfind(head, "\r\n")
+    var line1 = head
+    if eol >= 0 {
+        line1 = strcut(head, 0, eol)
+    }
+    var code = ""
+    var sp2 = strfind(line1, " ")
+    if sp2 >= 0 {
+        var rest2 = strcut(line1, sp2 + 1, len(line1))
+        var sp3 = strfind(rest2, " ")
+        if sp3 >= 0 {
+            code = strcut(rest2, 0, sp3)
+        } else {
+            code = rest2
+        }
+    }
+    return {"ok": code == "200", "code": code, "head": head, "body": body, "err": ""}
+}
+
+## 按 scheme 派发：https 走 WinHTTP，http 走自建 TCP
+def fetch(url) {
+    if len(url) >= 8 and strcut(url, 0, 8) == "https://" {
+        return https_get(url)
+    }
+    return http_get(url)
+}
+
+## 极简 HTTP 服务端：绑定 port，把 <hostdir>/path 当文件发出去
+def http_serve(port, hostdir, limit) {
+    var srv = listen_on("0.0.0.0", port, 8)
+    if srv < 0 {
+        return -1
+    }
+    var handled = 0
+    while limit == 0 or handled < limit {
+        var cs = accept(srv)
+        if cs < 0 {
+            break
+        }
+        var req = recv_once(cs, 4096)
+        var path = "/"
+        var first = req
+        var nl = strfind(req, "\r\n")
+        if nl >= 0 {
+            first = strcut(req, 0, nl)
+        }
+        var sp1 = strfind(first, " ")
+        if sp1 >= 0 {
+            var rest = strcut(first, sp1 + 1, len(first))
+            var sp2 = strfind(rest, " ")
+            if sp2 >= 0 {
+                path = strcut(rest, 0, sp2)
+            }
+        }
+        var resp = ""
+        var file = hostdir + "\\" + textlib.replace(textlib.strip_prefix(path, "/"), "/", "\\")
+        if strfind(path, "..") >= 0 {
+            resp = "HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\nConnection: close\r\n\r\nforbidden"
+        } else {
+            if fileexists(file) and not fileexists(file + "\\") {
+                var body = fileread(file)
+                var blen = filesize(file)
+                if blen <= 0 {
+                    blen = len(body)
+                }
+                resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " + to_str(blen) + "\r\nConnection: close\r\n\r\n" + body
+            } else {
+                resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found"
+            }
+        }
+        send_all(cs, resp)
+        close(cs)
+        handled = handled + 1
+    }
+    close(srv)
+    return handled
+}
+
+def api() {
+    return [
+        ["init", "init()", "WSAStartup"],
+        ["started", "started()", "Winsock 是否就绪"],
+        ["is_ip", "is_ip(s)", "是否为 IP 字面量"],
+        ["dns", "dns(host)", "解析域名到点分 IP"],
+        ["sockaddr", "sockaddr(ip, port)", "造 sockaddr_in"],
+        ["socket", "socket()", "建 TCP 套接字"],
+        ["connect", "connect(ip, port)", "连接，返回套接字"],
+        ["listen_on", "listen_on(ip, port, backlog)", "监听"],
+        ["accept", "accept(srv)", "接受连接"],
+        ["send_all", "send_all(s, text)", "分块发完"],
+        ["recv_once", "recv_once(s, maxlen)", "收一次"],
+        ["recv_all", "recv_all(s, limit)", "收到关闭或上限"],
+        ["close", "close(s)", "关闭套接字"],
+        ["parse_url", "parse_url(url)", "拆 host/port/path"],
+        ["http_get", "http_get(url)", "HTTP GET（明文，自建 TCP）"],
+        ["https_get", "https_get(url)", "HTTPS GET（走 WinHTTP）"],
+        ["fetch", "fetch(url)", "按 scheme 派发 http / https"],
+        ["http_serve", "http_serve(port, dir, limit)", "极简 HTTP 服务"],
+        ["api", "api()", "本模块函数表"]
+    ]
+}

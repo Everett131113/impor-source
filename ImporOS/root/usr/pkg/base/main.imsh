@@ -1,0 +1,4 @@
+# name: base
+# version: 0.9
+# desc: 基础依赖包
+echo base 依赖已就位

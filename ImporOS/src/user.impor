@@ -1,0 +1,367 @@
+# user.impor · 账户与登录（P3）
+#
+# 账户存在 /etc/users，一行一条：名字|角色|盐|口令摘要|家目录
+# 角色只有 root / user / guest 三种。默认系统会话是 root（本机工具，不是远程服务），
+# 登录只是把当前会话切到某个账户，权限由 syscall 层强制执行。
+#
+# 口令摘要是 djb2 散列（盐 + "|" + 口令），属于“够用就好”的教学级做法，不是密码学方案。
+# 不用内建 hash()：C 后端不支持它，这里自己实现，保证纯 Impor 也能编。
+
+import lib
+import textlib
+import syscall
+
+def roles() {
+    return ["root", "user", "guest"]
+}
+
+def blank() {
+    return {"name": "", "role": "", "salt": "", "hash": "", "home": ""}
+}
+
+## djb2：h = h*33 + ord(c)，按 32 位截断
+def digest(s) {
+    var h = 5381
+    var n = len(s)
+    var i = 0
+    while i < n {
+        h = (h * 33 + ord(s[i])) % 4294967296
+        i = i + 1
+    }
+    return to_str(h)
+}
+
+def hash_of(salt, pw) {
+    return digest(salt + "|" + pw)
+}
+
+## 按 | 切 5 段（不足补空）
+def split5(s) {
+    var out = ["", "", "", "", ""]
+    var idx = 0
+    var rest = s
+    while idx < 4 {
+        var p = strfind(rest, "|")
+        if p >= 0 {
+            out[idx] = strcut(rest, 0, p)
+            rest = strcut(rest, p + 1, len(rest))
+        } else {
+            out[idx] = rest
+            rest = ""
+        }
+        idx = idx + 1
+    }
+    out[4] = rest
+    return out
+}
+
+def parse_line(ln) {
+    var f = split5(ln)
+    var rec = {"name": trim(f[0]), "role": trim(f[1]), "salt": trim(f[2]), "hash": trim(f[3]), "home": trim(f[4])}
+    if len(rec["home"]) == 0 {
+        rec["home"] = "/home/" + rec["name"]
+    }
+    return rec
+}
+
+def load(K) {
+    var text = syscall.rd(K, "/etc/users")
+    var arr = []
+    for ln in strlines(text) {
+        var t = trim(ln)
+        if len(t) > 0 {
+            if t[0] != "#" {
+                var rec = parse_line(t)
+                if len(rec["name"]) > 0 {
+                    arr = arrappend(arr, rec)
+                }
+            }
+        }
+    }
+    if len(arr) == 0 {
+        var root = {"name": "root", "role": "root", "salt": "-", "hash": "", "home": "/home"}
+        arr = arrappend(arr, root)
+    }
+    K["users"] = arr
+    return arr
+}
+
+def save(K) {
+    var lines = ["# 名字|角色|盐|口令摘要|家目录"]
+    for r in K["users"] {
+        lines = arrappend(lines, r["name"] + "|" + r["role"] + "|" + r["salt"] + "|" + r["hash"] + "|" + r["home"])
+    }
+    syscall.wr(K, "/etc/users", textlib.join(lines, "\n") + "\n")
+    return true
+}
+
+def find(K, name) {
+    for r in K["users"] {
+        if r["name"] == name {
+            return r
+        }
+    }
+    return blank()
+}
+
+def exists(K, name) {
+    return len(find(K, name)["name"]) > 0
+}
+
+## 校验口令：无摘要的账户（默认 root）只认空口令
+def verify(K, name, pw) {
+    var r = find(K, name)
+    if len(r["name"]) == 0 {
+        return false
+    }
+    if len(r["hash"]) == 0 {
+        return len(pw) == 0
+    }
+    return hash_of(r["salt"], pw) == r["hash"]
+}
+
+def login(K, name, pw) {
+    if not verify(K, name, pw) {
+        return false
+    }
+    var r = find(K, name)
+    K["user"] = r["name"]
+    K["role"] = r["role"]
+    K["home"] = r["home"]
+    return true
+}
+
+def logout(K) {
+    K["user"] = "root"
+    K["role"] = "root"
+    K["home"] = "/home"
+    return true
+}
+
+def add(K, name, role, pw) {
+    if exists(K, name) {
+        return "账户已存在：" + name
+    }
+    if name == "root" {
+        return "root 是内置账户，不能重复创建"
+    }
+    var ok_role = false
+    for r in roles() {
+        if r == role {
+            ok_role = true
+        }
+    }
+    if not ok_role {
+        return "角色只能是 root / user / guest"
+    }
+    var salt = randstr(8)
+    var hashv = ""
+    if len(pw) > 0 {
+        hashv = hash_of(salt, pw)
+    }
+    var rec = {"name": name, "role": role, "salt": salt, "hash": hashv, "home": "/home/" + name}
+    K["users"] = arrappend(K["users"], rec)
+    syscall.mk(K, "/home/" + name)
+    set_owner(K, "/home/" + name, name)
+    set_mode(K, "/home/" + name, 755)
+    save(K)
+    return ""
+}
+
+def remove(K, name) {
+    if name == "root" {
+        return "root 不能删除"
+    }
+    if not exists(K, name) {
+        return "没有这个账户：" + name
+    }
+    var keep = []
+    for r in K["users"] {
+        if r["name"] != name {
+            keep = arrappend(keep, r)
+        }
+    }
+    K["users"] = keep
+    save(K)
+    return ""
+}
+
+def set_password(K, name, pw) {
+    if not exists(K, name) {
+        return "没有这个账户：" + name
+    }
+    var salt = randstr(8)
+    for r in K["users"] {
+        if r["name"] == name {
+            r["salt"] = salt
+            r["hash"] = hash_of(salt, pw)
+        }
+    }
+    save(K)
+    return ""
+}
+
+## 属主：默认 root；chown 后记在 K["owners"]
+def owner_of(K, path) {
+    for o in K["owners"] {
+        if o["path"] == path {
+            return o["user"]
+        }
+    }
+    return "root"
+}
+
+def set_owner(K, path, name) {
+    var out = []
+    for o in K["owners"] {
+        if o["path"] == path {
+            continue
+        }
+        out = arrappend(out, {"path": o["path"], "user": o["user"]})
+    }
+    K["owners"] = arrappend(out, {"path": path, "user": name})
+    return true
+}
+
+## ---- 权限位（P4）：三组三位 owner rwx / other rwx，默认目录 755、文件 644 ----
+
+def default_mode(isdir) {
+    if isdir {
+        return 755
+    }
+    return 644
+}
+
+def mode_of(K, path) {
+    for m in K["modes"] {
+        if m["path"] == path {
+            return m["mode"]
+        }
+    }
+    return 0
+}
+
+def set_mode(K, path, mode) {
+    var out = []
+    for m in K["modes"] {
+        if m["path"] == path {
+            continue
+        }
+        out = arrappend(out, {"path": m["path"], "mode": m["mode"]})
+    }
+    K["modes"] = arrappend(out, {"path": path, "mode": mode})
+    return true
+}
+
+## 组内某一位（4=r 2=w 1=x）是否为真
+def bit_on(bits, which) {
+    var v = 0
+    if which == 4 {
+        v = div(bits, 4)
+    } else if which == 2 {
+        v = div(bits, 2)
+    } else {
+        v = bits
+    }
+    return v % 2 == 1
+}
+
+def pow10(k) {
+    var r = 1
+    var i = 0
+    while i < k {
+        r = r * 10
+        i = i + 1
+    }
+    return r
+}
+
+## 解析 "644" 或 "rwxr-xr-x"；非法返回 -1
+def parse_mode(s) {
+    var n = len(s)
+    if n == 9 {
+        var v = 0
+        var i = 0
+        while i < 9 {
+            var c = s[i]
+            var grp = div(i, 3)
+            var add = 0
+            if c == "r" and i % 3 == 0 {
+                add = 4
+            } else if c == "w" and i % 3 == 1 {
+                add = 2
+            } else if c == "x" and i % 3 == 2 {
+                add = 1
+            } else if c == "-" {
+                add = 0
+            } else {
+                return -1
+            }
+            v = v + add * pow10(2 - grp)
+            i = i + 1
+        }
+        return v
+    }
+    var num = to_num(s)
+    if num < 0 or num > 777 {
+        return -1
+    }
+    var d1 = div(num, 100)
+    var d2 = div(num, 10) % 10
+    var d3 = num % 10
+    if d1 > 7 or d2 > 7 or d3 > 7 {
+        return -1
+    }
+    return num
+}
+
+## 三位权限 → "rwx" 串
+def triple_text(bits) {
+    var t = ""
+    if bit_on(bits, 4) {
+        t = t + "r"
+    } else {
+        t = t + "-"
+    }
+    if bit_on(bits, 2) {
+        t = t + "w"
+    } else {
+        t = t + "-"
+    }
+    if bit_on(bits, 1) {
+        t = t + "x"
+    } else {
+        t = t + "-"
+    }
+    return t
+}
+
+def mode_text(mode) {
+    return triple_text(div(mode, 100)) + triple_text(div(mode, 10) % 10) + triple_text(mode % 10)
+}
+
+def api() {
+    return [
+        ["roles", "roles()", "角色清单"],
+        ["hash_of", "hash_of(salt, pw)", "口令摘要"],
+        ["split5", "split5(s)", "按 | 切五段"],
+        ["load", "load(K)", "读 /etc/users"],
+        ["save", "save(K)", "写回 /etc/users"],
+        ["find", "find(K, name)", "查账户"],
+        ["exists", "exists(K, name)", "账户是否存在"],
+        ["verify", "verify(K, name, pw)", "校验口令"],
+        ["login", "login(K, name, pw)", "切换会话"],
+        ["logout", "logout(K)", "回到 root 会话"],
+        ["add", "add(K, name, role, pw)", "建账户"],
+        ["remove", "remove(K, name)", "删账户"],
+        ["set_password", "set_password(K, name, pw)", "改口令"],
+        ["owner_of", "owner_of(K, path)", "查属主"],
+        ["set_owner", "set_owner(K, path, name)", "改属主"],
+        ["default_mode", "default_mode(isdir)", "默认权限位"],
+        ["mode_of", "mode_of(K, path)", "查权限位"],
+        ["set_mode", "set_mode(K, path, mode)", "改权限位"],
+        ["parse_mode", "parse_mode(s)", "解析 644 / rwxr-xr-x"],
+        ["mode_text", "mode_text(mode)", "权限位转 rwx 串"],
+        ["api", "api()", "本模块函数表"]
+    ]
+}

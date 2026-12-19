@@ -1,0 +1,183 @@
+# ImporOS · 物理内存管理（mem）
+#
+# 采用最简单的页框分配法：K["frames"] 是一个数组，0 表示空闲，非 0 表示占用它的进程号。
+# 分配策略为首次适配（first-fit），连续页不够就返回 -1，由内核回显 OOM。
+
+import lib
+import console
+
+var g_page_kb = 4
+
+
+
+## 初始化页框表
+def init(K, pages, page_kb) {
+    var frames = []
+    var i = 0
+    while i < pages {
+        frames = arrappend(frames, 0)
+        i = i + 1
+    }
+    K["frames"] = frames
+    global set g_page_kb = page_kb
+    return true
+}
+
+## 申请 count 个连续页，返回起始帧号；失败返回 -1
+def alloc(K, pid, count) {
+    var frames = K["frames"]
+    var n = len(frames)
+    var i = 0
+    var start = -1
+    var run = 0
+    while i < n {
+        if frames[i] == 0 {
+            if run == 0 {
+                start = i
+            }
+            run = run + 1
+            if run == count {
+                var j = start
+                while j < start + count {
+                    frames[j] = pid
+                    j = j + 1
+                }
+                K["frames"] = frames
+                return start
+            }
+        } else {
+            run = 0
+            start = -1
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+## 释放某进程占用的全部页，返回释放页数
+def free(K, pid) {
+    var frames = K["frames"]
+    var i = 0
+    var freed = 0
+    while i < len(frames) {
+        if frames[i] == pid {
+            frames[i] = 0
+            freed = freed + 1
+        }
+        i = i + 1
+    }
+    K["frames"] = frames
+    return freed
+}
+
+## 已用页数
+def used(K) {
+    var frames = K["frames"]
+    var i = 0
+    var n = 0
+    while i < len(frames) {
+        if frames[i] != 0 {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return n
+}
+
+## 空闲页数
+def free_pages(K) {
+    return len(K["frames"]) - used(K)
+}
+
+## 空闲区段数（越多说明碎片越严重）
+def holes(K) {
+    var frames = K["frames"]
+    var i = 0
+    var in_free = false
+    var n = 0
+    while i < len(frames) {
+        if frames[i] == 0 {
+            if not in_free {
+                n = n + 1
+                in_free = true
+            }
+        } else {
+            in_free = false
+        }
+        i = i + 1
+    }
+    return n
+}
+
+## 已用百分比
+def percent(K) {
+    var t = len(K["frames"])
+    if t == 0 {
+        return 0
+    }
+    return div(used(K) * 100, t)
+}
+
+## 某个进程占了多少页
+def pages_of(K, pid) {
+    var frames = K["frames"]
+    var i = 0
+    var n = 0
+    while i < len(frames) {
+        if frames[i] == pid {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return n
+}
+
+## 内存概览（mem / free 命令用）
+def report(K) {
+    var total = len(K["frames"])
+    var u = used(K)
+    var f = total - u
+    console.out("")
+    console.out("  总内存   " + lib.lpad(div(total * g_page_kb, 1), 6) + " KB   (" + to_str(total) + " 页 × " + to_str(g_page_kb) + " KB)")
+    console.out("  已使用   " + lib.lpad(u * g_page_kb, 6) + " KB   占用 " + to_str(percent(K)) + "%")
+    console.out("  空闲     " + lib.lpad(f * g_page_kb, 6) + " KB")
+    console.out("  空闲段   " + lib.lpad(holes(K), 6) + " 段")
+    console.out("")
+    var bar = ""
+    var i = 0
+    while i < 40 {
+        if i < div(u * 40, total) {
+            bar = bar + "#"
+        } else {
+            bar = bar + "."
+        }
+        i = i + 1
+    }
+    console.out("  [" + bar + "]")
+    console.out("")
+}
+
+## 每个进程的页占用表
+def map_report(K) {
+    console.out("")
+    console.out("  帧区段占用表（每格 = 1 页，`.` 空闲）")
+    var frames = K["frames"]
+    var line = "  "
+    var i = 0
+    while i < len(frames) {
+        if frames[i] == 0 {
+            line = line + "."
+        } else {
+            line = line + to_str(frames[i] % 10)
+        }
+        if (i + 1) % 64 == 0 {
+            console.out(line)
+            line = "  "
+        }
+        i = i + 1
+    }
+    if len(line) > 2 {
+        console.out(line)
+    }
+    console.out("")
+}

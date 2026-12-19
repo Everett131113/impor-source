@@ -1,0 +1,6 @@
+# name: demo
+# version: 1.0
+# desc: 演示包，跑一段命令
+# deps: base
+ver
+gui text

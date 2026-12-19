@@ -1,0 +1,3 @@
+LINE one
+--- header ---
+second replaced

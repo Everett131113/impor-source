@@ -1,0 +1,302 @@
+# ImporOS · 用户态程序（apps）
+#
+# 每个程序都是普通函数：def run(K, args)，成功返回 true。
+# 注册表里的名字会出现在 /bin 下，也能被 shell 直接调用。
+
+import klog
+import lib
+import textlib
+import console
+import vfs
+import mem
+import proc
+import syscall
+
+var g_tokens = []
+var g_pos = 0
+var g_err = ""
+
+## 应用注册表（/bin 的内容）
+def registry() {
+    return [
+        {"name": "calc", "desc": "表达式计算器（整数 + 括号）"},
+        {"name": "count", "desc": "文本统计：行数 / 词数 / 词频"},
+        {"name": "sysmon", "desc": "系统监视：进程 / 内存 / 系统调用"},
+        {"name": "note", "desc": "追加一条笔记到 /home/notes.txt"},
+        {"name": "hello", "desc": "示例用户态程序"},
+        {"name": "ls", "desc": "列出目录（同时是 shell 内建）"}
+    ]
+}
+
+## 统一入口
+def run(K, name, args) {
+    if name == "calc" {
+        return app_calc(K, args)
+    }
+    if name == "count" {
+        return app_count(K, args)
+    }
+    if name == "sysmon" {
+        return app_sysmon(K, args)
+    }
+    if name == "note" {
+        return app_note(K, args)
+    }
+    if name == "hello" {
+        return app_hello(K, args)
+    }
+    klog.err("apps", "未知程序 " + name)
+    return false
+}
+
+# ---------------------------------------------------------------- calc
+
+## 词法：数字、运算符、括号
+def tokenize(text) {
+    var tokens = []
+    var cur = ""
+    var i = 0
+    while i < len(text) {
+        var c = text[i]
+        var is_op = c == "+" or c == "-" or c == "*" or c == "/" or c == "%" or c == "(" or c == ")"
+        if c == " " or c == "\t" or is_op {
+            if len(cur) > 0 {
+                tokens = arrappend(tokens, cur)
+                cur = ""
+            }
+            if is_op {
+                tokens = arrappend(tokens, c)
+            }
+        } else {
+            cur = cur + c
+        }
+        i = i + 1
+    }
+    if len(cur) > 0 {
+        tokens = arrappend(tokens, cur)
+    }
+    return tokens
+}
+
+def peek() {
+    if g_pos >= len(g_tokens) {
+        return ""
+    }
+    return g_tokens[g_pos]
+}
+
+def take() {
+    var t = peek()
+    g_pos = g_pos + 1
+    return t
+}
+
+## 加减
+def expr() {
+    var v = term()
+    while peek() == "+" or peek() == "-" {
+        var op = take()
+        var r = term()
+        if op == "+" {
+            v = v + r
+        } else {
+            v = v - r
+        }
+    }
+    return v
+}
+
+## 乘除取余
+def term() {
+    var v = factor()
+    while peek() == "*" or peek() == "/" or peek() == "%" {
+        var op = take()
+        var r = factor()
+        if op == "*" {
+            v = v * r
+        } else if op == "/" {
+            if r == 0 {
+                global set g_err = "除数为零"
+                return 0
+            }
+            v = div(v, r)
+        } else {
+            if r == 0 {
+                global set g_err = "除数为零"
+                return 0
+            }
+            v = v % r
+        }
+    }
+    return v
+}
+
+## 数字、括号、一元负号
+def factor() {
+    var t = take()
+    if t == "(" {
+        var v = expr()
+        if take() != ")" {
+            global set g_err = "括号不匹配"
+            return 0
+        }
+        return v
+    }
+    if t == "-" {
+        return -factor()
+    }
+    if len(t) == 0 {
+        global set g_err = "表达式不完整"
+        return 0
+    }
+    var n = int(to_num(t))
+    return n
+}
+
+## 只求值不打印（供内核自检调用）
+def eval_value(text) {
+    global set g_tokens = tokenize(text)
+    global set g_pos = 0
+    global set g_err = ""
+    return expr()
+}
+
+## 计算并打印结果
+def eval_text(text) {
+    global set g_tokens = tokenize(text)
+    global set g_pos = 0
+    global set g_err = ""
+    if len(g_tokens) == 0 {
+        console.out("  用法：calc 1 + 2 * (3 - 4)")
+        return false
+    }
+    var v = expr()
+    if len(g_err) > 0 {
+        console.out("  calc: " + g_err)
+        return false
+    }
+    if g_pos < len(g_tokens) {
+        console.out("  calc: 位置 " + to_str(g_pos) + " 之后有多余内容：" + g_tokens[g_pos])
+        return false
+    }
+    console.out("  " + text + " = " + to_str(v))
+    return true
+}
+
+def app_calc(K, args) {
+    var text = join_args(args)
+    return eval_text(text)
+}
+
+def join_args(args) {
+    return lib.join_args(args)
+}
+
+# ---------------------------------------------------------------- count
+
+## 文本切词（委托 textlib）
+def words_of(text) {
+    return textlib.words(text)
+}
+
+## 词频前 n 名
+def top_words(text, n) {
+    var words = words_of(text)
+    var counts = {}
+    var uniq = []
+    for w in words {
+        if counts.has(w) {
+            counts[w] = counts[w] + 1
+        } else {
+            counts[w] = 1
+            uniq = arrappend(uniq, w)
+        }
+    }
+    var rows = []
+    for w in uniq {
+        rows = arrappend(rows, {"w": w, "n": counts[w]})
+    }
+    rows = lib.sort_rows_num(rows, "n", true)
+    var out = []
+    var k = 0
+    while k < len(rows) and k < n {
+        out = arrappend(out, rows[k])
+        k = k + 1
+    }
+    return {"rows": out, "unique": len(uniq), "total": len(words)}
+}
+
+def app_count(K, args) {
+    if len(args) == 0 {
+        console.out("  用法：count <文件路径>  或  count <一段文本>")
+        return false
+    }
+    var text = ""
+    var label = ""
+    var path = vfs.resolve(K, args[0])
+    if len(args) == 1 and vfs.exists(K, path) and not vfs.is_dir(K, path) {
+        text = syscall.rd(K, path)
+        label = path
+    } else {
+        text = join_args(args)
+        label = "（内联文本）"
+    }
+    var lines = strlines(text)
+    var chars = len(text)
+    var top = top_words(text, 8)
+    console.out("")
+    console.out("  来源   " + label)
+    console.out("  行数   " + to_str(len(lines)))
+    console.out("  字符   " + to_str(chars))
+    console.out("  词数   " + to_str(top["total"]) + "（去重 " + to_str(top["unique"]) + "）")
+    console.out("  词频前 8：")
+    for row in top["rows"] {
+        console.out("    " + to_str(row["n"]) + "  " + row["w"])
+    }
+    console.out("")
+    return true
+}
+
+# ---------------------------------------------------------------- sysmon
+
+def app_sysmon(K, args) {
+    var up = div(int(clock() * 1000), 1000)
+    console.out("")
+    console.out("  ==================== ImporOS 系统监视 ====================")
+    console.out("  版本    " + K["version"])
+    console.out("  运行    " + to_str(up) + " 秒")
+    console.out("  进程    " + to_str(proc.alive(K)) + " 个（当前调度 pid " + to_str(proc.current(K)) + "）")
+    console.out("  内存    " + to_str(mem.used(K)) + " / " + to_str(len(K["frames"])) + " 页，占用 " + to_str(mem.percent(K)) + "%")
+    console.out("  文件    " + to_str(K["vfs_ops"]) + " 次文件操作")
+    console.out("  调用    " + to_str(syscall.total(K)) + " 次系统调用")
+    var lg = klog.stats()
+    console.out("  日志    " + to_str(lg["lines"]) + " 行（警告 " + to_str(lg["warns"]) + "，错误 " + to_str(lg["errors"]) + "）")
+    console.out("  =========================================================")
+    console.out("")
+    return true
+}
+
+# ---------------------------------------------------------------- note / hello
+
+def app_note(K, args) {
+    var text = join_args(args)
+    if len(text) == 0 {
+        console.out("  用法：note 要记录的内容")
+        return false
+    }
+    var line = "[" + trim(now()) + "] " + text + "\n"
+    var old_notes = syscall.rd(K, "/home/notes.txt")
+    syscall.wr(K, "/home/notes.txt", old_notes + line)
+    console.out("  已记入 /home/notes.txt：" + text)
+    return true
+}
+
+def app_hello(K, args) {
+    console.out("")
+    console.out("  ImporOS 用户态程序 hello 正在运行")
+    console.out("  当前目录 " + K["cwd"])
+    console.out("  参数 " + to_str(len(args)))
+    console.out("  这段输出由纯 Impor 代码产生，编译进同一个原生 exe。")
+    console.out("")
+    return true
+}

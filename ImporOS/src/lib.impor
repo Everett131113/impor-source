@@ -1,0 +1,814 @@
+# ImporOS · 内核公共库（lib）
+#
+# ImporOS 1.1 起，库层分成五个模块：
+#   console  输出通道（无依赖）
+#   lib      本模块：排版 / 切分 / 数组 / 排序 / 字节与时长格式化（基础库）
+#   textlib  文本处理
+#   mathlib  整数与数论、伪随机
+#   pathlib  虚拟路径
+#   fmtlib   表格 / 方框 / 进度条等排版件
+#
+# 约定：lib 只提供纯函数，不读写 K；需要输出时统一走 console.out。
+
+import console
+
+# ---------------------------------------------------------------- 排版
+
+## 是否为「占两列」的宽字符（CJK、全角标点、韩文）
+def wide_char(c) {
+    if len(c) == 0 {
+        return false
+    }
+    var o = ord(c)
+    if o >= 4352 and o <= 4447 {
+        return true
+    }
+    if o >= 11904 and o <= 42191 {
+        return true
+    }
+    if o >= 44032 and o <= 55203 {
+        return true
+    }
+    if o >= 63744 and o <= 64255 {
+        return true
+    }
+    if o >= 65040 and o <= 65135 {
+        return true
+    }
+    if o >= 65280 and o <= 65376 {
+        return true
+    }
+    if o >= 65504 and o <= 65510 {
+        return true
+    }
+    return false
+}
+
+## 字符串在等宽终端里占的列数：中文/全角算 2，其余算 1
+def width(s) {
+    var t = to_str(s)
+    var w = 0
+    var i = 0
+    while i < len(t) {
+        if wide_char(strcut(t, i, i + 1)) {
+            w = w + 2
+        } else {
+            w = w + 1
+        }
+        i = i + 1
+    }
+    return w
+}
+
+## 左侧补空格到指定显示宽度
+def lpad(s, n) {
+    var t = to_str(s)
+    while width(t) < n {
+        t = " " + t
+    }
+    return t
+}
+
+## 右侧补空格到指定显示宽度
+def rpad(s, n) {
+    var t = to_str(s)
+    while width(t) < n {
+        t = t + " "
+    }
+    return t
+}
+
+## 左右都补，让内容大致居中
+def center(s, n) {
+    var t = to_str(s)
+    while width(t) < n {
+        t = " " + t
+        if width(t) < n {
+            t = t + " "
+        }
+    }
+    return t
+}
+
+## 重复字符 n 次
+def rep(c, n) {
+    var s = ""
+    var i = 0
+    while i < n {
+        s = s + c
+        i = i + 1
+    }
+    return s
+}
+
+## 重复一段字符串 n 次
+def repeat(s, n) {
+    var out = ""
+    var i = 0
+    while i < n {
+        out = out + to_str(s)
+        i = i + 1
+    }
+    return out
+}
+
+## n 个空格
+def blank(n) {
+    return rep(" ", n)
+}
+
+## 横线
+def dashes(n) {
+    return rep("-", n)
+}
+
+## 截断到 n 个字符，超出补省略号
+def clip(s, n) {
+    var t = to_str(s)
+    if len(t) <= n {
+        return t
+    }
+    if n <= 1 {
+        return strcut(t, 0, n)
+    }
+    return strcut(t, 0, n - 1) + "…"
+}
+
+## 数字补零到固定宽度（"7" -> "007"）
+def pad_num(n, w) {
+    var t = to_str(n)
+    while len(t) < w {
+        t = "0" + t
+    }
+    return t
+}
+
+# ---------------------------------------------------------------- 字符串
+
+## 是否空白字符
+def is_ws(c) {
+    if c == " " or c == "\t" or c == "\n" or c == "\r" {
+        return true
+    }
+    return false
+}
+
+## 按单字符切分（C 后端没有 strsplit 的等价切分，这里保持手写）
+def split_char(s, sep) {
+    var out = []
+    var cur = ""
+    var t = to_str(s)
+    var i = 0
+    while i < len(t) {
+        var c = strcut(t, i, i + 1)
+        if c == sep {
+            out = arrappend(out, cur)
+            cur = ""
+        } else {
+            cur = cur + c
+        }
+        i = i + 1
+    }
+    out = arrappend(out, cur)
+    return out
+}
+
+## 按空白切分（连续空白视为一个分隔符，首尾空白丢弃）
+def split_ws(s) {
+    var out = []
+    var cur = ""
+    var t = to_str(s)
+    var i = 0
+    while i < len(t) {
+        var c = strcut(t, i, i + 1)
+        if is_ws(c) {
+            if len(cur) > 0 {
+                out = arrappend(out, cur)
+                cur = ""
+            }
+        } else {
+            cur = cur + c
+        }
+        i = i + 1
+    }
+    if len(cur) > 0 {
+        out = arrappend(out, cur)
+    }
+    return out
+}
+
+## 去掉首尾空白，并把中间连续空白压成一个空格
+def squeeze(s) {
+    var t = trim(to_str(s))
+    var out = ""
+    var last_ws = false
+    var i = 0
+    while i < len(t) {
+        var c = strcut(t, i, i + 1)
+        if is_ws(c) {
+            if not last_ws {
+                out = out + " "
+            }
+            last_ws = true
+        } else {
+            out = out + c
+            last_ws = false
+        }
+        i = i + 1
+    }
+    return out
+}
+
+## 前缀判断（C 后端没有 strstart）
+def starts_with(s, p) {
+    var t = to_str(s)
+    var q = to_str(p)
+    if len(q) > len(t) {
+        return false
+    }
+    if strcut(t, 0, len(q)) == q {
+        return true
+    }
+    return false
+}
+
+## 后缀判断（C 后端没有 strend）
+def ends_with(s, p) {
+    var t = to_str(s)
+    var q = to_str(p)
+    if len(q) > len(t) {
+        return false
+    }
+    if strcut(t, len(t) - len(q), len(t)) == q {
+        return true
+    }
+    return false
+}
+
+## 子串出现次数（C 后端没有 strcount）
+def count_of(s, sub) {
+    var t = to_str(s)
+    var q = to_str(sub)
+    if len(q) == 0 {
+        return 0
+    }
+    var n = 0
+    var pos = 0
+    while pos <= len(t) - len(q) {
+        if strcut(t, pos, pos + len(q)) == q {
+            n = n + 1
+            pos = pos + len(q)
+        } else {
+            pos = pos + 1
+        }
+    }
+    return n
+}
+
+## 是否包含子串
+def contains(s, sub) {
+    return strfind(to_str(s), to_str(sub)) >= 0
+}
+
+## 子串在字符串中的位置，找不到返回 -1
+def index_of(s, sub) {
+    return strfind(to_str(s), to_str(sub))
+}
+
+## 字典序比较：a<b 返回 -1，相等 0，a>b 返回 1
+def cmp_str(a, b) {
+    if a < b {
+        return -1
+    }
+    if a > b {
+        return 1
+    }
+    return 0
+}
+
+## 把命令行参数数组拼回一行（保留单个空格）
+def join_args(args) {
+    var s = ""
+    var i = 0
+    while i < len(args) {
+        if i > 0 {
+            s = s + " "
+        }
+        s = s + to_str(args[i])
+        i = i + 1
+    }
+    return s
+}
+
+## 文本转行数组（去掉行尾 \r，保留空行）
+def lines_of(text) {
+    var out = []
+    for ln in strlines(to_str(text)) {
+        if ends_with(ln, "\r") {
+            out = arrappend(out, strcut(ln, 0, len(ln) - 1))
+        } else {
+            out = arrappend(out, ln)
+        }
+    }
+    return out
+}
+
+# ---------------------------------------------------------------- 数组
+
+## 去掉第一个元素
+def drop_first(arr) {
+    var out = []
+    var i = 1
+    while i < len(arr) {
+        out = arrappend(out, arr[i])
+        i = i + 1
+    }
+    return out
+}
+
+## 去掉最后一个元素
+def drop_last(arr) {
+    var out = []
+    var i = 0
+    while i < len(arr) - 1 {
+        out = arrappend(out, arr[i])
+        i = i + 1
+    }
+    return out
+}
+
+## 浅拷贝
+def copy_arr(arr) {
+    var out = []
+    for x in arr {
+        out = arrappend(out, x)
+    }
+    return out
+}
+
+## 安全取下标，越界返回空字符串
+def at(arr, i) {
+    if i < 0 or i >= len(arr) {
+        return ""
+    }
+    return arr[i]
+}
+
+## 取片段 [from, to)，越界自动钳制
+def slice_arr(arr, from_i, to_i) {
+    var out = []
+    var a = from_i
+    var b = to_i
+    if a < 0 {
+        a = 0
+    }
+    if b > len(arr) {
+        b = len(arr)
+    }
+    var i = a
+    while i < b {
+        out = arrappend(out, arr[i])
+        i = i + 1
+    }
+    return out
+}
+
+## 反转数组（返回新数组）
+def rev_arr(arr) {
+    var out = []
+    var i = len(arr) - 1
+    while i >= 0 {
+        out = arrappend(out, arr[i])
+        i = i - 1
+    }
+    return out
+}
+
+## 是否含某个元素
+def has_item(arr, v) {
+    var i = 0
+    while i < len(arr) {
+        if arr[i] == v {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+## 去重（保序）
+def uniq(arr) {
+    var out = []
+    var i = 0
+    while i < len(arr) {
+        if not has_item(out, arr[i]) {
+            out = arrappend(out, arr[i])
+        }
+        i = i + 1
+    }
+    return out
+}
+
+## 拼接两个数组
+def concat(a, b) {
+    var out = copy_arr(a)
+    for x in b {
+        out = arrappend(out, x)
+    }
+    return out
+}
+
+## 求和（整数）
+def sum_int(arr) {
+    var n = 0
+    for x in arr {
+        n = n + int(to_num(x))
+    }
+    return n
+}
+
+## 最大值（空数组返回 0）
+def max_int(arr) {
+    if len(arr) == 0 {
+        return 0
+    }
+    var m = int(to_num(arr[0]))
+    var i = 1
+    while i < len(arr) {
+        var v = int(to_num(arr[i]))
+        if v > m {
+            m = v
+        }
+        i = i + 1
+    }
+    return m
+}
+
+## 最小值（空数组返回 0）
+def min_int(arr) {
+    if len(arr) == 0 {
+        return 0
+    }
+    var m = int(to_num(arr[0]))
+    var i = 1
+    while i < len(arr) {
+        var v = int(to_num(arr[i]))
+        if v < m {
+            m = v
+        }
+        i = i + 1
+    }
+    return m
+}
+
+## 整数钳制
+def clamp_int(v, lo, hi) {
+    var n = int(to_num(v))
+    if n < lo {
+        return lo
+    }
+    if n > hi {
+        return hi
+    }
+    return n
+}
+
+# ---------------------------------------------------------------- 整数解析 / 格式化
+
+## 解析十进制整数，失败返回默认值
+def parse_int(s, defv) {
+    var t = trim(to_str(s))
+    if len(t) == 0 {
+        return defv
+    }
+    var i = 0
+    var neg = false
+    if strcut(t, 0, 1) == "-" {
+        neg = true
+        i = 1
+    } else if strcut(t, 0, 1) == "+" {
+        i = 1
+    }
+    var n = 0
+    var digits = 0
+    while i < len(t) {
+        var c = strcut(t, i, i + 1)
+        var o = ord(c)
+        if o < 48 or o > 57 {
+            return defv
+        }
+        n = n * 10 + (o - 48)
+        digits = digits + 1
+        i = i + 1
+    }
+    if digits == 0 {
+        return defv
+    }
+    if neg {
+        return 0 - n
+    }
+    return n
+}
+
+## 数字转带千分位的字符串：1234567 -> 1,234,567
+def fmt_thousands(n) {
+    var v = int(to_num(n))
+    var neg = false
+    if v < 0 {
+        neg = true
+        v = 0 - v
+    }
+    var raw = to_str(v)
+    var out = ""
+    var i = 0
+    while i < len(raw) {
+        if i > 0 and (len(raw) - i) % 3 == 0 {
+            out = out + ","
+        }
+        out = out + strcut(raw, i, i + 1)
+        i = i + 1
+    }
+    if neg {
+        return "-" + out
+    }
+    return out
+}
+
+## 毫秒转人类可读：123ms / 12.3s / 3m07s / 1h02m
+def fmt_duration(ms) {
+    var v = int(to_num(ms))
+    if v < 0 {
+        v = 0 - v
+    }
+    if v < 1000 {
+        return to_str(v) + "ms"
+    }
+    if v < 60000 {
+        var s = div(v, 1000)
+        var f = div(v % 1000, 100)
+        return to_str(s) + "." + to_str(f) + "s"
+    }
+    if v < 3600000 {
+        var m = div(v, 60000)
+        var s2 = div(v % 60000, 1000)
+        return to_str(m) + "m" + pad_num(s2, 2) + "s"
+    }
+    var h = div(v, 3600000)
+    var m2 = div(v % 3600000, 60000)
+    return to_str(h) + "h" + pad_num(m2, 2) + "m"
+}
+
+## 进度条字符串，例如 [#####.....]
+def bar(part, total, w, fill, empty) {
+    var cells = w
+    var ratio = 0
+    if total > 0 {
+        ratio = div(part * cells, total)
+    }
+    if ratio < 0 {
+        ratio = 0
+    }
+    if ratio > cells {
+        ratio = cells
+    }
+    if part > 0 and ratio == 0 {
+        ratio = 1
+    }
+    var out = ""
+    var i = 0
+    while i < cells {
+        if i < ratio {
+            out = out + fill
+        } else {
+            out = out + empty
+        }
+        i = i + 1
+    }
+    return out
+}
+
+# ---------------------------------------------------------------- 排序
+# C 后端没有可按字段排序的内建；这里统一做插入排序（稳定，行数不大时够用）。
+
+## 按数值字段排序，desc=true 为降序
+#
+# 实现说明：C 后端里「把字典元素搬到另一个下标」会留下空字典，
+# 所以这里不搬字典，只搬下标，最后按排好的下标重新生成数组。
+def sort_rows_num(rows, key, desc) {
+    var idx = []
+    var i = 0
+    while i < len(rows) {
+        idx = arrappend(idx, i)
+        i = i + 1
+    }
+    var p = 1
+    while p < len(idx) {
+        var cur = idx[p]
+        var j = p - 1
+        while j >= 0 {
+            var a = rows[idx[j]][key]
+            var b = rows[cur][key]
+            var move = false
+            if desc {
+                if a < b {
+                    move = true
+                }
+            } else {
+                if a > b {
+                    move = true
+                }
+            }
+            if not move {
+                break
+            }
+            idx[j + 1] = idx[j]
+            j = j - 1
+        }
+        idx[j + 1] = cur
+        p = p + 1
+    }
+    var out = []
+    for k in idx {
+        out = arrappend(out, rows[k])
+    }
+    return out
+}
+
+## 按字符串字段排序（字典序比较用内建 < 即可）
+def sort_rows_str(rows, key, desc) {
+    var idx = []
+    var i = 0
+    while i < len(rows) {
+        idx = arrappend(idx, i)
+        i = i + 1
+    }
+    var p = 1
+    while p < len(idx) {
+        var cur = idx[p]
+        var j = p - 1
+        while j >= 0 {
+            var a = to_str(rows[idx[j]][key])
+            var b = to_str(rows[cur][key])
+            var move = false
+            if desc {
+                if a < b {
+                    move = true
+                }
+            } else {
+                if a > b {
+                    move = true
+                }
+            }
+            if not move {
+                break
+            }
+            idx[j + 1] = idx[j]
+            j = j - 1
+        }
+        idx[j + 1] = cur
+        p = p + 1
+    }
+    var out = []
+    for k in idx {
+        out = arrappend(out, rows[k])
+    }
+    return out
+}
+
+## 按整数值排序（用于纯字符串数组）
+def sort_ints(arr, desc) {
+    var out = copy_arr(arr)
+    var i = 1
+    while i < len(out) {
+        var cur = out[i]
+        var j = i - 1
+        while j >= 0 {
+            var move = false
+            if desc {
+                if out[j] < cur {
+                    move = true
+                }
+            } else {
+                if out[j] > cur {
+                    move = true
+                }
+            }
+            if not move {
+                break
+            }
+            out[j + 1] = out[j]
+            j = j - 1
+        }
+        out[j + 1] = cur
+        i = i + 1
+    }
+    return out
+}
+
+# ---------------------------------------------------------------- 表格与字节
+
+## 表头：列名 + 分隔线
+def table_head(cols, widths) {
+    var line = "  "
+    var i = 0
+    while i < len(cols) {
+        line = line + rpad(cols[i], widths[i]) + " "
+        i = i + 1
+    }
+    console.out(line)
+    var n = 0
+    for w in widths {
+        n = n + w + 1
+    }
+    console.out("  " + dashes(n))
+}
+
+## 表格一行
+def table_row(vals, widths) {
+    var line = "  "
+    var i = 0
+    while i < len(vals) {
+        line = line + rpad(vals[i], widths[i]) + " "
+        i = i + 1
+    }
+    console.out(line)
+}
+
+## 字节数转人类可读（整数算法，保留一位小数）
+def fmt_bytes(n) {
+    var v = int(to_num(n))
+    if v < 1024 {
+        return to_str(v) + " B"
+    }
+    if v < 1048576 {
+        var whole = div(v, 1024)
+        var frac = div((v % 1024) * 10, 1024)
+        return to_str(whole) + "." + to_str(frac) + " KB"
+    }
+    var whole2 = div(v, 1048576)
+    var frac2 = div((v % 1048576) * 10, 1048576)
+    return to_str(whole2) + "." + to_str(frac2) + " MB"
+}
+
+## 百分比字符串
+def fmt_percent(part, total) {
+    if total <= 0 {
+        return "0%"
+    }
+    return to_str(div(part * 100, total)) + "%"
+}
+
+# ---------------------------------------------------------------- 自描述
+
+## 库函数清单：[名字, 签名, 说明]
+def api() {
+    return [
+        ["wide_char", "wide_char(c)", "判断是否为占两列的宽字符"],
+        ["width", "width(s)", "字符串在终端里的显示宽度"],
+        ["lpad", "lpad(s, n)", "左补空格到 n 列"],
+        ["rpad", "rpad(s, n)", "右补空格到 n 列"],
+        ["center", "center(s, n)", "两侧补空格，尽量居中"],
+        ["rep", "rep(c, n)", "重复字符 n 次"],
+        ["repeat", "repeat(s, n)", "重复字符串 n 次"],
+        ["blank", "blank(n)", "生成 n 个空格"],
+        ["dashes", "dashes(n)", "生成 n 个短横线"],
+        ["clip", "clip(s, n)", "按字符截断并补省略号"],
+        ["pad_num", "pad_num(n, w)", "数字左补零到 w 位"],
+        ["is_ws", "is_ws(c)", "是否为空白字符"],
+        ["split_char", "split_char(s, sep)", "按单字符切分"],
+        ["split_ws", "split_ws(s)", "按空白切词"],
+        ["squeeze", "squeeze(s)", "去首尾空白并压缩中间空白"],
+        ["starts_with", "starts_with(s, p)", "前缀判断"],
+        ["ends_with", "ends_with(s, p)", "后缀判断"],
+        ["count_of", "count_of(s, sub)", "子串出现次数"],
+        ["contains", "contains(s, sub)", "是否含子串"],
+        ["index_of", "index_of(s, sub)", "子串位置，找不到 -1"],
+        ["cmp_str", "cmp_str(a, b)", "字典序比较 -1/0/1"],
+        ["join_args", "join_args(args)", "参数数组拼回一行"],
+        ["lines_of", "lines_of(text)", "文本转行数组"],
+        ["drop_first", "drop_first(arr)", "去掉第一个元素"],
+        ["drop_last", "drop_last(arr)", "去掉最后一个元素"],
+        ["copy_arr", "copy_arr(arr)", "数组浅拷贝"],
+        ["at", "at(arr, i)", "安全取下标"],
+        ["slice_arr", "slice_arr(arr, from, to)", "取区间片段"],
+        ["rev_arr", "rev_arr(arr)", "反转数组"],
+        ["has_item", "has_item(arr, v)", "数组是否含元素"],
+        ["uniq", "uniq(arr)", "去重（保序）"],
+        ["concat", "concat(a, b)", "拼接两个数组"],
+        ["sum_int", "sum_int(arr)", "整数求和"],
+        ["max_int", "max_int(arr)", "最大值"],
+        ["min_int", "min_int(arr)", "最小值"],
+        ["clamp_int", "clamp_int(v, lo, hi)", "整数钳制"],
+        ["parse_int", "parse_int(s, defv)", "解析十进制整数"],
+        ["fmt_thousands", "fmt_thousands(n)", "千分位数字"],
+        ["fmt_duration", "fmt_duration(ms)", "毫秒转可读时长"],
+        ["bar", "bar(part, total, w, fill, empty)", "进度条字符串"],
+        ["sort_rows_num", "sort_rows_num(rows, key, desc)", "按数值字段排序"],
+        ["sort_rows_str", "sort_rows_str(rows, key, desc)", "按字符串字段排序"],
+        ["sort_ints", "sort_ints(arr, desc)", "整数数组排序"],
+        ["table_head", "table_head(cols, widths)", "打印表头与分隔线"],
+        ["table_row", "table_row(vals, widths)", "打印表格一行"],
+        ["fmt_bytes", "fmt_bytes(n)", "字节数转 KB/MB"],
+        ["fmt_percent", "fmt_percent(part, total)", "百分比字符串"]
+    ]
+}

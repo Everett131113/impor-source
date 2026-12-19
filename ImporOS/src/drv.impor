@@ -1,0 +1,231 @@
+# drv.impor · 设备驱动层（P5）
+#
+# 用户态驱动模型：设备表 → open/read/write/ioctl/close，挂在 /dev 下。
+# 不是 ring0 驱动（用户态程序装不了内核驱动），但这套接口和真实驱动的
+# 调用形状一致：上层（编辑器、GUI、中断层）只认 open/read/write/ioctl。
+#
+# 设备：
+#   con   字符设备  控制台输出（ioctl clear / raw）
+#   kbd   字符设备  键盘（ioctl poll / read）
+#   disk  块设备    VFS（ioctl read / size / list）
+#   tmr   时钟设备  clock / Sleep
+#   net   网络设备  Winsock 就绪状态
+#   null  空设备    写进去即丢弃（/dev/null 语义）
+
+import win
+import vfs
+
+## 驱动清单：名字 / 类型 / 说明
+def drivers() {
+    return [
+        {"name": "con", "kind": "char", "desc": "控制台输出设备"},
+        {"name": "kbd", "kind": "char", "desc": "键盘输入设备"},
+        {"name": "disk", "kind": "block", "desc": "磁盘块设备（VFS）"},
+        {"name": "tmr", "kind": "clock", "desc": "定时器设备"},
+        {"name": "net", "kind": "net", "desc": "网络设备（Winsock）"},
+        {"name": "null", "kind": "char", "desc": "空设备（丢弃写入）"}
+    ]
+}
+
+def kind_of(name) {
+    for d in drivers() {
+        if d["name"] == name {
+            return d["kind"]
+        }
+    }
+    return "none"
+}
+
+def desc_of(name) {
+    for d in drivers() {
+        if d["name"] == name {
+            return d["desc"]
+        }
+    }
+    return "未知设备"
+}
+
+## 初始化：把设备登记进 K["devices"]，备好统计表
+def init(K) {
+    var names = []
+    for d in drivers() {
+        names = arrappend(names, d["name"])
+    }
+    K["devices"] = names
+    K["drv_stat"] = {"opens": 0, "reads": 0, "writes": 0, "ioctls": 0, "bytes": 0}
+    K["drv_ready"] = true
+    return true
+}
+
+## 设备表（带统计）
+def list(K) {
+    var rows = []
+    for d in drivers() {
+        var st = "就绪"
+        if d["name"] == "net" and not K["net_ready"] {
+            st = "未初始化"
+        }
+        rows = arrappend(rows, {"name": d["name"], "kind": d["kind"], "desc": d["desc"], "stat": st})
+    }
+    return rows
+}
+
+## 打开设备：返回句柄字典（失败 ok=false）
+def open(K, name) {
+    K["drv_stat"]["opens"] = K["drv_stat"]["opens"] + 1
+    if kind_of(name) == "none" {
+        return {"name": name, "ok": false}
+    }
+    if name == "net" and not K["net_ready"] {
+        return {"name": name, "ok": false}
+    }
+    return {"name": name, "ok": true}
+}
+
+## 读设备：kbd 读一个字符码，disk 需要路径（走 ioctl），其余返回空
+def read(K, name) {
+    if name == "kbd" {
+        K["drv_stat"]["reads"] = K["drv_stat"]["reads"] + 1
+        return win.getch()
+    }
+    return 0
+}
+
+## 写设备：con 打印一行，null 丢弃，其余不支持
+def write(K, name, data) {
+    if name == "con" {
+        print(data)
+        K["drv_stat"]["writes"] = K["drv_stat"]["writes"] + 1
+        K["drv_stat"]["bytes"] = K["drv_stat"]["bytes"] + len(to_str(data))
+        return true
+    }
+    if name == "null" {
+        K["drv_stat"]["writes"] = K["drv_stat"]["writes"] + 1
+        return true
+    }
+    return false
+}
+
+## 设备控制：每种设备一组命令
+def ioctl(K, name, cmd, arg) {
+    K["drv_stat"]["ioctls"] = K["drv_stat"]["ioctls"] + 1
+    if name == "con" {
+        if cmd == "clear" {
+            print(chr(27) + "[2J" + chr(27) + "[H")
+            return 0
+        }
+        if cmd == "raw" {
+            print(arg)
+            K["drv_stat"]["bytes"] = K["drv_stat"]["bytes"] + len(to_str(arg))
+            return 0
+        }
+        return -1
+    }
+    if name == "kbd" {
+        if cmd == "poll" {
+            return win.kbhit()
+        }
+        if cmd == "read" {
+            K["drv_stat"]["reads"] = K["drv_stat"]["reads"] + 1
+            return win.getch()
+        }
+        return -1
+    }
+    if name == "disk" {
+        if cmd == "read" {
+            return vfs.read(K, arg)
+        }
+        if cmd == "size" {
+            var s = vfs.stat(K, arg)
+            return s["size"]
+        }
+        if cmd == "exists" {
+            var e = vfs.exists(K, arg)
+            if e {
+                return 1
+            }
+            return 0
+        }
+        return -1
+    }
+    if name == "tmr" {
+        if cmd == "now" {
+            return clock()
+        }
+        if cmd == "sleep" {
+            return win.sleep(int(arg))
+        }
+        return -1
+    }
+    if name == "net" {
+        if cmd == "ready" {
+            if K["net_ready"] {
+                return 1
+            }
+            return 0
+        }
+        return -1
+    }
+    if name == "null" {
+        return 0
+    }
+    return -1
+}
+
+## 逐设备探测（自检与 drv 命令用）
+def probe(K) {
+    var rows = []
+    for d in drivers() {
+        var ok = true
+        var note = "ok"
+        if d["name"] == "kbd" {
+            var kb = win.kbhit()
+            if kb == 0 {
+                note = "无按键（缓冲区空，正常）"
+            } else {
+                note = "缓冲区有待读按键"
+            }
+        }
+        if d["name"] == "net" {
+            if not K["net_ready"] {
+                note = "Winsock 未初始化（首次联网时按需初始化）"
+            } else {
+                note = "Winsock 已就绪"
+            }
+        }
+        if d["name"] == "tmr" {
+            note = "clock=" + to_str(int(clock() * 1000)) + "ms"
+        }
+        if d["name"] == "disk" {
+            if len(to_str(K["root"])) > 0 {
+                note = "挂载根 " + to_str(K["root"])
+            } else {
+                ok = false
+                note = "未挂载根目录"
+            }
+        }
+        rows = arrappend(rows, {"name": d["name"], "kind": d["kind"], "ok": ok, "note": note})
+    }
+    return rows
+}
+
+def stats(K) {
+    return K["drv_stat"]
+}
+
+def api() {
+    return [
+        ["drivers", "drivers()", "驱动清单"],
+        ["kind_of", "kind_of(name)", "设备类型"],
+        ["desc_of", "desc_of(name)", "设备说明"],
+        ["init", "init(K)", "登记设备、初始化统计"],
+        ["list", "list(K)", "设备表（带状态）"],
+        ["open", "open(K, name)", "打开设备"],
+        ["read", "read(K, name)", "读设备"],
+        ["write", "write(K, name, data)", "写设备"],
+        ["ioctl", "ioctl(K, name, cmd, arg)", "设备控制"],
+        ["probe", "probe(K)", "逐设备探测"],
+        ["stats", "stats(K)", "驱动统计"],
+        ["api", "api()", "本模块函数表"]
+    ]
+}

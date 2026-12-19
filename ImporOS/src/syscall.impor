@@ -1,0 +1,300 @@
+# ImporOS · 系统调用层（syscall）
+#
+# 所有 shell 内建命令都先经过这里记账，再进入具体子系统，
+# 这样 sysmon / syscall 可以给出真实的调用次数统计。
+
+
+
+## 系统调用表
+import lib
+import console
+import vfs
+import klog
+import textlib
+
+def table() {
+    return [
+        {"num": 0, "name": "sys_exit", "desc": "结束进程 / 关机"},
+        {"num": 1, "name": "sys_read", "desc": "读文件"},
+        {"num": 2, "name": "sys_write", "desc": "写文件"},
+        {"num": 3, "name": "sys_open", "desc": "打开文件"},
+        {"num": 4, "name": "sys_close", "desc": "关闭文件"},
+        {"num": 5, "name": "sys_getdents", "desc": "列举目录"},
+        {"num": 6, "name": "sys_stat", "desc": "取文件信息"},
+        {"num": 7, "name": "sys_mkdir", "desc": "建目录"},
+        {"num": 8, "name": "sys_unlink", "desc": "删除（移入回收站）"},
+        {"num": 9, "name": "sys_rename", "desc": "改名 / 移动"},
+        {"num": 10, "name": "sys_chdir", "desc": "切换目录"},
+        {"num": 11, "name": "sys_getpid", "desc": "取进程号"},
+        {"num": 12, "name": "sys_fork", "desc": "创建进程"},
+        {"num": 13, "name": "sys_exec", "desc": "运行程序"},
+        {"num": 14, "name": "sys_kill", "desc": "结束进程"},
+        {"num": 15, "name": "sys_sbrk", "desc": "申请内存页"},
+        {"num": 16, "name": "sys_munmap", "desc": "释放内存页"},
+        {"num": 17, "name": "sys_uptime", "desc": "取开机时长"},
+        {"num": 18, "name": "sys_dmesg", "desc": "读内核日志"},
+        {"num": 19, "name": "sys_sched", "desc": "让出时间片"}
+    ]
+}
+
+## 初始化调用计数表
+def init(K) {
+    K["syscall_log"] = []
+    var counts = {}
+    for s in table() {
+        counts[s["name"]] = 0
+    }
+    K["syscalls"] = counts
+    return true
+}
+
+## 记一次系统调用
+def call(K, name) {
+    var counts = K["syscalls"]
+    if counts.has(name) {
+        counts[name] = counts[name] + 1
+    } else {
+        counts[name] = 1
+    }
+    K["syscalls"] = counts
+    return counts[name]
+}
+
+## 路径是否在 root 目录之内（含 root 本身）
+def under(path, root) {
+    if path == root {
+        return true
+    }
+    var n = len(root)
+    if len(path) > n {
+        if strcut(path, 0, n) == root {
+            if path[n] == "/" {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+## 权限判定：返回空串表示放行，否则是拒绝原因（P3）
+## 只看 K 里的会话信息，不读文件，避免和账户模块递归。
+def permit(K, path, op) {
+    var role = K["role"]
+    if len(role) == 0 or role == "root" {
+        return ""
+    }
+    var user = K["user"]
+    var home = "/home/" + user
+    var pub = path == "/" or path == "/home" or path == "/tmp" or path == "/bin" or path == "/etc/motd"
+    if op == "read" {
+        if under(path, home) or under(path, "/tmp") or pub {
+            return ""
+        }
+        return "权限不足：" + user + "（" + role + "）不能读 " + path
+    }
+    if role == "guest" {
+        return "权限不足：guest 是只读账户"
+    }
+    if under(path, home) or under(path, "/tmp") {
+        ## 属主：没登记属主就当作自己建的
+        var owner = user
+        for o in K["owners"] {
+            if o["path"] == path {
+                owner = o["user"]
+            }
+        }
+        ## 权限位：没登记就按默认 644（文件）/755（目录）；他人按 other 三位判
+        var mode = 0
+        for mm in K["modes"] {
+            if mm["path"] == path {
+                mode = mm["mode"]
+            }
+        }
+        if mode == 0 {
+            mode = 644
+        }
+        var bits = mode % 10
+        if owner == user {
+            bits = div(mode, 100)
+        }
+        var need = 4
+        if op == "write" {
+            need = 2
+        } else if op == "exec" {
+            need = 1
+        }
+        var v = 0
+        if need == 4 {
+            v = div(bits, 4)
+        } else if need == 2 {
+            v = div(bits, 2)
+        } else {
+            v = bits
+        }
+        if v % 2 == 0 {
+            return "权限不足：" + user + " 对 " + path + " 没有 " + op + " 权限（属主 " + owner + "，位 " + to_str(mode) + "）"
+        }
+        return ""
+    }
+    return "权限不足：" + user + " 只能写自己的家目录和 /tmp"
+}
+
+## 一次系统调用要按哪种权限核（空串表示不核）
+def perm_op(name) {
+    if name == "sys_read" or name == "sys_getdents" or name == "sys_stat" or name == "sys_chdir" {
+        return "read"
+    }
+    if name == "sys_write" or name == "sys_mkdir" or name == "sys_rename" or name == "sys_unlink" {
+        return "write"
+    }
+    return ""
+}
+
+## 真正执行一次系统调用：记账 + 权限核 + 进入子系统
+## 执行期间 K["syscall_ctx"]=1，vfs 的审计不会把本次内部访问算成“绕过”。
+## 返回 {"rc": 0, "val": 结果}，val 依调用而定（文本 / 目录表 / 布尔 / 状态字典）。
+## 新写入/新建的路径，属主记成当前会话用户（已登记的不动）
+def own_new(K, path) {
+    var known = false
+    for o in K["owners"] {
+        if o["path"] == path {
+            known = true
+        }
+    }
+    if not known {
+        K["owners"] = arrappend(K["owners"], {"path": path, "user": K["user"]})
+    }
+    return true
+}
+def invoke(K, name, args) {
+    call(K, name)
+    var prev = K["syscall_ctx"]
+    K["syscall_ctx"] = 1
+    var op = perm_op(name)
+    if len(op) > 0 {
+        var why = permit(K, args[0], op)
+        if len(why) > 0 {
+            klog.info("perm", "拒绝 " + name + " " + args[0] + " —— " + why)
+            K["deny_log"] = arrappend(K["deny_log"], name + " " + args[0])
+            K["syscall_ctx"] = prev
+            return {"rc": 1, "val": "", "err": why}
+        }
+    }
+    var val = 0
+    if name == "sys_read" {
+        val = vfs.read(K, args[0])
+    } else if name == "sys_write" {
+        val = vfs.write(K, args[0], args[1])
+        if val {
+            own_new(K, vfs.norm(args[0]))
+        }
+    } else if name == "sys_getdents" {
+        val = vfs.list(K, args[0])
+    } else if name == "sys_stat" {
+        val = vfs.stat(K, args[0])
+    } else if name == "sys_mkdir" {
+        val = vfs.mkdir(K, args[0])
+        if val {
+            own_new(K, vfs.norm(args[0]))
+        }
+    } else if name == "sys_unlink" {
+        val = vfs.remove(K, args[0])
+    } else if name == "sys_rename" {
+        val = vfs.rename(K, args[0], args[1])
+    } else if name == "sys_chdir" {
+        K["cwd"] = args[0]
+        val = true
+    } else if name == "sys_getpid" {
+        val = 1
+    } else if name == "sys_uptime" {
+        val = div(int(clock() * 1000), 1000)
+    } else if name == "sys_dmesg" {
+        val = len(klog.dmesg_lines())
+    } else if name == "sys_sched" {
+        val = K["tick"]
+    }
+    K["syscall_ctx"] = prev
+    return {"rc": 0, "val": val}
+}
+
+# ---------------------------------------------------------------- 便捷包装
+# shell 一律走这里，保证“命令 -> 系统调用 -> VFS”，审计口径干净。
+
+## 读文件（走 sys_read）
+def rd(K, path) {
+    return invoke(K, "sys_read", [path])["val"]
+}
+
+## 列目录（走 sys_getdents）
+def ls_dir(K, path) {
+    return invoke(K, "sys_getdents", [path])["val"]
+}
+
+## 写文件（走 sys_write）
+def wr(K, path, text) {
+    return invoke(K, "sys_write", [path, text])["val"]
+}
+
+## 建目录（走 sys_mkdir）
+def mk(K, path) {
+    return invoke(K, "sys_mkdir", [path])["val"]
+}
+
+## 删除（走 sys_unlink）
+def unlink(K, path) {
+    return invoke(K, "sys_unlink", [path])["val"]
+}
+
+## 改名（走 sys_rename）
+def mv(K, from_p, to_p) {
+    return invoke(K, "sys_rename", [from_p, to_p])["val"]
+}
+
+## 取文件信息（走 sys_stat）
+def st(K, path) {
+    return invoke(K, "sys_stat", [path])["val"]
+}
+
+## 总调用次数
+def total(K) {
+    var n = 0
+    for s in table() {
+        n = n + K["syscalls"][s["name"]]
+    }
+    return n
+}
+
+## 次数最高的调用名
+def busiest(K) {
+    var best = ""
+    var best_n = -1
+    for s in table() {
+        if K["syscalls"][s["name"]] > best_n {
+            best_n = K["syscalls"][s["name"]]
+            best = s["name"]
+        }
+    }
+    return {"name": best, "count": best_n}
+}
+
+## 调用表（带次数）
+def report(K) {
+    console.out("")
+    console.out("  " + lib.rpad("号", 5) + lib.rpad("系统调用", 18) + lib.rpad("次数", 8) + "说明")
+    console.out("  " + "---------------------------------------------------------------")
+    for s in table() {
+        console.out("  " + lib.rpad(s["num"], 5) + lib.rpad(s["name"], 18) + lib.rpad(K["syscalls"][s["name"]], 8) + s["desc"])
+    }
+    console.out("")
+    var b = busiest(K)
+    console.out("  合计 " + to_str(total(K)) + " 次系统调用；最频繁：" + b["name"] + "（" + to_str(b["count"]) + " 次）")
+    console.out("  VFS 直达（没走本层、被审计记下的）：" + to_str(K["vfs_bypass"]) + " 次")
+    if len(K["bypass_log"]) > 0 {
+        console.out("  最近绕过：" + textlib.join(K["bypass_log"], " / "))
+    }
+    console.out("  权限拒绝（被本层拦下的）：" + to_str(len(K["deny_log"])) + " 次")
+    if len(K["deny_log"]) > 0 {
+        console.out("  最近拒绝：" + textlib.join(K["deny_log"], " / "))
+    }
+    console.out("")
+}

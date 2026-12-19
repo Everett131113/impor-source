@@ -1,0 +1,570 @@
+# edit.impor · 全屏文本编辑器（P5 起，P6 加鼠标）
+#
+# 两套用法：
+#   1. 交互：edit.open 文件  → 全屏编辑，方向键移动，Ctrl-S 存盘，Ctrl-Q 退出
+#   2. 批量：edit.headless 文件 + 命令数组（自检与脚本用，不需要键盘）
+#
+# 键来自 drv 的 kbd 设备（_kbhit / _getch），画面由 tui 渲染。
+# P6 起鼠标可用：PeekConsoleInputW 先看队首事件类型，只有鼠标事件才用
+# ReadConsoleInputW 消费（键盘事件继续留给 CRT 的 kbhit/getch），
+# 左键点正文区就把光标跳过去；滚轮/移动不动光标。
+
+import tui
+import lib
+import vfs
+import win
+import intr
+
+## 新建编辑器模型
+def new_editor(path) {
+    return {"path": path, "lines": [""], "cy": 0, "cx": 0, "scroll": 0, "dirty": false, "status": ""}
+}
+
+## 文本转编辑器
+def from_text(path, text) {
+    var ls = strlines(text)
+    if len(ls) == 0 {
+        ls = [""]
+    }
+    # 末尾多出来的空行去掉一个（文件末尾换行不算一行）
+    if len(ls) > 1 {
+        if len(ls[len(ls) - 1]) == 0 {
+            var keep = []
+            var i = 0
+            while i < len(ls) - 1 {
+                keep = arrappend(keep, ls[i])
+                i = i + 1
+            }
+            ls = keep
+        }
+    }
+    return {"path": path, "lines": ls, "cy": 0, "cx": 0, "scroll": 0, "dirty": false, "status": ""}
+}
+
+## 打开文件（不存在则空编辑器）
+def open(K, path) {
+    if vfs.exists(K, path) {
+        return from_text(path, vfs.read(K, path))
+    }
+    var ed = new_editor(path)
+    ed["status"] = "新文件"
+    return ed
+}
+
+def line_count(ed) {
+    return len(ed["lines"])
+}
+
+def text_of(ed) {
+    return strjoin(ed["lines"], "\n") + "\n"
+}
+
+def cur_line(ed) {
+    return ed["lines"][ed["cy"]]
+}
+
+## 把光标夹回合法范围
+def fix_cursor(ed) {
+    var n = len(ed["lines"])
+    if ed["cy"] >= n {
+        ed["cy"] = n - 1
+    }
+    if ed["cy"] < 0 {
+        ed["cy"] = 0
+    }
+    var ln = ed["lines"][ed["cy"]]
+    if ed["cx"] > len(ln) {
+        ed["cx"] = len(ln)
+    }
+    if ed["cx"] < 0 {
+        ed["cx"] = 0
+    }
+    return ed
+}
+
+## 在某行插入字符
+def insert_char(ed, c) {
+    var i = ed["cy"]
+    var t = ed["lines"][i]
+    var x = ed["cx"]
+    var out = []
+    var j = 0
+    while j < len(ed["lines"]) {
+        if j == i {
+            out = arrappend(out, strcut(t, 0, x) + c + strcut(t, x, len(t)))
+        } else {
+            out = arrappend(out, ed["lines"][j])
+        }
+        j = j + 1
+    }
+    ed["lines"] = out
+    ed["cx"] = x + 1
+    ed["dirty"] = true
+    return ed
+}
+
+## 回车：当前行在光标处断开
+def newline(ed) {
+    var i = ed["cy"]
+    var t = ed["lines"][i]
+    var x = ed["cx"]
+    var out = []
+    var j = 0
+    while j < len(ed["lines"]) {
+        if j == i {
+            out = arrappend(out, strcut(t, 0, x))
+            out = arrappend(out, strcut(t, x, len(t)))
+        } else {
+            out = arrappend(out, ed["lines"][j])
+        }
+        j = j + 1
+    }
+    ed["lines"] = out
+    ed["cy"] = i + 1
+    ed["cx"] = 0
+    ed["dirty"] = true
+    return ed
+}
+
+## 退格：行首退格 = 与上一行合并
+def backspace(ed) {
+    var i = ed["cy"]
+    var x = ed["cx"]
+    if x > 0 {
+        var t = ed["lines"][i]
+        return insert_char_remove(ed, i, x - 1)
+    }
+    if i > 0 {
+        var prev = ed["lines"][i - 1]
+        var cur = ed["lines"][i]
+        var out = []
+        var j = 0
+        while j < len(ed["lines"]) {
+            if j < i - 1 {
+                out = arrappend(out, ed["lines"][j])
+            } else if j == i - 1 {
+                out = arrappend(out, prev + cur)
+            } else if j > i {
+                out = arrappend(out, ed["lines"][j])
+            }
+            j = j + 1
+        }
+        ed["lines"] = out
+        ed["cy"] = i - 1
+        ed["cx"] = len(prev)
+        ed["dirty"] = true
+    }
+    return ed
+}
+
+## 删掉某行第 x 个字符
+def insert_char_remove(ed, i, x) {
+    var t = ed["lines"][i]
+    var out = []
+    var j = 0
+    while j < len(ed["lines"]) {
+        if j == i {
+            out = arrappend(out, strcut(t, 0, x) + strcut(t, x + 1, len(t)))
+        } else {
+            out = arrappend(out, ed["lines"][j])
+        }
+        j = j + 1
+    }
+    ed["lines"] = out
+    ed["cx"] = x
+    ed["dirty"] = true
+    return ed
+}
+
+## 删除整行
+def delete_line(ed) {
+    if len(ed["lines"]) <= 1 {
+        ed["lines"] = [""]
+        ed["cy"] = 0
+        ed["cx"] = 0
+        ed["dirty"] = true
+        return ed
+    }
+    var i = ed["cy"]
+    var out = []
+    var j = 0
+    while j < len(ed["lines"]) {
+        if j != i {
+            out = arrappend(out, ed["lines"][j])
+        }
+        j = j + 1
+    }
+    ed["lines"] = out
+    if ed["cy"] >= len(out) {
+        ed["cy"] = len(out) - 1
+    }
+    ed["cx"] = 0
+    ed["dirty"] = true
+    return ed
+}
+
+## 移动光标
+def move(ed, dy, dx) {
+    ed["cy"] = ed["cy"] + dy
+    ed["cx"] = ed["cx"] + dx
+    return fix_cursor(ed)
+}
+
+## 跳到行首/行尾
+def home(ed) {
+    ed["cx"] = 0
+    return ed
+}
+
+def line_end(ed) {
+    ed["cx"] = len(ed["lines"][ed["cy"]])
+    return ed
+}
+
+## 存盘
+def save(K, ed) {
+    var okfs = vfs.write(K, ed["path"], text_of(ed))
+    if okfs {
+        ed["dirty"] = false
+        ed["status"] = "已保存 " + to_str(len(ed["lines"])) + " 行"
+    } else {
+        ed["status"] = "保存失败（权限或路径）"
+    }
+    return okfs
+}
+
+## 查找：从光标下一行开始，回绕一圈
+def find(ed, needle) {
+    if len(needle) == 0 {
+        return -1
+    }
+    var n = len(ed["lines"])
+    var k = 1
+    while k <= n {
+        var i = ed["cy"] + k
+        if i >= n {
+            i = i - n
+        }
+        if strfind(ed["lines"][i], needle) >= 0 {
+            ed["cy"] = i
+            ed["cx"] = strfind(ed["lines"][i], needle)
+            ed["status"] = "找到于第 " + to_str(i + 1) + " 行"
+            return i
+        }
+        k = k + 1
+    }
+    ed["status"] = "未找到：" + needle
+    return -1
+}
+
+## 全部替换（返回替换次数）
+def replace_all(ed, old_s, new_s) {
+    var out = []
+    var cnt = 0
+    for ln in ed["lines"] {
+        var t = ln
+        if len(old_s) > 0 {
+            var c = lib.count_of(ln, old_s)
+            if c > 0 {
+                t = strreplace(ln, old_s, new_s)
+                cnt = cnt + c
+            }
+        }
+        out = arrappend(out, t)
+    }
+    ed["lines"] = out
+    if cnt > 0 {
+        ed["dirty"] = true
+    }
+    ed["status"] = "替换 " + to_str(cnt) + " 处"
+    return cnt
+}
+
+## 保证光标在可视区
+def ensure_visible(ed, rows) {
+    var inner = rows - 2
+    if inner < 3 {
+        inner = 3
+    }
+    if ed["cy"] < ed["scroll"] {
+        ed["scroll"] = ed["cy"]
+    }
+    if ed["cy"] >= ed["scroll"] + inner {
+        ed["scroll"] = ed["cy"] - inner + 1
+    }
+    if ed["scroll"] < 0 {
+        ed["scroll"] = 0
+    }
+    return ed
+}
+
+## 画一帧（返回屏幕对象）
+def frame_of(ed, rows, cols) {
+    ensure_visible(ed, rows)
+    var scr = tui.screen(rows, cols)
+    var mark = ""
+    if ed["dirty"] {
+        mark = " *"
+    }
+    scr = tui.put(scr, 0, 0, tui.center_bar("EDIT  " + ed["path"] + mark, cols), cols)
+    var inner = rows - 2
+    var i = 0
+    while i < inner {
+        var idx = ed["scroll"] + i
+        var body = ""
+        if idx < len(ed["lines"]) {
+            body = lib.pad_num(idx + 1, 4) + " " + ed["lines"][idx]
+        }
+        scr = tui.put(scr, 1 + i, 0, body, cols)
+        i = i + 1
+    }
+    var info = " " + to_str(ed["cy"] + 1) + ":" + to_str(ed["cx"] + 1) + "/" + to_str(len(ed["lines"])) + " 行"
+    var hint = "Ctrl-S 存  Ctrl-Q 退  方向键移动  鼠标点击跳行  Ctrl-F 找"
+    var st = info + "   " + ed["status"] + "   " + hint
+    scr = tui.put(scr, rows - 1, 0, tui.left_bar(st, cols), cols)
+    return scr
+}
+
+## 输出一帧并把光标放到编辑位置
+def paint(ed, rows, cols) {
+    var scr = frame_of(ed, rows, cols)
+    var py = 1 + (ed["cy"] - ed["scroll"])
+    var px = 5 + ed["cx"]
+    print(tui.render(scr) + tui.goto(py, px) + tui.show_cursor())
+    return scr
+}
+
+## 处理一个按键，返回 "quit" / "save" / ""
+def handle(K, ed, code) {
+    if code == 19 {
+        save(K, ed)
+        return "save"
+    }
+    if code == 17 {
+        return "quit"
+    }
+    if code == 27 {
+        return "quit"
+    }
+    if code == 6 {
+        find(ed, "TODO")
+        return ""
+    }
+    if code == 13 {
+        newline(ed)
+        return ""
+    }
+    if code == 8 {
+        backspace(ed)
+        return ""
+    }
+    if code == 9 {
+        var t = 0
+        while t < 4 {
+            insert_char(ed, " ")
+            t = t + 1
+        }
+        return ""
+    }
+    if code == 0 or code == 224 {
+        var ext = win.getch()
+        if ext == 72 {
+            move(ed, -1, 0)
+        } else if ext == 80 {
+            move(ed, 1, 0)
+        } else if ext == 75 {
+            move(ed, 0, -1)
+        } else if ext == 77 {
+            move(ed, 0, 1)
+        } else if ext == 71 {
+            home(ed)
+        } else if ext == 79 {
+            line_end(ed)
+        } else if ext == 83 {
+            if ed["cx"] < len(cur_line(ed)) {
+                insert_char_remove(ed, ed["cy"], ed["cx"])
+            } else {
+                var nx = ed["cy"] + 1
+                if nx < len(ed["lines"]) {
+                    ed["cy"] = nx
+                    ed["cx"] = 0
+                    backspace(ed)
+                }
+            }
+        }
+        return ""
+    }
+    if code >= 32 {
+        insert_char(ed, chr(code))
+    }
+    return ""
+}
+
+## 交互编辑
+def run(K, path) {
+    var ed = open(K, path)
+    var rows = tui.default_rows()
+    var cols = tui.default_cols()
+    print(tui.clear_seq() + tui.hide_cursor())
+    var stop = false
+    while not stop {
+        paint(ed, rows, cols)
+        var spins = 0
+        var got = false
+        while got == false {
+            # 键盘优先走 CRT 的老通道；鼠标事件只 peek 类型，确认是鼠标才消费，
+            # 这样键盘事件不会被 ReadConsoleInputW 抢走
+            if win.kbhit() != 0 {
+                got = true
+            }
+            if win.kbhit() == 0 {
+                var pt = win.input_peek()
+                if pt == 2 {
+                    var io = win.input_read()
+                    if io["ok"] {
+                        if io["btn"] % 2 == 1 and io["flags"] == 0 {
+                            var ry = io["my"]
+                            var rx = io["mx"]
+                            if ry >= 1 and ry <= rows - 2 and rx >= 5 {
+                                var li = ed["scroll"] + ry - 1
+                                if li >= 0 and li < len(ed["lines"]) {
+                                    ed["cy"] = li
+                                    ed["cx"] = lib.clamp_int(rx - 5, 0, len(ed["lines"][li]))
+                                    ed["status"] = "鼠标跳到 " + to_str(li + 1) + " 行"
+                                }
+                            }
+                        }
+                    }
+                }
+                if pt != 0 and pt != 2 {
+                    # 尺寸变化 / 焦点 / 菜单这类事件：读掉，免得永远卡在队首
+                    win.input_read()
+                }
+                if pt == 0 {
+                    win.sleep(20)
+                    intr.step(K)
+                    spins = spins + 1
+                    if spins > 60000 {
+                        stop = true
+                        got = true
+                    }
+                }
+            }
+        }
+        if not stop {
+            var act = handle(K, ed, win.getch())
+            if act == "quit" {
+                stop = true
+            }
+        }
+    }
+    print(tui.show_cursor() + tui.reset() + tui.clear_seq())
+    var tail = ""
+    if ed["dirty"] {
+        tail = "（有未保存修改）"
+    }
+    print("  退出编辑 " + ed["path"] + tail)
+    return ed
+}
+
+## 批量编辑（自检/脚本用）：每条命令一个字符串
+##   set 行号 文本    ins 行号 文本    del 行号    find 文本    rep 旧 新    save
+def headless(K, path, cmds) {
+    var ed = open(K, path)
+    var i = 0
+    while i < len(cmds) {
+        var parts = lib.split_ws(cmds[i])
+        if len(parts) > 0 {
+            var op = parts[0]
+            if op == "set" and len(parts) > 2 {
+                var n = int(parts[1]) - 1
+                if n >= 0 and n < len(ed["lines"]) {
+                    var rest = ""
+                    var j = 2
+                    while j < len(parts) {
+                        if j > 2 {
+                            rest = rest + " "
+                        }
+                        rest = rest + parts[j]
+                        j = j + 1
+                    }
+                    var out = []
+                    var k = 0
+                    while k < len(ed["lines"]) {
+                        if k == n {
+                            out = arrappend(out, rest)
+                        } else {
+                            out = arrappend(out, ed["lines"][k])
+                        }
+                        k = k + 1
+                    }
+                    ed["lines"] = out
+                    ed["dirty"] = true
+                }
+            } else if op == "ins" and len(parts) > 2 {
+                var n2 = int(parts[1]) - 1
+                var rest2 = ""
+                var q = 2
+                while q < len(parts) {
+                    if q > 2 {
+                        rest2 = rest2 + " "
+                    }
+                    rest2 = rest2 + parts[q]
+                    q = q + 1
+                }
+                var out2 = []
+                var k2 = 0
+                var placed = false
+                while k2 < len(ed["lines"]) {
+                    if k2 == n2 {
+                        out2 = arrappend(out2, rest2)
+                        placed = true
+                    }
+                    out2 = arrappend(out2, ed["lines"][k2])
+                    k2 = k2 + 1
+                }
+                if not placed {
+                    out2 = arrappend(out2, rest2)
+                }
+                ed["lines"] = out2
+                ed["dirty"] = true
+            } else if op == "del" and len(parts) > 1 {
+                var n3 = int(parts[1]) - 1
+                if n3 >= 0 and n3 < len(ed["lines"]) {
+                    ed["cy"] = n3
+                    delete_line(ed)
+                }
+            } else if op == "find" and len(parts) > 1 {
+                find(ed, parts[1])
+            } else if op == "rep" and len(parts) > 2 {
+                replace_all(ed, parts[1], parts[2])
+            } else if op == "save" {
+                save(K, ed)
+            }
+        }
+        i = i + 1
+    }
+    return ed
+}
+
+def api() {
+    return [
+        ["new_editor", "new_editor(path)", "空编辑器"],
+        ["from_text", "from_text(path, text)", "文本转模型"],
+        ["open", "open(K, path)", "打开文件"],
+        ["text_of", "text_of(ed)", "导出全文"],
+        ["insert_char", "insert_char(ed, c)", "插入字符"],
+        ["newline", "newline(ed)", "回车断行"],
+        ["backspace", "backspace(ed)", "退格"],
+        ["delete_line", "delete_line(ed)", "删整行"],
+        ["move", "move(ed, dy, dx)", "移动光标"],
+        ["save", "save(K, ed)", "存盘"],
+        ["find", "find(ed, needle)", "查找"],
+        ["replace_all", "replace_all(ed, old, new)", "全部替换"],
+        ["frame_of", "frame_of(ed, rows, cols)", "渲染一帧"],
+        ["handle", "handle(K, ed, code)", "处理按键"],
+        ["run", "run(K, path)", "交互编辑"],
+        ["headless", "headless(K, path, cmds)", "批量编辑"],
+        ["api", "api()", "本模块函数表"]
+    ]
+}

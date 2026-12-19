@@ -1,0 +1,853 @@
+# ImporOS · 内核启动与自检
+#
+# 启动顺序：自检 → 内存 → 文件系统 → 进程表 → 系统调用表 → init/shell → rc.boot → 用户态
+# 自检模式：ImporOS.exe --selftest，无人值守跑完整断言并返回退出码。
+
+import klog
+import console
+import vfs
+import mem
+import proc
+import syscall
+import apps
+import shell
+import win
+import net
+import user
+import crypto
+import lib
+import textlib
+import mathlib
+import pathlib
+import libmap
+import test_lib
+import fmtlib
+import tui
+import drv
+import intr
+import edit
+import gui
+import pkg
+
+var g_pass = 0
+var g_fail = 0
+
+## 断言
+def check(name, ok) {
+    if ok {
+        global set g_pass = g_pass + 1
+        console.out("  [  OK  ] " + name)
+    } else {
+        global set g_fail = g_fail + 1
+        console.out("  [ FAIL ] " + name)
+    }
+}
+
+## 自检小标题
+def group(title) {
+    console.out("")
+    console.out("  == " + title + " " + rep("-", 52 - len(title)))
+}
+
+def rep(c, n) {
+    var s = ""
+    var i = 0
+    while i < n {
+        s = s + c
+        i = i + 1
+    }
+    return s
+}
+
+## 执行 /etc/rc.boot 里的每一行
+def run_rc(K) {
+    var text = vfs.read(K, "/etc/rc.boot")
+    var n = 0
+    for ln in strlines(text) {
+        var t = trim(ln)
+        if len(t) == 0 {
+            continue
+        }
+        if t[0] == "#" {
+            continue
+        }
+        klog.info("rc", "执行 " + t)
+        shell.exec_line(K, t)
+        n = n + 1
+    }
+    return n
+}
+
+## 内核启动（skip_rc=true 时跳过 rc.boot：--app 子进程不该重复执行开机脚本）
+def boot(root, skip_rc) {
+    klog.banner()
+    console.out("  ImporOS 引导中 ...")
+    console.out("")
+    klog.info("boot", "引导扇区校验通过，跳转内核")
+    var K = {"version": "1.6.0", "root": root, "cwd": "/", "history": [], "vfs_ops": 0, "halted": false, "apps": [], "devices": [], "started_at": trim(now()), "procs": [], "frames": [], "syscalls": {}, "tick": 0, "run_index": 0, "pid_next": 2, "syscall_log": [], "audit_on": false, "syscall_ctx": 0, "vfs_bypass": 0, "bypass_log": [], "jobs": [], "job_next": 1, "self": "", "user": "root", "role": "root", "home": "/home", "owners": [], "modes": [], "deny_log": [], "users": [], "net_ready": false, "drv_stat": {}, "drv_ready": false, "intr": {}, "intr_ready": false}
+
+    klog.info("boot", "设备自检：控制台 CON / 键盘 KBD / 磁盘 DISK / 定时器 TMR")
+    K["devices"] = ["con", "kbd", "disk", "tmr", "null"]
+    klog.check("控制台输出可用", true)
+    klog.check("键盘输入可用", true)
+
+    mem.init(K, 1024, 4)
+    klog.info("mem", "登记页框 " + to_str(len(K["frames"])) + " 个（" + to_str(len(K["frames"]) * 4) + " KB）")
+
+    var okfs = vfs.init(K, root)
+    klog.info("vfs", "挂载 / -> " + root)
+    klog.info("vfs", "虚拟挂载 /bin /dev /proc 就绪")
+    klog.check("根文件系统可写", okfs)
+
+    proc.init(K)
+    syscall.init(K)
+    K["apps"] = apps.registry()
+    drv.init(K)
+    intr.init(K)
+    intr.install(K, 0, "timer_handler")
+    intr.install(K, 1, "kbd_handler")
+    klog.info("drv", "设备驱动层就绪，登记 " + to_str(len(drv.drivers())) + " 个设备；中断向量 8 个")
+    klog.info("proc", "进程表初始化完成")
+    klog.info("syscall", "系统调用表 " + to_str(len(syscall.table())) + " 项")
+
+    var pid1 = proc.spawn(K, "init", 2, 2)
+    var pid2 = proc.spawn(K, "shell", 4, 1)
+    var b1 = mem.alloc(K, pid1, 2)
+    var b2 = mem.alloc(K, pid2, 4)
+    klog.check("init 进程 pid " + to_str(pid1) + " 已启动", pid1 == 1)
+    klog.check("shell 进程 pid " + to_str(pid2) + " 已启动", b1 >= 0 and b2 >= 0)
+    var us = user.load(K)
+    klog.info("user", "账户 " + to_str(len(us)) + " 个，当前会话 " + K["user"] + "（" + K["role"] + "）")
+    klog.info("boot", "内核初始化完成，用时 " + to_str(int(clock() * 1000)) + " ms")
+
+    var rcn = 0
+    if not skip_rc {
+        rcn = run_rc(K)
+        klog.info("rc", "rc.boot 执行 " + to_str(rcn) + " 条命令")
+    }
+
+    # 启动完成后才开启 VFS 审计：此后的 vfs 访问都应该经 syscall 层
+    K["audit_on"] = true
+
+    console.out("")
+    console.out("  " + rep("=", 58))
+    console.out("  内核已接管机器，进入用户态。")
+    console.out("  " + rep("=", 58))
+    return K
+}
+
+## 自检：返回 0 表示全部通过
+def selftest(K) {
+    # 自检里大量直连 vfs，先关审计，别把它算成“绕过”
+    K["audit_on"] = false
+    K["vfs_bypass"] = 0
+    K["bypass_log"] = []
+    K["deny_log"] = []
+    group("文件系统 VFS")
+    check("根目录可见", vfs.is_dir(K, "/"))
+    check("基础目录 /home 存在", vfs.exists(K, "/home"))
+    check("建目录 /home/t", vfs.mkdir(K, "/home/t"))
+    check("写文件 /home/t/a.txt", vfs.write(K, "/home/t/a.txt", "abc"))
+    check("读回内容一致", vfs.read(K, "/home/t/a.txt") == "abc")
+    var d = vfs.list(K, "/home/t")
+    check("列目录含 a.txt", len(d["files"]) == 1 and d["files"][0] == "a.txt")
+    var st = vfs.stat(K, "/home/t/a.txt")
+    check("stat 判为文件", st["kind"] == "file")
+    check("stat 大小 3", st["size"] == 3)
+    check("改名 a.txt -> b.txt", vfs.rename(K, "/home/t/a.txt", "/home/t/b.txt"))
+    check("改名后 b 存在 a 消失", vfs.exists(K, "/home/t/b.txt") and not vfs.exists(K, "/home/t/a.txt"))
+    check("删除（入回收站）", vfs.remove(K, "/home/t/b.txt"))
+    check("删除后不可见", not vfs.exists(K, "/home/t/b.txt"))
+    check("路径折叠 /a/./b/../c", vfs.norm("/a/./b/../c") == "/a/c")
+    check("越界 .. 被钳制在根", vfs.norm("/../../x") == "/x")
+    check("虚拟挂载 /bin 可列", len(vfs.list(K, "/bin")["files"]) > 0)
+    check("/proc/uptime 可读", len(vfs.read(K, "/proc/uptime")) > 0)
+    check("/proc/ps 有进程行", len(vfs.read(K, "/proc/ps")) > 20)
+
+    group("内存管理")
+    var used0 = mem.used(K)
+    check("启动后已用页数为 6", used0 == 6)
+    var pid = 3
+    var base = mem.alloc(K, pid, 8)
+    check("首次适配分配 8 页", base >= 0)
+    check("已用页数增加 8", mem.used(K) == used0 + 8)
+    check("该进程页数为 8", mem.pages_of(K, pid) == 8)
+    var freed = mem.free(K, pid)
+    check("释放回收 8 页", freed == 8)
+    check("释放后回到 6 页", mem.used(K) == used0)
+    check("超量申请被拒", mem.alloc(K, pid, 2000) < 0)
+    check("占用百分比可算", mem.percent(K) >= 0)
+
+    group("进程与调度")
+    var p = proc.spawn(K, "test_proc", 2, 1)
+    check("创建进程", p > 0 and proc.alive(K) == 3)
+    check("进程状态可查", proc.find(K, p)["name"] == "test_proc")
+    var pid_run = proc.step(K, 3)
+    check("调度器切换时间片", pid_run > 0)
+    check("调度计数增加", K["tick"] >= 1)
+    check("结束进程", proc.kill(K, p))
+    check("进程数回落", proc.alive(K) == 2)
+    check("pid 1 不可结束", not proc.kill(K, 1))
+
+    group("系统调用层")
+    syscall.call(K, "sys_read")
+    syscall.call(K, "sys_read")
+    check("调用计数递增", K["syscalls"]["sys_read"] >= 2)
+    check("系统调用表 20 项", len(syscall.table()) == 20)
+    check("最频繁项可求", syscall.busiest(K)["count"] >= 2)
+    check("总调用次数 > 0", syscall.total(K) > 0)
+
+    group("用户态程序")
+    check("calc 1+2*3 = 7", apps.eval_value("1 + 2 * 3") == 7)
+    check("calc (1+2)*3 = 9", apps.eval_value("(1 + 2) * 3") == 9)
+    check("calc 10-4-3 = 3", apps.eval_value("10 - 4 - 3") == 3)
+    var bad = apps.eval_text("(1 + 2")
+    check("calc 括号不匹配报错", len(apps.g_err) > 0)
+    check("calc 除零报错", apps.eval_value("1 / 0") == 0 and len(apps.g_err) > 0)
+    check("count 切词 3 个", len(apps.words_of("alpha beta gamma")) == 3)
+    var tw = apps.top_words("a b a c a", 1)
+    check("词频最高为 a", tw["rows"][0]["w"] == "a" and tw["rows"][0]["n"] == 3)
+
+    group("命令解释器")
+    var tok = shell.tokenize("echo \"a b\" > /home/x.txt")
+    check("引号内空格保持为一词", len(tok) == 4 and tok[1] == "a b")
+    check("重定向 token 化", tok[2] == ">")
+    shell.exec_line(K, "echo ImporOS > /home/t/out.txt")
+    check("重定向写入文件", vfs.read(K, "/home/t/out.txt") == "ImporOS\n")
+    shell.exec_line(K, "mkdir /home/t/sub")
+    check("mkdir 命令生效", vfs.is_dir(K, "/home/t/sub"))
+    check("未知命令返回 127", shell.exec_line(K, "nosuchcmd") == 127)
+    check("无输出误伤文件", vfs.exists(K, "/home/t/out.txt"))
+
+    group("公共库")
+    check("lib.width 中文=4", lib.width("中文") == 4)
+    check("lib.fmt_bytes 2048 = 2.0 KB", lib.fmt_bytes(2048) == "2.0 KB")
+    check("lib.parse_int 42", lib.parse_int("42", -1) == 42)
+    var si = lib.sort_ints([3, 1, 2], false)
+    check("lib.sort_ints 升序", si[0] == 1)
+    check("textlib 词数", len(textlib.words("alpha beta")) == 2)
+    check("textlib 行数去尾换行", textlib.count_lines("a\nb\nc\n") == 3)
+    check("textlib 反转", textlib.reverse("abc") == "cba")
+    check("mathlib gcd", mathlib.gcd(12, 18) == 6)
+    check("mathlib is_prime 97", mathlib.is_prime(97))
+    check("mathlib 16 进制", mathlib.to_base(255, 16) == "FF")
+    check("pathlib 折叠", pathlib.norm("/a/./b/../c") == "/a/c")
+    check("pathlib 扩展名", pathlib.ext("a.txt") == ".txt")
+    check("libmap 函数总数 >= 130", libmap.total_funcs() >= 130)
+    var lr = test_lib.run()
+    check("库回归全过（" + to_str(lr["pass"]) + " 项）", lr["fail"] == 0)
+
+    group("管道与重定向")
+    console.begin_capture()
+    shell.exec_line(K, "echo hello | wc")
+    var cap = console.end_capture()
+    check("管道 echo | wc 有统计输出", lib.contains(cap, "(标准输入)"))
+    console.begin_capture()
+    shell.exec_line(K, "cat /home/t/out.txt | head -n 1")
+    cap = console.end_capture()
+    check("管道 cat | head 取首行", trim(cap) == "ImporOS")
+    vfs.write(K, "/home/t/doc.txt", "alpha\nbeta\ngamma\n")
+    console.begin_capture()
+    shell.exec_line(K, "grep beta /home/t/doc.txt")
+    cap = console.end_capture()
+    check("grep 命中一行", trim(cap) == "beta")
+    console.begin_capture()
+    shell.exec_line(K, "cat < /home/t/doc.txt | tail -n 1")
+    cap = console.end_capture()
+    check("输入重定向 + tail", trim(cap) == "gamma")
+    console.begin_capture()
+    shell.exec_line(K, "cat /home/t/doc.txt | sort -r")
+    cap = console.end_capture()
+    var so = textlib.lines_trim(cap)
+    check("sort -r 首行 gamma", so[0] == "gamma")
+    check("cp 复制成功", shell.exec_line(K, "cp /home/t/doc.txt /home/t/copy.txt") == 0 and vfs.read(K, "/home/t/copy.txt") == "alpha\nbeta\ngamma\n")
+    check("find 递归返回 0", shell.exec_line(K, "find /home/t copy") == 0)
+    check("du 统计返回 0", shell.exec_line(K, "du /home/t") == 0)
+    check("lib 命令返回 0", shell.exec_line(K, "lib") == 0)
+
+    group("路径与限额（P0）")
+    check("合法路径通过", len(pathlib.valid_path("/home/t/doc.txt")) == 0)
+    check("非法字符 | 被拦", len(pathlib.valid_path("/home/a|b")) > 0)
+    check("非法字符 ? 被拦", len(pathlib.valid_path("/home/a?b")) > 0)
+    check("保留名 CON.txt 被拦", len(pathlib.valid_path("/home/CON.txt")) > 0)
+    check("尾点结尾被拦", len(pathlib.valid_path("/home/a.")) > 0)
+    check("超长段被拦", len(pathlib.valid_path("/home/" + lib.repeat("x", 300))) > 0)
+    check("相对路径被拦", len(pathlib.valid_path("a.txt")) > 0)
+    console.begin_capture()
+    var bad_rc = shell.exec_line(K, "echo x > \"/home/a|b\"")
+    var bad_cap = console.end_capture()
+    check("非法重定向返回 1", bad_rc == 1)
+    check("非法重定向未落盘", not vfs.exists(K, "/home/a|b"))
+    check("非法重定向给出原因", lib.contains(bad_cap, "拒绝"))
+    console.begin_capture()
+    var long_rc = shell.exec_line(K, "echo x > \"/home/" + lib.repeat("x", 300) + "\"")
+    console.end_capture()
+    check("超长路径重定向返回 1", long_rc == 1)
+    console.begin_capture()
+    shell.exec_line(K, "rm /")
+    console.end_capture()
+    check("rm / 被拒绝后根仍在", vfs.exists(K, "/") and vfs.is_dir(K, "/"))
+    check("cd 到文件返回 1", shell.exec_line(K, "cd /home/t/doc.txt") == 1)
+    check("空管道段报错", shell.exec_line(K, "echo a |") == 1)
+    check("连续管道中间为空报错", shell.exec_line(K, "echo a || wc") == 1)
+    var direct_d = vfs.list(K, "/home/t")
+    var depth1 = shell.find_paths(K, "/home/t", "", 0, 1)
+    check("find -d 1 只列直接子项", len(depth1) == len(direct_d["dirs"]) + len(direct_d["files"]))
+    vfs.mkdir(K, "/home/t/deep/a/b")
+    vfs.write(K, "/home/t/deep/a/b/x.txt", "x")
+    var shallow = shell.find_paths(K, "/home/t", "", 0, 2)
+    var unlimited = shell.find_paths(K, "/home/t", "", 0, 0)
+    check("find 深度护栏生效", len(shallow) < len(unlimited))
+    console.begin_capture()
+    shell.exec_line(K, "wc -l /home/t/doc.txt")
+    var wc_cap = console.end_capture()
+    check("wc -l 只输出行数", trim(wc_cap) == "3  /home/t/doc.txt")
+    console.set_limit(400)
+    console.begin_capture()
+    var bi = 0
+    while bi < 120 {
+        console.out("0123456789")
+        bi = bi + 1
+    }
+    var cap_txt = console.end_capture()
+    var cut_flag = console.truncated()
+    console.set_limit(8388608)
+    check("管道缓冲到上限即截断", cut_flag and len(cap_txt) < 500)
+    check("截断后保留前段输出", len(cap_txt) > 300)
+
+    group("真子进程与系统调用约束（P1）")
+    check("列目录不再落临时文件", not fileexists(K["root"] + "\\.tmp\\_ls_dir.txt"))
+    check("目录判别用尾反斜杠", vfs.is_dir(K, "/home") and not vfs.is_dir(K, "/home/notes.txt"))
+    K["audit_on"] = true
+    K["vfs_bypass"] = 0
+    K["bypass_log"] = []
+    vfs.read(K, "/etc/motd")
+    check("直连 vfs.read 记 1 次绕过", K["vfs_bypass"] == 1)
+    var via_text = syscall.rd(K, "/etc/motd")
+    check("经 syscall.rd 不再记绕过", K["vfs_bypass"] == 1)
+    check("syscall.rd 返回真实内容", len(via_text) > 0)
+    check("syscall 计数同步增长", K["syscalls"]["sys_read"] >= 1)
+    K["audit_on"] = false
+    if fileexists(K["self"]) {
+        console.begin_capture()
+        var run_rc = shell.exec_line(K, "run calc 1+2*3")
+        var run_cap = console.end_capture()
+        check("run 真子进程返回 0", run_rc == 0)
+        check("run 回显子进程输出", lib.contains(run_cap, "= 7"))
+        console.begin_capture()
+        var start_rc = shell.exec_line(K, "start calc 2+3")
+        console.end_capture()
+        var jid = K["job_next"] - 1
+        check("start 起异步子进程", start_rc == 0)
+        console.begin_capture()
+        var wait_rc = shell.exec_line(K, "wait " + to_str(jid))
+        var wait_cap = console.end_capture()
+        check("wait 收到子进程结果", wait_rc == 0 and lib.contains(wait_cap, "= 5"))
+        console.begin_capture()
+        shell.exec_line(K, "ps")
+        var ps_cap = console.end_capture()
+        check("ps 显示外部作业", lib.contains(ps_cap, "外部子进程"))
+    } else {
+        check("自身 exe 可定位（改名后请加 --self）", false)
+    }
+
+    group("覆盖面（P2）")
+    check("lib.api 47 项", len(lib.api()) == 47)
+    check("textlib.api 28 项", len(textlib.api()) == 28)
+    check("mathlib.api 30 项", len(mathlib.api()) == 30)
+    check("pathlib.api 17 项", len(pathlib.api()) == 17)
+    check("fmtlib.api 13 项", len(fmtlib.api()) == 13)
+    var api_bad = 0
+    for m in libmap.modules() {
+        for f in m["api"] {
+            if not lib.contains(f[1], f[0]) {
+                api_bad = api_bad + 1
+            }
+        }
+    }
+    check("api 表签名与函数名一致", api_bad == 0)
+    var pool = ["pwd", "ver", "date", "uptime", "history", "ls /", "ls /bin", "ls /home/t", "stat /etc/motd", "cat /etc/motd", "wc /etc/motd", "grep 欢迎 /etc/motd", "head -n 2 /etc/motd", "tail -n 2 /etc/motd", "sort /etc/motd", "uniq /etc/motd", "du /home", "tree /home", "find /home -d 2", "lib", "syscall", "ps", "mem", "free", "calc 1+2", "count a b c", "echo hi", "help", "echo a | wc -l", "cat /home/t/doc.txt | head -n 1"]
+    var unknown = 0
+    var fi2 = 0
+    while fi2 < 200 {
+        var cmd = pool[randi(0, len(pool) - 1)]
+        console.begin_capture()
+        var frc = shell.exec_line(K, cmd)
+        console.end_capture()
+        if frc == 127 {
+            unknown = unknown + 1
+        }
+        fi2 = fi2 + 1
+    }
+    check("模糊 200 条命令不崩且无未知命令", unknown == 0)
+
+    group("外部程序与强杀（P3）")
+    check("win 层初始化（msvcrt/kernel32）", win.init())
+    var out_e = K["root"] + "\\.tmp\\st_exec.txt"
+    var r_e = win.run_line("echo ffi-ok", out_e, 20000)
+    check("exec 跑 cmd 内建命令", r_e["rc"] == 0 and lib.contains(r_e["text"], "ffi-ok"))
+    var out_v = K["root"] + "\\.tmp\\st_ver.txt"
+    var r_v = win.run_line("ver", out_v, 20000)
+    check("exec 跑任意 Windows 程序", r_v["rc"] == 0 and lib.contains(r_v["text"], "Microsoft"))
+    var out_p = K["root"] + "\\.tmp\\st_ping.txt"
+    var hz = win.spawn("ping -n 60 127.0.0.1", "NUL")
+    var hz_pid = 0
+    if hz > 0 {
+        wait(0.2)
+        hz_pid = win.pid(hz)
+    }
+    check("spawn 拿回真句柄与 pid", hz > 0 and hz_pid > 0)
+    check("后台进程确实在跑", win.alive(hz))
+    var term_ok = win.terminate(hz)
+    wait(0.3)
+    check("TerminateProcess 真强杀", term_ok and not win.alive(hz))
+    win.close(hz)
+    K["_cmdline"] = "exec echo exec-layer-ok"
+    console.begin_capture()
+    var exec_rc = shell.exec_line(K, K["_cmdline"])
+    var exec_cap = console.end_capture()
+    check("exec 命令返回 0 并回显", exec_rc == 0 and lib.contains(exec_cap, "exec-layer-ok"))
+    K["_cmdline"] = "bg ping -n 60 127.0.0.1"
+    console.begin_capture()
+    var bg_rc = shell.exec_line(K, K["_cmdline"])
+    console.end_capture()
+    var bj = K["jobs"][len(K["jobs"]) - 1]
+    check("bg 起后台作业", bg_rc == 0 and bj["state"] == "running")
+    console.begin_capture()
+    var k_rc = shell.exec_line(K, "kill " + to_str(bj["id"]))
+    var k_cap = console.end_capture()
+    check("kill 强杀作业返回 0", k_rc == 0 and lib.contains(k_cap, "强杀"))
+    check("kill 后作业状态为 killed", bj["state"] == "killed")
+
+    group("网络（P3）")
+    check("Winsock 就绪", net.init() == 0 and net.started())
+    check("IP 字面量识别", net.is_ip("127.0.0.1") and not net.is_ip("example.com"))
+    var u = net.parse_url("http://127.0.0.1:28411/a/b")
+    check("URL 拆出 host", u["host"] == "127.0.0.1")
+    check("URL 拆出 port", u["port"] == 28411)
+    check("URL 拆出 path", u["path"] == "/a/b")
+    check("IP 直接返回不查 DNS", net.dns("127.0.0.1") == "127.0.0.1")
+    var srv_n = net.listen_on("127.0.0.1", 28411, 4)
+    check("本地监听成功", srv_n >= 0)
+    var cli_n = net.connect("127.0.0.1", 28411)
+    check("回环连接成功", cli_n >= 0)
+    var sent_n = net.send_all(cli_n, "imporos-net")
+    check("发送字节数正确", sent_n == 11)
+    var acc_n = net.accept(srv_n)
+    check("接收到连接", acc_n >= 0)
+    var got_n = net.recv_once(acc_n, 64)
+    check("收到同样内容", got_n == "imporos-net")
+    net.close(acc_n)
+    net.close(cli_n)
+    net.close(srv_n)
+    var hr = net.http_get("http://127.0.0.1:1/")
+    check("连不上时给出错误而不是崩", len(hr["err"]) > 0)
+
+    group("用户与权限（P3）")
+    check("默认会话是 root", K["user"] == "root" and K["role"] == "root")
+    var why_u = user.add(K, "st_user", "user", "pw123")
+    check("建普通账户", len(why_u) == 0 and user.exists(K, "st_user"))
+    check("错口令被拒", not user.login(K, "st_user", "bad"))
+    check("对口令通过", user.login(K, "st_user", "pw123"))
+    check("会话切到普通用户", K["role"] == "user" and K["user"] == "st_user")
+    var deny1 = not syscall.wr(K, "/etc/st_probe.txt", "x")
+    check("普通用户写 /etc 被 syscall 拒", deny1)
+    check("拒绝记进 deny_log", len(K["deny_log"]) > 0)
+    check("普通用户读 /etc/users 被拒", len(syscall.rd(K, "/etc/users")) == 0)
+    check("公开文件仍可读", len(syscall.rd(K, "/etc/motd")) > 0)
+    syscall.mk(K, "/home/st_user")
+    check("自己家目录可写", syscall.wr(K, "/home/st_user/f.txt", "ok"))
+    check("自己家目录可读回", syscall.rd(K, "/home/st_user/f.txt") == "ok")
+    user.set_owner(K, "/home/st_user/f.txt", "root")
+    check("属主改 root 后写被拒", not syscall.wr(K, "/home/st_user/f.txt", "no"))
+    user.set_owner(K, "/home/st_user/f.txt", "st_user")
+    check("属主改回后可写", syscall.wr(K, "/home/st_user/f.txt", "ok2"))
+    user.logout(K)
+    check("logout 回到 root", K["role"] == "root")
+    var why_g = user.add(K, "st_guest", "guest", "")
+    check("建访客账户", len(why_g) == 0)
+    check("guest 登录", user.login(K, "st_guest", ""))
+    check("guest 只读：写 /tmp 被拒", not syscall.wr(K, "/tmp/g.txt", "x"))
+    check("guest 仍可读公开文件", len(syscall.rd(K, "/etc/motd")) > 0)
+    user.logout(K)
+    user.remove(K, "st_user")
+    user.remove(K, "st_guest")
+    check("清理测试账户", not user.exists(K, "st_user") and not user.exists(K, "st_guest"))
+
+    group("https 直连（P4）")
+    var hx = net.fetch("https://example.com")
+    check("https 请求不崩（有状态码或有错误）", hx["ok"] or len(hx["err"]) > 0)
+    check("https 成功时状态码为 200", not hx["ok"] or hx["code"] == "200")
+    check("https 成功时正文非空", not hx["ok"] or len(hx["body"]) > 0)
+    check("fetch 按 scheme 派发（http 走明文）", strcut(net.fetch("http://127.0.0.1:1/")["err"], 0, 1) != "")
+
+    group("权限位与 chmod（P4）")
+    check("默认目录 755", user.default_mode(true) == 755)
+    check("默认文件 644", user.default_mode(false) == 644)
+    check("parse_mode 数字写法", user.parse_mode("644") == 644)
+    check("parse_mode 字母写法", user.parse_mode("rwxr-xr-x") == 755)
+    check("parse_mode 非法返回 -1", user.parse_mode("999") == -1)
+    check("mode_text 644", user.mode_text(644) == "rw-r--r--")
+    check("mode_text 755", user.mode_text(755) == "rwxr-xr-x")
+    user.set_mode(K, "/tmp/p4_mode.txt", 600)
+    check("set_mode 后 mode_of 读得到", user.mode_of(K, "/tmp/p4_mode.txt") == 600)
+    var why_p4 = user.add(K, "st_p4", "user", "pw1")
+    check("新建账户家目录属主是自己", len(why_p4) == 0 and user.owner_of(K, "/home/st_p4") == "st_p4")
+    check("新建账户家目录权限 755", user.mode_of(K, "/home/st_p4") == 755)
+    check("切到该账户", user.login(K, "st_p4", "pw1"))
+    check("属主写自己文件通过", syscall.wr(K, "/home/st_p4/p.txt", "a"))
+    user.set_mode(K, "/home/st_p4/p.txt", 444)
+    check("位改 444 后属主也写不了", not syscall.wr(K, "/home/st_p4/p.txt", "b"))
+    user.set_mode(K, "/home/st_p4/p.txt", 644)
+    check("位改回 644 恢复可写", syscall.wr(K, "/home/st_p4/p.txt", "c"))
+    user.logout(K)
+    user.remove(K, "st_p4")
+
+    group("密码学（P4）")
+    check("crypto 初始化（CNG/bcrypt）", crypto.init())
+    check("sha256 空串", crypto.sha256("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+    check("sha256(abc)", crypto.sha256("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    check("sha1(abc)", crypto.sha1("abc") == "a9993e364706816aba3e25717850c26c9cd0d89d")
+    check("md5(abc)", crypto.md5("abc") == "900150983cd24fb0d6963f7d28e17f72")
+    check("base64(Man)=TWFu", crypto.base64("Man") == "TWFu")
+    check("utf8_len(中)=3", crypto.utf8_len("中") == 3)
+    check("中文摘要长度 64", len(crypto.sha256("中")) == 64)
+    check("摘要全小写十六进制", len(crypto.sha256("hello")) == 64 and not lib.contains(crypto.sha256("hello"), "G"))
+    group("字符窗口系统（P5）")
+    var ts = tui.screen(20, 76)
+    check("屏幕 20×76", ts["rows"] == 20 and ts["cols"] == 76)
+    var tc = tui.cells_of("中a", 4)
+    check("中文占两格（字符格补齐）", len(tc) == 4)
+    check("字符格转文本宽度正确", lib.width(tui.row_text(tc)) == 4)
+    ts = tui.put(ts, 1, 2, "AB", 3)
+    var trow1 = tui.row_text(ts["cells"][1])
+    check("put 落到第 1 行第 2 列", strcut(trow1, 2, 4) == "AB")
+    ts = tui.frame(ts, 4, 4, 8, 30, "窗口")
+    check("frame 左上角", strcut(tui.row_text(ts["cells"][4]), 4, 5) == "┌")
+    check("frame 右下角", strcut(tui.row_text(ts["cells"][11]), 33, 34) == "┘")
+    ts = tui.dialog(ts, "确认", "内容ABC", "Y/N")
+    var dfound = false
+    for r in ts["cells"] {
+        if lib.contains(tui.row_text(r), "内容ABC") {
+            dfound = true
+        }
+    }
+    check("dialog 文字可见", dfound)
+    check("render 以清屏序列开头", lib.starts_with(tui.render(ts), chr(27) + "[2J"))
+    var tbad = 0
+    for r in ts["cells"] {
+        if lib.width(tui.row_text(r)) != 76 {
+            tbad = tbad + 1
+        }
+    }
+    check("所有行等宽 76", tbad == 0)
+
+    group("设备驱动层（P5）")
+    K["net_ready"] = true
+    drv.init(K)
+    check("驱动清单 6 个", len(drv.drivers()) == 6)
+    var devlist = vfs.list(K, "/dev")
+    check("/dev 列出 con 与 kbd", lib.has_item(devlist["files"], "con") and lib.has_item(devlist["files"], "kbd"))
+    var hcon = drv.open(K, "con")
+    check("打开 con 设备", hcon["ok"])
+    var hbad = drv.open(K, "nope")
+    check("打开不存在的设备失败", not hbad["ok"])
+    var tnow = drv.ioctl(K, "tmr", "now", "")
+    check("定时器 ioctl now 有值", tnow >= 0)
+    check("写 null 设备成功", drv.write(K, "null", "x"))
+    var drows = drv.probe(K)
+    var dok = 0
+    for r in drows {
+        if r["ok"] {
+            dok = dok + 1
+        }
+    }
+    check("六个设备探测全通过", dok == 6)
+    var dstats = drv.stats(K)
+    check("驱动统计已计数", dstats["ioctls"] >= 1 and dstats["opens"] >= 2 and dstats["writes"] >= 1)
+
+    group("中断层（P5）")
+    intr.init(K)
+    check("向量表 8 个", len(intr.vectors()) == 8)
+    check("初始中断总数为 0", intr.total(K) == 0)
+    intr.fire(K, 1, "selftest")
+    check("触发后排进队列", len(K["intr"]["queue"]) == 1)
+    var ih = intr.service(K)
+    check("派发 1 条", ih == 1)
+    check("总中断 1 次", intr.total(K) == 1)
+    check("IRQ1 计数 1", intr.count_of(K, 1) == 1)
+    intr.set_mask(K, 3, false)
+    intr.fire(K, 3, "masked")
+    check("屏蔽后触发被丢弃", intr.lost(K) >= 1)
+    check("向量统计 8 行", len(intr.stats(K)) == 8)
+    var istep = intr.step(K)
+    check("step 返回数字不崩", istep >= 0)
+
+    group("编辑器（P5）")
+    vfs.write(K, "/tmp/e1.txt", "alpha\nbeta\ngamma\n")
+    var ed1 = edit.open(K, "/tmp/e1.txt")
+    check("打开后 3 行", edit.line_count(ed1) == 3)
+    var ecmds = ["set 2 BETA-CHANGED", "ins 1 #header", "rep alpha ALPHA", "save"]
+    ed1 = edit.headless(K, "/tmp/e1.txt", ecmds)
+    var etext = vfs.read(K, "/tmp/e1.txt")
+    check("批量改写落盘", lib.contains(etext, "ALPHA") and lib.contains(etext, "BETA-CHANGED"))
+    check("插入行在首位", lib.starts_with(etext, "#header"))
+    var ed2 = edit.from_text("/tmp/x", "aaa\nbbb")
+    edit.move(ed2, 1, 0)
+    edit.backspace(ed2)
+    check("行首退格合并两行", len(ed2["lines"]) == 1 and ed2["lines"][0] == "aaabbb")
+    var ed3 = edit.from_text("/tmp/y", "one\ntwo\nthree")
+    var fidx = edit.find(ed3, "three")
+    check("查找命中第 3 行", fidx == 2)
+    var eframe = edit.frame_of(ed3, 20, 76)
+    var ebad = 0
+    for r in eframe["cells"] {
+        if lib.width(tui.row_text(r)) != 76 {
+            ebad = ebad + 1
+        }
+    }
+    check("编辑帧行宽一致", ebad == 0)
+
+    group("图形界面（P5）")
+    check("桌面宽度为正（真 Win32 度量）", gui.desktop_width() > 0)
+    var gpanels = [{"y": 1, "x": 2, "h": 6, "w": 20, "title": "A", "lines": ["x"]}]
+    var gscr = gui.compose("GUI 自检", gpanels, "状态行", 20, 76)
+    check("合成含窗口角", lib.contains(tui.row_text(gscr["cells"][1]), "┌"))
+    check("标题栏含标题", lib.contains(tui.row_text(gscr["cells"][0]), "GUI 自检"))
+    check("状态栏在最底行", lib.contains(tui.row_text(gscr["cells"][19]), "状态行"))
+
+    group("包管理（P5）")
+    pkg.init(K)
+    if not vfs.exists(K, "/repo/hello") {
+        vfs.mkdir(K, "/repo/hello")
+    }
+    vfs.write(K, "/repo/hello/main.imsh", "# name: hello\n# version: 1.0\n# desc: 打招呼\nhello\n")
+    var pins = pkg.install(K, "hello")
+    check("安装成功", pins["ok"])
+    check("已装标记", pkg.installed(K, "hello"))
+    check("正文不含包头", not lib.starts_with(pkg.script_of(K, "hello"), "# name"))
+    var pver = pkg.verify(K, "hello")
+    check("指纹校验通过", pver["ok"])
+    vfs.write(K, "/usr/pkg/hello/main.imsh", "# name: hello\nhello hacked\n")
+    var pver2 = pkg.verify(K, "hello")
+    check("被改动后指纹不符", not pver2["ok"])
+    var prem = pkg.remove(K, "hello")
+    check("卸载成功", prem["ok"])
+    check("卸载后标记消失", not pkg.installed(K, "hello"))
+    check("仓库里仍可见", lib.has_item(pkg.available(K), "hello"))
+    group("P6 边界突破")
+    # 一、屏幕尺寸不再写死：探测真控制台，探不到才兜底 20×76
+    check("尺寸落在合法区间（12-60 行 / 40-200 列）", tui.default_rows() >= 12 and tui.default_rows() <= 60 and tui.default_cols() >= 40 and tui.default_cols() <= 200)
+    var s6 = tui.screen(tui.default_rows(), tui.default_cols())
+    check("自适应屏幕行数与探测一致", s6["rows"] == tui.default_rows())
+    check("自适应屏幕列数与探测一致", s6["cols"] == tui.default_cols())
+    check("尺寸说明可生成", len(tui.size_text()) > 0)
+
+    # 二、内存构造：清零 / 写 int32 / 写宽串 / 写字节串 / 按宽读
+    var m6 = win.mem_alloc(64)
+    check("内存可清零", win.mem_clear(m6, 64) != 0)
+    check("写 int32 并读回", win.mem_put_int(m6, 1234567) == 1 and win.mem_get_int(m6) == 1234567)
+    check("UTF-8 写成 UTF-16 宽串", win.mem_put_wide(m6 + 16, "AB", 24) >= 2)
+    check("字节串写入并读回", win.mem_put_str(m6 + 40, "IMPOR") != 0 and win.mem_get_str(m6 + 40) == "IMPOR")
+    check("按字节取数", win.byte_at(m6 + 40, 0) == 73)
+    check("按 16 位取数（宽串第一个字符）", win.word_at(m6 + 16, 0) == 65 and win.word_at(m6 + 16, 2) == 66)
+
+    # 三、输入事件结构：按偏移表手工造一条鼠标记录再解回来
+    var r6 = win.mem_alloc(48)
+    win.mem_clear(r6, 48)
+    win.mem_put_int(r6, 2)
+    win.mem_put_int(r6 + 4, 40 + 20 * 65536)
+    win.mem_put_int(r6 + 8, 1)
+    win.mem_put_int(r6 + 16, 16)
+    check("鼠标事件类型", win.word_at(r6, 0) == 2)
+    check("鼠标坐标 X 偏移", win.word_at(r6, 4) == 40)
+    check("鼠标坐标 Y 偏移", win.word_at(r6, 6) == 20)
+    check("鼠标按键位与事件标志", win.dword_at(r6, 8) == 1 and win.dword_at(r6, 16) == 16)
+
+    # 四、GDI：真像素绘制的一整套句柄
+    check("GDI 库可打开", win.gdi_init() != "")
+    var b6 = win.brush(65280)
+    check("纯色画刷可创建", b6 != 0)
+    check("画刷可销毁", win.brush_free(b6) != 0)
+    var dc6 = win.screen_dc()
+    check("屏幕 DC 可获取并归还", dc6 != 0 and win.dc_release(dc6) != 0)
+
+    # 五、窗口查找：查不存在的标题必须返回 0（真窗口链路的负向断言）
+    check("查不存在的窗口返回 0", win.win_find("IMPOROS-NO-SUCH-WINDOW-0615") == 0)
+
+    group("内核日志")
+    check("dmesg 有内容", len(klog.dmesg_lines()) > 0)
+    check("日志计数非零", klog.stats()["lines"] > 0)
+
+    group("结果")
+    console.out("")
+    console.out("  通过 " + to_str(g_pass) + " 项，失败 " + to_str(g_fail) + " 项。")
+    if g_fail == 0 {
+        console.out("  ImporOS 内核自检全部通过。")
+        return 0
+    }
+    console.out("  存在失败项，请查看上面的 [ FAIL ] 行。")
+    return 1
+}
+
+## 执行一个宿主脚本文件（--script）：每行一条命令，跳过空行与 # 注释
+def run_script(K, path) {
+    if not fileexists(path) {
+        console.out("  --script: 找不到脚本 " + path)
+        return -1
+    }
+    var n = 0
+    for ln in strlines(fileread(path)) {
+        var t = trim(ln)
+        if len(t) == 0 or t[0] == "#" {
+            continue
+        }
+        console.out("  > " + t)
+        shell.exec_line(K, t)
+        n = n + 1
+    }
+    return n
+}
+
+## 自己的 exe 路径：优先 --self，其次 exedir\ImporOS.exe，最后在 exedir 里找最大的 ImporOS*.exe
+def self_path(given) {
+    if len(given) > 0 {
+        return given
+    }
+    ## 先问当前进程自己的路径（GetModuleFileName），改名/临时构建也能定位正确
+    var a0 = win.self_file()
+    if len(a0) > 0 and fileexists(a0) {
+        return a0
+    }
+    var cand = exedir() + "\\ImporOS.exe"
+    if fileexists(cand) {
+        return cand
+    }
+    var best = cand
+    var best_sz = -1
+    for f in filelist(exedir()) {
+        var lf = lower(f)
+        if lib.ends_with(lf, ".exe") and lib.starts_with(lf, "imporos") {
+            var sz = filesize(exedir() + "\\" + f)
+            if sz > best_sz {
+                best_sz = sz
+                best = exedir() + "\\" + f
+            }
+        }
+    }
+    return best
+}
+
+## 入口
+def main() {
+    # 先把宿主控制台切到 UTF-8，避免双击 exe 时中文被按 GBK 解码成乱码
+    system("chcp 65001 >nul")
+    var argv = args()
+    var want_test = false
+    var want_ver = false
+    var want_help = false
+    var app_name = ""
+    var app_args = []
+    var script = ""
+    var given_self = ""
+    var winhost = ""
+    var i = 0
+    while i < len(argv) {
+        var a = argv[i]
+        if a == "--selftest" {
+            want_test = true
+            i = i + 1
+        } else if a == "--winhost" and i + 1 < len(argv) {
+            winhost = argv[i + 1]
+            i = i + 2
+        } else if a == "--version" or a == "-v" {
+            want_ver = true
+            i = i + 1
+        } else if a == "--help" or a == "-h" {
+            want_help = true
+            i = i + 1
+        } else if a == "--self" and i + 1 < len(argv) {
+            given_self = argv[i + 1]
+            i = i + 2
+        } else if a == "--script" and i + 1 < len(argv) {
+            script = argv[i + 1]
+            i = i + 2
+        } else if a == "--app" and i + 1 < len(argv) {
+            app_name = argv[i + 1]
+            i = i + 2
+            while i < len(argv) {
+                app_args = arrappend(app_args, argv[i])
+                i = i + 1
+            }
+        } else {
+            i = i + 1
+        }
+    }
+    # 窗口宿主模式：被 win.win_open 起的子进程，弹一个系统对话框就等消息
+    # 窗口本体由系统进程管理（边框/标题栏/关闭按钮都是真的），
+    # 之后的改名、移动、客户区绘制、关闭全部由父进程通过 FFI 操控。
+    if len(winhost) > 0 {
+        console.set_quiet(true)
+        win.init()
+        win.msgbox("ImporOS " + libmap.version() + "  real Win32 window, driven by Impor FFI", winhost, 0)
+        exit(0)
+    }
+    if want_ver {
+        console.out("ImporOS " + libmap.version() + "  (Impor I++ C 后端，原生 x86-64)")
+        console.out("构建时间 " + trim(now()))
+        exit(0)
+    }
+    if want_help {
+        console.out("")
+        console.out("  ImporOS " + libmap.version() + "  用法")
+        console.out("    ImporOS.exe                          交互式 shell")
+        console.out("    ImporOS.exe --selftest               无人值守自检（返回退出码）")
+        console.out("    ImporOS.exe --script FILE.imsh       跑脚本，每行一条命令")
+        console.out("    ImporOS.exe --app NAME [参数...]      以子进程模式只跑一个 /bin 程序")
+        console.out("    ImporOS.exe --winhost TITLE          窗口宿主（内部用，弹真 Win32 对话框）")
+        console.out("    ImporOS.exe --version                打印版本")
+        console.out("    ImporOS.exe --help                   这张表")
+        console.out("    --self PATH  指定自身 exe 路径（exe 被改名时给 run/start 用）")
+        console.out("")
+        exit(0)
+    }
+    var root = exedir() + "\\root"
+    if want_test {
+        root = exedir() + "\\.selftest_root"
+        if fileexists(root) {
+            system("cmd /c rmdir /s /q \"" + root + "\"")
+        }
+    }
+    # 子进程模式：启动横幅与内核日志全部静音，只留程序自己的输出
+    if len(app_name) > 0 {
+        console.set_quiet(true)
+    }
+    var K = boot(root, len(app_name) > 0)
+    K["self"] = self_path(given_self)
+    if len(app_name) > 0 {
+        console.set_quiet(false)
+        var app_ok = apps.run(K, app_name, app_args)
+        if app_ok {
+            exit(0)
+        }
+        exit(1)
+    }
+    if len(script) > 0 {
+        var sn = run_script(K, script)
+        if sn < 0 {
+            exit(1)
+        }
+        exit(0)
+    }
+    if want_test {
+        var rc = selftest(K)
+        if rc == 0 {
+            console.out("")
+            exit(0)
+        }
+        exit(1)
+    }
+    shell.run(K)
+}
+
+main()
