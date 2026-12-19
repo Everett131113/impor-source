@@ -1,0 +1,2 @@
+import std.encoding as enc
+print(enc.base64_encode("hi"))

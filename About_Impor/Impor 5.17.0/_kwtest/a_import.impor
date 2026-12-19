@@ -1,0 +1,8 @@
+import mathx
+print(mathx.sq(5))
+import mathx as m
+print(m.gcd(12, 18))
+from mathx import cube
+print(cube(3))
+use mathx
+print(is_prime(7))

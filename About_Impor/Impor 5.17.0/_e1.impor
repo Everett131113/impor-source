@@ -1,0 +1,2 @@
+import std.mem as mem
+print("ok")

@@ -1,0 +1,14 @@
+  ... 已跑 20 个
+[39] 121_ffi_msvcrt.impor  FAIL
+第1行 期望[3] 实际[运行错误: 第3行: FFIAccessError: 原生库 msvcrt.dll 不在编译期 FFI 允许清单内（清单来自 .impor/ffi_allow.json 与 IMPOR_FFI_ALLOW） [E1099]]
+  ... 已跑 40 个
+  ... 已跑 60 个
+  ... 已跑 80 个
+  ... 已跑 100 个
+  ... 已跑 120 个
+  ... 已跑 140 个
+
+用例 157 个：通过 156，输出不一致 1，编译失败 0，缺基准 0
+耗时 226162 ms，工作目录 C:\Users\41482\Desktop\Impor_Master_Files\About_Impor\Impor 5.17.0/_run_conformance
+失败清单：
+  121_ffi_msvcrt.impor : FAIL 第1行 期望[3] 实际[运行错误: 第3行: FFIAccessError: 原生库 msvcrt.dll 不在编译期 FFI 允许清单内（清单来自 .impor/ffi_allow.json 与 IMPOR_FFI_ALLOW） [E1099]]

@@ -1,0 +1,2 @@
+use mathx
+print(is_prime(7))

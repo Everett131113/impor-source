@@ -1,0 +1,2 @@
+from mathx import cube
+print(cube(3))

@@ -1,0 +1,162 @@
+[
+  {
+    "Stage": "G1",
+    "Metric": "一致性用例通过",
+    "Value": "156/157",
+    "Unit": "例",
+    "Gate": ">=95%",
+    "Pass": true
+  },
+  {
+    "Stage": "G1",
+    "Metric": "CPython 语义探针",
+    "Value": "5/13",
+    "Unit": "项",
+    "Gate": "=100%",
+    "Pass": false
+  },
+  {
+    "Stage": "G1",
+    "Metric": "CPython 测试套件",
+    "Value": "未找到",
+    "Unit": "-",
+    "Gate": "装 3.11 完整版",
+    "Pass": null
+  },
+  {
+    "Stage": "G2",
+    "Metric": "直接运行 Python 源码",
+    "Value": "不能",
+    "Unit": "-",
+    "Gate": "能",
+    "Pass": false
+  },
+  {
+    "Stage": "G2",
+    "Metric": "FFI dlopen",
+    "Value": "通",
+    "Unit": "-",
+    "Gate": "通",
+    "Pass": true
+  },
+  {
+    "Stage": "G2",
+    "Metric": "C-ABI 扩展(numpy)",
+    "Value": "CPython 2.5.5 可装",
+    "Unit": "-",
+    "Gate": "Impor 能吃",
+    "Pass": false
+  },
+  {
+    "Stage": "G2",
+    "Metric": "pip 包可直接用",
+    "Value": "0",
+    "Unit": "个",
+    "Gate": ">=1000",
+    "Pass": false
+  },
+  {
+    "Stage": "G3",
+    "Metric": "500万次循环",
+    "Value": "90.9 vs 1256 = 13.82x",
+    "Unit": "ms",
+    "Gate": ">=3x",
+    "Pass": true
+  },
+  {
+    "Stage": "G3",
+    "Metric": "fib(25) 递归",
+    "Value": "78.4 vs 141.8 = 1.81x",
+    "Unit": "ms",
+    "Gate": ">=2x",
+    "Pass": false
+  },
+  {
+    "Stage": "G3",
+    "Metric": "冷启动 hello",
+    "Value": "49.8 vs 94.8 = 1.9x",
+    "Unit": "ms",
+    "Gate": ">=2x",
+    "Pass": false
+  },
+  {
+    "Stage": "G4",
+    "Metric": "错误码有文档",
+    "Value": "46/214",
+    "Unit": "个",
+    "Gate": "=100%",
+    "Pass": false
+  },
+  {
+    "Stage": "G4",
+    "Metric": "错误三段式覆盖",
+    "Value": "8/17",
+    "Unit": "例",
+    "Gate": "=100%",
+    "Pass": false
+  },
+  {
+    "Stage": "G4",
+    "Metric": "hello 单文件体积",
+    "Value": 407.0,
+    "Unit": "KB",
+    "Gate": "<=2000KB",
+    "Pass": true
+  },
+  {
+    "Stage": "G4",
+    "Metric": "pkg 子命令",
+    "Value": 7,
+    "Unit": "个",
+    "Gate": ">=5",
+    "Pass": true
+  },
+  {
+    "Stage": "G5",
+    "Metric": "语句预算 --steps",
+    "Value": "生效",
+    "Unit": "-",
+    "Gate": "生效",
+    "Pass": true
+  },
+  {
+    "Stage": "G5",
+    "Metric": "墙钟预算 --ms",
+    "Value": "生效",
+    "Unit": "-",
+    "Gate": "生效",
+    "Pass": true
+  },
+  {
+    "Stage": "G5",
+    "Metric": "JSON AST 输出",
+    "Value": "可用",
+    "Unit": "-",
+    "Gate": "可用",
+    "Pass": true
+  },
+  {
+    "Stage": "G5",
+    "Metric": "FFI 能力白名单",
+    "Value": 19,
+    "Unit": "个库",
+    "Gate": ">=10",
+    "Pass": true
+  },
+  {
+    "Stage": "G5",
+    "Metric": "审计资产",
+    "Value": "SBOM+verify_all",
+    "Unit": "-",
+    "Gate": "齐全",
+    "Pass": true
+  },
+  {
+    "Stage": "G5",
+    "Metric": "能力文档",
+    "Value": "有",
+    "Unit": "-",
+    "Gate": "有",
+    "Pass": true
+  }
+]

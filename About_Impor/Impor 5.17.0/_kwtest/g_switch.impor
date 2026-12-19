@@ -1,0 +1,16 @@
+var s = "b"
+switch s
+    case "a":
+        print("A")
+    case "b":
+        print("B")
+    default:
+        print("其他")
+print("---")
+var n = 1
+switch n
+    case 1:
+        print("命中1")
+    case 2:
+        print("命中2")
+print("只打印命中1，说明不穿透")

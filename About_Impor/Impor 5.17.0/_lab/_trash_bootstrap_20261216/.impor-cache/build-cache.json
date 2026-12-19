@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "entries": {
+    "be2c04303a13196cfa09d18ee80afa0120c3aad218204fd1605369080d0a4efe|cc=gcc.exe|opt=3": {
+      "out": "C:\\Users\\41482\\AppData\\Local\\Temp\\imporc_new.exe",
+      "size": 1090048,
+      "out_sha": "d191022f5e9bc565fba5c3cf2f045f423e19f315abb4972ef41397b63b8c9179",
+      "time": "2026-12-06T20:58:18"
+    },
+    "a0bec28b30ca698e7cf0e33d51ff910dbace4928abc39ac2056f72f100c517e8|cc=gcc.exe|opt=3|flags=nosc1": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\About_Impor\\Impor 5.17.0\\bootstrap\\imporc_v75.exe",
+      "size": 1102848,
+      "out_sha": "60cb8cc77462b1a16bd0d4367e8877cbde9e8a3d91a5cdcad935e30a9b74aacc",
+      "time": "2026-12-08T20:02:45"
+    },
+    "493f29c787fd10fe3dce04400bc6d2acb9abe68799346cf0a7e11c07a0024ee9|cc=gcc.exe|opt=3|flags=nosc1": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\About_Impor\\Impor 5.17.0\\impor\\imporc_v75b.exe",
+      "size": 1107456,
+      "out_sha": "ec39b5ad908cdcb56dd74ea70df4fb10747a440c3ca938c09c5224bae221b707",
+      "time": "2026-12-08T20:11:42"
+    },
+    "ceb013c23992e7e4dceccf817b974d6e6ff2ac83de2644c5987b74cfcc569d8a|cc=gcc.exe|opt=3|flags=nosc1": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\About_Impor\\Impor 5.17.0\\impor\\imporc_v75c.exe",
+      "size": 1105408,
+      "out_sha": "647e61c33a83b8d5555d7369b1399842e11b9ca959d740862b1cd82a0abd6f0c",
+      "time": "2026-12-08T20:13:36"
+    },
+    "169f74046165323c9f3380c6ea2730f119837f09017f4049bbc929aec8d417fc|cc=gcc.exe|opt=3|flags=nosc1": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\About_Impor\\Impor 5.17.0\\impor\\imporc.exe",
+      "size": 1107968,
+      "out_sha": "9b1f4497e94e820d3ac02e535983a44d631133828308e8a7c8194cedb5f1c757",
+      "time": "2026-12-08T20:28:38"
+    },
+    "a05a0a0060970e369a215c8b74826dbecbfe9c8e82c0c95e29abe55df32bad3d|cc=gcc.exe|opt=3|flags=nosc1": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\About_Impor\\Impor 5.17.0\\impor\\imporc.exe",
+      "size": 1107968,
+      "out_sha": "97f5bd3e904d5722071ea100d26ffe6451735bdafb22b22ab7e71460df399dd1",
+      "time": "2026-12-08T20:30:03"
+    }
+  }
+}

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="Impor 应用图标">
+  <title>Impor 应用图标</title>
+  <rect x="200" y="116" width="720" height="884" rx="30" fill="#BDCDD7"/>
+  <rect x="184" y="100" width="720" height="884" rx="30" fill="#D0DBE2"/>
+  <rect x="168" y="84" width="720" height="884" rx="30" fill="#E4EBF0"/>
+  <rect x="152" y="68" width="720" height="884" rx="30" fill="#FFFFFF" stroke="#C6D1D9" stroke-width="10"/>
+  <circle cx="212" cy="148" r="16" fill="#46B98A"/>
+  <circle cx="256" cy="148" r="16" fill="#9B8CF2"/>
+  <circle cx="300" cy="148" r="16" fill="#C6D1D9"/>
+  <rect x="212" y="196" width="236" height="24" rx="10" fill="#46B98A"/>
+  <rect x="212" y="240" width="176" height="24" rx="10" fill="#9B8CF2"/>
+  <rect x="212" y="284" width="284" height="24" rx="10" fill="#C6D1D9"/>
+  <text x="512" y="536" font-family="Arial, Helvetica, sans-serif" font-weight="700" font-size="178" fill="#1B2840" text-anchor="middle" dominant-baseline="central">Impor</text>
+  <rect x="212" y="680" width="324" height="22" rx="10" fill="#C6D1D9"/>
+  <rect x="212" y="718" width="248" height="22" rx="10" fill="#C6D1D9"/>
+</svg>
