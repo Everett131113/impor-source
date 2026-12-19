@@ -1,0 +1,11 @@
+var a = [0] * 5
+set a[2] = 9
+print(a, len(a))
+var b = [0] * 100000
+var i = 0
+while i < 100000
+    set b[i] = i
+    set i = i + 1
+print(len(b), b[0], b[99999])
+
+@@rt:409480

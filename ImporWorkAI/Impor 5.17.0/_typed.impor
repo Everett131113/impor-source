@@ -1,0 +1,7 @@
+var i: int = 0
+var s: int = 0
+while i < 50000000 {
+  set s = s + i
+  set i = i + 1
+}
+print(s)

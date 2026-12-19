@@ -1,0 +1,5 @@
+def f(x)
+    return x + 1
+print(f(2))
+
+@@rt:417777

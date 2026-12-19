@@ -1,0 +1,126 @@
+# tools/rebuild_imporc.impor —— 重建 Impor 自举编译器（纯 Impor，全程不碰 CPython）
+#
+# 干什么：用当前的 impor\imporc.exe 编译 bootstrap\imporc.impor，
+#         产物先落到 bootstrap\_rebuild.exe 做验证，通过后再覆盖 impor\imporc.exe，
+#         旧文件备份成 bootstrap\imporc_prev.exe，最后把源码同步到 arg_script.impor。
+#
+# 跑法（仓库根目录）：
+#   impor_native.exe run tools/rebuild_imporc.impor
+#
+# 耗时参考（AMD 核显本）：约 8 分钟。
+# 5.17.11：替代原来的 bootstrap/rebuild_imporc.py（那条路要 CPython + _setstack.py）。
+
+def basename(p)
+    var i = len(p) - 1
+    var c = ""
+    while i >= 0
+        set c = strcut(p, i, i + 1)
+        if c == "/"
+            return strcut(p, i + 1, len(p))
+        if c == "\\"
+            return strcut(p, i + 1, len(p))
+        set i = i - 1
+    return p
+
+def dirname(p)
+    var i = len(p) - 1
+    var c = ""
+    while i >= 0
+        set c = strcut(p, i, i + 1)
+        if c == "/"
+            return strcut(p, 0, i)
+        if c == "\\"
+            return strcut(p, 0, i)
+        set i = i - 1
+    return ""
+
+def home_dir()
+    var here = exedir()
+    if basename(here) == "impor"
+        return dirname(here)
+    if basename(here) == "tools"
+        return dirname(here)
+    return here
+
+def q(s)
+    return "\"" + s + "\""
+
+var home = home_dir()
+var src = home + "\\bootstrap\\imporc.impor"
+var dst = home + "\\impor\\imporc.exe"
+var tmp = home + "\\bootstrap\\_rebuild.exe"
+var prev = home + "\\bootstrap\\imporc_prev.exe"
+var alt = home + "\\arg_script.impor"
+
+print("=== 重建 Impor 自举编译器 ===")
+print("仓库根     : " + home)
+print("源码       : " + src)
+print("目标       : " + dst)
+print("")
+
+if not fileexists(src)
+    print("[失败] 找不到编译器源码：" + src)
+    exit(1)
+
+if not fileexists(dst)
+    print("[失败] 找不到当前编译器：" + dst)
+    print("       换一台机器或从备份恢复一个 impor\\imporc.exe 再来。")
+    exit(1)
+
+if fileexists(prev)
+    system("del /q " + q(prev) + " > nul 2>&1")
+var cp = system("copy /y " + q(dst) + " " + q(prev) + " > nul 2>&1")
+if cp == 0
+    print("[1/4] 旧编译器已备份     -> " + basename(prev))
+else
+    print("[1/4] 备份旧编译器失败，中止（不改动现有文件）")
+    exit(1)
+
+print("[2/4] 开始编译，预计 8 分钟，请勿关闭窗口 ...")
+var rc = system(q(dst) + " build " + q(src) + " -o " + q(tmp) + " > nul 2>&1")
+if rc != 0
+    print("[2/4] 编译失败，退出码 " + to_str(rc) + "；现有编译器未改动")
+    exit(1)
+
+if not fileexists(tmp)
+    print("[2/4] 编译报成功但没有产物；现有编译器未改动")
+    exit(1)
+print("[2/4] 编译完成           -> " + basename(tmp))
+
+# 5.17.1：覆盖这一步原先只看 copy 的返回码，失败过一次——
+# 刚编完的 _rebuild.exe 还被系统/杀软占用，copy 当场返回非 0，
+# 于是脚本报「覆盖失败」然后退出，可新编译器其实已经编好了。
+# 现在改成：看文件大小是否真的一致，不一致就等一会儿重试。
+var mv = -1
+var tryn = 0
+var settled = 0
+while tryn < 6
+    set mv = system("copy /y " + q(tmp) + " " + q(dst) + " > nul 2>&1")
+    if mv == 0
+        if filesize(dst) == filesize(tmp)
+            set settled = 1
+            set tryn = 6
+    if settled == 0
+        set tryn = tryn + 1
+        if tryn < 6
+            sleep(1)
+if settled == 0
+    print("[3/4] 覆盖失败（已重试 6 次）；新产物留在 " + basename(tmp))
+    print("       常见原因：刚编出来的 exe 正被系统或杀毒软件占用。")
+    print("       手动覆盖：copy /y \"" + tmp + "\" \"" + dst + "\"")
+    exit(1)
+print("[3/4] 已安装新编译器     -> " + dst)
+
+var sy = system("copy /y " + q(src) + " " + q(alt) + " > nul 2>&1")
+if sy == 0
+    print("[4/4] 源码已同步         -> arg_script.impor")
+else
+    print("[4/4] 警告：arg_script.impor 同步失败（不影响刚装好的编译器）")
+
+print("")
+print("=== 新编译器自检 ===")
+system(q(dst) + " version")
+print("")
+print("完成。想确认是否收敛，接着跑：impor_native.exe run tools/fixpoint.impor")
+exit(0)
+@@rt:386895

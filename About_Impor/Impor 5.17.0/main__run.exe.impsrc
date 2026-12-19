@@ -1,0 +1,17 @@
+# 模块导出类：import 一个模块后直接用它里面的类构造实例。
+# 这条路上曾有五层缺陷（导出表不收集 class、类名指向不存在的符号、
+# rt_cls_ref 不被认成 C 函数、形参类型、类方法被按名去重整段丢掉），
+# 现全部修通，此用例是它的回归护栏。
+import shape
+
+var r = shape.Rect(3, 4)
+print(r.area())
+print(r.perim())
+
+var p = shape.Point(2, 0)
+print(p.dist2())
+print(shape.describe(r))
+
+@@rt:413438
+@@dep:shape:478:class Rect
+    def __init__(self, w: int, h: int:) + " h=" + str(r.h) + " area=" + str(r.area())

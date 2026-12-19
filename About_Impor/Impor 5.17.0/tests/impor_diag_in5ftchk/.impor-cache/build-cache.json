@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "entries": {
+    "992d6dbb362ab9aa1a10324da573cd0838d49b79f9601b35be48018e1de14a53|cc=gcc.exe|opt=3|flags=nosc1": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\About_Impor\\Impor 5.17.0\\tests\\impor_diag_in5ftchk\\e2.exe",
+      "size": 146432,
+      "out_sha": "eb764d6400e439f403df87cdf8068fa714904a3e2dfa86a6da56baca1ad363fd",
+      "time": "2026-12-08T20:11:09"
+    }
+  }
+}

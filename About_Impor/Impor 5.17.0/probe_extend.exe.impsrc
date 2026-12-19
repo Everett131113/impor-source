@@ -1,0 +1,8 @@
+var a = []
+var i = 0
+while i < 3
+    a.extend([i, i + 10])
+    i += 1
+print(a, len(a))
+
+@@rt:409480

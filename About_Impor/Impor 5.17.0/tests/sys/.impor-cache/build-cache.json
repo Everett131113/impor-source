@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "entries": {
+    "2bae9ebefb9ddcb7aa5bc7ff67df4aff966c3cb149fc15f717248d4f92064910|cc=gcc.exe|opt=3|flags=nosc1": {
+      "out": "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\About_Impor\\Impor 5.17.0\\build\\hello_c.exe",
+      "size": 129536,
+      "out_sha": "ac08c38eecc73573506068d9ef821ffdccc5af299d2ab8d83e2fb7fd1d2a8cdc",
+      "time": "2026-12-10T20:47:29"
+    }
+  }
+}

@@ -1,0 +1,283 @@
+# tools/imporlib.impor —— 把 Impor 源码编译成 C ABI 共享库（--lib）
+#
+# 用法：
+#   tools\imporlib.exe <源.impor> [-o 输出.dll]
+#
+# 做法（不改动编译器，全用随包工具链）：
+#   1. impor_native.exe ir <源> 拿到生成的 C（含运行库）
+#   2. 扫描源码里的 export def，生成 __declspec(dllexport) 的 C ABI 包装
+#   3. 用随包 x86_64-win32-tcc.exe -shared 链接成 DLL
+#
+# 类型映射：int -> long long，float -> double，str -> const char *，bool -> int
+
+def basename(p)
+    var i = len(p) - 1
+    var c = ""
+    while i >= 0
+        set c = strcut(p, i, i + 1)
+        if c == "/"
+            return strcut(p, i + 1, len(p))
+        if c == "\\"
+            return strcut(p, i + 1, len(p))
+        set i = i - 1
+    return p
+
+def dirname(p)
+    var i = len(p) - 1
+    var c = ""
+    while i >= 0
+        set c = strcut(p, i, i + 1)
+        if c == "/"
+            return strcut(p, 0, i)
+        if c == "\\"
+            return strcut(p, 0, i)
+        set i = i - 1
+    return ""
+
+def stem(p)
+    var b = basename(p)
+    var i = len(b) - 1
+    while i >= 0
+        if strcut(b, i, i + 1) == "."
+            return strcut(b, 0, i)
+        set i = i - 1
+    return b
+
+def home_dir()
+    var here = exedir()
+    if basename(here) == "impor"
+        return dirname(here)
+    if basename(here) == "tools"
+        return dirname(here)
+    return here
+
+def q(s)
+    return "\"" + s + "\""
+
+def ltrim(s)
+    var i = 0
+    while i < len(s)
+        var c = strcut(s, i, i + 1)
+        if c == " " or c == "\t" or c == "\r"
+            set i = i + 1
+        else
+            return strcut(s, i, len(s))
+    return ""
+
+def rtrim(s)
+    var j = len(s)
+    while j > 0
+        var c = strcut(s, j - 1, j)
+        if c == " " or c == "\t" or c == "\r"
+            set j = j - 1
+        else
+            return strcut(s, 0, j)
+    return ""
+
+def trim(s)
+    return rtrim(ltrim(s))
+
+def split_lines(s)
+    var out = []
+    var rest = s
+    while len(rest) > 0
+        var p = strfind(rest, "\n")
+        if p < 0
+            set out = out + [rest]
+            set rest = ""
+        else
+            set out = out + [strcut(rest, 0, p)]
+            set rest = strcut(rest, p + 1, len(rest))
+    return out
+
+def split_commas(s)
+    var out = []
+    var rest = s
+    while len(rest) > 0
+        var p = strfind(rest, ",")
+        if p < 0
+            set out = out + [rest]
+            set rest = ""
+        else
+            set out = out + [strcut(rest, 0, p)]
+            set rest = strcut(rest, p + 1, len(rest))
+    return out
+
+def param_type(seg)
+    var p = strfind(seg, ":")
+    if p < 0
+        return "int"
+    return trim(strcut(seg, p + 1, len(seg)))
+
+def map_ctype(t)
+    if t == "int"
+        return "long long"
+    if t == "float"
+        return "double"
+    if t == "str"
+        return "const char *"
+    if t == "bool"
+        return "int"
+    return "long long"
+
+def to_val(t, p)
+    if t == "str"
+        return "v_str(" + p + " ? " + p + " : \"\")"
+    if t == "float"
+        return "v_float(" + p + ")"
+    if t == "bool"
+        return "v_bool(" + p + ")"
+    return "v_int(" + p + ")"
+
+# ---------- 主流程 ----------
+
+var av = args()
+if len(av) < 1
+    print("用法: imporlib <源.impor> [-o 输出.dll]")
+    exit(2)
+
+var src = av[0]
+var outdll = ""
+var i = 1
+while i < len(av)
+    if av[i] == "-o" and i + 1 < len(av)
+        set outdll = av[i + 1]
+        set i = i + 2
+    else
+        set i = i + 1
+
+var home = home_dir()
+if not fileexists(src)
+    print("[失败] 找不到源文件：" + src)
+    exit(1)
+
+var d = dirname(src)
+if len(d) == 0
+    set d = "."
+var st = stem(src)
+if len(outdll) == 0
+    set outdll = d + "\\" + st + ".dll"
+
+var cache = d + "\\.impor-cache"
+if not fileexists(cache)
+    system("mkdir " + q(cache) + " > nul 2>&1")
+var rawc = cache + "\\_lib_" + st + ".raw.c"
+var cout = cache + "\\_lib_" + st + ".c"
+var imporna = home + "\\impor_native.exe"
+var tcc = home + "\\impor\\tcc\\win32\\x86_64-win32-tcc.exe"
+
+print("=== imporlib ===")
+print("源文件 : " + src)
+print("输出   : " + outdll)
+
+if not fileexists(imporna)
+    print("[失败] 找不到 impor_native.exe：" + imporna)
+    exit(1)
+if not fileexists(tcc)
+    print("[失败] 找不到 64 位 tcc：" + tcc)
+    exit(1)
+
+var rc0 = system(q(imporna) + " ir " + q(src) + " --head 400000 > " + q(rawc) + " 2>&1")
+if not fileexists(rawc)
+    print("[失败] 生成 C 失败")
+    exit(1)
+
+var text = fileread(rawc)
+var p0 = strfind(text, "/*")
+if p0 < 0
+    print("[失败] 生成的 C 不合法（没有找到注释头）")
+    exit(1)
+var body = strcut(text, p0, len(text))
+
+# ---------- 从源码里抽 export def，生成导出层 ----------
+
+var srct = fileread(src)
+var lines = split_lines(srct)
+
+var ex = "\n/* ===== Impor --lib 导出层（imporlib 生成，勿手改） ===== */\n"
+set ex = ex + "#ifdef _WIN32\n"
+set ex = ex + "#define IMPOR_API __declspec(dllexport)\n"
+set ex = ex + "#else\n"
+set ex = ex + "#define IMPOR_API __attribute__((visibility(\"default\")))\n"
+set ex = ex + "#endif\n"
+
+var nfn = 0
+for ln in lines
+    var t = trim(ln)
+    if strfind(t, "export def ") == 0
+        var rest = strcut(t, 11, len(t))
+        var lp = strfind(rest, "(")
+        var rp = strfind(rest, ")")
+        if lp > 0 and rp > lp
+            var name = trim(strcut(rest, 0, lp))
+            var plist = strcut(rest, lp + 1, rp)
+            var after = strcut(rest, rp + 1, len(rest))
+            var ret = "int"
+            var ap = strfind(after, "->")
+            if ap >= 0
+                var rt = trim(strcut(after, ap + 2, len(after)))
+                var bp = strfind(rt, "{")
+                if bp >= 0
+                    set rt = trim(strcut(rt, 0, bp))
+                set ret = rt
+
+            var segs = split_commas(plist)
+            var ptypes = []
+            for sg in segs
+                set ptypes = ptypes + [param_type(sg)]
+
+            var adecl = ""
+            var acall = ""
+            var k = 0
+            for pt in ptypes
+                var cn = "p" + to_str(k)
+                if k > 0
+                    set adecl = adecl + ", "
+                    set acall = acall + ", "
+                set adecl = adecl + map_ctype(pt) + " " + cn
+                set acall = acall + to_val(pt, cn)
+                set k = k + 1
+
+            var fn = "\nIMPOR_API "
+            if ret == "void"
+                set fn = fn + "void impor_" + name + "(" + adecl + ") {\n"
+                set fn = fn + "    c_" + name + "(" + acall + ");\n"
+            else
+                set fn = fn + map_ctype(ret) + " impor_" + name + "(" + adecl + ") {\n"
+                if ret == "str"
+                    set fn = fn + "    static char buf_" + name + "[4096];\n"
+                    set fn = fn + "    Val r = c_" + name + "(" + acall + ");\n"
+                    set fn = fn + "    const char *s = rt_str_of(r); size_t n = strlen(s);\n"
+                    set fn = fn + "    if (n >= sizeof buf_" + name + ") n = sizeof buf_" + name + " - 1;\n"
+                    set fn = fn + "    memcpy(buf_" + name + ", s, n); buf_" + name + "[n] = 0;\n"
+                    set fn = fn + "    return buf_" + name + ";\n"
+                else
+                    set fn = fn + "    Val r = c_" + name + "(" + acall + ");\n"
+                    if ret == "float"
+                        set fn = fn + "    return r.f;\n"
+                    else
+                        if ret == "bool"
+                            set fn = fn + "    return r.i ? 1 : 0;\n"
+                        else
+                            set fn = fn + "    return r.i;\n"
+            set fn = fn + "}\n"
+            set ex = ex + fn
+            set nfn = nfn + 1
+
+if nfn == 0
+    print("[失败] 源码里没有 export def，无法生成导出层")
+    exit(1)
+
+filewrite(cout, body + ex)
+print("[1/3] 生成包装 C -> " + cout)
+
+var rc1 = system(q(tcc) + " -shared -o " + q(outdll) + " " + q(cout))
+if fileexists(outdll)
+    print("[2/3] tcc -shared 完成")
+    print("[3/3] 已生成 " + outdll)
+    print("导出函数 " + to_str(nfn) + " 个（impor_<名字>）")
+    exit(0)
+
+print("[失败] tcc 链接失败，退出码 " + to_str(rc1))
+exit(1)
+@@rt:382250

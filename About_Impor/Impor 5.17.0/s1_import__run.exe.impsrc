@@ -1,0 +1,9 @@
+import std.sort
+print(std.sort.sort([3,1,2]))
+
+@@rt:391910
+@@dep:std.sort:1442:// std/sort.impor — 排序与查找（纯 Impor 实现，不改动入参）
+// 使:t
+export sort_by
+export search
+export is_sorted
