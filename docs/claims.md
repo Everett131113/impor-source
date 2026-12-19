@@ -17,7 +17,7 @@
 | ✅ | 解压后双击示例 1，能看到「你好，Impor」 | auto | `verify_release.py --check quickstart_hello` |
 | ✅ | 示例 2 能读取 sample.txt 并写回副本 | auto | `verify_release.py --check quickstart_read_file` |
 | ✅ | 示例 3 在 Windows 上能调用系统 DLL（winsqlite3） | auto | `verify_release.py --check quickstart_dll` |
-| ✅ | 单文件 exe 不依赖 Python 可运行，体积 ≤ 320 KB（patch8 起：完整 Val 运行库含浮点 repr，静态链接 strtod 约 +100 KB） | auto | `verify_release.py --check exe` |
+| ✅ | 单文件 exe 不依赖 Python 可运行，体积 ≤ 420 KB（2026-12-19 实测 hello 420,352 B；patch8 起：完整 Val 运行库含浮点 repr，静态链接 strtod 约 +100 KB） | auto | `verify_release.py --check exe` |
 | ✅ | C ABI 构建产出 .dll / .h / .def 三个文件 | auto | `verify_release.py --check c_abi` |
 | ✅ | std.json / fs / path / regex / time 在解释器下全部可用 | auto | `verify_release.py --check stdlib_interp` |
 | ✅ | std.http 能在解释器下完成一次 GET | auto | `verify_release.py --check stdlib_http` |

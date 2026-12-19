@@ -237,7 +237,7 @@ print(asc)
 
 反序用 `arrsort(xs, true)` 的形式同样原地生效。降序也可以复制后自己反着读：`for i in range(len(asc) - 1, -1, -1)`。
 
-验证方式（两套都得 100%）：`impor_native.exe test` 应 153/153；`ai/eval/run.ps1` 两个后端当前 30/30。
+验证方式（两套都得 100%）：`impor_native.exe test` 应 154/154；`ai/eval/run.ps1` 两个后端当前 30/30。
 
 ---
 
