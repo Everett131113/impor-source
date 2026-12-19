@@ -1,0 +1,10 @@
+{"impor_ast":1,"meta":{"gen":"hand","task":"smoke"},"body":[
+ {"k":"var","name":"total","v":{"k":"int","v":0}},
+ {"k":"for","name":"i","seq":{"k":"list","v":[{"k":"int","v":1},{"k":"int","v":2},{"k":"int","v":3}]},"body":[
+   {"k":"assign","name":"total","v":{"k":"bin","op":"+","l":{"k":"name","v":"total"},"r":{"k":"name","v":"i"}}}
+ ]},
+ {"k":"expr","v":{"k":"call","fn":{"k":"name","v":"print"},"args":[{"k":"name","v":"total"}]}},
+ {"k":"if","c":{"k":"cmp","op":"==","l":{"k":"name","v":"total"},"r":{"k":"int","v":6}},
+   "then":[{"k":"expr","v":{"k":"call","fn":{"k":"name","v":"print"},"args":[{"k":"str","v":"ok"}]}}],
+   "else":[{"k":"expr","v":{"k":"call","fn":{"k":"name","v":"print"},"args":[{"k":"str","v":"bad"}]}}]}
+]}

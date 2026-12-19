@@ -1,0 +1,15 @@
+// test_thread_err2.imp —— 验证 join 抛回来的错能否被 try/catch 接住
+
+def bad() {
+    var x = "abc" + 1
+    return x
+}
+
+var h = thread_spawn(bad)
+try {
+    var r = thread_join(h)
+    print("no_error", r)
+} catch e {
+    print("caught", e)
+}
+print("alive_after", true)

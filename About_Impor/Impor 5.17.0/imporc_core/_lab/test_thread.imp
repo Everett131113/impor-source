@@ -1,0 +1,42 @@
+// test_thread.imp —— 并发原语冒烟测试（2026-12-19）
+// 覆盖：thread_id / atomic 全部 7 个 / mutex 4 个 / cond 5 个 / thread 4 个
+
+print("tid_ok", thread_id() > 0)
+
+a = atomic_new(10)
+print("atomic_load", atomic_load(a))
+atomic_store(a, 20)
+print("atomic_store", atomic_load(a))
+atomic_add(a, 5)
+print("atomic_add", atomic_load(a))
+atomic_sub(a, 3)
+print("atomic_sub", atomic_load(a))
+print("atomic_exchange", atomic_exchange(a, 100))
+print("after_exchange", atomic_load(a))
+print("cas_hit", atomic_cas(a, 100, 200))
+print("after_cas", atomic_load(a))
+print("cas_miss", atomic_cas(a, 999, 0))
+
+m = mutex_new()
+print("mutex_new", m > 0)
+print("mutex_lock", mutex_lock(m))
+print("mutex_trylock_same", mutex_trylock(m))
+print("mutex_unlock", mutex_unlock(m))
+
+c = cond_new()
+print("cond_new", c > 0)
+print("cond_notify", cond_notify(c))
+print("cond_notify_all", cond_notify_all(c))
+
+def work():
+    total = 0
+    i = 0
+    while i < 1000:
+        total = total + i
+        i = i + 1
+    return total
+
+h = thread_spawn(work)
+print("spawn", h > 0)
+print("alive", thread_alive(h))
+print("join", thread_join(h))

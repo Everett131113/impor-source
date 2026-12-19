@@ -1,0 +1,20 @@
+// test_thread_churn.imp —— 区间槽复用压力（2026-12-19）
+// 串行 spawn/join 600 次，超过 IMP_MAX_RANGES(512)：若 detach 没归还槽，
+// 第 512 次之后会退化到共用主线程区间，行为就会出错。
+
+def w() {
+    var t = 0
+    var i = 0
+    while i < 100 { t = t + i; i = i + 1 }
+    return t
+}
+
+var i = 0
+var sum = 0
+while i < 600 {
+    var h = thread_spawn(w)
+    sum = sum + thread_join(h)
+    i = i + 1
+}
+print("sum", sum)
+print("ok", sum == 600 * 4950)

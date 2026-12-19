@@ -1,0 +1,4 @@
+var d = {"k1": 3, "k2": 7}
+print(len(d))
+print(2)
+print(10)

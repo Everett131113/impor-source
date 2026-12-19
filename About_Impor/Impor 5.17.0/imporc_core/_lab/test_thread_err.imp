@@ -1,0 +1,11 @@
+// test_thread_err.imp —— 子线程异常契约测试（2026-12-19）
+// 预期：worker 里的 TypeError 被 join 抛回主线程，主进程 exit=1，且不崩溃。
+
+def bad():
+    x = "abc" + 1
+    return x
+
+h = thread_spawn(bad)
+print("spawned", h > 0)
+r = thread_join(h)
+print("不应到达这里", r)

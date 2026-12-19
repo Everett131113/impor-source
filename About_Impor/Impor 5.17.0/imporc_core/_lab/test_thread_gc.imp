@@ -1,0 +1,28 @@
+// test_thread_gc.imp —— 线程与 GC 的交互压力测试（2026-12-19）
+// 目的：worker 里大量分配对象后，主线程继续分配并触发 GC，
+// 验证扫根区间已正确恢复成主线程的栈（否则会扫已释放内存 → 崩溃或丢对象）。
+
+def worker() {
+    var total = 0
+    var i = 0
+    while i < 20000 {
+        var s = "x" + to_str(i)
+        total = total + len(s)
+        i = i + 1
+    }
+    return total
+}
+
+var h = thread_spawn(worker)
+var r = thread_join(h)
+print("join", r)
+
+var acc = 0
+var j = 0
+while j < 20000 {
+    var s2 = "y" + to_str(j)
+    acc = acc + len(s2)
+    j = j + 1
+}
+print("acc", acc)
+print("ok", acc == r)

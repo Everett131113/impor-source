@@ -1,0 +1,13 @@
+def level(s)
+    if s >= 90
+        return "A"
+    if s >= 60
+        return "B"
+    return "C"
+
+var rows = [{"name": "a", "score": 95}, {"name": "b", "score": 72}, {"name": "c", "score": 41}, {"name": "d", "score": 60}]
+var counts = {"A": 0, "B": 0, "C": 0}
+for r in rows
+    var lv = level(r["score"])
+    counts[lv] = counts[lv] + 1
+print("A=" + str(counts["A"]) + " B=" + str(counts["B"]) + " C=" + str(counts["C"]))

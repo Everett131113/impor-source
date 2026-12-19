@@ -1,0 +1,48 @@
+// test_thread_multi.imp —— 4 个线程同时存活（2026-12-19）
+// 每个线程各自建独立 ImpVm、跑自己的循环，全部 join 后核对结果。
+
+def w0() {
+    var t = 0
+    var i = 0
+    while i < 5000 { t = t + i; i = i + 1 }
+    return t
+}
+def w1() {
+    var t = 0
+    var i = 0
+    while i < 5001 { t = t + i; i = i + 1 }
+    return t
+}
+def w2() {
+    var t = 0
+    var i = 0
+    while i < 5002 { t = t + i; i = i + 1 }
+    return t
+}
+def w3() {
+    var t = 0
+    var i = 0
+    while i < 5003 { t = t + i; i = i + 1 }
+    return t
+}
+
+var h0 = thread_spawn(w0)
+var h1 = thread_spawn(w1)
+var h2 = thread_spawn(w2)
+var h3 = thread_spawn(w3)
+
+print("handles", h0 > 0, h1 > 0, h2 > 0, h3 > 0)
+
+var r0 = thread_join(h0)
+var r1 = thread_join(h1)
+var r2 = thread_join(h2)
+var r3 = thread_join(h3)
+
+print("r0", r0)
+print("r1", r1)
+print("r2", r2)
+print("r3", r3)
+
+var sum = r0 + r1 + r2 + r3
+print("sum", sum)
+print("ok", sum == 5000*4999/2 + 5001*5000/2 + 5002*5001/2 + 5003*5002/2)
