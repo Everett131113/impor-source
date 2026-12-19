@@ -934,11 +934,11 @@ static void rt_depth_enter(void) {
     /* 生成器/协程跑在另一条栈上：地址差大得离谱就不是同一个栈，重新取基准 */
     if (used > (8L * 1024L * 1024L)) { tls->stack_anchor = &probe; return; }
     if (used > IMPOR_STACK_BUDGET) {
-        fprintf(stderr,
-                "impor: 运行错误: RecursionError: 递归过深：超出解释器栈上限"
-                "（默认约 3200 层，可用 --max-depth 调整）。请改用循环/迭代实现，"
-                "或减少递归深度 [E1011]\n");
-        rt_print_snippet();
+        /* 5.19.3：这里原来自己打一行纯文本就 exit，绕过了统一错误出口——
+           没有「为什么/修复/文档」，也没有调用栈，和 E1011 是同一个病却两套出口。
+           现在走 rt_report_abort，与 trace_push 的 2048 层上限同一条路。 */
+        rt_report_abort("RecursionError: 递归过深：超出解释器栈上限"
+                        "（默认约 3200 层，可用 --max-depth 调整）");
         fflush(stderr);
         exit(1);
     }
@@ -992,10 +992,19 @@ static const char *rt_diag_fix(const char *t) {
     return "检查该行的输入与状态；若怀疑是编译器内部问题，设 IMPOR_DEBUG=1 查看完整调试栈。";
 }
 
+/* 5.19.3：递归上限的出口。栈里只留 128 帧（除了内存），所以「省略 N 层」里的 N
+   是相对 128 算的；真实深度得单独报出来，否则读者会以为只递归了 128 层。 */
+static void rt_depth_die(int depth) {
+    char buf[160];
+    snprintf(buf, sizeof(buf), "RecursionError: 调用栈过深（实际 %d 层，上限 2048）", depth);
+    rt_report_abort(buf);
+    fflush(stderr);
+    exit(1);
+}
 static void rt_trace_push(const char *name, int line) {
     RtTls *_tt = rt_tls();
     if (++_tt->depth > 2048)
-        rt_abort("RecursionError: 调用栈过深（2048 层，上限 2048）");
+        rt_depth_die(_tt->depth);
     if (_tt->trace_n < 128) {
         _tt->trace[_tt->trace_n] = name ? name : "?";
         _tt->trace_line[_tt->trace_n] = line;
@@ -1012,7 +1021,7 @@ static void rt_trace_pop(void) {
    改成各取一次（内联到调用点，连函数调用也省掉），行为完全一样。 */
 #define rt_trace_push(nm, ln) do { RtTls *_tt = rt_tls(); \
     if (++_tt->depth > 2048) \
-        rt_abort("RecursionError: 调用栈过深（2048 层，上限 2048）"); \
+        rt_depth_die(_tt->depth); \
     if (_tt->trace_n < 128) { _tt->trace[_tt->trace_n] = (nm) ? (nm) : "?"; \
         _tt->trace_line[_tt->trace_n] = (ln); _tt->trace_n++; } } while (0)
 #define rt_trace_pop() do { RtTls *_tt = rt_tls(); if (_tt->depth > 0) _tt->depth--; if (_tt->trace_n > 0) _tt->trace_n--; } while (0)
