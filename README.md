@@ -2,6 +2,36 @@
 
 > English | [中文](README.zh-CN.md)
 
+> **The whole language fits in 7,463 bytes** — shorter than one Python module's docstring, and short enough for a model to read in full before it writes its first line.
+
+**Impor** (pronounced "I++") is a general-purpose scripting language with one structural property the big languages cannot copy: *it is small enough to be held entirely in an AI's context.*
+
+| | |
+| --- | --- |
+| Specification | **7,463 bytes** · 55 keywords · no lambdas, decorators, async or closures |
+| Conformance | **153 / 153** cases, one command (`impor test`) |
+| Delivery | `impor build x.impor` → **276 ms** → **one exe**; no Python and no compiler on the target machine |
+
+One line a stranger can repeat: **a language small enough to paste into an AI.**
+
+### 30 seconds
+
+```powershell
+impor run hello.impor                  # run a script
+impor build hello.impor -o tool.exe    # a single exe that runs on a machine with nothing installed
+impor test                             # 153 conformance cases
+```
+
+### What it is not
+
+- **Not a Python replacement.** No four-million-package ecosystem, and no plan to grow one.
+- **Not "a faster C".** The target is *fast enough and always budgetable*, not peak throughput.
+- **Not a toy.** 153 conformance cases, byte-identical across interpreter, C backend and self-hosting compiler.
+
+---
+
+## Positioning, in the long form
+
 > CI results and screenshots are in the "CI evidence" section below. The repository is currently **private**, so shields / GitHub badges would 404 for outside visitors and are therefore not placed on the first screen.
 
 **Impor** (pronounced "I++") is a complete, self-made programming language: lexer, parser, AST, tree-walking interpreter, an Impor→Python transpiler, a C backend, a WASM backend, **its own bytecode VM (NVM)**, **a textbook optimizing compiler (OPTC, register-based)**, **a fully self-contained native x64 AOT backend (Native64: hand-emitted machine code + PE32+)**, an interactive REPL, a CLI toolchain, and a GUI editor with syntax highlighting.

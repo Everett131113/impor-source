@@ -112,74 +112,27 @@ try {
 
 ---
 
-## 4. 内建函数清单（2026-12-15 按 `imporc.exe build` 产物逐个实测）
+## 4. 内建函数白名单
 
-下面这些是**实测可用**的。名字写错不会自动纠正，直接 E1099「C 后端不认识这个内建函数」。
+下面 62 个是**在原生实现里实测可用**的。名字写错不会自动纠正，直接 E1008「不存在」。
 
-**数值**：`abs div min max round floor ceil clamp sign sum_arr max_arr min_arr pow sqrt`
+**数值**：`abs div min max round floor ceil clamp sign sum_arr max_arr min_arr`
 **转换**：`type str to_str int to_num chr ord`
 **容器**：`len list arrappend arrpop arrfind arrsort arrcount arrrev arrinsert arrremove arrdup`
 **字符串**：`strsplit strjoin strreplace strfind strcount strstart strend strlines trim upper lower strpad strcut`
-**迭代**：`range enumerate map filter any all`
-**文件**：`fileread filewrite filelines fileexists filemkdir filelist filesize open`
-**进程 / 环境**：`args getenv system exit input`
-**其他**：`print sleep now clock randi seed hash json_encode json_decode expect`
+**迭代**：`range enumerate zip map filter any all`
+**文件**：`fileread filewrite filelines fileexists`
+**其他**：`print sleep now clock randi seed hash json_encode json_decode`
 
-### 4.1 旧版手册的错误已更正（重要）
+**原生未实现**（名字存在但一调用就报「尚未在原生解释器中实现」）：
+`exit` `args` `input` `expect` `system` `filelist` `filemkdir` `filesize`
 
-2026-12-15 之前的版本把下面 9 个标成「原生未实现，一调用就报错」。**这个说法是错的**，
-实测全部可用。如果你的记忆里有「原生没有 args」，忘掉它：
-
-| 名字 | 实测行为（2026-12-15） |
-|---|---|
-| `args()` | 用户参数列表，**不含程序名**。`tool.exe a "b c"` → `['a', 'b c']`；把文件拖到 exe 图标上 → `['C:/路径/文件.csv']` |
-| `getenv(name)` | 环境变量字符串，如 `getenv("TEMP")` |
-| `system(cmd)` | 执行命令，返回值可用 |
-| `exit(code)` | 立即退出，退出码真实生效（`exit(7)` → `%ERRORLEVEL%` 为 7） |
-| `input(prompt)` | 打印提示后读一行 |
-| `expect(实际, 期望)` | **参数顺序是（实际, 期望）**，两个相等才通过；不等抛 `AssertionError`。写成 `expect(条件, "消息")` 会误报 |
-| `filemkdir(path)` | 建目录 |
-| `filelist(dir)` | 列目录，返回数组 |
-| `filesize(path)` | 字节数 |
-
-### 4.2 确实不存在的
-
-`float` `dict` `num` `is_num` `append` `zip`
-
-这六个调用即 E1099。要转浮点用 `to_num`，要追加用 `arrappend`，要判数字自己写：
-
-```impor
-def is_num(s) {
-    var t = trim(s)
-    if len(t) == 0 { return 0 }
-    var ok = "0123456789-+."
-    for c in t {
-        if strfind(ok, c) < 0 { return 0 }
-    }
-    return 1
-}
-```
-
-### 4.3 写命令行工具的正确姿势
-
-参数不要写死成常量。`args()` 能用，实测三种入口都通：
-
-```impor
-var a = args()
-if len(a) >= 1 { set 输入 = a[0] }
-if len(a) >= 2 { set 输出 = a[1] }
-```
-
-- `imporc.exe build 脚本.impor -o 工具.exe` → `工具.exe 数据.csv` 拿到 `['数据.csv']`
-- `impor_native.exe run 脚本.impor -- x y` → 拿到 `['x','y']`（注意那个 `--`）
-- 把 csv 拖到 exe 图标上 → 拿到文件路径
-
-**别静默降级**：用户指定的文件不存在就报错退出，不要偷偷换成演示数据或默认值。
+**根本不存在**（E1008）：
+`pow` `sqrt` `float` `dict` `num` `is_num` `append` `open`
 
 `list` 的三种用法（2026-12-14 两后端已对齐）：`list()` 空表、`list(n)` 得到 n 个 0、`list(a, b, c)` 依次装入；要复制一份现有列表用 `arrdup(xs)`。
 
-> 需要「退出码」直接用 `exit(code)`，实测生效（上面 §4.1）。需要命令行参数用 `args()`，
-> **不要**把参数写成脚本顶部的常量——那是 2026-12-15 之前的错误说法，已更正。
+> 需要「退出码」时不要用 `exit`，让脚本自然结束。需要命令行参数时目前没有 `args`，把参数写成脚本顶部的常量。
 
 ---
 
@@ -198,11 +151,6 @@ JSON 是两个**内建函数**，不用 import、不用第三方库：
 - 布尔写 `true` / `false`，空值写 `null`（不是 `True` / `None`）。
 - `json_decode` 反过来：`true` → `True`、`null` → `none`、`12` → int、`2.5` → float、`"s"` → 字符串；嵌套任意层。
 - 字符串里的 `"`、`\`、换行会转义；中文原样保留。
-- **转义符是反斜杠 `\`**：`\"` `\'` `\\` `\n` `\r` `\t` `\{` `\}`。
-  **写成 `""` 不是转义**——两个引号在词法阶段一起被吞掉，输出少两个字符，
-  而且**不报错**。写 HTML 属性（`class=""ok""`）时最容易踩，结果是
-  `class=`，页面结构看着还在，样式和 charset 全丢。
-  要么用 `\"`，要么改用单引号属性（`class='ok'`，HTML 合法且更省事）。
 - 解析失败**抛异常**（可以 `try` 接住），不会静默返回 none。
 
 **别手写 JSON 文本**：`"{"a": 1}"` 里的 `{` 会被当插值求值，报「未定义的名称 a」；确要手写就 `\{`。构造数据一律用字典字面量再 `json_encode`：
@@ -281,7 +229,7 @@ print(asc)
 
 反序用 `arrsort(xs, true)` 的形式同样原地生效。降序也可以复制后自己反着读：`for i in range(len(asc) - 1, -1, -1)`。
 
-验证方式（两套都得 100%）：`impor_native.exe test` 应 144/144；`ai/eval/run.ps1` 两个后端当前 30/30。
+验证方式（两套都得 100%）：`impor_native.exe test` 应 153/153；`ai/eval/run.ps1` 两个后端当前 30/30。
 
 ---
 

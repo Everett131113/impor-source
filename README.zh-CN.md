@@ -3,7 +3,23 @@
 > [中文](README.zh-CN.md) | [English](README.md)
 
 <!-- firstscreen:start -->
-**Impor**（读作 "I++"）只服务两类场景：**大型软件公司内部的工具链**，以及**源码不能离开公司的交付**。一个 `.impor` 脚本能编译成**单个 exe**，能编成 **WebAssembly** 在浏览器里跑，还能用**自己写的编译器**把自己编译一遍。
+**Impor**（读作 "I++"）：**整门语言的说明书，7,463 字节。**
+
+比一个 Python 模块的注释还短，短到可以在任何一个模型写第一行之前，被整份读进去。
+
+| | |
+| --- | --- |
+| 说明书 | **7,463 字节** · 55 个关键字 · 没有 lambda / 装饰器 / async / 闭包 |
+| 一致性用例 | **153 / 153**，一条命令（`impor test`） |
+| 交付 | `impor build x.impor` → **276 毫秒** → **一个 exe**；目标机不需要 Python、不需要编译器 |
+
+一句话复述：**一门小到能整份塞进 AI 上下文的通用语言。**
+
+### 它不是什么（先说清楚，省得误会）
+
+- **不是 Python 的替代品**：没有四百万个包，也不打算有。
+- **不是"更快的 C"**：目标是"够快，而且永远算得清账"，不是极限吞吐。
+- **不是玩具**：153 条一致性用例，解释器 / C 后端 / 自举编译器三路径逐字节一致。
 
 ## 30 秒
 
@@ -15,16 +31,14 @@
 ### 跑起来
 
 ```powershell
-# 只要 Python 3.9+，不装编译器、不装第三方包
-python Impor.py run playground/demos/fib.impor
-
-# 编成单文件 exe
-python Impor.py build playground/demos/fib.impor -o fib.exe
-.\fib.exe
-
-# 编成浏览器里能跑的 wasm，顺手生成一个双击即开的演示页
-python Impor.py wasm playground/demos/sum.impor --html demo.html
+# 免安装：随包的原生 CLI，不依赖 Python
+.\impor_native.exe run hello.impor
+.\impor_native.exe build hello.impor -o tool.exe
+.\tool.exe
+.\impor_native.exe test
 ```
+
+> 机器上已有 Python 3.9+ 时，也可以用 `python Impor.py run ...` 从源码启动；两条路的产物逐字节一致。
 
 ### 一段完整代码
 

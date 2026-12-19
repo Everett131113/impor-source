@@ -108,8 +108,12 @@ var gnextabs = 0 # 下一个 class 是否由 abstract 修饰
 # 完全遮住，是 imporc 编译自身慢、并撞 E1013 内存不足的主因。删掉自定义版本后，
 # 全仓 strfind 调用直接落到原生实现（字符下标，未找到返回 -1，语义不变）。
 
-def mi_eol(s, from)
-    var p = strfind(s, "\n", from)
+# 5.19：参数名必须避开 5.17 的保留字。`from` 在 VM 的 parser 里是保留字
+# （from 模块 import 符号），Python 侧那套旧解析器把它当普通标识符 ——
+# 于是同一份 imporc.impor 在 VM 上第 111 行就报「参数名不合法」，
+# 自举编译器永远跑不到 VM 上。这里改成 start，位置调用点不受影响。
+def mi_eol(s, start)
+    var p = strfind(s, "\n", start)
     if p < 0
         return len(s)
     return p
@@ -513,6 +517,27 @@ def env_count(gl)
         set i = i + 1
     return n
 
+def mi_merge_names(a, b)
+    # 5.19：两层以上嵌套 def 的捕获链。a、b 都是 "x|y|" 形式的名字表，
+    # 把 b 里不在 a 的名字追加到 a 后面。同名只留一份——否则闭包序言会为
+    # 同一个名字生成两个 Val *c_x，tcc 直接报重定义。
+    var out = a
+    var n = len(b)
+    var cur = ""
+    var i = 0
+    while i <= n
+        var ch = "|"
+        if i < n
+            set ch = strcut(b, i, i + 1)
+        if ch == "|"
+            if len(cur) > 0 and list_has(out, cur) == 0
+                set out = out + cur + "|"
+            set cur = ""
+        else
+            set cur = cur + ch
+        set i = i + 1
+    return out
+
 def call_expr(target, args, narg)
     # 通过函数值调用：rt_call(target, 参数数组, 个数)
     set gcalln = gcalln + 1
@@ -743,6 +768,10 @@ def mi_brace_to_indent(s)
     var lits = 0
     var i = 0
     var n = len(s)
+    # 5.22：空块 `{` 紧跟 `}` 时，花括号剥掉后这一块什么语句都没有，缩进层级会直接掉回去，
+    # 块入口就收到一个多出来的 DED —— 顶层的 `var` 被当成函数局部，后续全部错位。
+    # 这里记下"刚开了一个块、块体还空着"，遇到立刻闭合的行就在块体层补一条 pass 占位。
+    var pending_pass = -1
     while i < n
         var eol = mi_eol(s, i)
         var line = strcut(s, i, eol)
@@ -833,6 +862,16 @@ def mi_brace_to_indent(s)
         while k < total
             set ind = ind + " "
             set k = k + 1
+        if closes > 0 and pending_pass >= 0
+            # 空块：块体层补一条 pass，别让缩进层级塌掉
+            var indp = ""
+            var kp = 0
+            while kp < pending_pass
+                set indp = indp + " "
+                set kp = kp + 1
+            set obuf = obuf + indp + "pass\n"
+            set obufn = obufn + len(indp) + 5
+            set pending_pass = -1
         if len(body) > 0
             set obuf = obuf + ind + body + "\n"
             set obufn = obufn + len(ind) + len(body) + 1
@@ -840,6 +879,7 @@ def mi_brace_to_indent(s)
                 set out = out + obuf
                 set obuf = ""
                 set obufn = 0
+            set pending_pass = -1
         else
             set obuf = obuf + "\n"
             set obufn = obufn + 1
@@ -847,11 +887,53 @@ def mi_brace_to_indent(s)
                 set out = out + obuf
                 set obuf = ""
                 set obufn = 0
+        if opens > 0
+            set pending_pass = total + 4
         set depth = depth + opens
         set i = eol + 1
     return out + obuf
 
 # ---------- 词法 ----------
+def is_cont_byte(b)
+    # 5.22：行首是这些字符时，说明上一行的表达式还没完，这一行是续行。
+    # 只放二元运算符和收尾括号，`=` `:` `!` 这种开头不可能合法地起一条新语句的单字符也在，
+    # 但 `=`/`:` 故意不收——它们出现在行首只可能是写错了，宁可报错。
+    if b == 43 or b == 45 or b == 42 or b == 47 or b == 37
+        return true
+    if b == 46 or b == 44 or b == 41 or b == 93
+        return true
+    if b == 60 or b == 62 or b == 124 or b == 38 or b == 63
+        return true
+    return false
+
+def is_open_end_byte(b)
+    # 上一行最后一个非空白字节是这些时，表达式肯定没写完（运算符没收、括号没关、
+    # 串还没闭合）。行首是运算符但上一行已经收尾时，那不是续行，是新的语句——
+    # `else` 下面一行的 `-x` 就是这种，把它当续行会吞掉后面的 IND，整段代码
+    # 从此嵌进上一个块里，实测 103_implicit_return 只输出前 7 行就结束。
+    if b == 43 or b == 45 or b == 42 or b == 47 or b == 37
+        return true
+    if b == 38 or b == 124 or b == 94 or b == 126 or b == 33 or b == 63
+        return true
+    if b == 60 or b == 62 or b == 61 or b == 58 or b == 44
+        return true
+    if b == 40 or b == 91 or b == 123 or b == 46 or b == 92
+        return true
+    if b == 34 or b == 39
+        return true
+    return false
+
+def prev_code_byte(pos)
+    # 往前找上一个非空白字节（跳过空格/制表/换行）；找不到返回 -1
+    var k = pos - 1
+    while k >= 0
+        var pb = strbyte(gsrc, k)
+        if pb == 32 or pb == 9 or pb == 10 or pb == 13
+            set k = k - 1
+        else
+            return pb
+    return -1
+
 def is_digit_b(b)
     # 5.18.12：按字节判数字（strbyte 的内建伴侣，省一次切片分配）
     if b >= 48 and b <= 57
@@ -929,21 +1011,26 @@ def scan()
             return
         # 与缩进栈比较：增 → IND(6)，减 → DED(7)
         # 括号内换行（多行实参 / 多行字面量）不参与缩进比较
-        if gpdepth == 0 and ind > top_ind()
-            push_ind(ind)
-            set gtype = 6
-            set gtok = ""
-            set gprev_nl = false
-            return
-        if gpdepth == 0 and ind < top_ind()
-            pop_ind()
-            set gtype = 7
-            set gtok = ""
-            set gprev_nl = false
-            if ind < top_ind()
-                set gded_pending = true
-                set gded_target = ind
-            return
+        if gpdepth == 0 and (ind > top_ind() or ind < top_ind())
+            # 5.22：行首是二元运算符 → 上一行表达式没写完，这是续行。
+            # 真实业务脚本里 `set rows = rows + "…"` 后面接 `+ esc(x)` 是常见写法，
+            # 以前这里发 IND/DED，块入口就收到「意外的缩进开始」。
+            # VM 那边对多余的 INDENT 是睁一只眼，自举编译器必须自己认。
+            if not (is_cont_byte(strbyte(gsrc, gpos)) and is_open_end_byte(prev_code_byte(gpos)))
+                if ind > top_ind()
+                    push_ind(ind)
+                    set gtype = 6
+                    set gtok = ""
+                    set gprev_nl = false
+                    return
+                pop_ind()
+                set gtype = 7
+                set gtok = ""
+                set gprev_nl = false
+                if ind < top_ind()
+                    set gded_pending = true
+                    set gded_target = ind
+                return
         # 缩进相等：继续常规扫描
     # ---- 常规扫描 ----
     var n = gsrcn
@@ -2122,7 +2209,12 @@ def mi_interp(src)
     while i < n
         var cb = strbyte(src, i)
         # 注释整段跳过（里面可能有引号）
-        if cb == 47 and i + 1 < n and strbyte(src, i + 1) == 47
+        # 5.18.20：# 注释也必须跳。以前只跳 //，而 Impor 的注释就是 #——
+        # 于是注释里出现一个引号或花括号，从这里往后整个扫描就错位：
+        # 后面真正的字面量会被当成插值段重写。实测 "export " 被改写成
+        # "export ("，mi_strip_export 从此永远匹配不上导出名单行，
+        # conformance 131/132 编不过；同一条链上 out + "\n" 也会多出一个 (。
+        if cb == 35 or (cb == 47 and i + 1 < n and strbyte(src, i + 1) == 47)
             while i < n and strbyte(src, i) != 10
                 set i = i + 1
         else
@@ -2156,8 +2248,13 @@ def mi_interp(src)
     return res
 
 def mi_wordchar(c)
-    # 5.17.10：判断是不是"词字符"（ASCII 字母数字下划线）
+    # 5.17.10：判断是不是"词字符"（ASCII 字母数字下划线）。
+    # 5.19：中文标识符也算。以前只认 ASCII，于是 "你好，{名字}" 里的 {名字}
+    # 因为首字符是 0xE5 被判成"不是表达式"，整段原样输出——书里 2.4 的插值
+    # 示例因此一直是红的。UTF-8 的多字节首字节都 >= 128，用它当判据。
     if strfind("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_", c) >= 0
+        return 1
+    if ord(c) >= 128
         return 1
     return 0
 
@@ -5270,6 +5367,15 @@ def gen_stmt()
                 # （rc=2，提示「变量 q 未声明；首次赋值请写 var q = ...」），
                 # imporc 以前把它当隐式声明，静默生成一个新变量。
                 if mi_is_declared(name) == 0
+                    # 调试口子（默认静默）：IMP_DBG_DECL=1 时把三张表的现场打出来。
+                    # 「说未声明、其实上面明明 var 过」这类问题只能靠这个看。
+                    if getenv("IMP_DBG_DECL", "") == "1"
+                        print("[dbg] 未声明 name=", name, " ginfunc=", ginfunc, " gvars 长度=", to_str(len(gvars)))
+                        if len(gvars) > 500
+                            print("[dbg] gvars 尾部=", strcut(gvars, len(gvars) - 500, len(gvars)))
+                        else
+                            print("[dbg] gvars=", gvars)
+                        print("[dbg] glocals=", strcut(glocals, 0, 200), " gdeclared=", strcut(gdeclared, 0, 200))
                     print(gname, ": 第", mi_line_at(gpos), "行: 变量", name, "未声明；首次赋值请写 var", name, "= ...")
                     set grc = 2
                     set gfail = true
@@ -5743,10 +5849,7 @@ def gen_stmt()
             print(gname, ": 第", mi_line_at(gpos), "行: 方法内暂不支持嵌套函数")
             set gfail = true
             return false
-        if gclosure_depth > 0
-            print(gname, ": 第", mi_line_at(gpos), "行: 暂不支持两层以上嵌套函数")
-            set gfail = true
-            return false
+        # 5.19：两层以上嵌套 def 已支持（见上面 caps 的注释）。
         scan()
         var cfn = gtok
         if gtype != 1
@@ -5801,8 +5904,14 @@ def gen_stmt()
                     break
         expect_op(")")
         mi_skip_ret()
-        # 捕获外层当前全部局部（快照）；深层嵌套不支持
-        var caps = outer_locals
+        # 5.19：捕获链。以前这里只抓 outer_locals（外层函数的局部），再往上就
+        # 直接拒绝「暂不支持两层以上嵌套函数」，于是 import 展开后的
+        # std.httpdbin 一编译就停在嵌套 def 上。
+        # lambda 那条路（parse_lambda）早就是 gcaps + glocals 的链式捕获，
+        # 三层柯里化能跑；def 这里照同一套口径改，代价是必须用 env_ptrs2
+        # （它会把「本层其实是抓来的」名字写成 c_x 而不是 l_x）。
+        # 去重是必须的：同名既在外层捕获表又在局部表时，会生成两个 Val *c_x → C 重定义。
+        var caps = mi_merge_names(gcaps, outer_locals)
         var capn = env_count(caps)
         set gclos_seq = gclos_seq + 1
         var cname = "clo" + to_str(gclos_seq)
@@ -5890,7 +5999,7 @@ def gen_stmt()
         if cmin < cnp
             set cmins = ", " + to_str(cmin)
         if capn > 0
-            gf_add(gf_take() + "Val *_env" + to_str(gclos_seq) + "[" + to_str(capn) + "] = {" + env_ptrs(caps) + "};\n")
+            gf_add(gf_take() + "Val *_env" + to_str(gclos_seq) + "[" + to_str(capn) + "] = {" + env_ptrs2(caps, saved_caps) + "};\n")
             if len(cmins) > 0
                 gf_add(gf_take() + "Val l_" + cfn + "_v = rt_fn_min(rt_fn_new(" + cname + ", _env" + to_str(gclos_seq) + ", " + to_str(capn) + ", \"" + cfn + "\", " + to_str(cnp) + "), " + to_str(cmin) + ");\n")
             else
@@ -6680,59 +6789,106 @@ def mi_is_word(c)
         return true
     return false
 
+def mi_namechar(c)
+    # 5.19：读"模块里的函数/变量/类名"时要用的词字符判定。
+    # mi_is_word 只认 ASCII，于是 `def 打招呼(名字)` 在 mi_decl_symbols 里
+    # 名字被切成了空串 —— 这个函数既没进导出表、也没被加 imx_ 前缀，结果
+    # `from 工具 import 打招呼` 报「名字未定义：imx_工具_打招呼」，
+    # `工具.打招呼(...)` 报「模块没有属性 打招呼」。
+    # 这里额外把 UTF-8 多字节首字节（>= 128）当词字符，只用于"读名字"。
+    # 注意不要直接改 mi_is_word：mi_sanitize 用它把模块名压成 ASCII，
+    # 一旦放行中文，生成的 C 标识符就非法了。
+    if mi_is_word(c)
+        return true
+    if c == ""
+        return false
+    if ord(c) >= 128
+        return true
+    return false
+
+# 5.19（#50）：字节版词字符判定。mi_is_word 收的是字符串，每判一次边界都要
+# 先 strcut 出一个单字符串再比 —— 百万次就是百万次分配。替换内核走字节。
+def mi_is_wordb(b)
+    if b < 0
+        return false
+    if b >= 97 and b <= 122
+        return true
+    if b >= 65 and b <= 90
+        return true
+    if b >= 48 and b <= 57
+        return true
+    if b == 95
+        return true
+    return false
+
 def mi_replace_word(s, old, rep)
     # 逐字符扫描替换，**跳过字符串字面量与 # 注释**。
     # 以前不看字符串边界：模块里 `return "hi, " + name` 在 import 内联时
     # 符号 hi 被改名成 imx_mod_hi，字面量跟着变成 "imx_mod_hi, "，
     # 于是同一份代码在自举侧印出内部前缀、在 VM 侧印出正常字符串 ——
     # 静默算错，两后端不一致（账目 #27）。
+    #
+    # 5.19 性能（#50）：原版每读一个字符就 `out = out + ch`，Impor 的字符串是值类型，
+    # 这一句每次都要复制整个已拼好的前缀，单次替换就是 O(n²)。mi_mangle_symbols 对
+    # 每个符号调一次，于是 O(符号数 × n²)：import std.httpdbin(35KB)+netbin+bytes+httpd
+    # 时 85 秒后直接 `内存不足 [E1013]`。改成「只记段落边界、最后 strjoin 一次」，
+    # 单次替换降到 O(n)，再按符号数线性叠加。
+    # 字符读取也换成 strbyte：`strcut(s,i,i+1)` 每字符造一个单字符串，展开后
+    # 十万字符 × 上百符号就是千万次小分配，这才是剩下的那 90 秒。
+    # 替换判定、串/注释跳过、边界规则全部逐字保留，等价性由自举固定点校验（hash 不变）。
     var n = len(s)
     var m = len(old)
     if m == 0
         return s
+    if strfind(s, old) < 0
+        return s
+    var o0 = strbyte(old, 0)
     var i = 0
-    var out = ""
+    var seg = 0
+    var parts = []
+    var hit = false
     var instr = false
     while i < n
-        var ch = strcut(s, i, i + 1)
+        var b = strbyte(s, i)
         if instr
-            if ch == "\\" and i + 1 < n
-                # 转义：连下一个字符一起原样拷贝，免得 \" 被当成结束引号
-                set out = out + strcut(s, i, i + 2)
+            if b == 92 and i + 1 < n
+                # 转义：连下一个字符一起跳过，免得 \" 被当成结束引号
                 set i = i + 2
             else
-                if ch == "\""
+                if b == 34
                     set instr = false
-                set out = out + ch
                 set i = i + 1
         else
-            if ch == "\""
+            if b == 34
                 set instr = true
-                set out = out + ch
                 set i = i + 1
             else
-                if ch == "#"
-                    var e = mi_eol(s, i)
-                    set out = out + strcut(s, i, e)
-                    set i = e
+                if b == 35
+                    set i = mi_eol(s, i)
                 else
-                    if i + m <= n and strcut(s, i, i + m) == old
-                        var prev = ""
+                    if b == o0 and i + m <= n and strcut(s, i, i + m) == old
+                        var pb = -1
                         if i > 0
-                            set prev = strcut(s, i - 1, i)
-                        var nxt = ""
+                            set pb = strbyte(s, i - 1)
+                        var nb2 = -1
                         if i + m < n
-                            set nxt = strcut(s, i + m, i + m + 1)
-                        if not mi_is_word(prev) and not mi_is_word(nxt)
-                            set out = out + rep
+                            set nb2 = strbyte(s, i + m)
+                        if not mi_is_wordb(pb) and not mi_is_wordb(nb2)
+                            if i > seg
+                                set parts = arrappend(parts, strcut(s, seg, i))
+                            set parts = arrappend(parts, rep)
+                            set hit = true
                             set i = i + m
+                            set seg = i
                         else
-                            set out = out + ch
                             set i = i + 1
                     else
-                        set out = out + ch
                         set i = i + 1
-    return out
+    if not hit
+        return s
+    if seg < n
+        set parts = arrappend(parts, strcut(s, seg, n))
+    return strjoin(parts, "")
 
 def mi_trim(s)
     # 5.18.15：两端都按字节裁，只在最后切一次
@@ -6859,7 +7015,7 @@ def mi_ident_list(rest)
             else
                 var k = 0
                 while k < len(name2)
-                    if mi_is_word(strcut(name2, k, k + 1)) == false
+                    if mi_namechar(strcut(name2, k, k + 1)) == false
                         set ok = 0
                     set k = k + 1
                 set out = out + name2 + "|"
@@ -6877,13 +7033,13 @@ def mi_syms_merge(a, b)
     var list = strcut(b, 1, len(b))
     var j = 0
     while j < len(list)
-        var bar = strfind(strcut(list, j, len(list)), "|")
+        var bar = strfind(list, "|", j)
         if bar < 0
             break
-        var name2 = strcut(list, j, j + bar)
+        var name2 = strcut(list, j, bar)
         if len(name2) > 0 and list_has(out, name2) == 0
             set out = out + name2 + "|"
-        set j = j + bar + 1
+        set j = bar + 1
     return out
 
 def mi_export_symbols(src)
@@ -7103,7 +7259,7 @@ def mi_decl_symbols(src)
             var j = 0
             while j < len(head)
                 var ch = strcut(head, j, j + 1)
-                if mi_is_word(ch)
+                if mi_namechar(ch)
                     set name2 = name2 + ch
                     set j = j + 1
                 else
@@ -7119,13 +7275,15 @@ def mi_mangle_symbols(src, syms, prefix)
     var out = src
     var list = strcut(syms, 1, len(syms))
     var j = 0
+    # 5.19（#50）：原来每轮都 strcut(list, j, len(list)) 切一份「剩余全部」再找竖线，
+    # 符号表一大就是 O(符号数²) 的拷贝。strfind 支持起始偏移，直接在前缀串上找。
     while j < len(list)
-        var bar = strfind(strcut(list, j, len(list)), "|")
+        var bar = strfind(list, "|", j)
         if bar < 0
             break
-        var name2 = strcut(list, j, j + bar)
+        var name2 = strcut(list, j, bar)
         set out = mi_replace_word(out, name2, prefix + name2)
-        set j = j + bar + 1
+        set j = bar + 1
     return out
 
 def mi_attrs_of(syms, prefix)
@@ -7134,15 +7292,15 @@ def mi_attrs_of(syms, prefix)
     var j = 0
     var first = true
     while j < len(list)
-        var bar = strfind(strcut(list, j, len(list)), "|")
+        var bar = strfind(list, "|", j)
         if bar < 0
             break
-        var name2 = strcut(list, j, j + bar)
+        var name2 = strcut(list, j, bar)
         if not first
             set out = out + ", "
         set first = false
         set out = out + "\"" + name2 + "\": " + prefix + name2
-        set j = j + bar + 1
+        set j = bar + 1
     return out + "}"
 
 # v5.18.17：模块里的类。
@@ -7165,7 +7323,7 @@ def mi_attrs_cls(src)
             var j = 0
             while j < len(rest)
                 var ch = strcut(rest, j, j + 1)
-                if mi_is_word(ch)
+                if mi_namechar(ch)
                     set nm = nm + ch
                     set j = j + 1
                 else
@@ -7544,17 +7702,17 @@ def mi_demote_dups(head, body, tag)
     var j = 0
     var res = head
     while j < len(list)
-        var bar = strfind(strcut(list, j, len(list)), "|")
+        var bar = strfind(list, "|", j)
         if bar < 0
             break
-        var nm = strcut(list, j, j + bar)
+        var nm = strcut(list, j, bar)
         if len(nm) > 0 and list_has(gmid, nm) == 1
             set gmdemote = gmdemote + 1
             var pre2 = "d" + to_str(gmdemote) + "_" + tag + "_"
             set res = mi_replace_word(res, nm, pre2 + nm)
             # 旧版降级后要从登记表里摘掉，好让新版的 def 正常登记
             set gmid = mi_replace_all(gmid, "|" + nm + "|", "|")
-        set j = j + bar + 1
+        set j = bar + 1
     return res
 
 def mi_inline_body(src)
@@ -7871,6 +8029,9 @@ var gscript = "arg_script.impor"
 # 空串 = 还没定；解析完参数后按源文件名推导默认产物名（第 14 条）
 var goutname = ""
 var gextra = ""
+# 5.18.1：--sandbox 打开运行时语句计数（c_runtime 的 RT_STEPS / E1020 闸门）。
+# `impor run x --steps N` 走的就是这条：CLI 传 --sandbox 并把 --max-steps N 转发给脚本。
+var gsandbox = 0
 # 参数来源：args() 或 imporc_args.txt（imporc.cmd 封装写入；自举验证也写此文件）
 if len(gt2) > 0
     set gmode = gt2
@@ -7907,6 +8068,10 @@ if len(gt2) > 0
             # 5.17.12：产出 DLL（window 下 .dll，配合同目录的 .h）
             set glib = 1
             next_arg()
+        elif gt2 == "--sandbox"
+            # 5.18.1：数语句要在编出来的程序里数，只能编译期开宏。
+            set gsandbox = 1
+            next_arg()
         elif gmode == "run"
             set gextra = gextra + " "
             if strfind(gt2, " ") >= 0
@@ -7918,6 +8083,13 @@ if len(gt2) > 0
             print("imporc: 未知参数 " + gt2)
             print("用法：imporc [run|build|check] <脚本> [-o 输出]  或  imporc version")
             exit(2)
+
+# 5.18.1：--sandbox 的真实边界，说清楚，不装作支持。
+# 数语句要代码生成器在每条语句开头打点，原生后端目前一行都不打（报错里的「第0行」
+# 就是这个原因），所以 -DRT_STEPS 编进去也是空转。与其静默吞掉 --max-steps，
+# 不如在编译时说一句：墙钟闸门（--max-ms）是有的，步数闸门还没有。
+if gsandbox == 1
+    print("提示：原生后端暂不按语句数截断（未做逐语句打点），--max-steps 不会生效；截断死循环请用 --max-ms。")
 
 # v3.8.1：随包运行时和 tcc 按可执行文件所在目录定位，不再要求当前目录是仓库。
 # 5.18：编译命令的拼装。
@@ -7964,17 +8136,20 @@ def cc_cmd(src, out, home)
     # 另外：独立包里没有 cc64.bat、新机器上也没有 cc_probe.txt 这个探测缓存，
     # 所以只要 tcc 就在手边就直接调用它，不再要求探测文件先说「tcc」。
     # 参数与 cc64.bat 的 tcc 分支逐字一致（同一个栈保留值）。
+    var df = ""
+    if gsandbox == 1
+        set df = " -DRT_STEPS"
     var base = getenv("LOCALAPPDATA", "")
     if len(base) > 0
         var probe = base + "\\Impor\\cc_probe.txt"
         if fileexists(probe) and len(g_tcc) > 0
             if trim(fileread(probe)) == "tcc"
-                return "\"" + g_tcc + "\" " + src + " -o " + out + " -Wl,-stack,67108864"
+                return "\"" + g_tcc + "\" " + src + " -o " + out + " -Wl,-stack,67108864" + df
     if len(g_tcc) > 0
-        return "\"" + g_tcc + "\" " + src + " -o " + out + " -Wl,-stack,67108864"
+        return "\"" + g_tcc + "\" " + src + " -o " + out + " -Wl,-stack,67108864" + df
     if len(g_ccbat) > 0
-        return "\"" + g_ccbat + "\" " + src + " -o " + out
-    return "\"" + home + "\\bootstrap\\cc64.bat\" " + src + " -o " + out
+        return "\"" + g_ccbat + "\" " + src + " -o " + out + df
+    return "\"" + home + "\\bootstrap\\cc64.bat\" " + src + " -o " + out + df
 
 var gexedir = exedir()
 var gk = len(gexedir) - 1
@@ -8016,7 +8191,12 @@ var gselfver = "b5.22-0"
 # 5.19：形参默认值表。格式 |函数名#参数序号#C文本|，只记带默认值的尾部参数。
 # 调用点在实参不足时按这张表补齐（默认值按调用点求值，只能是常量表达式）。
 var gfdflt = "|"
-var g_tcc    = find_res("tcc\\win32\\x86_64-win32-tcc.exe", "impor")
+# 2026-12-19：从 tcc\win32\x86_64-win32-tcc.exe 换成 tcc\win64\tcc.exe。
+# 旧文件名字里有 x86_64，但二进制是 32 位 PE（0x014C），驱动自己只有 2 GB 地址
+# 空间；编 1 MB 的 C 源码时偶发 wingdi.h "memory full (malloc)"，conformance 因此
+# 间歇性变红（见 docs\已知缺陷-32位tcc内存触顶-20261219.md）。win64\tcc.exe 是
+# 真 0x8664 驱动，实测编出的 imporc.exe 与旧链逐字节相同（0C4EFDEB...C4848DA5）。
+var g_tcc    = find_res("tcc\\win64\\tcc.exe", "impor")
 var g_ccbat  = find_res("bootstrap\\cc64.bat", "")
 
 var src = fileread(gscript)
@@ -8209,6 +8389,13 @@ else
         print("")
         exit(1)
     var rt = fileread(rtpath)
+    # 5.19：impor/c_runtime.c 是 UTF-8 BOM 开头的。这条路由 Python 版 imporc 走时，
+    # 它按文本读、BOM 被吃掉；自举版 fileread 原样返回，于是 BOM 落在生成 C 的
+    # 第 2 行 —— tcc 把 U+FEFF 当成标识符，紧接着的 #include 直接崩成
+    # "stddef.h:4: error: ';' expected (got \"typedef\")"，报错位置离真正的错处一百行。
+    # 注意按字符切：Impor 的 len/strcut 数的是码点，BOM 是一个字符、三个字节。
+    if len(rt) > 0 and ord(strcut(rt, 0, 1)) == 65279
+        set rt = strcut(rt, 1, len(rt))
     var ccode = "/* by imporc.impor (self-hosted) */\n" + rt
     # 函数前向声明（支持前向调用）
     var proto = ""
@@ -8260,7 +8447,38 @@ else
     if glib == 1
         set ccode = ccode + mi_lib_wrap(gexpdefs)
     gout_add(go_take())
-    set ccode = ccode + "int main(int argc, char **argv) {\n    rt_args_init(argc, argv);\n" + sbtext(1) + "    return 0;\n}\n"
+    # 5.17.12：模块级 `return` 在 main 里必须退化成 `return 0;`。
+    # 以前它照函数里的写法发 `__FLWB__return v_null();`，而 main 返回 int，
+    # tcc 于是报 cannot cast 'struct <anonymous>' to 'int'，整份脚本编不出来。
+    # 教材的 自测.impor 就是被这一行卡了半年（第 504 行的裸 return）。
+    var gmainbody = sbtext(1)
+    # 5.19：锚点必须带上「行尾换行」，否则会连编译器自身的字符串常量一起改。
+    # 裸 return 语句渲染进 C 文本时以真换行结尾；而源码里的同名字面量被渲染成
+    # v_str_lit("__FLWB__return v_null();")，后面跟的是引号。直接替换裸串，会把
+    # 编译器自己那份字面量也改掉，于是「有这个字面量的编译器」编出「没有它的
+    # 编译器」，后者又编回前者——自举固定点变成 2-循环（G1 → G2 → G1，字节数
+    # 相同、哈希不同）。加 \n 锚点后只命中真正的裸 return 语句。
+    if strfind(gmainbody, "__FLWB__return v_null();\n") >= 0
+        set gmainbody = gmainbody.replace("__FLWB__return v_null();\n", "return 0;\n")
+    # 占位符在写回替换那一步就已经被换成真语句了，所以裸 return 到这里是
+    # 字面量 `return v_null();`。main 返回 int，它必须变成 `return 0;`。
+    # 同样只认行尾，避免误伤任何含该子串的字符串常量。
+    if strfind(gmainbody, "return v_null();\n") >= 0
+        set gmainbody = gmainbody.replace("return v_null();\n", "return 0;\n")
+    # 5.22：GC 根注册。顶层全局 Val 不在 C 栈上，保守栈扫描扫不到它们；不注册的话
+    # gc() 一跑，模块字典就被当垃圾收走，之后 `nb.tick_ms()` 要么 access violation，
+    # 要么报「模块没有属性 tick_ms」这种看起来完全不像 GC 的错。
+    var rgstr = ""
+    var rgi = 0
+    var rgstart = 0
+    while rgi < len(gvars)
+        if strcut(gvars, rgi, rgi + 1) == "|"
+            var rgn = strcut(gvars, rgstart, rgi)
+            if len(rgn) > 0
+                set rgstr = rgstr + "    rt_gc_add_root(&g_" + rgn + ");\n"
+            set rgstart = rgi + 1
+        set rgi = rgi + 1
+    set ccode = ccode + "int main(int argc, char **argv) {\n    rt_args_init(argc, argv);\n" + rgstr + gmainbody + "    return 0;\n}\n"
 
     if gmode == "run"
         # v7.6：run 模式带产物缓存。

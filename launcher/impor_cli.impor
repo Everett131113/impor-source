@@ -86,6 +86,13 @@ def check_tool()
     var p1 = h + "/bootstrap/imporc_synonly.exe"
     if fileexists(p1)
         return p1
+    # 5.18.20：synonly 这个 1.1 MB 的旧种子副本已经不在树里了（编它要上一代引导器 + 3.5 分钟）。
+    # 主编译器 imporc 本来就带 check 子命令，只跑前端不做 C 后端，直接用它顶上：
+    # 少了 137 ms → 约 0.9 s，但「check 依赖一个可能丢失的旁支产物」这件事没了。
+    var p2 = imporc_path()
+    if len(p2) > 0
+        if fileexists(p2)
+            return p2
     return ""
 
 def read_version()
@@ -99,13 +106,38 @@ def read_version()
 
 # 编译会顺手在 cwd 留下 out2.c，把它改名成和产物同名的 .c；
 # 目标已存在就不动（不覆盖用户文件）。
+# 5.17.11：imporc 改成把中间 C 写在 _build_tmp/<产物名>_<n>.c，cwd 不再出现 out2.c。
+# 两代位置都认：先 cwd 的 out2.c（旧），再在 _build_tmp 里找名字含产物 stem 的 .c。
 def keep_c(out)
-    if not fileexists("out2.c")
-        return 0
     var t = stem_of(basename(out)) + ".c"
     if fileexists(t)
         return 0
-    filemv("out2.c", t)
+    if fileexists("out2.c")
+        filemv("out2.c", t)
+        return 0
+    if not fileexists("_build_tmp")
+        return 0
+    var st = stem_of(basename(out))
+    var ls = filelist("_build_tmp")
+    var hit = ""
+    var alt = ""
+    var i = 0
+    while i < len(ls)
+        var nm = ls[i]
+        if f_endswith(nm, ".c") == 1
+            if f_startswith(nm, st + "_") == 1
+                if len(hit) == 0
+                    set hit = nm
+            else
+                if strfind(nm, st) >= 0
+                    if len(alt) == 0
+                        set alt = nm
+        set i = i + 1
+    if len(hit) == 0
+        set hit = alt
+    if len(hit) == 0
+        return 0
+    filewrite(t, fileread("_build_tmp\\" + hit))
     return 0
 
 # ---------- 5.18：--sealed 交付清理 ----------
@@ -203,6 +235,24 @@ var gb_quiet = 0
 # 5.18：只压子进程噪声、不压自己的结果行。英文模式用它：
 # imporc 的中文「已生成 …」不该出现在英文输出里，但 wrote 行要留着。
 var gb_hide_child = 0
+# 5.17.11：临时捕获文件的编号。原来声明在 cap_tmp 旁边，但 compile_proc 现在
+# 上移到 build_one 之前就要用它，imporc 要求「先声明后赋值」，所以提前到这里。
+var g_capn = 0
+
+# 这一次进程的临时记号：clock() 的微秒位，只留数字。
+# 用来把临时文件名在各进程之间错开（详见 compile_proc 里的注释）。
+def cap_tag()
+    var s = to_str(clock())
+    var r = ""
+    var i = 0
+    while i < len(s)
+        var c = strcut(s, i, i + 1)
+        if strfind("0123456789", c) >= 0
+            set r = r + c
+        set i = i + 1
+    if len(r) == 0
+        set r = "0"
+    return r
 
 # 5.18：所有面向人看的中文提示都走 say()。
 # --quiet（宿主/CI）或 IMPOR_LANG=en（英文用户）时自动闭嘴，
@@ -228,6 +278,16 @@ def say_en(s)
 # proc_wait 只用于 proc_spawn 拿到的句柄，混用会报"句柄无效"。
 def run_wait(cmd)
     return system(cmd)
+
+# 删文件要删得"不脆"。
+# std 的 remove() 在文件被占用时会抛 E1099 OSError，一句无关紧要的"删临时文件"
+# 就能把整条命令打断（真机上 360 / Defender 刚扫过的文件常有 1 秒占用）。
+# 这里交给 cmd 的 del：删不掉就算了，让主流程继续。
+# 位置必须在 run_wait 之后——imporc 是单趟编译，调用要先声明。
+def pc_rm(p)
+    if fileexists(p)
+        run_wait("del /q \"" + p + "\" > nul 2>&1")
+    return 0
 
 # ---------- 5.18：run 的构建缓存 ----------
 # 现状：impor run 每次都重新走 imporc + tcc（本机 0.8-1.3 s，大头是 tcc 把
@@ -260,6 +320,16 @@ def bc_key(s)
         set r = "script"
     return r
 
+# 5.17.11：编译器身份。run 的缓存以前只比源码，编译器换了照样命中旧产物，
+# 于是「修好的编译器」对用户不可见。这里用两个长度当指纹——imporc 或运行库
+# 任何一个变长，缓存即失效。不读全文：那是 3.4 MB 的二进制，每次 run 都读不划算。
+def cc_stamp()
+    var oc = imporc_path()
+    var s = "0"
+    if len(oc) > 0
+        set s = to_str(filesize(oc))
+    return s + "_" + to_str(filesize(home_dir() + "/impor/c_runtime.c"))
+
 # 5.18：产物是否已经是最新的。
 # imporc 自己会看侧车 <产物>.impsrc 并跳过编译，但那要先把 imporc 叫起来
 # （进程启动 + 前端读运行时 ≈ 80 ms）。这里在 CLI 内部先比一遍，命中就
@@ -281,6 +351,43 @@ def up_to_date(src, out)
     var stamp = raw + "\n@@rt:" + to_str(filesize(rt))
     return fileread(sidef) == stamp
 
+# ---------- 5.17.11：编译诊断走哪条通道 ----------
+# 以前有两处把 imporc 整个 stdout+stderr 重定向进 nul（--quiet 时）。后果是：
+# 编译不过也一声不响，退出码 1、终端全空——而宿主和 CI 恰好就是这么调的。
+# 现在统一走这里：
+#   · 成功 → 「已生成 …」进 stdout；--quiet 时整段丢掉（那是噪声）
+#   · 失败 → 诊断整段进 stderr，且不受 --quiet 影响（那是信息，不是噪声）
+# 顺带把通道对齐了：以前编译错走 stdout、运行错走 stderr，外层脚本没法按通道分开。
+def spit_err(path)
+    # 运行库没有写 stderr 的内建（也不该为此加一个 builtin），借 shell 抄到 fd 2
+    return system("cmd /c type " + q(path) + " 1>&2")
+
+def compile_proc(cmd)
+    set g_capn = g_capn + 1
+    # 临时文件名必须带上"这一次进程"的记号。
+    # 以前只用进程内的计数器（impor_cc1.txt、impor_cc2.txt），只要同时开两个
+    # impor（比如终端里 impor run、编辑器里另一次 build），两边就会抢同一个
+    # 文件，后到的那个当场撞 E1099「没有权限，或被别的程序占用」。
+    # 拿 clock() 的微秒位当记号：同一台机器上两次启动几乎不可能撞。
+    var f = cap_tmp() + "\\impor_cc" + cap_tag() + "_" + to_str(g_capn) + ".txt"
+    if fileexists(f)
+        pc_rm(f)
+    var rc = system(cmd + " > " + q(f) + " 2>&1")
+    var txt = ""
+    if fileexists(f)
+        set txt = f_rstrip(fileread(f))
+    if rc == 0
+        if gb_quiet == 0 and gb_hide_child == 0 and len(txt) > 0
+            print(txt)
+    else
+        if len(txt) == 0
+            set txt = "impor: 编译失败，退出码 " + to_str(rc) + "，但编译器没有给出任何诊断信息。"
+        filewrite(f, txt + "\n")
+        spit_err(f)
+    # 收尾不再删临时文件：删一次要叫一次 cmd（本机约 2 秒），而这是每次编译
+    # 都要走的路径。文件名已按进程错开，留在 %TEMP% 里只是几个几 KB 的文本。
+    return rc
+
 def build_one(src, out)
     if len(src) == 0
         say("impor: 缺少脚本文件")
@@ -296,9 +403,7 @@ def build_one(src, out)
         say("impor: 找不到 imporc.exe —— 应位于 impor/imporc.exe 或与 impor.exe 同目录")
         return 2
     var cmd = q(oc) + " build " + q(src) + " -o " + q(out) + gb_extra
-    if gb_quiet == 1 or gb_hide_child == 1
-        set cmd = cmd + " >nul 2>&1"
-    var rc = run_wait(cmd)
+    var rc = compile_proc(cmd)
     if rc == 0
         keep_c(out)
     return rc
@@ -1081,7 +1186,7 @@ def f_fmt(src, iw, maxlen)
 # ---------- 新增五个子命令：teach / bench / lint / repl / pkg init ----------
 # 全部只用 imporc + C 运行库，不经 CPython。
 
-var g_capn = 0
+# 5.17.11：g_capn 已上移到文件头（compile_proc 要先声明后赋值）。
 
 def cap_tmp()
     var t = getenv("TEMP", "")
@@ -1094,9 +1199,9 @@ def cap_tmp()
 # 跑外部命令，返回 [退出码, 合并后的 stdout+stderr]
 def cap_run(cmd)
     set g_capn = g_capn + 1
-    var f = cap_tmp() + "\\impor_cap" + to_str(g_capn) + ".txt"
+    var f = cap_tmp() + "\\impor_cap" + cap_tag() + "_" + to_str(g_capn) + ".txt"
     if fileexists(f)
-        remove(f)
+        pc_rm(f)
     var rc = system(cmd + " > " + q(f) + " 2>&1")
     var out = ""
     if fileexists(f)
@@ -1653,9 +1758,8 @@ def pk_init(a)
     if len(nm) == 0
         set nm = "myproject"
     var safe = pk_safe(nm)
-    set base = base + "impor_toml"
-    mkdir(base)
-    mkdir(base + "\\lib")
+    pk_mkdirp(base)
+    pk_mkdirp(base + "\\lib")
     var t1 = PKGTOML.replace("@NAME@", safe)
     # 入口用 from … import …：C 后端会展开模块源码，只认这种写法；
     # Python 模板里的 import x + x.greet() 在 C 产物里会报「不认识内建 greet」。
@@ -1674,12 +1778,44 @@ def pk_init(a)
 # ========== pkg install / remove / list / check / lock / search / upgrade / registry ==========
 # 全部走系统自带工具：curl 下载、tar 解 zip、robocopy 落地。不碰 CPython，也不内联 std.http。
 
+def pk_proj()
+    var c = getcwd()
+    if len(c) == 0
+        return home_dir()
+    return c
+
+# mkdir 只建一级，pkg 需要的是「父目录不在也能建」。
+def pk_mkdirp(d)
+    if fileexists(d)
+        return 0
+    var parts = f_split(d.replace("/", "\\"), "\\")
+    var cur = ""
+    for p in parts
+        if len(p) > 0
+            if len(cur) == 0
+                set cur = p
+            else
+                set cur = cur + "\\" + p
+            if len(cur) > 2
+                if not fileexists(cur)
+                    mkdir(cur)
+    return 0
+
+# 项目根有 impor.toml 就装进项目 ./lib（可随仓库走、可 clone 后 install），
+# 否则退回 SDK 的 lib（老行为：全局装）。
+def pk_scope()
+    if fileexists(pk_proj() + "\\impor.toml")
+        return 1
+    return 0
+
 def pk_lib()
+    if pk_scope() == 1
+        return pk_proj() + "\\lib"
     return home_dir() + "\\lib"
 
 def pk_state()
     var d = home_dir() + "\\.impor"
-    mkdir(d)
+    pk_mkdirp(d)
     return d
 
 def pk_reg_file()
@@ -1736,19 +1872,54 @@ def pk_toml_get(dir, key)
 def pk_ver(nm)
     return pk_toml_get(pk_lib() + "\\" + nm, "version")
 
+# certutil 算 SHA256：Windows 自带，不引第三方、不碰 CPython。
+def pk_sha(f)
+    if not fileexists(f)
+        return ""
+    var t = pk_state() + "\\_sha.txt"
+    if fileexists(t)
+        system("del /q " + q(t) + " > nul 2>&1")
+    system("certutil -hashfile " + q(f) + " SHA256 > " + q(t) + " 2>nul")
+    if not fileexists(t)
+        return ""
+    var lines = f_split(fileread(t), "\n")
+    for ln in lines
+        var s = f_strip(ln)
+        var s2 = s.replace(" ", "")
+        if len(s2) == 64
+            return s2
+    return ""
+
+# 安装产物的存档目录：同一个 zip 反复装，sha256 不变，锁文件因此可复核。
+def pk_artifact(nm, ver)
+    var d = pk_state() + "\\artifacts"
+    pk_mkdirp(d)
+    var v = ver
+    if len(v) == 0
+        set v = "0"
+    return d + "\\" + nm + "-" + v + ".zip"
+
 def pk_lock_text()
     var names = pk_ls_dirs(pk_lib())
     var out = "# 由 impor pkg lock 生成，勿手改。\n"
     for nm in names
         var v = pk_ver(nm)
+        if len(v) == 0
+            set v = "0"
         set out = out + "\n[package.\"" + nm + "\"]\nversion = \"" + v + "\"\n"
+        var sh = pk_sha(pk_artifact(nm, v))
+        if len(sh) > 0
+            set out = out + "sha256 = \"" + sh + "\"\n"
     return out
 
 def pk_lock_quiet()
     var lib = pk_lib()
     if not fileexists(lib)
         return 0
-    filewrite(home_dir() + "\\impor.lock", pk_lock_text())
+    if pk_scope() == 1
+        filewrite(pk_proj() + "\\impor.lock", pk_lock_text())
+    else
+        filewrite(home_dir() + "\\impor.lock", pk_lock_text())
     return 0
 
 def pk_install(a)
@@ -1757,12 +1928,12 @@ def pk_install(a)
         return 2
     var arg = a[0]
     var lib = pk_lib()
-    mkdir(lib)
+    pk_mkdirp(lib)
     var st = pk_state()
     var tmp = st + "\\unpack"
     if fileexists(tmp)
         system("rmdir /s /q " + q(tmp) + " > nul 2>&1")
-    mkdir(tmp)
+    pk_mkdirp(tmp)
 
     var zip = ""
     if f_startswith(arg, "http://") or f_startswith(arg, "https://")
@@ -1782,14 +1953,24 @@ def pk_install(a)
             set zip = arg
         else
             var reg = pk_registry()
-            set zip = st + "\\_download.zip"
-            var url = reg + "/" + arg + "/" + arg + ".zip"
-            say("从 registry 取 " + arg + " …")
-            var r2 = system("curl -L -s -S -o " + q(zip) + " " + q(url))
-            if r2 != 0 or not fileexists(zip)
-                say("[失败] 取不到 " + url)
-                say("       先 impor pkg registry <地址>，或直接 install 一个本地 .zip")
-                return 1
+            if not (f_startswith(reg, "http://") or f_startswith(reg, "https://"))
+                # 本地目录型 registry：<reg>\<name>\<name>.zip 或 <reg>\<name>.zip
+                # 单机、内网、离线机器都能用，不需要起服务。
+                if fileexists(reg + "\\" + arg + "\\" + arg + ".zip")
+                    set zip = reg + "\\" + arg + "\\" + arg + ".zip"
+                if len(zip) == 0 and fileexists(reg + "\\" + arg + ".zip")
+                    set zip = reg + "\\" + arg + ".zip"
+                if len(zip) > 0
+                    say("从本地 registry 取 " + arg)
+            if len(zip) == 0
+                set zip = st + "\\_download.zip"
+                var url = reg + "/" + arg + "/" + arg + ".zip"
+                say("从 registry 取 " + arg + " …")
+                var r2 = system("curl -L -s -S -o " + q(zip) + " " + q(url))
+                if r2 != 0 or not fileexists(zip)
+                    say("[失败] 取不到 " + url)
+                    say("       先 impor pkg registry <地址|本地目录>，或直接 install 一个本地 .zip")
+                    return 1
 
     var trc = system("tar -xf " + q(zip) + " -C " + q(tmp) + " > nul 2>&1")
     if trc != 0
@@ -1817,7 +1998,14 @@ def pk_install(a)
     if cp >= 8
         say("[失败] 复制到 lib 失败，退出码 " + to_str(cp))
         return 1
-    say("已安装 " + nm + " " + ver + "  ->  lib\\" + nm)
+    say("已安装 " + nm + " " + ver + "  ->  " + dst)
+    var art = pk_artifact(nm, ver)
+    if not fileexists(art)
+        system("copy /y " + q(zip) + " " + q(art) + " > nul 2>&1")
+    var sh = pk_sha(art)
+    if len(sh) > 0
+        say("sha256 " + sh)
+    filewrite(st + "\\_last.txt", nm + "\n" + ver + "\n")
     pk_lock_quiet()
     return 0
 
@@ -1850,8 +2038,142 @@ def pk_list()
         say("  " + padsp(nm, 26) + v)
     return 0
 
+def pk_dep_names(dir)
+    var out = []
+    var p = dir + "\\impor.toml"
+    if not fileexists(p)
+        return out
+    var ind = 0
+    for ln in f_split(fileread(p), "\n")
+        var s = f_strip(ln)
+        if f_startswith(s, "[")
+            if f_startswith(s, "[dependencies]")
+                set ind = 1
+            else
+                set ind = 0
+        if ind == 1 and strfind(s, "=") > 0 and strcut(s, 0, 1) != "#"
+            var eq = strfind(s, "=")
+            var k = f_strip(strcut(s, 0, eq))
+            if len(k) > 0
+                set out = out + [k]
+    return out
+
+# 往 impor.toml 的 [dependencies] 里写一行；已有同名键就改值，没有才新增。
+def pk_dep_set(dir, nm, ver)
+    var p = dir + "\\impor.toml"
+    if not fileexists(p)
+        return 1
+    var v = ver
+    if len(v) == 0
+        set v = "0"
+    var old = f_split(fileread(p), "\n")
+    var hit = 0
+    var ind = 0
+    for ln in old
+        var s = f_strip(ln)
+        if f_startswith(s, "[")
+            if f_startswith(s, "[dependencies]")
+                set ind = 1
+            else
+                set ind = 0
+        if ind == 1 and strfind(s, "=") > 0 and strcut(s, 0, 1) != "#"
+            var eq = strfind(s, "=")
+            if f_strip(strcut(s, 0, eq)) == nm
+                set hit = 1
+    var out = ""
+    set ind = 0
+    var have = 0
+    var put = 0
+    for ln in old
+        var s = f_strip(ln)
+        var is_sec = f_startswith(s, "[")
+        var emit = 1
+        if is_sec
+            if f_startswith(s, "[dependencies]")
+                set ind = 1
+                set have = 1
+            else
+                set ind = 0
+        if ind == 1 and not is_sec and strfind(s, "=") > 0 and strcut(s, 0, 1) != "#"
+            var eq2 = strfind(s, "=")
+            if f_strip(strcut(s, 0, eq2)) == nm
+                set out = out + nm + " = \"" + v + "\"\n"
+                set put = 1
+                set emit = 0
+        if emit == 1
+            set out = out + ln + "\n"
+        if is_sec and f_startswith(s, "[dependencies]")
+            if hit == 0 and put == 0
+                set out = out + nm + " = \"" + v + "\"\n"
+                set put = 1
+    if have == 0
+        set out = out + "\n[dependencies]\n" + nm + " = \"" + v + "\"\n"
+    filewrite(p, out)
+    return 0
+
+def pk_last()
+    var f = pk_state() + "\\_last.txt"
+    var out = []
+    if not fileexists(f)
+        return out
+    for ln in f_split(fileread(f), "\n")
+        var s = f_strip(ln)
+        if len(s) > 0
+            set out = out + [s]
+    return out
+
+# add = 装 + 写进 impor.toml。[dependencies] 是唯一真相，锁文件只是它的快照。
+def pk_add(a)
+    if len(a) == 0
+        say("用法：impor pkg add <包名 | ./x.zip | https://…zip>")
+        return 2
+    var rc = pk_install(a)
+    if rc != 0
+        return rc
+    var got = pk_last()
+    var nm = ""
+    var ver = ""
+    if len(got) > 0
+        set nm = got[0]
+    if len(got) > 1
+        set ver = got[1]
+    if len(nm) == 0
+        say("[注意] 装上了但没解析出包名，impor.toml 未改动")
+        return 0
+    if pk_scope() == 0
+        say("[注意] 当前目录没有 impor.toml，只装进 SDK 的 lib，没写依赖")
+        return 0
+    pk_dep_set(pk_proj(), nm, ver)
+    say("已写入 impor.toml：" + nm + " = \"" + ver + "\"")
+    return 0
+
+# install 不带参数 = 照 impor.toml 把所有依赖装齐（clone 下来一条命令能跑）。
+def pk_install_all()
+    var base = pk_proj()
+    var names = pk_dep_names(base)
+    if len(names) == 0
+        say("[跳过] " + base + "\\impor.toml 没声明依赖")
+        return 0
+    var bad = 0
+    var here = 0
+    for nm in names
+        if fileexists(pk_lib() + "\\" + nm)
+            say("已就位 " + nm)
+            set here = here + 1
+        else
+            var one = [nm]
+            var rc = pk_install(one)
+            if rc != 0
+                set bad = bad + 1
+    pk_lock_quiet()
+    if bad == 0
+        say("依赖齐了：" + to_str(len(names)) + " 个（本次补装 " + to_str(len(names) - here) + "）")
+        return 0
+    say("[失败] " + to_str(bad) + " 个依赖装不上（registry=" + pk_registry() + "）")
+    return 1
+
 def pk_check()
-    var toml = home_dir() + "\\impor.toml"
+    var toml = pk_proj() + "\\impor.toml"
     if not fileexists(toml)
         say("[跳过] 当前目录没有 impor.toml")
         return 0
@@ -1994,6 +2316,8 @@ def show_help()
     say("跑代码：")
     say("  run   <脚本.impor> [-- 参数...]    编译后立即运行（跑完清理产物）")
     say("        --quiet                      静默编译输出（宿主/CI 读脚本 stdout 时必须加）")
+    say("        --steps N                    沙箱：语句数上限（原生后端未做逐语句打点，暂不生效；截断请用 --ms）")
+    say("        --ms N                       沙箱：墙钟上限 N 毫秒，超了报 E1021 退出")
     say("  build <脚本.impor> [-o 输出.exe]   编译成独立 exe")
     say("  compile <脚本.impor> [--c] [-o 输出]   编译；--c 保留中间 C 并打印路径")
     say("  ir    <脚本.impor> [--head N]      打印生成的 C（中间表示）")
@@ -2011,6 +2335,9 @@ def show_help()
     say("")
     say("工程：")
     say("  pkg init [目录]                    生成项目骨架")
+    say("  pkg add <名|./x.zip|url>           装包并写进 impor.toml [dependencies]")
+    say("  pkg install                        照 impor.toml 装齐依赖（无参即全装）")
+    say("  pkg lock / list / check / remove   锁文件 / 已装清单 / 依赖体检 / 卸载")
     say("  native build <脚本> [-o 输出]       同 build（原生后端就是 imporc）")
     say("  doctor                             自检：编译器 / 运行库 / tcc")
     say("  version                            版本信息")
@@ -2070,6 +2397,20 @@ var gn = len(gargs)
 var gcmd = ""
 if gn > 0
     set gcmd = gargs[0]
+
+# 直接拖一个脚本上来也当 run：`impor demo.imp` / `impor demo.impor`。
+# 安装包里的 impor.cmd 只改 .impor 这一种后缀，绕开 shim 直接调 exe 就会撞「未知子命令」。
+var gdirect = ""
+if len(gcmd) > 6
+    if strcut(gcmd, len(gcmd) - 6, len(gcmd)) == ".impor"
+        if fileexists(gcmd)
+            set gdirect = gcmd
+            set gcmd = "run"
+if gdirect == "" and len(gcmd) > 4
+    if strcut(gcmd, len(gcmd) - 4, len(gcmd)) == ".imp"
+        if fileexists(gcmd)
+            set gdirect = gcmd
+            set gcmd = "run"
 
 if gcmd == "" or gcmd == "help" or gcmd == "-h" or gcmd == "--help" or gcmd == "--help-en"
     if gcmd == "--help-en"
@@ -2207,13 +2548,21 @@ if gcmd == "build"
 
 if gcmd == "run"
     var rsrc = ""
-    if gn > 1
-        set rsrc = gargs[1]
+    var ri = 2
+    if len(gdirect) > 0
+        set rsrc = gdirect
+        set ri = 1
+    if len(rsrc) == 0
+        if gn > 1
+            set rsrc = gargs[1]
     if len(rsrc) == 0
         say("用法：impor run <脚本.impor> [-- 参数...]")
         exit(2)
     var rextra = ""
-    var ri = 2
+    # 5.17.12：沙箱预算。--steps 触发带计数的重编（imporc --sandbox → -DRT_STEPS），
+    # --ms 只是把墙钟上限传给产物（看门狗线程本来就有，不需要重编）。
+    var rsteps = ""
+    var rms = ""
     var rdash = 0
     while ri < gn
         var ra = gargs[ri]
@@ -2222,11 +2571,31 @@ if gcmd == "run"
         else
             if ra == "--quiet"
                 set gb_quiet = 1
+            elif ra == "--steps"
+                set ri = ri + 1
+                if ri < gn
+                    set rsteps = gargs[ri]
+            elif ra == "--ms"
+                set ri = ri + 1
+                if ri < gn
+                    set rms = gargs[ri]
             else
                 set rextra = rextra + " " + q(ra)
         set ri = ri + 1
+    if len(rsteps) > 0
+        set gb_extra = " --sandbox"
+        set rextra = rextra + " --max-steps " + rsteps
+    if len(rms) > 0
+        set rextra = rextra + " --max-ms " + rms
     var rout = stem_of(basename(rsrc)) + "__run.exe"
     # 5.18：先看缓存。命中条件 = 缓存里有同名产物、且记录下来的源码全文与现在逐字相同。
+    if not fileexists(rsrc)
+        # 省掉后缀也能跑：impor new 建的是 x.impor，手写文档里叫 x.imp，
+        # 两边都认，省得用户为了四个字母去 `dir` 一次。
+        if fileexists(rsrc + ".impor")
+            set rsrc = rsrc + ".impor"
+        elif fileexists(rsrc + ".imp")
+            set rsrc = rsrc + ".imp"
     if not fileexists(rsrc)
         say("impor: 找不到脚本 " + rsrc)
         exit(2)
@@ -2246,25 +2615,28 @@ if gcmd == "run"
         set bcd = bc_dir()
         if len(bcd) == 0
             set bcache_ok = 0
+    # 带步数上限时必须重编成计数版，缓存里的旧产物不能拿来充数。
+    if len(rsteps) > 0
+        set bcache_ok = 0
     if bcache_ok == 1
         var bk = bcd + "\\" + bc_key(rsrc)
         var bexe = bk + ".exe"
         var bstamp = bk + ".src"
+        # 5.17.11：戳里带上编译器身份。以前只比源码全文，换了编译器（修了 bug 的
+        # 新版）之后旧产物照样命中——「编译器修好了，用户看到的还是老行为」。
         if fileexists(bexe) and fileexists(bstamp)
-            if fileread(bstamp) == rsrcbody
+            if fileread(bstamp) == rsrcbody + "\n@@cc:" + cc_stamp()
                 exit(run_wait(q(bexe) + rextra))
         var ocp2 = imporc_path()
         if ocp2 == ""
             set bcache_ok = 0
         if bcache_ok == 1
             var cbrc_cmd = q(ocp2) + " build " + q(rsrc) + " -o " + q(bexe)
-            if gb_quiet == 1 or gb_hide_child == 1
-                set cbrc_cmd = cbrc_cmd + " >nul 2>&1"
-            var cbrc = run_wait(cbrc_cmd)
+            var cbrc = compile_proc(cbrc_cmd)
             if cbrc == 0 and fileexists(bexe)
                 if fileexists("out2.c")
                     remove("out2.c")
-                filewrite(bstamp, rsrcbody)
+                filewrite(bstamp, rsrcbody + "\n@@cc:" + cc_stamp())
                 exit(run_wait(q(bexe) + rextra))
             if cbrc != 0
                 exit(cbrc)
@@ -2366,6 +2738,10 @@ if gcmd == "new"
     var npos = strfind(nname, ".impor")
     if npos >= 0
         if npos == len(nname) - 6
+            set nadd = 0
+    var ppos = strfind(nname, ".imp")
+    if ppos >= 0
+        if ppos == len(nname) - 4
             set nadd = 0
     if nadd == 1
         set nname = nname + ".impor"
@@ -2687,8 +3063,11 @@ if gcmd == "pkg"
         arrappend(pa, gargs[pj])
         set pj = pj + 1
     if len(pa) == 0
-        say("pkg 子命令：init | install | remove | list | search | lock | check | upgrade | registry")
-        say("  例：impor pkg install ./mylib.zip")
+        say("pkg 子命令：init | add | install | remove | list | lock | check | search | upgrade | registry")
+        say("  impor pkg add <名|./x.zip|url>    装一个包并写进 impor.toml 的 [dependencies]")
+        say("  impor pkg install                照 impor.toml 把依赖全装齐（clone 后一条命令）")
+        say("  impor pkg registry <地址|目录>    远程 URL 或本地目录型 registry（离线可用）")
+        say("      impor pkg install ./mylib.zip")
         say("      impor pkg install https://…/mylib.zip")
         say("      impor pkg list")
         exit(3)
@@ -2701,7 +3080,11 @@ if gcmd == "pkg"
     if psub == "init"
         exit(pk_init(pargs))
     if psub == "install"
+        if len(pargs) == 0
+            exit(pk_install_all())
         exit(pk_install(pargs))
+    if psub == "add"
+        exit(pk_add(pargs))
     if psub == "remove"
         exit(pk_remove(pargs))
     if psub == "list"
@@ -2840,17 +3223,16 @@ def pc_diff(exp, got)
         set i = i + 1
     return ""
 
+# 删用例产物的容错删除用文件顶部那个 pc_rm（第 280 行附近），此处不再重复定义。
+
 def pc_one(src, gold, work)
     var nm = stem_of(basename(src))
     var exe = work + "\\" + nm + ".exe"
     var blog = work + "\\" + nm + ".build.log"
     var rlog = work + "\\" + nm + ".run.txt"
-    if fileexists(exe)
-        remove(exe)
-    if fileexists(blog)
-        remove(blog)
-    if fileexists(rlog)
-        remove(rlog)
+    pc_rm(exe)
+    pc_rm(blog)
+    pc_rm(rlog)
     var oc = imporc_path()
     # 不要自己再套一层 cmd，也不要 cd：impor 的 system() 内部就是 cmd /c，
     # 再套一层只会多一次进程创建（这台机器上一次约 2 秒）。out2.c 落在当前目录，
@@ -3020,7 +3402,7 @@ def ir_main(a)
         return rc
     var cf = stem_of(basename(out)) + ".c"
     if not fileexists(cf)
-        say("impor ir: 没有拿到中间 C（out2.c 缺失）")
+        say("impor ir: 没有拿到中间 C（_build_tmp 里没找到 " + cf + "）")
         return 1
     say("# " + cf + "（" + to_str(filesize(cf)) + " 字节，只显示前 " + to_str(head) + " 行）")
     var ls = f_split(pc_norm(fileread(cf)), "\n")
