@@ -1,0 +1,18 @@
+地板(启动)：CPython 120 ms / cimpor.exe 40 ms / Impor解释器 119 ms
+
+用例                        total(ms) compute(ms)
+fib(25) CPython                 146         26
+fib(25) Impor解释器                289        171
+fib(25) cimpor                   71         32
+fib(28) CPython                 261        140
+fib(28) Impor解释器                418        299
+fib(28) cimpor                  110         70
+fib(30) CPython                 421        301
+fib(30) Impor解释器                607        488
+fib(30) cimpor                  198        158
+loop1e6 CPython                 266        146
+loop1e6 Impor解释器               7307       7188
+loop1e6 cimpor                  153        113
+for1e6 CPython                  254        134
+for1e6 Impor解释器                3748       3630
+for1e6 cimpor                   141        101

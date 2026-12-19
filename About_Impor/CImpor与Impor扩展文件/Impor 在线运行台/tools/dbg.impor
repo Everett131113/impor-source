@@ -1,0 +1,7 @@
+func inc(x) { return x + 1 }
+func dbl(x) { return x * 2 }
+print(3 |> inc |> dbl)
+var sum = 0
+for i = 0; i < 5; i++
+    sum += i
+print("sum =", sum)

@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Impor 语言中心 · 查询 / 诊断 / 能力矩阵</title>
+<meta name="theme-color" content="#070A09">
+<link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Noto+Serif+SC:wght@600;700;900&family=Noto+Sans+SC:wght@400;500;700&display=swap">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<!-- ===== 顶栏：品牌 + 后端指示灯条 ===== -->
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark">Impor</span>
+    <span class="brand-sub">语言中心</span>
+  </div>
+
+  <div class="rail-lamps" id="topLamps" aria-label="各后端在能力矩阵 20 项能力中的一致数"></div>
+
+  <div class="topbar-meta" id="topMeta"></div>
+</header>
+
+<div class="shell">
+
+  <!-- ===== 左侧站点导航 ===== -->
+  <nav class="rail" aria-label="站点导航">
+    <ul class="nav-list" id="navList">
+      <li><button class="nav-item" data-view="search"><span class="nav-name">检索</span><span class="nav-note">关键字 · 内建 · 标准库 · CLI · 错误码</span></button></li>
+      <li><button class="nav-item" data-view="diagnose"><span class="nav-name">诊断</span><span class="nav-note">贴一段报错，拆成原因与修法</span></button></li>
+      <li><button class="nav-item" data-view="matrix"><span class="nav-name">能力矩阵</span><span class="nav-note">六条后端路径各自能跑什么</span></button></li>
+    </ul>
+
+    <div class="rail-stats" id="railStats"></div>
+
+    <div class="rail-foot">
+      <p>数据取自 Impor 发布包内的 <code>api_baseline.json</code>、<code>syntax_ref.py</code>、<code>builtins.py</code>、<code>errors.md</code>、<code>能力矩阵.md</code>、<code>CAPABILITIES.json</code>，本页不含手写条目。</p>
+    </div>
+  </nav>
+
+  <!-- ===== 主区 ===== -->
+  <main class="main">
+
+    <!-- 视图一：检索 -->
+    <section class="view" id="view-search" hidden>
+      <div class="search-head">
+        <label class="search-box">
+          <svg class="search-glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 L21 21"/></svg>
+          <input id="q" type="search" autocomplete="off" spellcheck="false" placeholder="搜名字，例如 print、arrsort、E1012、mathx、fmt">
+        </label>
+        <div class="chips" id="typeChips" role="group" aria-label="条目类型"></div>
+      </div>
+
+      <div class="split">
+        <div class="list-pane">
+          <div class="list-head"><span id="listCount"></span><span class="list-hint" id="listHint"></span></div>
+          <ol class="hit-list" id="hitList"></ol>
+        </div>
+        <article class="paper" id="detail"></article>
+      </div>
+    </section>
+
+    <!-- 视图二：诊断 -->
+    <section class="view" id="view-diagnose" hidden>
+      <div class="view-head">
+        <h1>把报错贴进来</h1>
+        <p>整段粘贴解释器输出即可——用错误码还是异常名都能认出来。也可以只输 <code>E1012</code>。</p>
+      </div>
+
+      <div class="diag-grid">
+        <div class="diag-main">
+          <label class="paste-box">
+            <span class="paste-label">报错文本</span>
+            <textarea id="paste" spellcheck="false" placeholder="impor: 运行错误: 第 3 行: OverflowError: 整数溢出：超出 64 位有符号整数范围 [E1012]
+    （设 IMPOR_DEBUG=1 可查看完整调试栈）"></textarea>
+          </label>
+          <div class="paste-actions">
+            <button class="btn" id="btnSample" type="button">填入一条真实报错</button>
+            <button class="btn btn-quiet" id="btnClear" type="button">清空</button>
+            <span class="paste-hint" id="pasteHint"></span>
+          </div>
+          <div id="diagResult"></div>
+        </div>
+
+        <aside class="codes-pane">
+          <div class="codes-head">错误码索引 <span id="codesCount"></span></div>
+          <div id="codesIndex"></div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- 视图三：能力矩阵 -->
+    <section class="view" id="view-matrix" hidden>
+      <div class="view-head">
+        <h1>六条后端路径，各自能跑什么</h1>
+        <p>上表来自 <code>docs/能力矩阵.md</code>（由 <code>tools/support_matrix.py</code> 实测生成），下表来自 <code>docs/CAPABILITIES.json</code>（11 个用例 × 6 条路径的实测记录）。解释器是唯一语义定义，其余后端只要构建成功，输出必须与解释器逐字节相同。</p>
+      </div>
+
+      <div class="scoreboard" id="scoreboard"></div>
+
+      <div class="matrix-tools">
+        <div class="tool-group">
+          <span class="tool-label">显示后端</span>
+          <div class="chips" id="backendChips"></div>
+        </div>
+        <div class="tool-group">
+          <span class="tool-label">只看</span>
+          <div class="chips" id="stateChips"></div>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table class="matrix" id="matrixTable"></table>
+      </div>
+
+      <div class="violations" id="violations"></div>
+
+      <h2 class="sub-title">实测用例 <span class="sub-note">CAPABILITIES.json · 6 条路径</span></h2>
+      <div class="table-wrap">
+        <table class="matrix caps-table" id="capsTable"></table>
+      </div>
+      <div class="caps-note" id="capsNote"></div>
+    </section>
+
+  </main>
+</div>
+
+<footer class="page-foot">
+  <span id="footStamp"></span>
+</footer>
+
+<script src="data.js"></script>
+<script src="app.js"></script>
+<noscript>
+  <p style="padding:24px;font-family:system-ui,sans-serif;color:#EDEFE7">
+    这份手册的条目由本地脚本渲染，需要浏览器开启 JavaScript 才能显示。
+  </p>
+</noscript>
+</body>
+</html>

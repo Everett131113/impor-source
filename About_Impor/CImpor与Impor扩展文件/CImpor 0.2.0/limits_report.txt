@@ -1,0 +1,3 @@
+整数溢出           OK  rc=2  integer overflow: cimpor is int64 while impor uses arbitrary precision (explicit
+深度超限           OK  rc=2  call depth exceeded (max 4096 frames)
+缺 magic        OK  rc=2  bad bytecode header: expected 'IMPORC 1'

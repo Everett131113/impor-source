@@ -1,0 +1,17 @@
+var s = 0
+for i in range(100) {
+  s = s + i
+}
+print(s)
+
+var t = 0
+for j in range(5, 10) {
+  t = t + j
+}
+print(t)
+
+var u = 0
+for k in range(1, 10, 2) {
+  u = u + k
+}
+print(u)

@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Impor 在线运行台 · 浏览器内解释器</title>
+<meta name="description" content="不需要安装 Impor，打开网页就能编写并运行 .impor 脚本。浏览器内纯 JavaScript 解释器，与官方解释器 100 个一致性用例逐字节对齐。">
+<link rel="preconnect" href="https://miaoda.feishu.cn">
+<link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Noto+Sans+SC:wght@400;500;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<div class="frame">
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">I++</span>
+      <div class="brand-text">
+        <h1>IMPOR 在线运行台</h1>
+        <p>BROWSER RUNTIME / NO INSTALL</p>
+      </div>
+    </div>
+    <div class="topbar-meta">
+      <span class="chip chip-live" id="engineChip"><span class="dot"></span><span id="engineText">内核就绪</span></span>
+      <span class="chip">v3.11.0 语法</span>
+      <a class="chip" href="#help">语法速查</a>
+    </div>
+  </header>
+
+  <aside class="sidebar">
+    <div class="side-head"><span>示例库</span><small id="exCount">10 SCRIPTS</small></div>
+    <nav class="ex-list" id="exampleList"></nav>
+    <div class="side-foot">
+      <div class="k">ENGINE</div>
+      <div class="v">纯前端解释器：词法 → 语法 → 求值，无后端、无 npm、无本地安装。</div>
+    </div>
+  </aside>
+
+  <main class="workspace">
+    <div class="editor-head">
+      <div class="file-tab">
+        <span class="name" id="fileName">main.impor</span>
+        <span class="tag">IMPOR</span>
+        <span class="dot"></span>
+      </div>
+      <div class="actions">
+        <button class="btn btn-ghost" id="btnReset" title="恢复示例原始内容">还原</button>
+        <button class="btn btn-ghost" id="btnCopy" title="复制全部源码">复制</button>
+        <button class="btn btn-ghost" id="btnDownload" title="下载 .impor 文件">下载</button>
+        <button class="btn btn-run" id="btnRun">运行 <span class="kbd">Ctrl ↵</span></button>
+      </div>
+    </div>
+
+    <div class="editor-body">
+      <div class="gutter" id="gutter" aria-hidden="true"></div>
+      <div class="code-wrap">
+        <pre class="highlight" id="highlight" aria-hidden="true"></pre>
+        <textarea id="editor" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" aria-label="Impor 源码编辑器"></textarea>
+      </div>
+    </div>
+
+    <div class="statusbar">
+      <div class="left" id="cursorInfo">行 1 · 列 1</div>
+      <div class="right">
+        <span id="statLines">0 行</span>
+        <span id="statChars">0 字符</span>
+        <span>UTF-8</span>
+        <span>最长执行 4s</span>
+      </div>
+    </div>
+  </main>
+
+  <aside class="console">
+    <div class="console-tabs" role="tablist">
+      <button class="ctab active" data-view="out" role="tab">输出</button>
+      <button class="ctab" data-view="diag" role="tab">体检</button>
+      <button class="ctab" data-view="help" role="tab">速查</button>
+    </div>
+    <div class="console-body">
+
+      <section class="view" id="view-out">
+        <div class="run-meta" id="runMeta">
+          <span class="state"><span class="dot"></span><span id="runState">等待运行</span></span>
+          <span id="runTime">—</span>
+        </div>
+        <pre class="out" id="output"></pre>
+        <div id="errWrap"></div>
+        <div class="console-empty" id="emptyHint">
+          <p><strong>还没有运行。</strong>按 Ctrl + Enter，或点右上角「运行」。</p>
+          <div class="hint">输出会逐行追加在这里；报错会给出类型、行号与源码定位。</div>
+        </div>
+      </section>
+
+      <section class="view doc" id="view-diag" hidden>
+        <h2>语言定位</h2>
+        <p>不追“全面最强”。把 Impor 放在三个交集里才有不可替代性：极小的零依赖交付、可读性优先的教学语法、可被 C 宿主嵌入的胶水层。</p>
+        <div class="kv">
+          <span>仓库规模</span><span>566 文件 / 19.07 MB</span>
+          <span>Python</span><span>60 文件 / 34,219 行</span>
+          <span>Impor 脚本</span><span>195 文件 / 5,613 行</span>
+          <span>测试</span><span>55 文件 / 8,322 行</span>
+          <span>一致性用例</span><span>100 个（三后端逐字节比对）</span>
+          <span>最大文件</span><span>impor/editor.py 5,949 行</span>
+        </div>
+
+        <h2>优先级</h2>
+        <div class="pri">
+          <span class="tag p0">P0</span>
+          <div class="body">
+            <div class="t">把版本与历史落进 Git</div>
+            <div class="d">当前项目目录没有 .git，连“语法冻结”都无法用 tag 固定。没有版本基线，四端语义收敛和语义守护都缺少可比对的锚点。</div>
+          </div>
+        </div>
+        <div class="pri">
+          <span class="tag p0">P0</span>
+          <div class="body">
+            <div class="t">四端语义收敛，而不是继续加语法</div>
+            <div class="d">3.6.6 宣称语法冻结，随后 3.7.8 / 3.8 / 3.9 / 3.11 持续追加语法。先把 Python 解释器、字节码、C 后端与自举 imporc 的语义对齐，再谈新特性。</div>
+          </div>
+        </div>
+        <div class="pri">
+          <span class="tag p0">P0</span>
+          <div class="body">
+            <div class="t">类型系统立项</div>
+            <div class="d">typecheck.py 只有 690 行的“轻量传播”，注解解析后被丢弃。要么做成真类型检查，要么明确降级为注释，别停在半成品状态。</div>
+          </div>
+        </div>
+        <div class="pri">
+          <span class="tag p1">P1</span>
+          <div class="body">
+            <div class="t">真内存模型、并发、标准库、自举升级</div>
+            <div class="d">memory.py 只是 CPython GC 之上的统计与阈值层；async/await 是单线程任务，无线程、无原子、无 channel；imporc 仍停在 v3.3 子集。</div>
+          </div>
+        </div>
+        <div class="pri">
+          <span class="tag p2">P2</span>
+          <div class="body">
+            <div class="t">性能口径诚实化、文档收敛、editor.py 拆分</div>
+            <div class="d">20x 门禁只覆盖三项纯整数循环（mod_20m 8.90x、fib_32 7.87x），不能外推成“整体快 20 倍”。语言规范两处 ## 14 撞号，v5.6/v6.0~6.2/7.2 历史线与 3.11.0 并存，5,949 行的 editor.py 该拆了。</div>
+          </div>
+        </div>
+
+        <h2>这个页面证明了什么</h2>
+        <p>右侧「输出」里跑的每一个脚本，都由浏览器内的 JS 内核求值，不调用你机器上的 Python，也不读取 <code>D:\编程软件</code> 下的任何文件。语言本身可以被搬进浏览器，说明语法与运行时边界是清楚的——这也是它能当教学语言与胶水层的前提。</p>
+      </section>
+
+      <section class="view doc" id="view-help" hidden>
+        <h2>最小可用语法</h2>
+        <table>
+          <tr><th>写法</th><th>说明</th></tr>
+          <tr><td><code>var x = 1</code></td><td class="d">声明；<code>set x = 2</code> 或裸 <code>x = 2</code> 赋值</td></tr>
+          <tr><td><code>if / elif / else</code></td><td class="d">也支持 <code>unless</code>，块用 <code>{}</code> 或缩进</td></tr>
+          <tr><td><code>while</code> <code>loop</code></td><td class="d"><code>loop</code> 等价 <code>while true</code></td></tr>
+          <tr><td><code>for i in 1..5</code></td><td class="d">闭区间；也支持 <code>for i = 0; i &lt; 3; i++</code></td></tr>
+          <tr><td><code>func f(a, b)</code></td><td class="d">末行裸表达式隐式返回；<code>def</code> 同义</td></tr>
+          <tr><td><code>struct</code> <code>class</code> <code>enum</code></td><td class="d"><code>new Point(3, 4)</code>；<code>class Dog(Animal)</code> 继承</td></tr>
+          <tr><td><code>match x</code></td><td class="d"><code>case 1</code> / <code>case v</code> 绑定 / <code>else</code></td></tr>
+          <tr><td><code>try / catch E e / finally</code></td><td class="d"><code>exception E</code> + <code>raise E("msg")</code>，<code>e.msg</code></td></tr>
+          <tr><td><code>x |&gt; f</code></td><td class="d">管道降级为调用：<code>3 |&gt; inc |&gt; dbl</code></td></tr>
+          <tr><td><code>"a {x} b"</code></td><td class="d">字符串插值；<code>r"..."</code> 原始字符串</td></tr>
+        </table>
+        <h2>内建</h2>
+        <p><code>print len str int float bool type to_str range div strcut arrfill json_encode json_decode expect vec2 rgb mem gc</code> 等；<code>std.text / std.math / std.json / std.list / std.dict / std.algo</code> 为内置模块。</p>
+        <h2>已知边界</h2>
+        <p>浏览器版不开放文件、网络、数据库与 GUI：<code>readfile / writefile / std.net / std.sql / tkinter</code> 会抛出明确错误，而不是静默失败。执行超过 4 秒会以 <code>TimeoutError</code> 中断，防止死循环锁死页面。</p>
+      </section>
+
+    </div>
+  </aside>
+
+  <footer class="footer">
+    <div class="pipeline">
+      <div class="node">
+        <span class="idx">01</span><span class="nm">Python 解释器</span><span class="st">官方安装</span>
+      </div>
+      <div class="link"></div>
+      <div class="node">
+        <span class="idx">02</span><span class="nm">字节码后端</span><span class="st">官方安装</span>
+      </div>
+      <div class="link"></div>
+      <div class="node">
+        <span class="idx">03</span><span class="nm">C 后端 / imporc</span><span class="st">官方安装</span>
+      </div>
+      <div class="link dashed"></div>
+      <div class="node on">
+        <span class="idx">04</span><span class="nm">浏览器内核 · 本页</span><span class="st">运行中</span>
+      </div>
+    </div>
+    <div class="footer-note">本页只点亮 <b>04</b>：不依赖 Impor 安装，不调用本地 Python。</div>
+  </footer>
+
+</div>
+
+<script src="js/lexer.js"></script>
+<script src="js/parser.js"></script>
+<script src="js/interp.js"></script>
+<script src="js/examples.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

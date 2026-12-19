@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Impor 转换台 — 在 Python / C / Impor 之间搬运代码</title>
+<link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Noto+Serif+SC:wght@600;700&family=Noto+Sans+SC:wght@400;500;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="shell">
+
+  <!-- ================= 抬头 ================= -->
+  <header class="masthead">
+    <div>
+      <div class="eyebrow">Impor 转换台 · 双向搬运</div>
+      <h1>把源码<em>插</em>到另一条线上</h1>
+      <p class="lede">左边进、右边出。Python、C、Impor 之间做结构级互转。把 .py / .c / .impor 文件拖进左边或点「导入文件」，右边点「下载」按源文件名存成目标后缀。每一处无法可靠映射的写法都会列出来，不会悄悄改掉。</p>
+    </div>
+    <div class="masthead-meta">
+      <b>impor 3.12.0</b>
+      语法按实机实测<br>
+      纯本地运行 · 不上传
+    </div>
+  </header>
+
+  <!-- ================= 转换台 ================= -->
+  <section class="deck" aria-label="转换工作台">
+
+    <!-- 源 -->
+    <div class="pane">
+      <div class="pane-head">
+        <div class="chips" id="src-chips" role="group" aria-label="源格式">
+          <button class="chip" data-fmt="py" aria-pressed="true">Python</button>
+          <button class="chip" data-fmt="c" aria-pressed="false">C</button>
+          <button class="chip" data-fmt="impor" aria-pressed="false">Impor</button>
+          <button class="chip" data-fmt="exe" aria-pressed="false">.exe</button>
+        </div>
+        <div class="pane-tools">
+          <button class="ghost" id="btn-import">导入文件</button>
+          <input type="file" id="file-src" accept=".py,.c,.h,.impor,.txt,.i++,text/plain" hidden>
+          <button class="ghost" id="btn-sample">载入示例</button>
+        </div>
+      </div>
+      <textarea id="src-code" spellcheck="false" aria-label="源代码"></textarea>
+    </div>
+
+    <!-- 跳线轨 -->
+    <div class="rail" id="rail" aria-hidden="true">
+      <div class="rail-line"></div>
+      <div class="rail-dot"></div>
+      <div class="rail-socket hot"></div>
+      <div class="rail-socket"></div>
+    </div>
+
+    <!-- 目标 -->
+    <div class="pane">
+      <div class="pane-head">
+        <div class="chips" id="dst-chips" role="group" aria-label="目标格式">
+          <button class="chip" data-fmt="impor" aria-pressed="true">Impor</button>
+          <button class="chip" data-fmt="py" aria-pressed="false">Python</button>
+          <button class="chip" data-fmt="c" aria-pressed="false">C</button>
+          <button class="chip" data-fmt="exe" aria-pressed="false">.exe</button>
+        </div>
+        <div class="pane-tools">
+          <button class="ghost" id="btn-copy">复制</button>
+          <button class="ghost" id="btn-download">下载</button>
+        </div>
+      </div>
+      <div id="blocked" hidden style="padding:18px 16px;border-bottom:1px solid var(--line);background:#171314;">
+        <div style="font-family:var(--mono);font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--bad);margin-bottom:8px">该方向不做</div>
+        <p id="blocked-why" style="margin:0 0 10px;font-size:13px;color:#c9c2b6;line-height:1.75"></p>
+        <p id="blocked-alt" style="margin:0;font-size:12.5px;color:var(--muted);line-height:1.75"></p>
+      </div>
+      <textarea id="dst-code" spellcheck="false" readonly aria-label="转换结果"></textarea>
+    </div>
+  </section>
+
+  <!-- 状态条 -->
+  <div class="statusbar" role="status">
+    <span id="route-note">Python → Impor</span>
+    <span class="sep"></span>
+    <span>映射 <b id="m-mapped">0</b> 处语句</span>
+    <span class="sep"></span>
+    <span id="m-src" class="src-note">输入：示例代码</span>
+    <span class="sep"></span>
+    <span id="m-warn" class="warn-count" data-empty="true">无警告</span>
+    <span class="sep"></span>
+    <button class="ghost" id="btn-convert">再跑一次</button>
+  </div>
+
+  <div class="warn-list" id="warn-list" hidden></div>
+
+  <!-- ================= 能力矩阵 ================= -->
+  <section class="block">
+    <h2>哪些方向是真的，哪些方向是本页面不该做的</h2>
+    <p>下表不是宣传，是这台转换器的实际边界。空心圈代表「这里不做」，并给出原因和替代路径。</p>
+    <table class="matrix">
+      <thead>
+        <tr>
+          <th>方向</th>
+          <th>状态</th>
+          <th>说明</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Python → Impor</td>
+          <td><span class="mark yes"><i></i>可转</span></td>
+          <td>函数、条件、循环、赋值、列表、字典、常用内建。默认参数、类、with、生成器会整块注释并计入警告。</td>
+        </tr>
+        <tr>
+          <td>C → Impor</td>
+          <td><span class="mark yes"><i></i>可转</span></td>
+          <td>声明、if/else、for、while、printf 拆参、函数定义。指针、结构体、宏、malloc 明确标注未转换。</td>
+        </tr>
+        <tr>
+          <td>Impor → Python</td>
+          <td><span class="mark yes"><i></i>可转</span></td>
+          <td>花括号还原成缩进，var 去掉，true/false/null 换成 True/False/None；文件与字符串内建会被改写成 Python 习惯写法并提示语义差异。</td>
+        </tr>
+        <tr>
+          <td>Impor → C</td>
+          <td><span class="mark yes"><i></i>可转</span></td>
+          <td>结构级转换，类型按字面量启发式推断（默认 long long / double / const char *）。字典与字符串拼接无法直译，会标注。</td>
+        </tr>
+        <tr>
+          <td>任意 → .exe</td>
+          <td><span class="mark no"><i></i>不做</span></td>
+          <td>编译需要 C 编译器与链接器，浏览器里两者都没有。正确路径是本地 <code>ImporPortable.exe build</code>。</td>
+        </tr>
+        <tr>
+          <td>.exe → 任意</td>
+          <td><span class="mark no"><i></i>不做</span></td>
+          <td>机器码不是源码。要还原类型与结构需要反汇编加反编译，结果不可靠；请回到原始源码。</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 说明卡 -->
+  <section class="block">
+    <h2>那个 .exe，到底怎么拿到</h2>
+    <p>它不是被禁掉，是被放回了正确的位置：编译发生在你的机器上，不在浏览器里。</p>
+    <div class="note">
+      <div class="note-card">
+        <h3>本地一步出 exe</h3>
+        <p>解压 3.12.0 便携包后，在同一个目录里执行：</p>
+<pre class="term">ImporPortable.exe build main.impor -o main.exe
+main.exe</pre>
+        <p>内置 tcc，不需要装 Python、编译器或任何第三方包；产物约 120 KB，可拷到别的机器直接运行。</p>
+      </div>
+      <div class="note-card">
+        <h3>为什么浏览器做不到</h3>
+        <p>生成可执行文件要经过 C 代码生成、汇编、链接三步，其中链接器需要写 PE 头并解析重定位表。这些都是本地工具链的工作，网页沙箱既无编译器也无落盘权限。</p>
+        <p>本页面能做的，是把源码变成<strong>可编译的 C 或 Impor</strong>，剩下的交给本地那一条命令。</p>
+      </div>
+      <div class="note-card">
+        <h3>转换的责任边界</h3>
+        <p>结构级转换不保证语义等价：类型宽度、编码、求值顺序、异常传播都可能不同。每一处不确定都进了警告清单，请按清单逐条核对，再拿去运行。</p>
+        <p>本页所有计算都在你的浏览器里完成，代码不会被发送到任何服务器。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 语法依据 -->
+  <section class="block">
+    <h2>这些语法是测过的</h2>
+    <p>转换器只输出在 impor 3.12.0 上实测通过的写法，避免生成看起来对、跑起来报错的代码。</p>
+<pre class="term">var x = 1          const A = 10
+func f(a, b) { }   return / break / continue
+if / elif / else { }   while { }   for x in range(n) { }
+for v in arr { }   数组 [1,2]   字典 {"k": 1}   下标读写 d["k"]
+print(a, b)   len()   to_str()   int()   str()   range()
+strcut / strreplace / strjoin   fileread / filewrite / fileexists
+and / or / not   true / false / null   exit(n)
+import std.path as path</pre>
+    <p style="margin-top:14px">未在实测清单里的写法（类、with、生成器、try/catch、字符串方法链），转换器不猜，直接标成「未转换」。</p>
+  </section>
+
+  <footer class="foot">
+    <span>Impor 转换台 · 本地运行 · 不保存任何输入</span>
+    <span>语法口径：impor 3.12.0（实机探针 4 轮，12 类写法）</span>
+  </footer>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

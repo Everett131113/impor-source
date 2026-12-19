@@ -1,0 +1,9 @@
+[basic] OK    rc(cimpor)=0 rc(impor)=0 out='hello world\n3 True True\n0\none\n2'
+[builtins_coerce] OK    rc(cimpor)=0 rc(impor)=0 out='3\nbcd'
+[builtins_div] OK    rc(cimpor)=0 rc(impor)=0 out='3 -4 -4 3\n3'
+[builtins_extra] OK    rc(cimpor)=0 rc(impor)=0 out='0\n3\n4\nint\nfloat\nstr\nbool\n1\n1.5\nTrue\nx\nNoneType\nNone\nbcd\nde\nabcdef\n好世\n你 界\na b c'
+[fib] OK    rc(cimpor)=0 rc(impor)=0 out='75025'
+[forloop] OK    rc(cimpor)=0 rc(impor)=0 out='4950\n35\n25'
+[header] OK    rc(cimpor)=0 rc(impor)=0 out='22 12 85 3.4\nababab True'
+[loop] OK    rc(cimpor)=0 rc(impor)=0 out='499999500000'
+合计 8 个用例，通过 8，不一致 0

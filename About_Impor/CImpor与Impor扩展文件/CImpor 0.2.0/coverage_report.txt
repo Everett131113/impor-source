@@ -1,0 +1,20 @@
+整数乘除/浮点                支持     
+字符串拼接                  支持     
+字符串方法                  不支持    impor.errors.ImporSyntaxError: 无法解析的记号 '.'
+字符串内建                  支持     
+div/strcut/下标          支持     
+列表字面量                  不支持    Unsupported: 表达式节点 ListLit
+列表下标                   不支持    Unsupported: 表达式节点 ListLit
+字典                     不支持    Unsupported: 表达式节点 DictLit
+for range              支持     
+for in 列表              不支持    Unsupported: 仅支持 for ... in range(...)；其它可迭代对象未实现
+while + break/continue 支持     
+if/elif/else           支持     
+函数默认值/递归               不支持    impor.errors.ImporSyntaxError: 默认参数尚未实现（v3.x 计划）
+嵌套函数/闭包                不支持    Unsupported: 未知函数 'inner'
+try/catch              不支持    Unsupported: 语句节点 TryCatch
+类                      不支持    Unsupported: 语句节点 ClassDef
+复合赋值 +=                不支持    Unsupported: 复合赋值 '+='
+逻辑 and/or 短路           支持     
+一元 not                 支持     
+三元/条件表达式               不支持    Unsupported: 表达式节点 TernaryExpr

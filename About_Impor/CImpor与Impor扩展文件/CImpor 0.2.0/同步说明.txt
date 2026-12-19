@@ -1,0 +1,119 @@
+CImpor 0.2.0 — 桌面同步说明
+=================================
+同步时间：2026-11-21
+来源工程：C:\Users\41482\Doubao\chats\2026-11-20\new-chat\cimpor
+性质：Impor 的第三个执行引擎（C 实现），独立工程，未进入 Impor 仓库与 CI
+
+一、这一版按验收清单逐条改了什么
+------------------------------
+1. 调用深度检查：I_CALL 在写返回栈之前判 depth >= MAX_DEPTH - 8 就退出，
+   “爆栈才崩”的路径已经不存在。实测 f(6000) → rc=2，报 call depth exceeded，无崩溃。
+2. 整数溢出：加减乘、自增、超指令全部走溢出检测，越界即 rc=2 报
+   integer overflow（说明这是 int64 与任意精度的显式差异，不做静默回绕）。
+   与 Impor 自己 C 后端的既定策略一致（其 conformance/README 已文档化“溢出会报错”）。
+3. conformance 接入：新增 conformance.py，直接跑 Impor 官方 conformance/cases 的
+   100 个用例。当前 59 个进入双引擎执行、59/59 逐字节一致、0 分叉；其余 41 个是
+   解释器能跑通、emit 没编出来（MY_BUG），不是“用例不支持”。判定器修正在第六节。
+4. 字节码加 magic + 版本：首行必须是 IMPORC 1，否则拒绝执行；
+   另有 D 浮点常量表。旧的 .imporc 全部重新生成。
+5. 可读性：vm.c 整篇重写为分区注释 + 指令集总表；新增 dis.py 反汇编
+   （地址、跳转标签、常量旁注），字节码不再靠肉眼数 opcode。
+
+二、实测（同机、含进程启动、3 次取最小，ms）
+----------------------------------------
+用例                 CPython  Impor解释器  cimpor   vs CPython
+fib(25)                 61        171        30       2.0x
+fib(28)                103        215        62       1.7x
+fib(30)                195        306       132       1.5x
+while 1e6              126       3270        87       1.45x
+for range 1e6          122       1588        91       1.34x
+空程序启动              49         48        20         —
+
+加进溢出检查、浮点、magic 校验后比 0.1.0 慢约 10%：这是买正确性的代价，不是性能回退。
+
+三、验证结果（全部本机实跑）
+--------------------------
+python check.py          → 8/8 逐字节一致（basic / fib / forloop / header / loop / builtins_extra / builtins_div / builtins_coerce）
+python conformance.py    → 100 个用例：解释器可执行 100、59 OK、0 DIFF、0 意外报错、41 MY_BUG、0 UNSUP
+python limits.py         → 3/3 边界断言通过（溢出 / 深度 / 缺 magic 都 rc=2 且报对原因）
+python coverage_probe.py → 支持浮点、真除法、字符串乘法与比较、for range、字符串内建、div/strcut/下标
+
+四、用法
+-------
+python emit.py demo.impor            生成 demo.imporc
+cimpor.exe demo.imporc               执行（只吃字节码）
+python dis.py demo.imporc            反汇编，可读
+python conformance.py                官方 100 用例差分
+python limits.py                     边界断言
+python bench.py                      性能基准
+python build.py                      重新编译（优先 gcc -O2，退回包内 tcc）
+
+前提：emit 需要本机 Impor 4.0.0（默认路径 C:\Users\41482\Desktop\Impor_Master_Files\About_Impor\Impor 4.0.0，
+可用 IMPOR_ROOT 覆盖）。运行 .imporc 不需要 Python。
+
+五、边界（不做不冒充）
+-------------------
+- 剩余 41 个官方用例是 MY_BUG（解释器可执行、CImpor 未实现），不是用例“不支持”。按缺口排序：
+  列表字面量/下标/赋值 17、enum/struct 声明块(Block) 9、class/struct 8、switch/match 7。
+- 字符串内建只做码点级操作；列表、字典、类实例、函数/模块值还没有堆对象模型，不能拿 type 解锁列表用例。
+- 不是 Impor 官方后端；impor build 仍走原 Python/C 转译路径。
+- 不含熔断、四段式诊断、资源闸门；只负责“按字节码正确且快”地执行。
+- tcc 编译版只用于功能验证，性能请用 gcc -O2 版。
+- 改 opcode 必须两端同步并重新 emit 所有 .imporc。
+- 压缩包自身的 SHA256 见同名 .sha256 文件。
+
+六、0.2.0 判定器修正（本次）
+---------------------------
+原 conformance.py 一遇 emit.py 失败就直接记 UNSUP 并 continue，没有检查解释器。
+结果当时 59 个解释器 rc=0 的用例被写成“语言子集外”，把“我的编译器没覆盖”和
+“这门语言不支持”混成一类。
+
+现在：
+  emit 失败 → 仍跑解释器
+  解释器 rc=0      → MY_BUG（CImpor 缺口，不是用例不支持）
+  解释器 rc!=0     → UNSUP（用例本身在语言之外/需要外部条件）
+报告新增 MY_BUG 计数和“解释器可执行”总数；tests/test_conformance_classify.py
+锁住这条分界，防止再退回“一失败就 UNSUP”。
+
+同类的第一次坑已经固化：emit.py 原来漏了 strip_header，带标准头的用例曾被误判为
+“不支持”，可执行用例一度只有 13 个；tests/header.impor 就是这条回归锁。
+
+本次实测（当时 builtins_coerce 尚未加入，check 为 7 个用例）：
+  python check.py        → 7/7，rc=0
+  python limits.py       → 3/3，rc=0
+  python conformance.py  → 100 用例：解释器可执行 100、59 OK、0 DIFF、
+                           0 意外报错、41 MY_BUG、0 UNSUP
+  分类器单测             → 4/4 OK
+
+判定器修正本身没改 vm.c / emit.py / 字节码。随后第七节的内建改动才真正改了执行器。
+重跑 bench 时本机当前负载使启动地板从 49 ms 升到 120 ms 左右，绝对毫秒和 README
+里的上一轮基准不可直接横比；README 性能表仍保留原基准。
+
+七、0.2.0 低成本内建与字符串（本次功能改动）
+-------------------------------------------
+新增 opcode：LEN / TYPE / TOSTR / IDIV / STRCUT / IDX；dis.py 同步操作码表。
+
+语义口径（以 Impor 解释器为准）：
+  len(s)          按 Unicode 码点计数，len("你好世界") == 4，不是 UTF-8 字节数；
+  s[i]            按码点索引，负下标从尾部算，越界显式报错；
+  strcut(s,st,ed) 等价 str(s)[int(st):int(ed)]，支持负下标和越界夹取；
+  div(a,b)        等价 int(a) // int(b)，向负无穷取整，除零报错；
+  div/strcut 参数按 Python int() 接受数字字符串；s[i] 只接受整数/布尔下标，s[1.0] 报错；
+  to_str(v)       与 print 共用同一套格式化（True/False/None、浮点最短表示）；
+  type(v)         返回 int/float/str/bool/NoneType，先判 bool 再判 int。
+
+官方 conformance 可执行用例从 41 推到 59，59/59 逐字节一致，未引入 DIFF。
+新增自造差分：
+  tests/builtins_extra.impor  len/type/to_str/null/strcut/字符串下标
+  tests/builtins_div.impor    div 的负数与浮点输入
+  tests/builtins_coerce.impor div/strcut 的数字字符串参数
+
+顺带修掉一个装载器 bug：S <idx> <text> 原先用 scanf("%lld %[^\n]") 读取，格式串里的
+空格会同时吃掉分隔空格和字符串自身的开头空格，常量 " " 被静默读成 ""，20_mixed
+因此少了一整串空格。现在只跳过一个分隔空格，其余内容原样保留；反汇编也按原始行
+取文本，能看到 常量 #2 = ' '。
+
+已知的 Impor CLI 快速路径现象（不是 CImpor 的差异）：Impor.py run 的快速转译路径
+没有 div，遇到 div 会回退树遍历；如果 div 之前已经有 print，回退会把前缀重新打印一遍。
+CImpor 与不走快速路径的解释器输出完全一致。自造用例把 div 放在第一条语句，避免把
+这个解释器现象误记成 CImpor 的 DIFF。

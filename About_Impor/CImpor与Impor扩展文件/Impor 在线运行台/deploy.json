@@ -1,0 +1,15 @@
+publishing to app app_17jbw7dg2wm (from --app-id)
+release 7709854150242356239 accepted (status publishing); poll with `lark-cli apps +release-get`
+{
+  "ok": true,
+  "identity": "user",
+  "data": {
+    "app_id": "app_17jbw7dg2wm",
+    "built": false,
+    "file_count": 8,
+    "poll_hint": "lark-cli apps +release-get --app-id app_17jbw7dg2wm --release-id 7709854150242356239",
+    "release_id": "7709854150242356239",
+    "status": "publishing",
+    "zip_size_bytes": 38123
+  }
+}

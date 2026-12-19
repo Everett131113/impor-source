@@ -1,0 +1,32 @@
+IMPORC 1
+; cimpor 字节码 v1 —— 由 emit.py 从 Impor 源码生成，手改无效
+; 指令格式：<OP> <a> <b>；分号行是注释，执行器忽略
+; ---- 函数表：idx nargs nslots entry ----
+F 0 1 1 6
+; ---- 主程序 ----
+PUSH 28 0
+CALL 0 1
+PRINT 1 0
+PUSHN 0 0
+POP 0 0
+HALT 0 0
+; ---- 函数 fib（参数 n，1 个槽）----
+LOAD 0 0
+PUSH 1 0
+LE 0 0
+JZ 13 0
+LOAD 0 0
+RET 0 0
+JMP 13 0
+LOAD 0 0
+PUSH 1 0
+SUB 0 0
+CALL 0 1
+LOAD 0 0
+PUSH 2 0
+SUB 0 0
+CALL 0 1
+ADD 0 0
+RET 0 0
+PUSHN 0 0
+RET 0 0

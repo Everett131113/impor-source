@@ -1,0 +1,2 @@
+print(div(7, 2), div(-7, 2), div(7, -2), div(-7, -2))
+print(div(7.9, 2.1))

@@ -1,0 +1,26 @@
+IMPORC 1
+; cimpor 字节码 v1 —— 由 emit.py 从 Impor 源码生成，手改无效
+; 指令格式：<OP> <a> <b>；分号行是注释，执行器忽略
+; ---- 主程序 ----
+PUSH 0 0
+GSTORE 0 0
+PUSH 0 0
+GSTORE 1 0
+GLOAD 1 0
+PUSH 1000000 0
+LT 0 0
+JZ 17 0
+GLOAD 0 0
+GLOAD 1 0
+ADD 0 0
+GSTORE 0 0
+GLOAD 1 0
+PUSH 1 0
+ADD 0 0
+GSTORE 1 0
+JMP 4 0
+GLOAD 0 0
+PRINT 1 0
+PUSHN 0 0
+POP 0 0
+HALT 0 0

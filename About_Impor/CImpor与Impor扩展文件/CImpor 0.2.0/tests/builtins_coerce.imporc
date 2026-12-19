@@ -1,0 +1,24 @@
+IMPORC 1
+; cimpor 字节码 v1 —— 由 emit.py 从 Impor 源码生成，手改无效
+; 指令格式：<OP> <a> <b>；分号行是注释，执行器忽略
+; ---- 字符串常量表 ----
+S 0  7 
+S 1 2
+S 2 abcdef
+S 3 1
+S 4 4
+; ---- 主程序 ----
+PUSHS 0 0
+PUSHS 1 0
+IDIV 0 0
+PRINT 1 0
+PUSHN 0 0
+POP 0 0
+PUSHS 2 0
+PUSHS 3 0
+PUSHS 4 0
+STRCUT 0 0
+PRINT 1 0
+PUSHN 0 0
+POP 0 0
+HALT 0 0

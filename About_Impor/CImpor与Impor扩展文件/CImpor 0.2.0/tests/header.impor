@@ -1,0 +1,5 @@
+important<<DAY<<english("English"):
+var a = 17
+var b = 5
+print(a + b, a - b, a * b, a / b)
+print("ab" * 3, "abc" < "abd")

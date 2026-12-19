@@ -1,0 +1,870 @@
+=== 01_arith_int.impor
+var a = 17
+var b = 5
+print(a + b, a - b, a * b, a / b)
+print((a + b) * 2 - 3)
+
+=== 02_float.impor
+var x = 1.5
+var y = 2
+print(x + y)
+print(7.0 / 2)
+print(x * y)
+
+=== 03_str_concat.impor
+var s = "Impor"
+var t = "Lang"
+print(s + t)
+print("hello, " + "world")
+
+=== 04_len_ascii.impor
+print(len("abcdef"))
+print(len(""))
+print(len("x"))
+
+=== 05_unicode.impor
+var s = "你好世界"
+print(len(s))
+print(s[0])
+print(s[1])
+print(strcut(s, 1, 3))
+print(len("abc"))
+
+=== 06_bool_cmp.impor
+print(1 == true)
+print(0 == false)
+print(3 > 2)
+print(2 >= 2)
+print(1 != 2)
+
+=== 07_str_repeat.impor
+print("ab" * 3)
+print("x" * 0)
+print("=" * 10)
+
+=== 08_for_range.impor
+var total = 0
+for i in range(5)
+    total = total + i
+print(total)
+for j in range(3)
+    print(j)
+
+=== 09_while.impor
+var i = 0
+var acc = 0
+while i < 5
+    acc = acc + i * 2
+    i = i + 1
+print(acc)
+
+=== 100_ext.impor
+important<<DAY<<english("English"):
+var a = 0
+var b = 1
+for i in range(10)
+    var c = a + b
+    a = b
+    b = c
+print(a, b)
+var out = ""
+for i in range(10)
+    out = out + "x"
+print(len(out), out)
+
+=== 10_if_else.impor
+var x = 7
+if x > 10
+    print("big")
+else
+    print("small")
+
+=== 11_func.impor
+func add(a, b)
+    return a + b
+func twice(v)
+    return v * 2
+print(add(2, 3))
+print(twice(add(1, 4)))
+
+=== 12_recursion.impor
+func fact(n)
+    if n <= 1
+        return 1
+    return n * fact(n - 1)
+print(fact(5))
+print(fact(1))
+
+=== 13_array.impor
+var arr = [10, 20, 30, 40]
+print(len(arr))
+print(arr[0], arr[3])
+var sum = 0
+for i in range(len(arr))
+    sum = sum + arr[i]
+print(sum)
+
+=== 14_array_set.impor
+var arr = [1, 2, 3]
+set arr[1] = 20
+print(arr[1])
+print(len(arr))
+
+=== 15_nested_call.impor
+func inc(x)
+    return x + 1
+func dbl(x)
+    return x * 2
+print(dbl(inc(inc(3))))
+
+=== 16_str_cmp.impor
+var a = "abc"
+var b = "abd"
+print(a == a)
+print(a == b)
+print(a < b)
+
+=== 17_div_mod.impor
+print(div(7, 2))
+print(7 % 2)
+print(div(9, 3))
+print(9 % 3)
+
+=== 18_type.impor
+print(type(1))
+print(type(1.5))
+print(type("s"))
+print(type(true))
+print(type([1, 2]))
+
+=== 19_print_multi.impor
+print("a", "b", "c")
+print(1, 2, 3)
+print("n=", 42, true)
+
+=== 20_mixed.impor
+func fib(n)
+    if n < 2
+        return n
+    return fib(n - 1) + fib(n - 2)
+var out = ""
+for i in range(6)
+    out = out + "F" + to_str(fib(i)) + " "
+print(out)
+print(len(out) > 0)
+
+=== 21_struct.impor
+struct Point
+    var x = 0
+    var y = 0
+var p = new Point(3, 4)
+print(p.x, p.y)
+set p.x = 10
+print(p.x + p.y)
+
+=== 22_enum.impor
+enum Color { RED, GREEN, BLUE }
+enum Size
+    SMALL
+    MEDIUM = 5
+    LARGE
+print(Color.RED, Color.GREEN, Color.BLUE)
+print(Size.SMALL, Size.MEDIUM, Size.LARGE)
+func label(c)
+    if c == Color.RED
+        return "红"
+    if c == Color.GREEN
+        return "绿"
+    return "蓝"
+print(label(Color.GREEN))
+
+=== 23_switch_match.impor
+enum Color { RED = 10, GREEN = 20, BLUE = 30 }
+
+func classify(x)
+    switch x
+        case 1
+            return "one"
+        case Color.GREEN
+            return "green"
+        default
+            return "default"
+
+func bind(x)
+    switch x
+        case v
+            return "v=" + to_str(v)
+
+func neg(x)
+    switch x
+        case -1
+            return "minus"
+        default
+            return "other"
+
+print(classify(1))
+print(classify(Color.GREEN))
+print(classify(99))
+print(classify(Color.RED))
+print(bind(7))
+print(neg(-1))
+print(neg(0))
+
+=== 24_ext.impor
+important<<DAY<<english("English"):
+var a = 10
+var b = 4
+print(a + b, a - b, a * b, a / b)
+print((a + b) * (a - b))
+
+=== 25_ext.impor
+important<<DAY<<english("English"):
+var a = 21
+var b = 6
+print(a + b, a - b, a * b, a / b)
+print((a + b) * (a - b))
+
+=== 26_ext.impor
+important<<DAY<<english("English"):
+var a = 100
+var b = 8
+print(a + b, a - b, a * b, a / b)
+print((a + b) * (a - b))
+
+=== 27_ext.impor
+important<<DAY<<english("English"):
+var a = 7
+var b = 2
+print(a + b, a - b, a * b, a / b)
+print((a + b) * (a - b))
+
+=== 28_ext.impor
+important<<DAY<<english("English"):
+var a = 9
+var b = 4
+print(a + b, a - b, a * b, a / b)
+print((a + b) * (a - b))
+
+=== 29_ext.impor
+important<<DAY<<english("English"):
+var a = 15
+var b = 6
+print(a + b, a - b, a * b, a / b)
+print((a + b) * (a - b))
+
+=== 30_ext.impor
+important<<DAY<<english("English"):
+var a = 30
+var b = 8
+print(a + b, a - b, a * b, a / b)
+print((a + b) * (a - b))
+
+=== 31_ext.impor
+important<<DAY<<english("English"):
+var s = "alpha"
+print(len(s), s[0], s[len(s) - 1])
+print(strcut(s, 1, len(s) - 1))
+print(s + s, s * 2)
+print(s == "alpha")
+
+=== 32_ext.impor
+important<<DAY<<english("English"):
+var s = "bravo"
+print(len(s), s[0], s[len(s) - 1])
+print(strcut(s, 1, len(s) - 1))
+print(s + s, s * 2)
+print(s == "bravo")
+
+=== 33_ext.impor
+important<<DAY<<english("English"):
+var s = "charlie"
+print(len(s), s[0], s[len(s) - 1])
+print(strcut(s, 1, len(s) - 1))
+print(s + s, s * 2)
+print(s == "charlie")
+
+=== 34_ext.impor
+important<<DAY<<english("English"):
+var s = "delta"
+print(len(s), s[0], s[len(s) - 1])
+print(strcut(s, 1, len(s) - 1))
+print(s + s, s * 2)
+print(s == "delta")
+
+=== 35_ext.impor
+important<<DAY<<english("English"):
+var s = "echo"
+print(len(s), s[0], s[len(s) - 1])
+print(strcut(s, 1, len(s) - 1))
+print(s + s, s * 2)
+print(s == "echo")
+
+=== 36_ext.impor
+important<<DAY<<english("English"):
+var s = "foxtrot"
+print(len(s), s[0], s[len(s) - 1])
+print(strcut(s, 1, len(s) - 1))
+print(s + s, s * 2)
+print(s == "foxtrot")
+
+=== 37_ext.impor
+important<<DAY<<english("English"):
+var s = "golf"
+print(len(s), s[0], s[len(s) - 1])
+print(strcut(s, 1, len(s) - 1))
+print(s + s, s * 2)
+print(s == "golf")
+
+=== 38_ext.impor
+important<<DAY<<english("English"):
+var total = 0
+for i in range(3)
+    total = total + i * i
+print(total)
+var j = 3
+while j > 0
+    j = j - 1
+print(j)
+
+=== 39_ext.impor
+important<<DAY<<english("English"):
+var total = 0
+for i in range(4)
+    total = total + i * i
+print(total)
+var j = 4
+while j > 0
+    j = j - 1
+print(j)
+
+=== 40_ext.impor
+important<<DAY<<english("English"):
+var total = 0
+for i in range(5)
+    total = total + i * i
+print(total)
+var j = 5
+while j > 0
+    j = j - 1
+print(j)
+
+=== 41_ext.impor
+important<<DAY<<english("English"):
+var total = 0
+for i in range(6)
+    total = total + i * i
+print(total)
+var j = 6
+while j > 0
+    j = j - 1
+print(j)
+
+=== 42_ext.impor
+important<<DAY<<english("English"):
+var total = 0
+for i in range(7)
+    total = total + i * i
+print(total)
+var j = 7
+while j > 0
+    j = j - 1
+print(j)
+
+=== 43_ext.impor
+important<<DAY<<english("English"):
+var total = 0
+for i in range(8)
+    total = total + i * i
+print(total)
+var j = 8
+while j > 0
+    j = j - 1
+print(j)
+
+=== 44_ext.impor
+important<<DAY<<english("English"):
+var total = 0
+for i in range(9)
+    total = total + i * i
+print(total)
+var j = 9
+while j > 0
+    j = j - 1
+print(j)
+
+=== 45_ext.impor
+important<<DAY<<english("English"):
+func sum_to(n)
+    if n <= 1
+        return 1
+    return n + sum_to(n - 1)
+print(sum_to(3))
+
+=== 46_ext.impor
+important<<DAY<<english("English"):
+func sum_to(n)
+    if n <= 1
+        return 1
+    return n + sum_to(n - 1)
+print(sum_to(4))
+
+=== 47_ext.impor
+important<<DAY<<english("English"):
+func sum_to(n)
+    if n <= 1
+        return 1
+    return n + sum_to(n - 1)
+print(sum_to(5))
+
+=== 48_ext.impor
+important<<DAY<<english("English"):
+func sum_to(n)
+    if n <= 1
+        return 1
+    return n + sum_to(n - 1)
+print(sum_to(6))
+
+=== 49_ext.impor
+important<<DAY<<english("English"):
+func sum_to(n)
+    if n <= 1
+        return 1
+    return n + sum_to(n - 1)
+print(sum_to(7))
+
+=== 50_ext.impor
+important<<DAY<<english("English"):
+func sum_to(n)
+    if n <= 1
+        return 1
+    return n + sum_to(n - 1)
+print(sum_to(8))
+
+=== 51_ext.impor
+important<<DAY<<english("English"):
+func sum_to(n)
+    if n <= 1
+        return 1
+    return n + sum_to(n - 1)
+print(sum_to(9))
+
+=== 52_ext.impor
+important<<DAY<<english("English"):
+var arr = [1, 2, 3]
+var total = 0
+for i in range(len(arr))
+    total = total + arr[i]
+print(len(arr), arr[0], arr[len(arr) - 1], total)
+set arr[1] = 20
+print(arr[1], total)
+
+=== 53_ext.impor
+important<<DAY<<english("English"):
+var arr = [4, 5, 6]
+var total = 0
+for i in range(len(arr))
+    total = total + arr[i]
+print(len(arr), arr[0], arr[len(arr) - 1], total)
+set arr[1] = 50
+print(arr[1], total)
+
+=== 54_ext.impor
+important<<DAY<<english("English"):
+var arr = [7, 8, 9]
+var total = 0
+for i in range(len(arr))
+    total = total + arr[i]
+print(len(arr), arr[0], arr[len(arr) - 1], total)
+set arr[1] = 80
+print(arr[1], total)
+
+=== 55_ext.impor
+important<<DAY<<english("English"):
+var arr = [10, 11, 12]
+var total = 0
+for i in range(len(arr))
+    total = total + arr[i]
+print(len(arr), arr[0], arr[len(arr) - 1], total)
+set arr[1] = 110
+print(arr[1], total)
+
+=== 56_ext.impor
+important<<DAY<<english("English"):
+var arr = [2, 4, 6]
+var total = 0
+for i in range(len(arr))
+    total = total + arr[i]
+print(len(arr), arr[0], arr[len(arr) - 1], total)
+set arr[1] = 40
+print(arr[1], total)
+
+=== 57_ext.impor
+important<<DAY<<english("English"):
+var arr = [3, 6, 9]
+var total = 0
+for i in range(len(arr))
+    total = total + arr[i]
+print(len(arr), arr[0], arr[len(arr) - 1], total)
+set arr[1] = 60
+print(arr[1], total)
+
+=== 58_ext.impor
+important<<DAY<<english("English"):
+var arr = [5, 10, 15]
+var total = 0
+for i in range(len(arr))
+    total = total + arr[i]
+print(len(arr), arr[0], arr[len(arr) - 1], total)
+set arr[1] = 100
+print(arr[1], total)
+
+=== 59_ext.impor
+important<<DAY<<english("English"):
+struct Point
+    var x = 0
+    var y = 0
+var p = new Point(1, 2)
+print(p.x, p.y, p.x + p.y)
+set p.x = 11
+print(p.x, p.y)
+
+=== 60_ext.impor
+important<<DAY<<english("English"):
+struct Point
+    var x = 0
+    var y = 0
+var p = new Point(3, 4)
+print(p.x, p.y, p.x + p.y)
+set p.x = 13
+print(p.x, p.y)
+
+=== 61_ext.impor
+important<<DAY<<english("English"):
+struct Point
+    var x = 0
+    var y = 0
+var p = new Point(5, 6)
+print(p.x, p.y, p.x + p.y)
+set p.x = 15
+print(p.x, p.y)
+
+=== 62_ext.impor
+important<<DAY<<english("English"):
+struct Point
+    var x = 0
+    var y = 0
+var p = new Point(7, 8)
+print(p.x, p.y, p.x + p.y)
+set p.x = 17
+print(p.x, p.y)
+
+=== 63_ext.impor
+important<<DAY<<english("English"):
+struct Point
+    var x = 0
+    var y = 0
+var p = new Point(9, 10)
+print(p.x, p.y, p.x + p.y)
+set p.x = 19
+print(p.x, p.y)
+
+=== 64_ext.impor
+important<<DAY<<english("English"):
+struct Point
+    var x = 0
+    var y = 0
+var p = new Point(11, 12)
+print(p.x, p.y, p.x + p.y)
+set p.x = 21
+print(p.x, p.y)
+
+=== 65_ext.impor
+important<<DAY<<english("English"):
+struct Point
+    var x = 0
+    var y = 0
+var p = new Point(13, 14)
+print(p.x, p.y, p.x + p.y)
+set p.x = 23
+print(p.x, p.y)
+
+=== 66_ext.impor
+important<<DAY<<english("English"):
+enum Color { RED, GREEN, BLUE }
+print(Color.RED, Color.GREEN, Color.BLUE)
+print(Color.BLUE > Color.RED)
+print(0 + Color.GREEN)
+
+=== 67_ext.impor
+important<<DAY<<english("English"):
+enum Color { RED, GREEN, BLUE }
+print(Color.RED, Color.GREEN, Color.BLUE)
+print(Color.BLUE > Color.RED)
+print(1 + Color.GREEN)
+
+=== 68_ext.impor
+important<<DAY<<english("English"):
+enum Color { RED, GREEN, BLUE }
+print(Color.RED, Color.GREEN, Color.BLUE)
+print(Color.BLUE > Color.RED)
+print(2 + Color.GREEN)
+
+=== 69_ext.impor
+important<<DAY<<english("English"):
+enum Color { RED, GREEN, BLUE }
+print(Color.RED, Color.GREEN, Color.BLUE)
+print(Color.BLUE > Color.RED)
+print(3 + Color.GREEN)
+
+=== 70_ext.impor
+important<<DAY<<english("English"):
+enum Color { RED, GREEN, BLUE }
+print(Color.RED, Color.GREEN, Color.BLUE)
+print(Color.BLUE > Color.RED)
+print(4 + Color.GREEN)
+
+=== 71_ext.impor
+important<<DAY<<english("English"):
+enum Color { RED, GREEN, BLUE }
+print(Color.RED, Color.GREEN, Color.BLUE)
+print(Color.BLUE > Color.RED)
+print(5 + Color.GREEN)
+
+=== 72_ext.impor
+important<<DAY<<english("English"):
+enum Color { RED, GREEN, BLUE }
+print(Color.RED, Color.GREEN, Color.BLUE)
+print(Color.BLUE > Color.RED)
+print(6 + Color.GREEN)
+
+=== 73_ext.impor
+important<<DAY<<english("English"):
+func label(x)
+    switch x
+        case 1
+            return "hit"
+        default
+            return "miss"
+print(label(1))
+print(label(2))
+
+=== 74_ext.impor
+important<<DAY<<english("English"):
+func label(x)
+    switch x
+        case 2
+            return "hit"
+        default
+            return "miss"
+print(label(2))
+print(label(3))
+
+=== 75_ext.impor
+important<<DAY<<english("English"):
+func label(x)
+    switch x
+        case 3
+            return "hit"
+        default
+            return "miss"
+print(label(3))
+print(label(4))
+
+=== 76_ext.impor
+important<<DAY<<english("English"):
+func label(x)
+    switch x
+        case 4
+            return "hit"
+        default
+            return "miss"
+print(label(4))
+print(label(5))
+
+=== 77_ext.impor
+important<<DAY<<english("English"):
+func label(x)
+    switch x
+        case 5
+            return "hit"
+        default
+            return "miss"
+print(label(5))
+print(label(6))
+
+=== 78_ext.impor
+important<<DAY<<english("English"):
+func label(x)
+    switch x
+        case 6
+            return "hit"
+        default
+            return "miss"
+print(label(6))
+print(label(7))
+
+=== 79_ext.impor
+important<<DAY<<english("English"):
+func label(x)
+    switch x
+        case 7
+            return "hit"
+        default
+            return "miss"
+print(label(7))
+print(label(8))
+
+=== 80_ext.impor
+important<<DAY<<english("English"):
+print(3 > 2, 3 == 2, 3 != 2, 3 <= 2, 3 >= 2)
+print(true and false, true or false, not false)
+
+=== 81_ext.impor
+important<<DAY<<english("English"):
+print(5 > 5, 5 == 5, 5 != 5, 5 <= 5, 5 >= 5)
+print(true and false, true or false, not false)
+
+=== 82_ext.impor
+important<<DAY<<english("English"):
+print(8 > 9, 8 == 9, 8 != 9, 8 <= 9, 8 >= 9)
+print(true and false, true or false, not false)
+
+=== 83_ext.impor
+important<<DAY<<english("English"):
+print(10 > 7, 10 == 7, 10 != 7, 10 <= 7, 10 >= 7)
+print(true and false, true or false, not false)
+
+=== 84_ext.impor
+important<<DAY<<english("English"):
+print(0 > 1, 0 == 1, 0 != 1, 0 <= 1, 0 >= 1)
+print(true and false, true or false, not false)
+
+=== 85_ext.impor
+important<<DAY<<english("English"):
+print(6 > 6, 6 == 6, 6 != 6, 6 <= 6, 6 >= 6)
+print(true and false, true or false, not false)
+
+=== 86_ext.impor
+important<<DAY<<english("English"):
+print(4 > 9, 4 == 9, 4 != 9, 4 <= 9, 4 >= 9)
+print(true and false, true or false, not false)
+
+=== 87_ext.impor
+important<<DAY<<english("English"):
+print(type(7), type(1.5), type("s"), type(true), type([7, 8]))
+print(to_str(7), to_str(8))
+
+=== 88_ext.impor
+important<<DAY<<english("English"):
+print(type(11), type(1.5), type("s"), type(true), type([11, 12]))
+print(to_str(11), to_str(12))
+
+=== 89_ext.impor
+important<<DAY<<english("English"):
+print(type(23), type(1.5), type("s"), type(true), type([23, 24]))
+print(to_str(23), to_str(24))
+
+=== 90_ext.impor
+important<<DAY<<english("English"):
+print(type(42), type(1.5), type("s"), type(true), type([42, 43]))
+print(to_str(42), to_str(43))
+
+=== 91_ext.impor
+important<<DAY<<english("English"):
+print(type(99), type(1.5), type("s"), type(true), type([99, 100]))
+print(to_str(99), to_str(100))
+
+=== 92_ext.impor
+important<<DAY<<english("English"):
+print(type(123), type(1.5), type("s"), type(true), type([123, 124]))
+print(to_str(123), to_str(124))
+
+=== 93_ext.impor
+important<<DAY<<english("English"):
+print(type(256), type(1.5), type("s"), type(true), type([256, 257]))
+print(to_str(256), to_str(257))
+
+=== 94_ext.impor
+important<<DAY<<english("English"):
+var a = 0
+var b = 1
+for i in range(4)
+    var c = a + b
+    a = b
+    b = c
+print(a, b)
+var out = ""
+for i in range(4)
+    out = out + "x"
+print(len(out), out)
+
+=== 95_ext.impor
+important<<DAY<<english("English"):
+var a = 0
+var b = 1
+for i in range(5)
+    var c = a + b
+    a = b
+    b = c
+print(a, b)
+var out = ""
+for i in range(5)
+    out = out + "x"
+print(len(out), out)
+
+=== 96_ext.impor
+important<<DAY<<english("English"):
+var a = 0
+var b = 1
+for i in range(6)
+    var c = a + b
+    a = b
+    b = c
+print(a, b)
+var out = ""
+for i in range(6)
+    out = out + "x"
+print(len(out), out)
+
+=== 97_ext.impor
+important<<DAY<<english("English"):
+var a = 0
+var b = 1
+for i in range(7)
+    var c = a + b
+    a = b
+    b = c
+print(a, b)
+var out = ""
+for i in range(7)
+    out = out + "x"
+print(len(out), out)
+
+=== 98_ext.impor
+important<<DAY<<english("English"):
+var a = 0
+var b = 1
+for i in range(8)
+    var c = a + b
+    a = b
+    b = c
+print(a, b)
+var out = ""
+for i in range(8)
+    out = out + "x"
+print(len(out), out)
+
+=== 99_ext.impor
+important<<DAY<<english("English"):
+var a = 0
+var b = 1
+for i in range(9)
+    var c = a + b
+    a = b
+    b = c
+print(a, b)
+var out = ""
+for i in range(9)
+    out = out + "x"
+print(len(out), out)
+

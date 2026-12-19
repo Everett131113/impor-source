@@ -1,0 +1,11 @@
+OK  hello :: "你好，Impor！\n版本年份： 2026\n插值写法：Impor 出生于 2026\n7 9\n"
+OK  fib :: "0 1 1 2 3 5 8 13 21 34 55 \n平方和 = 55\n"
+OK  struct :: "p = 3 4\n移动后： 10 4 ，和为 14\n所有点坐标之和 = 17\n"
+OK  enum :: "10 20 30\n绿\nTrue\n"
+OK  class :: "旺财：汪！\n中华田园犬\n牛 发出声音\n"
+OK  closure :: "1 2 3\n1 2\n42\n"
+OK  container :: "5 7 5\n[3, 9, 1]\nImpor 5\n[\"name\", \"stars\", \"fork\"]\n[\"Impor\", 5, 3]\n浏 跑 览器\n7\n"
+OK  error :: "18\n捕获： 年龄不能为负：-3\n检查结束\n"
+OK  pipe :: "8\nsum = 10\nk = 6\n"
+OK  report :: "总分： 263\n平均： 87.66666666666667\n最高： 数学 96\n评语：稳\n"
+bad=0

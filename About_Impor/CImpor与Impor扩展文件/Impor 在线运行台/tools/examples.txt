@@ -1,0 +1,65 @@
+OK 36/63
+closures.impor
+demo_01_variables.impor
+demo_02_arithmetic.impor
+demo_04_conditions.impor
+demo_05_loops.impor
+demo_06_fizzbuzz.impor
+demo_08_factorial.impor
+demo_09_fibonacci.impor
+demo_10_primes.impor
+demo_11_gcd_lcm.impor
+demo_12_bubble_sort.impor
+demo_13_binary_search.impor
+demo_14_matrix_add.impor
+demo_16_reverse_string.impor
+demo_17_palindrome.impor
+demo_18_vowel_count.impor
+demo_20_inventory_dict.impor
+demo_25_bank_account.impor
+demo_26_struct_point.impor
+demo_27_enum.impor
+demo_28_inheritance.impor
+demo_30_closures.impor
+demo_32_digit_sum.impor
+demo_33_binary_convert.impor
+demo_34_temperature.impor
+demo_35_bmi.impor
+demo_36_interest.impor
+demo_37_compound_interest.impor
+demo_40_assertions.impor
+enum_demo.impor
+fib.impor
+fib_0_20.impor
+hello.impor
+oop.impor
+struct.impor
+test_math.impor
+--- FAIL
+cn_demo.impor :: SyntaxError 无法解析的表达式：缩进
+demo_03_strings.impor :: NameError 名字未定义：'strjoin'
+demo_07_multiplication_table.impor :: NameError 名字未定义：'strpad'
+demo_15_array_stats.impor :: NameError 名字未定义：'sum_arr'
+demo_19_split_join.impor ::  Maximum call stack size exceeded
+demo_21_word_frequency.impor :: KeyError 字典中没有键：none
+demo_22_dict_stats.impor :: NameError 名字未定义：'sum_arr'
+demo_23_stack.impor :: NameError 名字未定义：'arrappend'
+demo_24_queue.impor :: NameError 名字未定义：'arrappend'
+demo_29_exceptions.impor :: AttributeError object 没有属性 msg
+demo_31_higher_order.impor :: NameError 名字未定义：'arrappend'
+demo_38_dice.impor :: NameError 名字未定义：'seed'
+demo_39_json.impor :: KeyError 字典中没有键：name
+errors.impor :: AttributeError object 没有属性 msg
+err_demo.impor :: SyntaxError 无法解析的表达式：换行
+game.impor ::  Cannot read properties of undefined (reading 'length')
+game_2048.impor :: NameError 名字未定义：'randi'
+grade.impor :: AttributeError object 没有属性 msg
+guess.impor :: NameError 名字未定义：'randi'
+icon_demo.impor :: NameError 名字未定义：'inputstr'
+snake.impor :: ImportError 浏览器版只支持内置 std 模块，无法导入：tkinter
+stdlib.impor :: ImportError 浏览器版只支持内置 std 模块，无法导入：math
+std_demo.impor :: ImportError 找不到模块：std.mathx
+std_v39_demo.impor :: ImportError 找不到模块：std.algo
+test_fail_demo.impor :: AssertionError 断言失败
+_probe_tk.impor :: ImportError 浏览器版只支持内置 std 模块，无法导入：tkinter
+_selfhost_demo.impor :: NameError 名字未定义：'filewrite'

@@ -1,0 +1,10 @@
+Conformance 差分：C:\Users\41482\Desktop\总Impor文件\关于Impor\Impor 4.0.0\conformance\cases
+用例总数 100；解释器可执行 100 个；能进入双引擎执行 41 个
+  OK        41
+  DIFF      0   ← 语义分叉（必须当 bug 追）
+  LIMIT     0   ← cimpor 显式报边界（溢出/深度），非静默错
+  CIMPOR_ERR 0  ← cimpor 报错但不在已知边界内
+  MY_BUG    59   ← 解释器 rc=0，但 emit 拒绝：CImpor 未实现，不是用例不支持
+  UNSUP     0   ← emit 拒绝且解释器也跑不通（用例在语言之外/需外部条件）
+  INTERP_ERR 0  ← Impor 解释器自己跑不通
+执行一致的占可执行用例：41/41 = 100.0%

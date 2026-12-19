@@ -1,0 +1,328 @@
+# Impor 同步差异清单：D:\ImporWork\impor471  ↔  桌面 About_Impor\Impor 5.6.0
+
+生成时间：2026-11-30 18:39:22
+
+- 仅 D 存在：181
+- 仅桌面存在：52
+- 大小/内容不同：80（其中 D 新 33，桌面新 47）
+
+## 一、内容不同 · D 侧更新（33）
+- \CHANGELOG.md  (D 264298 B / 桌面 237509 B)
+- \Impor编辑器.exe  (D 7680 B / 桌面 100352 B)
+- \ImporPortable.exe  (D 13731842 B / 桌面 13626602 B)
+- \ImporPortable.spec  (D 1348 B / 桌面 1178 B)
+- \README.md  (D 138299 B / 桌面 131629 B)
+- \VERSION  (D 7 B / 桌面 6 B)
+- \.impor\ffi_allow.json  (D 211 B / 桌面 132 B)
+- \bootstrap\imporc.impor  (D 104920 B / 桌面 104462 B)
+- \docs\claims.md  (D 3812 B / 桌面 3811 B)
+- \impor\c_runtime.c  (D 148906 B / 桌面 147902 B)
+- \impor\cli.py  (D 185944 B / 桌面 185115 B)
+- \impor\editor_runtime.py  (D 49119 B / 桌面 49200 B)
+- \impor\inline.py  (D 11617 B / 桌面 10078 B)
+- \impor\ir_lower.py  (D 23020 B / 桌面 22952 B)
+- \impor\ir.py  (D 29118 B / 桌面 28544 B)
+- \impor\irop.py  (D 28236 B / 桌面 12000 B)
+- \impor\native64.py  (D 116285 B / 桌面 22634 B)
+- \impor\optc.py  (D 26807 B / 桌面 25306 B)
+- \impor\parser.py  (D 69318 B / 桌面 69320 B)
+- \impor\pe64.py  (D 8967 B / 桌面 7770 B)
+- \impor\runtime.py  (D 28146 B / 桌面 27490 B)
+- \impor\x64asm.py  (D 19370 B / 桌面 11518 B)
+- \impor\std\__pkg__.impor  (D 1208 B / 桌面 1135 B)
+- \launcher\impor_python.txt  (D 38 B / 桌面 187 B)
+- \site\update.json  (D 191 B / 桌面 189 B)
+- \tests\test_ir.py  (D 9561 B / 桌面 9163 B)
+- \tests\test_native64.py  (D 22289 B / 桌面 12449 B)
+- \tests\test_optc.py  (D 13919 B / 桌面 11660 B)
+- \tools\api_baseline.json  (D 5779 B / 桌面 5583 B)
+- \tools\ir_coverage_baseline.json  (D 337 B / 桌面 336 B)
+- \tools\pack_release.py  (D 7428 B / 桌面 7022 B)
+- \tools\verify_ir_coverage.py  (D 6984 B / 桌面 6983 B)
+- \vscode-impor\package.json  (D 3191 B / 桌面 3190 B)
+
+## 二、内容不同 · 桌面侧更新（47）
+- \imporc_args.txt  (D 51 B / 桌面 138 B)
+- \out2.c  (D 149044 B / 桌面 180829 B)
+- \benchmarks\latest.md  (D 2000 B / 桌面 3615 B)
+- \conformance\cases\.impor-cache\build-cache.json  (D 52322 B / 桌面 40334 B)
+- \examples\.impor-cache\build-cache.json  (D 4103 B / 桌面 362 B)
+- \impor\builtins.py  (D 48556 B / 桌面 48558 B)
+- \impor\ctrans.py  (D 105104 B / 桌面 101264 B)
+- \impor\interpreter.py  (D 84699 B / 桌面 84925 B)
+- \impor\__pycache__\__init__.cpython-311.pyc  (D 9872 B / 桌面 9915 B)
+- \impor\__pycache__\ai_assist.cpython-311.pyc  (D 22046 B / 桌面 22089 B)
+- \impor\__pycache__\analysis.cpython-311.pyc  (D 65914 B / 桌面 65957 B)
+- \impor\__pycache__\ast_nodes.cpython-311.pyc  (D 30415 B / 桌面 30458 B)
+- \impor\__pycache__\builtin_manifest.cpython-311.pyc  (D 3618 B / 桌面 3799 B)
+- \impor\__pycache__\builtins.cpython-311.pyc  (D 79780 B / 桌面 87851 B)
+- \impor\__pycache__\cli.cpython-311.pyc  (D 256261 B / 桌面 270092 B)
+- \impor\__pycache__\ctrans.cpython-311.pyc  (D 132396 B / 桌面 132572 B)
+- \impor\__pycache__\diagnostics.cpython-311.pyc  (D 31330 B / 桌面 31373 B)
+- \impor\__pycache__\editor_dialogs.cpython-311.pyc  (D 43456 B / 桌面 43499 B)
+- \impor\__pycache__\editor_groups.cpython-311.pyc  (D 20835 B / 桌面 20878 B)
+- \impor\__pycache__\editor_pane.cpython-311.pyc  (D 118980 B / 桌面 119088 B)
+- \impor\__pycache__\editor_panels.cpython-311.pyc  (D 80002 B / 桌面 80449 B)
+- \impor\__pycache__\editor_runtime.cpython-311.pyc  (D 87170 B / 桌面 88196 B)
+- \impor\__pycache__\editor_sync.cpython-311.pyc  (D 10417 B / 桌面 10460 B)
+- \impor\__pycache__\editor_theme.cpython-311.pyc  (D 3887 B / 桌面 3930 B)
+- \impor\__pycache__\editor_widgets.cpython-311.pyc  (D 42021 B / 桌面 42064 B)
+- \impor\__pycache__\editor.cpython-311.pyc  (D 562559 B / 桌面 568594 B)
+- \impor\__pycache__\errors.cpython-311.pyc  (D 4651 B / 桌面 4694 B)
+- \impor\__pycache__\i18n.cpython-311.pyc  (D 29752 B / 桌面 29795 B)
+- \impor\__pycache__\icons.cpython-311.pyc  (D 3267 B / 桌面 3310 B)
+- \impor\__pycache__\interpreter.cpython-311.pyc  (D 122311 B / 桌面 123462 B)
+- \impor\__pycache__\keymap.cpython-311.pyc  (D 8972 B / 桌面 9015 B)
+- \impor\__pycache__\largefile.cpython-311.pyc  (D 7762 B / 桌面 7805 B)
+- \impor\__pycache__\lexer.cpython-311.pyc  (D 18903 B / 桌面 19533 B)
+- \impor\__pycache__\memory.cpython-311.pyc  (D 9848 B / 桌面 9891 B)
+- \impor\__pycache__\observability.cpython-311.pyc  (D 4537 B / 桌面 4580 B)
+- \impor\__pycache__\parser.cpython-311.pyc  (D 100004 B / 桌面 100412 B)
+- \impor\__pycache__\pathsafe.cpython-311.pyc  (D 1879 B / 桌面 1922 B)
+- \impor\__pycache__\project.cpython-311.pyc  (D 3889 B / 桌面 3932 B)
+- \impor\__pycache__\rt_concurrency.cpython-311.pyc  (D 17881 B / 桌面 17924 B)
+- \impor\__pycache__\security.cpython-311.pyc  (D 11398 B / 桌面 11441 B)
+- \impor\__pycache__\semantic.cpython-311.pyc  (D 19616 B / 桌面 19659 B)
+- \impor\__pycache__\splash.cpython-311.pyc  (D 15656 B / 桌面 15699 B)
+- \impor\__pycache__\stability.cpython-311.pyc  (D 40360 B / 桌面 40403 B)
+- \impor\__pycache__\studio_ext.cpython-311.pyc  (D 74465 B / 桌面 74508 B)
+- \impor\__pycache__\symbol_index.cpython-311.pyc  (D 41005 B / 桌面 41048 B)
+- \impor\__pycache__\typecheck.cpython-311.pyc  (D 49668 B / 桌面 49711 B)
+- \impor\__pycache__\version.cpython-311.pyc  (D 1466 B / 桌面 1509 B)
+
+## 三、仅 D 存在（181）
+- \ctypes_out.txt
+- \ctypes_out2.txt
+- \hello.impor
+- \imporc_native.exe
+- \srv_pack.spec
+- \testout.txt
+- \apps\impor_action\.impor-cache\build-cache.json
+- \apps\impor_bench\bench.impor
+- \apps\impor_bench\bench.json
+- \apps\impor_bench\rss_sample.ps1
+- \apps\impor_bench\soak.impor
+- \apps\impor_bench\_bench\rss_soak_pre514.csv
+- \apps\impor_bench\_bench\rss_soak.csv
+- \apps\impor_bench\_bench\soak.err
+- \apps\impor_bench\_bench\soak.out
+- \apps\impor_bench\_bench\summary.csv
+- \apps\impor_binhttp\_shot.png
+- \apps\impor_binhttp\README.md
+- \apps\impor_binhttp\server.impor
+- \apps\impor_binhttp\deploy\make-cert.ps1
+- \apps\impor_binhttp\deploy\nginx.conf.template
+- \apps\impor_binhttp\public\shot.png
+- \apps\impor_browser_dom\_shot.png
+- \apps\impor_browser_dom\index.html
+- \apps\impor_browser_dom\read_dom.impor
+- \apps\impor_browser_dom\README.md
+- \apps\impor_httpbin\config.json
+- \apps\impor_httpbin\README.md
+- \apps\impor_httpbin\selftest.impor
+- \apps\impor_httpbin\server.impor
+- \apps\impor_httpbin\dist\server_flat.impor
+- \apps\impor_httpbin\public\bytes.bin
+- \apps\impor_httpbin\public\shot.png
+- \apps\impor_httpbin\_live\_st.bin
+- \apps\impor_httpbin\_live\access.log
+- \apps\impor_httpbin\_live\c0.req
+- \apps\impor_httpbin\_live\c1.req
+- \apps\impor_httpbin\_live\c2.req
+- \apps\impor_httpbin\_live\c3.req
+- \apps\impor_httpbin\_live\c4.req
+- \apps\impor_httpbin\_live\c5.req
+- \apps\impor_httpbin\_live\c6.req
+- \apps\impor_httpbin\_live\c7.req
+- \apps\impor_httpd\README.md
+- \apps\impor_httpd\server.impor
+- \apps\impor_httpd\verify.py
+- \apps\impor_httpd\.impor\ffi_allow.json
+- \apps\impor_httpd\public\index.html
+- \apps\impor_httpd\public\style.css
+- \apps\impor_sqlite_report\.impor-cache\build-cache.json
+- \apps\impor_ssg\.impor-cache\build-cache.json
+- \apps\impor_supervise\README.md
+- \apps\impor_supervise\supervisor.impor
+- \apps\impor_supervise\supervisor.json
+- \apps\impor_todo\_shot.png
+- \apps\impor_todo\index.html
+- \apps\impor_todo\README.md
+- \apps\impor_todo\todo.impor
+- \apps\impor_ui\_shot.png
+- \apps\impor_ui\demo.impor
+- \apps\impor_ui\index.html
+- \apps\impor_ui\README.md
+- \apps\impor_wasm_dom\_shot.png
+- \apps\impor_wasm_dom\dom.wasm
+- \apps\impor_wasm_dom\emit.impor
+- \apps\impor_wasm_dom\glue.js
+- \apps\impor_wasm_dom\index.html
+- \apps\impor_wasm_dom\README.md
+- \bench\caps\.impor-cache\build-cache.json
+- \bench\suite\.impor-cache\build-cache.json
+- \bindings\ipc\_probe.py
+- \bindings\ipc\build.bat
+- \bindings\ipc\impor_bind_ipc.c
+- \bindings\ipc\impor_bind_ipc.dll
+- \bindings\ipc\README.md
+- \bindings\ipc\selftest.py
+- \bindings\native\build.bat
+- \bindings\native\comdlg32.def
+- \bindings\native\impor_native.c
+- \bindings\native\impor_native.def
+- \bindings\native\impor_native.dll
+- \bindings\native\README.md
+- \bindings\native\shell32.def
+- \bindings\native\smoke.impor
+- \bindings\native\test_dialog.impor
+- \bindings\native\test_misc.impor
+- \bindings\native\.impor\ffi_allow.json
+- \bindings\socket\build.bat
+- \bindings\socket\demo.impor
+- \bindings\socket\impor_bind_socket.c
+- \bindings\socket\impor_bind_socket.dll
+- \bindings\socket\README.md
+- \bindings\socket\selftest_utf8.py
+- \bindings\socket\selftest.py
+- \bindings\webview2\_selftest_shot.png
+- \bindings\webview2\build.bat
+- \bindings\webview2\impor_webview_host.cs
+- \bindings\webview2\impor_webview_host.exe
+- \bindings\webview2\Microsoft.Web.WebView2.Core.dll
+- \bindings\webview2\Microsoft.Web.WebView2.WinForms.dll
+- \bindings\webview2\README.md
+- \bindings\webview2\selftest.py
+- \bindings\webview2\WebView2Loader.dll
+- \bindings\webview2\demo\demo.impor
+- \bindings\webview2\demo\index.html
+- \bindings\webview2\demo\.impor\ffi_allow.json
+- \build\ImporPortable\Analysis-00.toc
+- \build\ImporPortable\base_library.zip
+- \build\ImporPortable\EXE-00.toc
+- \build\ImporPortable\ImporPortable.pkg
+- \build\ImporPortable\PKG-00.toc
+- \build\ImporPortable\PYZ-00.pyz
+- \build\ImporPortable\PYZ-00.toc
+- \build\ImporPortable\warn-ImporPortable.txt
+- \build\ImporPortable\xref-ImporPortable.html
+- \dist\ImporPortable.exe
+- \dist\srv_pack.exe
+- \docs\部署-nginx-TLS.md
+- \docs\正式语言规范.md
+- \docs\native64-ffi.md
+- \docs\std-browser.md
+- \docs\std-bytes.md
+- \docs\std-httpdbin.md
+- \docs\std-mem-netbin.md
+- \docs\wasm-dom-plan.md
+- \docs\wasm-dom.md
+- \docs\rfc\0010-native64-maturation.md
+- \docs\rfc\0011-ssa-machine-independent-optimization.md
+- \docs\rfc\0012-implementation-independence-self-hosting.md
+- \docs\rfc\0013-std-bytes-and-ui.md
+- \docs\rfc\0014-binary-netbin-wasmdom.md
+- \docs\rfc\0015-httpdbin-browser.md
+- \examples\native_ffi_win32\native_win32_demo.impor
+- \examples\native_ffi_win32\README.md
+- \examples\native_ffi_win32\.impor\ffi_allow.json
+- \impor\atod_rt.py
+- \impor\builtin_rt.py
+- \impor\dtoa_rt.py
+- \impor\elf64.py
+- \impor\heap_rt.py
+- \impor\linux_rt.py
+- \impor\memloader.py
+- \impor\ssa.py
+- \impor\std\browser.impor
+- \impor\std\bytes.impor
+- \impor\std\httpd.impor
+- \impor\std\httpdbin.impor
+- \impor\std\ipc.impor
+- \impor\std\mem.impor
+- \impor\std\ncollections.impor
+- \impor\std\netbin.impor
+- \impor\std\nfs.impor
+- \impor\std\nstr.impor
+- \impor\std\socket.impor
+- \impor\std\ui.impor
+- \impor\__pycache__\clink.cpython-311.pyc
+- \impor\__pycache__\inline.cpython-311.pyc
+- \impor\__pycache__\monomorph.cpython-311.pyc
+- \impor\__pycache__\rangeproof.cpython-311.pyc
+- \selfhost\n64c\build_codegen.py
+- \selfhost\n64c\build_nir.py
+- \selfhost\n64c\n64c_asm.impor
+- \selfhost\n64c\n64c_codegen.impor
+- \selfhost\n64c\n64c_pe.impor
+- \selfhost\n64c\naive_ref.py
+- \selfhost\n64c\programs.py
+- \selfhost\n64c\sanity.py
+- \selfhost\n64c\test_naive.py
+- \tests\test_elf64.py
+- \tests\test_native_gc.py
+- \tests\test_ssa.py
+- \tests\probes\bytes_selftest.impor
+- \tests\probes\native_ffi_layout.impor
+- \tests\probes\native_ffi_wide.impor
+- \tools\atod_ref.py
+- \tools\dtoa_ref.py
+- \tools\flatten_single.py
+- \tools\standalone_editor\build_standalone_editor.ps1
+- \tools\standalone_editor\ImporEditorLauncher.cs
+- \tools\standalone_editor\templates\使用说明.txt
+- \tools\standalone_editor\templates\卸载 Impor 编辑器.bat
+
+## 四、仅桌面存在（52）
+- \benchmarks\fast_loop.impor
+- \impor\parser.py.bak-use-paren
+- \impor\imporai\__pycache__\__init__.cpython-311.pyc
+- \impor\imporai\__pycache__\_autograd.cpython-311.pyc
+- \impor\imporai\__pycache__\_native.cpython-311.pyc
+- \impor\imporai\__pycache__\_optim.cpython-311.pyc
+- \impor\__pycache__\__init__.cpython-313.pyc
+- \impor\__pycache__\__init__.cpython-39.pyc
+- \impor\__pycache__\analysis.cpython-313.pyc
+- \impor\__pycache__\ast_nodes.cpython-313.pyc
+- \impor\__pycache__\ast_nodes.cpython-39.pyc
+- \impor\__pycache__\builtin_manifest.cpython-313.pyc
+- \impor\__pycache__\builtin_manifest.cpython-39.pyc
+- \impor\__pycache__\builtins.cpython-313.pyc
+- \impor\__pycache__\cfast.cpython-311.pyc
+- \impor\__pycache__\cfast.cpython-313.pyc
+- \impor\__pycache__\cli.cpython-313.pyc
+- \impor\__pycache__\clink.cpython-313.pyc
+- \impor\__pycache__\config.cpython-311.pyc
+- \impor\__pycache__\config.cpython-313.pyc
+- \impor\__pycache__\ctrans.cpython-313.pyc
+- \impor\__pycache__\diagnostics.cpython-313.pyc
+- \impor\__pycache__\editor.cpython-39.pyc
+- \impor\__pycache__\errors.cpython-313.pyc
+- \impor\__pycache__\errors.cpython-39.pyc
+- \impor\__pycache__\interpreter.cpython-313.pyc
+- \impor\__pycache__\interpreter.cpython-39.pyc
+- \impor\__pycache__\kernel3.cpython-311.pyc
+- \impor\__pycache__\lexer.cpython-313.pyc
+- \impor\__pycache__\lexer.cpython-39.pyc
+- \impor\__pycache__\memory.cpython-313.pyc
+- \impor\__pycache__\memory.cpython-39.pyc
+- \impor\__pycache__\observability.cpython-313.pyc
+- \impor\__pycache__\parser.cpython-313.pyc
+- \impor\__pycache__\parser.cpython-39.pyc
+- \impor\__pycache__\rt_concurrency.cpython-313.pyc
+- \impor\__pycache__\runtime.cpython-311.pyc
+- \impor\__pycache__\semantic.cpython-313.pyc
+- \impor\__pycache__\stability.cpython-313.pyc
+- \impor\__pycache__\syntax_ref.cpython-311.pyc
+- \impor\__pycache__\syntax_ref.cpython-313.pyc
+- \impor\__pycache__\typecheck.cpython-313.pyc
+- \impor\__pycache__\version.cpython-313.pyc
+- \impor\__pycache__\version.cpython-39.pyc
+- \launcher\build_editor_launcher.cmd
+- \tests\impor_diag_ni9l7o5x\.impor-cache\build-cache.json
+- \tests\impor_diag_od0ea0t8\.impor-cache\build-cache.json
+- \tests\impor_v42_wqnl4rnz\case.impor
+- \wav\t_coin.wav
+- \wav\t_hi.wav
+- \_backup\impor-文件关联-20261128.reg
+- \_backup\impor-OpenWithList-20261128.reg

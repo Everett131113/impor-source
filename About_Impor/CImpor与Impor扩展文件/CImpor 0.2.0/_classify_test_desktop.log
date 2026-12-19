@@ -1,0 +1,29 @@
+test_emit_fail_and_interpreter_fail_is_unsup (__main__.ClassifyTest.test_emit_fail_and_interpreter_fail_is_unsup) ... ok
+test_emit_fail_but_interpreter_ok_is_my_bug (__main__.ClassifyTest.test_emit_fail_but_interpreter_ok_is_my_bug) ... ok
+test_report_keeps_unsup_when_interpreter_also_fails (__main__.MainReportTest.test_report_keeps_unsup_when_interpreter_also_fails) ... Conformance 差分：C:\Users\41482\AppData\Local\Temp\conf_classify_ymwtrmdk
+用例总数 1；解释器可执行 0 个；能进入双引擎执行 0 个
+  OK        0
+  DIFF      0   ← 语义分叉（必须当 bug 追）
+  LIMIT     0   ← cimpor 显式报边界（溢出/深度），非静默错
+  CIMPOR_ERR 0  ← cimpor 报错但不在已知边界内
+  MY_BUG    0   ← 解释器 rc=0，但 emit 拒绝：CImpor 未实现，不是用例不支持
+  UNSUP     1   ← emit 拒绝且解释器也跑不通（用例在语言之外/需外部条件）
+  INTERP_ERR 0  ← Impor 解释器自己跑不通
+
+ok
+test_report_marks_interpreter_runnable_emit_failure_as_my_bug (__main__.MainReportTest.test_report_marks_interpreter_runnable_emit_failure_as_my_bug) ... Conformance 差分：C:\Users\41482\AppData\Local\Temp\conf_classify_9cvwcgyd
+用例总数 1；解释器可执行 1 个；能进入双引擎执行 0 个
+  OK        0
+  DIFF      0   ← 语义分叉（必须当 bug 追）
+  LIMIT     0   ← cimpor 显式报边界（溢出/深度），非静默错
+  CIMPOR_ERR 0  ← cimpor 报错但不在已知边界内
+  MY_BUG    1   ← 解释器 rc=0，但 emit 拒绝：CImpor 未实现，不是用例不支持
+  UNSUP     0   ← emit 拒绝且解释器也跑不通（用例在语言之外/需外部条件）
+  INTERP_ERR 0  ← Impor 解释器自己跑不通
+
+ok
+
+----------------------------------------------------------------------
+Ran 4 tests in 0.025s
+
+OK

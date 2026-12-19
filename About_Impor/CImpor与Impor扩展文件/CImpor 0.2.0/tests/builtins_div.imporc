@@ -1,0 +1,33 @@
+IMPORC 1
+; cimpor 字节码 v1 —— 由 emit.py 从 Impor 源码生成，手改无效
+; 指令格式：<OP> <a> <b>；分号行是注释，执行器忽略
+; ---- 浮点常量表 ----
+D 0 7.9000000000000004
+D 1 2.1000000000000001
+; ---- 主程序 ----
+PUSH 7 0
+PUSH 2 0
+IDIV 0 0
+PUSH 7 0
+NEG 0 0
+PUSH 2 0
+IDIV 0 0
+PUSH 7 0
+PUSH 2 0
+NEG 0 0
+IDIV 0 0
+PUSH 7 0
+NEG 0 0
+PUSH 2 0
+NEG 0 0
+IDIV 0 0
+PRINT 4 0
+PUSHN 0 0
+POP 0 0
+PUSHD 0 0
+PUSHD 1 0
+IDIV 0 0
+PRINT 1 0
+PUSHN 0 0
+POP 0 0
+HALT 0 0
