@@ -391,6 +391,7 @@ static const struct { const char *alias; const char *target; } g_bi_alias[] = {
     { "json_decode", "json_parse"  },
     { "json_encode", "json_dump"   },
     { "type_of",     "type"        },
+    { "remove",      "remove_file" },   /* 自举 h_os_remove 与 remove_file 同为删文件 */
     { "gc",          "gc_collect"  },
     { NULL, NULL }
 };

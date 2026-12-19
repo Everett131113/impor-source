@@ -1,0 +1,299 @@
+// apps/impor_registry/server.impor — Impor 包源服务端（纯 .impor，v1）
+//
+// 为什么需要它：pkg 客户端（impor pkg publish / install）认的协议只有两条 ——
+//   GET <base>/index.json       读全部包版本（{"packages": {name: {ver: {url, sha256}}}}）
+//   PUT <base>/<file>           写包归档与 index.json
+// 所以一个包源只需要「能 GET 静态文件 + 能 PUT 落盘」。sha256 由客户端算好写进索引，
+// 服务端不碰摘要 —— 少一处可能算错的地方。
+//
+// 能力：
+//   GET  /                搜索页（从 index.json 渲染，纯内联样式，无外部资源）
+//   GET  /index.json      索引
+//   GET  /healthz         探活
+//   GET  /<file>          .zip / .json 静态下载（二进制走 send_file_all，不经 base64）
+//   PUT  /<file>          落盘（二进制正文用 body_file 移动，文本正文直接写）
+//   POST /admin/stop      优雅停机
+//
+// 安全边界（写清楚在这里）：
+//   - 文件名只允许 [A-Za-z0-9._-] 且不含 ..，路径穿越直接 400
+//   - 只接受 .zip / .json 两种扩展名
+//   - 配了 token 就要求 Authorization: Bearer <token>，没配则开放（本地开发用）
+//
+// 部署：本目录整个拷到任意机器 `impor run` 即可；也可以只把 _store 的内容推到
+//       GitHub Pages，就是「公共静态源」，客户端换 URL 不用改代码。
+
+import std.httpd as hd
+import std.httpdbin as hb
+import std.json as json
+
+var CFG_FILE = "apps/impor_registry/config.json"
+var DEFAULTS = {
+    "port": 18200,
+    "root": "apps/impor_registry/_store",
+    "token": "",
+    "max_conns": 8,
+    "cap": 65536,
+    "idle_ms": 5000,
+    "sleep_ms": 1,
+    "cors": true,
+    "logfile": "apps/impor_registry/_live/access.log",
+    "stopfile": "apps/impor_registry/_live/stop.flag"
+}
+var CFG = DEFAULTS
+var ROOT = "apps/impor_registry/_store"
+var TOKEN = ""
+
+def load_cfg() {
+    try {
+        var d = json.try_parse(fileread(CFG_FILE))
+        if d != nil {
+            return json.merge(DEFAULTS, d)
+        }
+    } catch e {
+        print("没读到 " + CFG_FILE + "，用内置默认值（" + to_str(e.msg) + "）")
+    }
+    return DEFAULTS
+}
+
+// 文件名白名单：挡住 ../、绝对路径、冒号（盘符）、引号
+def safe_name(s) {
+    if len(s) == 0 {
+        return ""
+    }
+    if index_of(s, "..") >= 0 {
+        return ""
+    }
+    var i = 0
+    while i < len(s) {
+        var c = strcut(s, i, i + 1)
+        var ok = false
+        if c == "." or c == "-" or c == "_" {
+            set ok = true
+        }
+        if c >= "a" and c <= "z" {
+            set ok = true
+        }
+        if c >= "A" and c <= "Z" {
+            set ok = true
+        }
+        if c >= "0" and c <= "9" {
+            set ok = true
+        }
+        if not ok {
+            return ""
+        }
+        set i = i + 1
+    }
+    if not (strend(s, ".zip") or strend(s, ".json")) {
+        return ""
+    }
+    return s
+}
+
+def auth_ok(req) {
+    if len(TOKEN) == 0 {
+        return true
+    }
+    var hs = req["headers"]
+    var got = ""
+    for k in hs {
+        if lower(to_str(k)) == "authorization" {
+            set got = to_str(hs[k])
+        }
+    }
+    return got == ("Bearer " + TOKEN)
+}
+
+def ensure_store() {
+    filemkdir(ROOT)
+}
+
+// ---------- 页面 ----------
+
+def esc(s) {
+    var out = ""
+    var i = 0
+    while i < len(s) {
+        var c = strcut(s, i, i + 1)
+        if c == "&" {
+            set out = out + "&amp;"
+        } else {
+            if c == "<" {
+                set out = out + "&lt;"
+            } else {
+                if c == ">" {
+                    set out = out + "&gt;"
+                } else {
+                    if c == "\"" {
+                        set out = out + "&quot;"
+                    } else {
+                        set out = out + c
+                    }
+                }
+            }
+        }
+        set i = i + 1
+    }
+    return out
+}
+
+def version_list(entry) {
+    // entry 是 {ver: {url, sha256}} 或 [{version, url, sha256}]，两种都认
+    var out = []
+    if type_of(entry) == "dict" {
+        for v in entry {
+            arrappend(out, to_str(v))
+        }
+    } else {
+        if type_of(entry) == "list" {
+            for it in entry {
+                arrappend(out, to_str(json.get(it, "version", "?")))
+            }
+        }
+    }
+    return sorted_desc(out)
+}
+
+def zip_url_of(entry, ver) {
+    if type_of(entry) == "dict" {
+        var info = entry[ver]
+        return to_str(json.get(info, "url", ver + ".zip"))
+    }
+    for it in entry {
+        if to_str(json.get(it, "version", "")) == ver {
+            return to_str(json.get(it, "url", ver + ".zip"))
+        }
+    }
+    return ver + ".zip"
+}
+
+def page_index(req) {
+    var rows = ""
+    var total = 0
+    if fileexists(ROOT + "/index.json") {
+        var d = json.try_parse(fileread(ROOT + "/index.json"))
+        if d != nil {
+            var pk = json.get(d, "packages", {})
+            if type_of(pk) == "dict" {
+                for name in sorted(pk) {
+                    var entry = pk[name]
+                    var vs = version_list(entry)
+                    if len(vs) > 0 {
+                        set total = total + len(vs)
+                        var latest = vs[0]
+                        var url = zip_url_of(entry, latest)
+                        set rows = rows + "<tr><td><b>" + esc(to_str(name)) + "</b></td><td>"
+                            + esc(latest) + "</td><td>" + to_str(len(vs)) + "</td><td>"
+                            + "<a href=\"/" + esc(url) + "\">下载</a></td></tr>"
+                    }
+                }
+            }
+        }
+    }
+    if len(rows) == 0 {
+        set rows = "<tr><td colspan=\"4\" class=\"dim\">源里还没有包。用 impor pkg publish 推一个上来。</td></tr>"
+    }
+    var html = "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+        + "<title>Impor 包源</title><style>"
+        + "body{margin:0;background:#0b1020;color:#e6edf7;font-family:'Segoe UI',system-ui,sans-serif;padding:40px}"
+        + "h1{font-size:24px;margin:0 0 6px}p.dim,td.dim{color:#8194b3;font-size:13px}"
+        + "table{border-collapse:collapse;margin-top:20px;min-width:620px}"
+        + "th,td{text-align:left;padding:10px 14px;border-bottom:1px solid #1e2a44;font-size:14px}"
+        + "th{color:#9fb2d4;font-weight:600;font-size:12px;letter-spacing:.04em;text-transform:uppercase}"
+        + "a{color:#7dd3fc;text-decoration:none}a:hover{text-decoration:underline}"
+        + "code{background:#131c31;padding:2px 6px;border-radius:4px;font-size:12px}"
+        + "</style></head><body>"
+        + "<h1>Impor 包源</h1>"
+        + "<p class=\"dim\">" + to_str(total) + " 个版本，静态协议：<code>GET /index.json</code> + <code>PUT /&lt;file&gt;</code>。"
+        + "这个目录整体推到 GitHub Pages 就是公共源。</p>"
+        + "<table><thead><tr><th>包</th><th>最新版本</th><th>版本数</th><th>归档</th></tr></thead><tbody>"
+        + rows + "</tbody></table></body></html>"
+    return hd.html(200, html)
+}
+
+// ---------- 接口 ----------
+
+def healthz(req) {
+    return hd.json_resp(200, { "ok": true, "served": hb.served(), "errors": hb.errors(), "active": hb.active() })
+}
+
+def get_index(req) {
+    var p = ROOT + "/index.json"
+    if not fileexists(p) {
+        return hd.json_resp(404, { "error": "空源：还没有 index.json", "fix": "先 impor pkg publish 一次" })
+    }
+    return hb.file_resp(200, p, "application/json; charset=utf-8")
+}
+
+def put_file(req) {
+    if not auth_ok(req) {
+        return hd.header(hd.text(401, "需要令牌：Authorization: Bearer <token>"), "WWW-Authenticate", "Bearer")
+    }
+    var raw = to_str(req["params"]["file"])
+    var name = safe_name(raw)
+    if len(name) == 0 {
+        return hd.text(400, "文件名不合法：只收 [A-Za-z0-9._-] 且必须是 .zip 或 .json")
+    }
+    ensure_store()
+    var dst = ROOT + "/" + name
+    if fileexists(dst) {
+        remove(dst)
+    }
+    var bf = to_str(json.get(req, "body_file", ""))
+    if len(bf) > 0 {
+        // 二进制正文：httpdbin 已经把原始字节落到临时文件，直接搬，不过字符串
+        filemv(bf, dst)
+    } else {
+        filewrite(dst, to_str(json.get(req, "body", "")))
+    }
+    var size = filesize(dst)
+    note("PUT " + name + " " + to_str(size) + " 字节")
+    return hd.json_resp(200, { "ok": true, "file": name, "size": size })
+}
+
+def get_file(req) {
+    var name = safe_name(to_str(req["params"]["file"]))
+    if len(name) == 0 {
+        return hd.text(400, "文件名不合法")
+    }
+    var p = ROOT + "/" + name
+    if not fileexists(p) {
+        return hd.text(404, "没有这个文件：" + name)
+    }
+    if strend(name, ".json") {
+        return hb.file_resp(200, p, "application/json; charset=utf-8")
+    }
+    return hb.file_resp(200, p, "application/zip")
+}
+
+def admin_stop(req) {
+    hb.stop()
+    return hd.json_resp(200, { "ok": true, "stopping": true })
+}
+
+def main() {
+    set CFG = load_cfg()
+    set ROOT = to_str(CFG["root"])
+    set TOKEN = to_str(CFG["token"])
+    ensure_store()
+    if len(TOKEN) == 0 {
+        print("注意：没配 token，任何能连上这个端口的人都能 PUT。局域网/公网请配 config.json 的 token。")
+    }
+    var r = hd.router()
+    hd.route(r, "GET", "/", page_index)
+    hd.route(r, "GET", "/healthz", healthz)
+    hd.route(r, "GET", "/index.json", get_index)
+    hd.route(r, "PUT", "/index.json", put_file)
+    hd.route(r, "PUT", "/:file", put_file)
+    hd.route(r, "GET", "/:file", get_file)
+    hd.route(r, "POST", "/admin/stop", admin_stop)
+    hb.configure({ "max_conns": CFG["max_conns"], "cap": CFG["cap"], "dumpdir": "apps/impor_registry/_live",
+        "idle_ms": CFG["idle_ms"], "sleep_ms": CFG["sleep_ms"] })
+    hb.middleware({ "cors": CFG["cors"], "origin": "*", "limit_rps": 600,
+        "logfile": CFG["logfile"], "stopfile": CFG["stopfile"] })
+    print("Impor 包源起来了：http://127.0.0.1:" + to_str(CFG["port"]) + "/  根目录 " + ROOT)
+    hb.serve(CFG["port"], r)
+    print("已停机。累计 " + to_str(hb.served()) + " 个请求，错误 " + to_str(hb.errors()) + " 个。")
+}
+
+main()
