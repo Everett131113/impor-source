@@ -58,7 +58,11 @@ static const char *const g_pk_names[] = {
     "sign", "clamp", "lerp", "distance",
     "modf", "frexp", "nextafter", "remainder", "ulp", "ldexp",
     "log1p", "expm1", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh",
-    "sum_arr", "max_arr", "min_arr", "max_index", "min_index"
+    "sum_arr", "max_arr", "min_arr", "max_index", "min_index",
+    /* 字符串 / 序列 14 */
+    "lower", "upper", "trim", "pad_left", "pad_right",
+    "split", "split_lines", "count_sub", "list_has",
+    "any", "all", "enumerate", "take", "drop"
 };
 
 #define PK_COUNT ((int)(sizeof(g_pk_names) / sizeof(g_pk_names[0])))
@@ -1321,6 +1325,231 @@ static ImpV pk_minmax_index(ImpV *a, int n, int want_max)
 static ImpV pk_m_max_index(ImpV *a, int n) { return pk_minmax_index(a, n, 1); }
 static ImpV pk_m_min_index(ImpV *a, int n) { return pk_minmax_index(a, n, 0); }
 
+/* ---------------- 字符串 / 序列（14 个） ----------------
+ *
+ * 对齐 impor/c_runtime.c：rt_lower/rt_upper 走 imp_u8_lower/upper（Unicode 简单映射），
+ * trim 只裁 ASCII 空白（中文原样保留），count_sub 是非重叠计数。
+ *
+ * 三条容易做错的：
+ *   list_has 收的是「竖线分隔的一串」，不是数组：list_has("a|b|c", "b") -> 1
+ *   take/drop 返回新数组，不动入参
+ *   split_lines 对 "" 返回空数组，对 "\n" 返回一个空串（与 rt_strlines 一致）
+ */
+
+static ImpV pk_s_lower(ImpV *a, int n)
+{
+    size_t ls, ol = 0;
+    const char *s;
+    char *r;
+    ImpV out;
+    if (n < 1) return imp_v_nil();
+    s = pk_str(a[0], &ls, "lower");
+    r = imp_u8_lower(s, ls, &ol);
+    if (!r) {
+        pk_err("MemoryError", "E1013", "内存不足。", "分块处理。", "lower: 转换失败");
+        return imp_v_nil();
+    }
+    out = imp_str_new(r, ol);
+    free(r);
+    return out;
+}
+
+static ImpV pk_s_upper(ImpV *a, int n)
+{
+    size_t ls, ol = 0;
+    const char *s;
+    char *r;
+    ImpV out;
+    if (n < 1) return imp_v_nil();
+    s = pk_str(a[0], &ls, "upper");
+    r = imp_u8_upper(s, ls, &ol);
+    if (!r) {
+        pk_err("MemoryError", "E1013", "内存不足。", "分块处理。", "upper: 转换失败");
+        return imp_v_nil();
+    }
+    out = imp_str_new(r, ol);
+    free(r);
+    return out;
+}
+
+static int pk_ws_ch(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
+
+static ImpV pk_s_trim(ImpV *a, int n)
+{
+    size_t ls, st = 0, en;
+    const char *s;
+    if (n < 1) return imp_v_nil();
+    s = pk_str(a[0], &ls, "trim");
+    en = ls;
+    while (st < ls && pk_ws_ch(s[st])) st++;
+    while (en > st && pk_ws_ch(s[en - 1])) en--;
+    return imp_str_new(s + st, en - st);
+}
+
+/* pad_left：按字符数右对齐、左边补 pad（转调 strpad，同一实现） */
+static ImpV pk_s_pad_left(ImpV *a, int n) { return pk_strpad(a, n); }
+
+/* pad_right：右边补 pad，按字符数算宽度（多字节 pad 也照原样重复） */
+static ImpV pk_s_pad_right(ImpV *a, int n)
+{
+    size_t ls, lch = 1, need, k, cur;
+    const char *s, *ch = " ";
+    char *buf;
+    long long want;
+    ImpV out;
+    if (n < 2) return (n >= 1) ? a[0] : imp_str_new("", 0);
+    s = pk_str(a[0], &ls, "pad_right");
+    want = pk_i64(a[1], "pad_right");
+    if (n > 2) ch = pk_str(a[2], &lch, "pad_right");
+    if (lch == 0) { ch = " "; lch = 1; }
+    cur = imp_str_len_cp(a[0]);
+    if (want <= (long long)cur) return a[0];
+    need = (size_t)want - cur;
+    buf = (char *)malloc(ls + need * lch + 1);
+    if (!buf) {
+        pk_err("MemoryError", "E1013", "内存不足。", "减小宽度。", "pad_right: 申请 %lld 字节失败", (long long)(ls + need * lch + 1));
+        return imp_v_nil();
+    }
+    memcpy(buf, s, ls);
+    for (k = 0; k < need; k++) memcpy(buf + ls + k * lch, ch, lch);
+    out = imp_str_new(buf, ls + need * lch);
+    free(buf);
+    return out;
+}
+
+/* split：同 strsplit（自举 rt_strsplit 与 python 的 split 是同一份实现） */
+static ImpV pk_s_split(ImpV *a, int n) { return pk_strsplit(a, n); }
+
+/* split_lines：按 \n 切、顺手去掉行尾 \r；"" → []，"a\n" → ["a"] */
+static ImpV pk_s_split_lines(ImpV *a, int n)
+{
+    size_t ls, i = 0, st = 0;
+    const char *s;
+    ImpV out;
+    if (n < 1) return imp_list_obj_new(0);
+    s = pk_str(a[0], &ls, "split_lines");
+    out = imp_list_obj_new(8);
+    for (;;) {
+        if (i == ls || s[i] == '\n') {
+            size_t en = i;
+            if (en > st && s[en - 1] == '\r') en--;
+            if (i == ls && st == ls) break;
+            imp_list_obj_push(out, imp_str_new(s + st, en - st));
+            if (i == ls) break;
+            st = i + 1;
+        }
+        i++;
+    }
+    return out;
+}
+
+/* count_sub：非重叠计数；空子串 → 0（与 rt_ex_count_sub 一致） */
+static ImpV pk_s_count_sub(ImpV *a, int n)
+{
+    size_t ls, lu, i = 0;
+    long long k = 0;
+    const char *s, *u;
+    if (n < 2) return imp_int_from_i64(0);
+    s = pk_str(a[0], &ls, "count_sub");
+    u = pk_str(a[1], &lu, "count_sub");
+    if (lu == 0) return imp_int_from_i64(0);
+    while (i + lu <= ls) {
+        if (memcmp(s + i, u, lu) == 0) { k++; i += lu; }
+        else i++;
+    }
+    return imp_int_from_i64(k);
+}
+
+/* list_has("a|b|c", "b")：竖线分隔的成员测试，返回 int 0/1 */
+static ImpV pk_s_list_has(ImpV *a, int n)
+{
+    size_t ln, sn, i = 0;
+    const char *l, *s;
+    if (n < 2) return imp_int_from_i64(0);
+    l = pk_str(a[0], &ln, "list_has");
+    s = pk_str(a[1], &sn, "list_has");
+    if (sn == 0) return imp_int_from_i64((ln == 0 || l[0] == 0x7c) ? 1 : 0);
+    while (i < ln) {
+        size_t st;
+        while (i < ln && l[i] == 0x7c) i++;
+        st = i;
+        while (i < ln && l[i] != 0x7c) i++;
+        if (i - st == sn && memcmp(l + st, s, sn) == 0) return imp_int_from_i64(1);
+    }
+    return imp_int_from_i64(0);
+}
+
+static ImpV pk_s_any(ImpV *a, int n)
+{
+    size_t i, cnt;
+    if (n < 1 || !pk_is_list(a[0])) {
+        PK_TYPE_ERR("any 需要数组。", "any([0, 1])", "any: 参数不是数组");
+        return imp_v_nil();
+    }
+    cnt = imp_list_obj_len(a[0]);
+    for (i = 0; i < cnt; i++) if (imp_v_truthy(imp_list_obj_get(a[0], i))) return imp_v_bool(1);
+    return imp_v_bool(0);
+}
+
+static ImpV pk_s_all(ImpV *a, int n)
+{
+    size_t i, cnt;
+    if (n < 1 || !pk_is_list(a[0])) {
+        PK_TYPE_ERR("all 需要数组。", "all([1, 2])", "all: 参数不是数组");
+        return imp_v_nil();
+    }
+    cnt = imp_list_obj_len(a[0]);
+    for (i = 0; i < cnt; i++) if (!imp_v_truthy(imp_list_obj_get(a[0], i))) return imp_v_bool(0);
+    return imp_v_bool(1);
+}
+
+/* enumerate(arr) → [[0, x0], [1, x1], …] */
+static ImpV pk_s_enumerate(ImpV *a, int n)
+{
+    size_t i, cnt;
+    ImpV out;
+    if (n < 1 || !pk_is_list(a[0])) {
+        PK_TYPE_ERR("enumerate 需要数组。", "enumerate([7, 8])", "enumerate: 参数不是数组");
+        return imp_v_nil();
+    }
+    cnt = imp_list_obj_len(a[0]);
+    out = imp_list_obj_new(cnt + 1);
+    for (i = 0; i < cnt; i++) {
+        ImpV row = imp_list_obj_new(2);
+        imp_list_obj_push(row, imp_int_from_i64((long long)i));
+        imp_list_obj_push(row, imp_list_obj_get(a[0], i));
+        imp_list_obj_push(out, row);
+    }
+    return out;
+}
+
+/* take / drop：返回新数组，不动入参（自举 rt_ex_take / rt_ex_drop 同） */
+static ImpV pk_s_take(ImpV *a, int n)
+{
+    long long lim = (n > 1) ? pk_lli(a[1], "take") : 0;
+    size_t i, cnt;
+    ImpV out;
+    if (n < 1 || !pk_is_list(a[0])) return imp_list_obj_new(0);
+    cnt = imp_list_obj_len(a[0]);
+    out = imp_list_obj_new((size_t)(lim > 0 ? lim : 0) + 1);
+    for (i = 0; i < cnt && (long long)i < lim; i++)
+        imp_list_obj_push(out, imp_list_obj_get(a[0], i));
+    return out;
+}
+
+static ImpV pk_s_drop(ImpV *a, int n)
+{
+    long long k = (n > 1) ? pk_lli(a[1], "drop") : 0;
+    size_t i, cnt;
+    ImpV out;
+    if (n < 1 || !pk_is_list(a[0])) return imp_list_obj_new(0);
+    if (k < 0) k = 0;
+    cnt = imp_list_obj_len(a[0]);
+    out = imp_list_obj_new(cnt + 1);
+    for (i = (size_t)k; i < cnt; i++) imp_list_obj_push(out, imp_list_obj_get(a[0], i));
+    return out;
+}
+
 /* ---------------- 随机 ---------------- */
 
 /* 与自举同一套 rand()（MSVCRT 的 LCG）。序列不同，只保证同分布；
@@ -1601,7 +1830,10 @@ static const PkFn g_pk_fn[] = {
     pk_m_sign, pk_m_clamp, pk_m_lerp, pk_m_distance,
     pk_m_modf, pk_m_frexp, pk_m_nextafter, pk_m_remainder, pk_m_ulp, pk_m_ldexp,
     pk_m_log1p, pk_m_expm1, pk_m_sinh, pk_m_cosh, pk_m_tanh, pk_m_asinh, pk_m_acosh, pk_m_atanh,
-    pk_m_sum_arr, pk_m_max_arr, pk_m_min_arr, pk_m_max_index, pk_m_min_index
+    pk_m_sum_arr, pk_m_max_arr, pk_m_min_arr, pk_m_max_index, pk_m_min_index,
+    pk_s_lower, pk_s_upper, pk_s_trim, pk_s_pad_left, pk_s_pad_right,
+    pk_s_split, pk_s_split_lines, pk_s_count_sub, pk_s_list_has,
+    pk_s_any, pk_s_all, pk_s_enumerate, pk_s_take, pk_s_drop
 };
 
 /* 两张表必须一样长：错位一项就等于把 filemv 当 strcount 跑，且不报错。

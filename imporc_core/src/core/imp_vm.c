@@ -550,6 +550,7 @@ static int fmt_double_short(char *buf, size_t cap, double d)
 }
 
 static ImpV to_str(ImpV v);
+static ImpV to_repr(ImpV v);   /* 容器元素用 repr，裸值用 str */
 
 #if defined(_WIN32)
 /* 只声明要用的那个 API，省得把整个 windows.h 拽进来跟 tcc 的其他声明打架 */
@@ -688,13 +689,41 @@ static ImpV to_str_dict(ImpV v)
             sb_ch(&b, '\'');
         }
         sb_add(&b, ": ", 2);
-        sb_str(&b, to_str(kv));
+        sb_str(&b, to_repr(kv));
         count++;
     }
     sb_ch(&b, '}');
     out = imp_str_new(b.p, b.len);
     free(b.p);
     return out;
+}
+
+/* 容器元素的 repr：字符串带单引号并转义（与自举 rt_repr 同一套转义）。
+ * 裸字符串用 str()，容器里必须用 repr()：否则 print(["a"]) 原生核心给 [a]、
+ * 自举给 ['a']，同一份脚本两套后端两个样子（还会让 golden 对不上）。 */
+static ImpV to_repr(ImpV v)
+{
+    if (imp_v_is_ptr(v) && imp_obj_type(v) == IMP_OT_STR) {
+        const char *s = imp_str_data(v);
+        size_t n = imp_str_bytes(v), i, used = 0;
+        char *b = (char *)malloc(n * 2 + 4);
+        ImpV r;
+        if (!b) return v;
+        b[used++] = '\'';
+        for (i = 0; i < n; i++) {
+            char c = s[i];
+            if (c == '\\' || c == '\'') { b[used++] = '\\'; b[used++] = c; }
+            else if (c == '\n') { b[used++] = '\\'; b[used++] = 'n'; }
+            else if (c == '\r') { b[used++] = '\\'; b[used++] = 'r'; }
+            else if (c == '\t') { b[used++] = '\\'; b[used++] = 't'; }
+            else b[used++] = c;
+        }
+        b[used++] = '\'';
+        r = imp_str_new(b, used);
+        free(b);
+        return r;
+    }
+    return to_str(v);
 }
 
 /* 列表的 repr：手动攒缓冲，不依赖任何格式化库 */
@@ -706,7 +735,7 @@ static ImpV to_str_list(ImpV v)
     if (!buf) return imp_str_new("[]", 2);
     buf[len++] = '[';
     for (i = 0; i < n; i++) {
-        ImpV s = to_str(imp_list_obj_get(v, i));
+        ImpV s = to_repr(imp_list_obj_get(v, i));
         size_t sl = imp_str_bytes(s), need = len + sl + 4;
         if (i) {
             if (need > cap) { while (cap < need) cap *= 2; {

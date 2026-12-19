@@ -16,7 +16,7 @@ $seed = Join-Path $root 'impor\imporc.exe'
 if (-not (Test-Path $vm))   { throw "缺少 $vm（先跑 imporc_core\build.ps1 -NoTest）" }
 if (-not (Test-Path $seed)) { throw "缺少 $seed" }
 
-$cases = @('math42', 'numfmt', 'neg_zero')
+$cases = @('math42', 'numfmt', 'neg_zero', 'strseq')
 $tmp = Join-Path $env:TEMP ("impor-bi-math-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 
@@ -56,5 +56,5 @@ foreach ($c in $cases) {
 
 Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 if ($fail -gt 0) { "结果：$fail 个用例失败"; exit 1 }
-'结果：3 个用例、两后端逐行全等'
+"结果：$($cases.Count) 个用例、两后端逐行全等"
 exit 0
