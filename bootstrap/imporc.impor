@@ -1811,6 +1811,10 @@ def parse_primary0()
             return "v_float(" + t + ")"
         if strfind(t, "e") >= 0 or strfind(t, "E") >= 0
             return "v_float(" + t + ")"
+        # 5.27：19 位以上的十进制整数字面量直接发大整数。
+        # Python 的 int 没有上限，2 * 10**30 必须能算，不能因为字面量越界就编译失败。
+        if len(t) > 18
+            return "rt_big_of_str(\"" + t + "\")"
         return "v_int(" + t + ")"
     if gtype == 3
         scan()

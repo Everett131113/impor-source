@@ -296,14 +296,19 @@ static void *rt_counted_alloc(size_t n) {
 #define malloc(n) rt_counted_alloc((size_t)(n))
 #endif
 
-typedef enum { V_NULL, V_INT, V_FLOAT, V_STR, V_BOOL, V_ARR, V_OBJ, V_DICT, V_FUNC, V_MODULE } VType;
+typedef enum { V_NULL, V_INT, V_FLOAT, V_STR, V_BOOL, V_ARR, V_OBJ, V_DICT, V_FUNC, V_MODULE, V_BIG } VType;
 typedef struct Arr Arr;
+typedef struct Big Big;   /* 5.27：任意精度整数 */
+static int big_is_zero(Big *b);
+static double big_double(Big *b);
+static long long big_ll(Big *b);
+static char *big_str(Big *b);
 typedef struct Obj Obj;
 typedef struct Fn Fn;
 /* v4.7.2：Val 收紧为 tagged union（56 字节 -> 16 字节）。
    6 个指针槽天然互斥（一个 Val 只有一个类型），合并成匿名 union 后语义等价：
    生产端（v_null/v_int/v_float/...）一律最后写目标字段，前面的清零不会污染 payload。 */
-typedef struct { VType t; union { long long i; double f; char *s; Arr *a; Obj *o; Fn *fn; }; } Val;
+typedef struct { VType t; union { long long i; double f; char *s; Arr *a; Obj *o; Fn *fn; Big *bg; }; } Val;
 /* 4.7.2 硬门禁：Val 必须是 16 字节（tag 4 + payload 8 + 对齐）。谁加字段谁编译失败。 */
 typedef char val_size_must_be_16[(sizeof(Val) == 16) ? 1 : -1];
 struct Arr { Val *items; long long n, cap; int mark; struct Arr *rp_prev, *rp_next; };
@@ -1647,15 +1652,427 @@ static int rt_truth(Val v) {
         case V_DICT: return v.a != NULL && v.a->n > 0;
         case V_FUNC: return v.fn != NULL;
         case V_MODULE: return v.o != NULL;
+        case V_BIG: return !big_is_zero(v.bg);
     }
     return 0;
 }
 
+/* ============ 5.27：任意精度整数 ============
+   Python 的 int 没有上限。约定：
+   - int64 装得下还是 V_INT（快路径一行不变）；
+   - 装不下时自动升成 V_BIG，payload 是 Big*：base 1e9 的 limb 数组，低位在前；
+   - Big 一律 malloc、从不释放（和 V_STR 同一个生命周期口径，不参与 GC 标记）；
+   - 四则 / 比较 / 取负 / 幂 / 取模在两种表示之间自动转换。 */
+struct Big { int neg; int n; unsigned int *d; };
+/* 这几个的正式定义在本文件后面，大整数块要用，先声明 */
+static long long rt_int(Val v);
+static double rt_num(Val v);
+static double rt_fmod_py(double a, double b);
+static char *big_cstr_dup(const char *s) {
+    size_t n = strlen(s) + 1;
+    char *p = (char *)malloc(n);
+    if (!p) rt_abort("内存不足");
+    memcpy(p, s, n);
+    return p;
+}
+static Big *big_alloc(int n) {
+    Big *b = (Big *)calloc(1, sizeof(Big));
+    if (!b) rt_abort("大整数分配失败：内存不足");
+    b->d = (unsigned int *)calloc((size_t)(n > 0 ? n : 1), sizeof(unsigned int));
+    if (!b->d) rt_abort("大整数分配失败：内存不足");
+    b->n = n > 0 ? n : 1;
+    b->neg = 0;
+    return b;
+}
+static int big_is_zero(Big *b) { return b && b->n == 1 && b->d[0] == 0; }
+static Big *big_trim(Big *b) {
+    while (b->n > 1 && b->d[b->n - 1] == 0) b->n--;
+    if (b->n == 1 && b->d[0] == 0) b->neg = 0;
+    return b;
+}
+static Big *big_from_ll(long long v) {
+    Big *b = big_alloc(3);
+    int neg = v < 0, k = 0;
+    unsigned long long u = neg ? (unsigned long long)(-(v + 1)) + 1ULL : (unsigned long long)v;
+    while (u) { b->d[k++] = (unsigned int)(u % 1000000000ULL); u /= 1000000000ULL; }
+    b->n = k > 0 ? k : 1;
+    b->neg = neg && !(b->n == 1 && b->d[0] == 0);
+    return b;
+}
+static Big *big_from_str(const char *s) {
+    const char *p = s;
+    int neg = 0, n, i = 0;
+    size_t L, end;
+    Big *b;
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p == '-') { neg = 1; p++; }
+    else if (*p == '+') p++;
+    while (*p == '0') p++;
+    L = strlen(p);
+    if (L == 0) return big_alloc(1);
+    n = (int)((L + 8) / 9);
+    b = big_alloc(n);
+    end = L;
+    while (end > 0) {
+        size_t start = (end >= 9) ? end - 9 : 0, j;
+        unsigned int v = 0;
+        for (j = start; j < end; j++) v = v * 10u + (unsigned int)(p[j] - '0');
+        b->d[i++] = v;
+        end = start;
+    }
+    b->n = i;
+    b->neg = neg;
+    return big_trim(b);
+}
+static Val v_big(Big *b) {
+    Val v;
+    memset(&v, 0, sizeof(v));
+    v.t = V_BIG;
+    v.bg = b;
+    return v;
+}
+static Val rt_big_of_str(const char *s) { return v_big(big_from_str(s)); }
+static char *big_str(Big *b) {
+    size_t cap;
+    char *out;
+    int pos = 0, k;
+    if (!b) return big_cstr_dup("0");
+    cap = (size_t)b->n * 9 + 4;
+    out = (char *)malloc(cap);
+    if (!out) rt_abort("大整数转字符串失败：内存不足");
+    if (b->neg) out[pos++] = '-';
+    pos += snprintf(out + pos, cap - (size_t)pos, "%u", b->d[b->n - 1]);
+    for (k = b->n - 2; k >= 0; k--)
+        pos += snprintf(out + pos, cap - (size_t)pos, "%09u", b->d[k]);
+    out[pos] = '\0';
+    return out;
+}
+static double big_double(Big *b) {
+    double r = 0.0;
+    int k;
+    if (!b) return 0.0;
+    for (k = b->n - 1; k >= 0; k--) r = r * 1e9 + (double)b->d[k];
+    return b->neg ? -r : r;
+}
+/* 转回 int64：装不下就饱和（只用在 rt_int / 取模的小整数快路径上） */
+static long long big_ll(Big *b) {
+    unsigned long long u = 0;
+    int k;
+    if (!b) return 0;
+    for (k = b->n - 1; k >= 0; k--) {
+        if (u > 922337203685477580ULL) return b->neg ? (-9223372036854775807LL - 1) : 9223372036854775807LL;
+        u = u * 1000000000ULL + (unsigned long long)b->d[k];
+        if (u > 9223372036854775807ULL) return b->neg ? (-9223372036854775807LL - 1) : 9223372036854775807LL;
+    }
+    return b->neg ? -(long long)u : (long long)u;
+}
+static int big_cmp_abs(Big *a, Big *b) {
+    int k;
+    if (a->n != b->n) return a->n < b->n ? -1 : 1;
+    for (k = a->n - 1; k >= 0; k--) {
+        if (a->d[k] != b->d[k]) return a->d[k] < b->d[k] ? -1 : 1;
+    }
+    return 0;
+}
+static int big_cmp(Big *a, Big *b) {
+    int az = big_is_zero(a), bz = big_is_zero(b), c;
+    if (az && bz) return 0;
+    if (a->neg != b->neg) return a->neg ? -1 : 1;
+    c = big_cmp_abs(a, b);
+    return a->neg ? -c : c;
+}
+static Big *big_add_abs(Big *a, Big *b) {
+    int n = (a->n > b->n ? a->n : b->n) + 1, k;
+    unsigned int carry = 0;
+    Big *r = big_alloc(n);
+    for (k = 0; k < n; k++) {
+        unsigned long long s = (unsigned long long)carry;
+        if (k < a->n) s += a->d[k];
+        if (k < b->n) s += b->d[k];
+        r->d[k] = (unsigned int)(s % 1000000000ULL);
+        carry = (unsigned int)(s / 1000000000ULL);
+    }
+    r->n = n;
+    return big_trim(r);
+}
+/* |a| >= |b| 前提下的减法 */
+static Big *big_sub_abs(Big *a, Big *b) {
+    int k;
+    long long borrow = 0;
+    Big *r = big_alloc(a->n);
+    for (k = 0; k < a->n; k++) {
+        long long v = (long long)a->d[k] - borrow - (k < b->n ? (long long)b->d[k] : 0);
+        if (v < 0) { v += 1000000000LL; borrow = 1; } else borrow = 0;
+        r->d[k] = (unsigned int)v;
+    }
+    r->n = a->n;
+    return big_trim(r);
+}
+static Big *big_copy(Big *a) {
+    Big *r = big_alloc(a->n);
+    int k;
+    for (k = 0; k < a->n; k++) r->d[k] = a->d[k];
+    r->n = a->n;
+    r->neg = a->neg;
+    return r;
+}
+static Big *big_negv(Big *a) {
+    Big *r = big_copy(a);
+    if (!big_is_zero(r)) r->neg = !r->neg;
+    return r;
+}
+static Big *big_add(Big *a, Big *b) {
+    Big *r;
+    if (a->neg == b->neg) {
+        r = big_add_abs(a, b);
+        r->neg = a->neg;
+        return r;
+    }
+    if (big_cmp_abs(a, b) >= 0) {
+        r = big_sub_abs(a, b);
+        r->neg = a->neg;
+    } else {
+        r = big_sub_abs(b, a);
+        r->neg = b->neg;
+    }
+    return r;
+}
+static Big *big_sub(Big *a, Big *b) { return big_add(a, big_negv(b)); }
+static Big *big_mul(Big *a, Big *b) {
+    int n = a->n + b->n + 1, i, j;
+    Big *r = big_alloc(n);
+    if (big_is_zero(a) || big_is_zero(b)) return r;
+    for (i = 0; i < a->n; i++) {
+        unsigned long long carry = 0;
+        for (j = 0; j < b->n; j++) {
+            unsigned long long cur = (unsigned long long)r->d[i + j] + (unsigned long long)a->d[i] * b->d[j] + carry;
+            r->d[i + j] = (unsigned int)(cur % 1000000000ULL);
+            carry = cur / 1000000000ULL;
+        }
+        {
+            int k = i + b->n;
+            while (carry) {
+                unsigned long long cur = (unsigned long long)r->d[k] + carry;
+                r->d[k] = (unsigned int)(cur % 1000000000ULL);
+                carry = cur / 1000000000ULL;
+                k++;
+            }
+        }
+    }
+    r->n = n;
+    r->neg = (a->neg != b->neg);
+    return big_trim(r);
+}
+/* 十进制长除：a / b 向零取整。用十进制数字数组做，估商靠逐次相减（最多 9 次），
+   长度都很小，够用且没有 128 位寄存器的依赖。 */
+static int big_digits(Big *a, unsigned char **out) {
+    char *t = big_str(a);
+    const char *p = t;
+    int neg = 0, n = 0, i;
+    unsigned char *d;
+    if (*p == '-') { neg = 1; p++; }
+    n = (int)strlen(p);
+    d = (unsigned char *)calloc((size_t)n + 1, 1);
+    if (!d) rt_abort("大整数除法失败：内存不足");
+    for (i = 0; i < n; i++) d[i] = (unsigned char)(p[i] - '0');
+    free(t);
+    while (n > 1 && d[0] == 0) {
+        for (i = 1; i < n; i++) d[i - 1] = d[i];
+        n--;
+    }
+    *out = d;
+    return n * (neg ? -1 : 1);
+}
+static int dcmp(unsigned char *a, int na, unsigned char *b, int nb) {
+    int i;
+    if (na != nb) return na < nb ? -1 : 1;
+    for (i = 0; i < na; i++) if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
+    return 0;
+}
+static void dsub(unsigned char *a, int *na, unsigned char *b, int nb) {
+    int i, borrow = 0;
+    int pad = *na - nb;
+    for (i = *na - 1; i >= 0; i--) {
+        int bd = (i - pad >= 0) ? b[i - pad] : 0;
+        int v = (int)a[i] - borrow - bd;
+        if (v < 0) { v += 10; borrow = 1; } else borrow = 0;
+        a[i] = (unsigned char)v;
+    }
+    while (*na > 1 && a[0] == 0) {
+        for (i = 1; i < *na; i++) a[i - 1] = a[i];
+        (*na)--;
+    }
+}
+static void big_divmod(Big *A, Big *B, Big **Qout, Big **Rout) {
+    unsigned char *da, *db, *r, *q;
+    int na, nb, arn, brn, i, rn = 1, k;
+    Big *Q, *R;
+    if (big_is_zero(B)) rt_throw("ZeroDivisionError", "integer division or modulo by zero");
+    arn = big_digits(A, &da); na = arn < 0 ? -arn : arn;
+    brn = big_digits(B, &db); nb = brn < 0 ? -brn : brn;
+    q = (unsigned char *)calloc((size_t)na + 1, 1);
+    r = (unsigned char *)calloc((size_t)nb + 2, 1);
+    if (!q || !r) rt_abort("大整数除法失败：内存不足");
+    for (i = 0; i < na; i++) {
+        /* r = r * 10 + da[i] */
+        /* 注意方向：r 是「高位在前」，把下一位接到末位（r*10+digit），
+           不是插到开头。插错方向会让 3217 变成 7321，商和余数全错。 */
+        if (rn == 1 && r[0] == 0) {
+            r[0] = da[i];
+            rn = 1;
+        } else {
+            r[rn] = da[i];
+            rn++;
+        }
+        while (rn > 1 && r[0] == 0) {
+            for (k = 1; k < rn; k++) r[k - 1] = r[k];
+            rn--;
+        }
+        {
+            int d = 0;
+            while (dcmp(r, rn, db, nb) >= 0) { dsub(r, &rn, db, nb); d++; }
+            q[i] = (unsigned char)d;
+        }
+    }
+    while (na > 1 && q[0] == 0) {
+        for (k = 1; k < na; k++) q[k - 1] = q[k];
+        na--;
+    }
+    {
+        char *qs = (char *)malloc((size_t)na + 3);
+        char *rs = (char *)malloc((size_t)rn + 3);
+        int pos;
+        if (!qs || !rs) rt_abort("大整数除法失败：内存不足");
+        pos = 0;
+        if (A->neg != B->neg && !(na == 1 && q[0] == 0)) qs[pos++] = '-';
+        for (k = 0; k < na; k++) qs[pos++] = (char)('0' + q[k]);
+        qs[pos] = '\0';
+        pos = 0;
+        if (A->neg && !(rn == 1 && r[0] == 0)) rs[pos++] = '-';
+        for (k = 0; k < rn; k++) rs[pos++] = (char)('0' + r[k]);
+        rs[pos] = '\0';
+        Q = big_from_str(qs);
+        R = big_from_str(rs);
+        free(qs);
+        free(rs);
+    }
+    free(da);
+    free(db);
+    free(q);
+    free(r);
+    *Qout = Q;
+    *Rout = R;
+}
+/* Python 取模：符号跟随除数 */
+static Big *big_mod(Big *a, Big *b) {
+    Big *q, *r;
+    big_divmod(a, b, &q, &r);
+    if (!big_is_zero(r) && (r->neg != b->neg)) r = big_add(r, b);
+    return r;
+}
+static Big *big_pow_ll(Big *base, long long e) {
+    Big *acc = big_from_ll(1);
+    Big *b = big_copy(base);
+    if (e < 0) rt_throw("DivisionByZero", "大整数的负数次幂未定义");
+    while (e > 0) {
+        if (e & 1) acc = big_mul(acc, b);
+        e >>= 1;
+        if (e > 0) b = big_mul(b, b);
+    }
+    return acc;
+}
+/* 左移 bits 位（乘 2^bits），limb 逐个翻倍，容量先按 bits/29 预留 */
+static Big *big_shl(Big *a, int bits) {
+    int cap = a->n + bits / 29 + 3, k, i;
+    Big *r = big_alloc(cap);
+    for (i = 0; i < a->n; i++) r->d[i] = a->d[i];
+    r->n = a->n;
+    for (k = 0; k < bits; k++) {
+        unsigned long long carry = 0;
+        for (i = 0; i < r->n; i++) {
+            unsigned long long v = (unsigned long long)r->d[i] * 2ULL + carry;
+            r->d[i] = (unsigned int)(v % 1000000000ULL);
+            carry = v / 1000000000ULL;
+        }
+        if (carry) { r->d[r->n] = (unsigned int)carry; r->n++; }
+    }
+    r->neg = a->neg;
+    return big_trim(r);
+}
+/* double → Big。只在 |x| 超出 int64 时用：此时 double 一定是精确整数，
+   用 frexp 拆成 (t*2^53) * 2^(e-53)，再左移，结果精确。 */
+static Big *big_from_double(double x) {
+    int neg = x < 0, e = 0;
+    double a = neg ? -x : x, t;
+    long long mi;
+    Big *r;
+    if (a < 9223372036854775807.0) return big_from_ll((long long)a);
+    t = frexp(a, &e);
+    mi = (long long)ldexp(t, 53);
+    e -= 53;
+    r = big_from_ll(mi);
+    if (e > 0) r = big_shl(r, e);
+    r->neg = neg && !big_is_zero(r);
+    return r;
+}
+/* int64 的溢出安全加法/减法/乘法：溢出就升成大整数 */
+static Val rt_int_add2(long long a, long long b) {
+    if (!((b > 0 && a > 9223372036854775807LL - b) || (b < 0 && a < (-9223372036854775807LL - 1) - b)))
+        return v_int(a + b);
+    return v_big(big_add(big_from_ll(a), big_from_ll(b)));
+}
+static Val rt_int_sub2(long long a, long long b) {
+    if (!((b < 0 && a > 9223372036854775807LL + b) || (b > 0 && a < (-9223372036854775807LL - 1) + b)))
+        return v_int(a - b);
+    return v_big(big_sub(big_from_ll(a), big_from_ll(b)));
+}
+static Val rt_int_mul2(long long a, long long b) {
+    long long r;
+    if (a == 0 || b == 0) return v_int(0);
+    if ((a == -1 && b == (-9223372036854775807LL - 1)) || (b == -1 && a == (-9223372036854775807LL - 1)))
+        return v_big(big_mul(big_from_ll(a), big_from_ll(b)));
+    r = a * b;
+    if (r / b != a) return v_big(big_mul(big_from_ll(a), big_from_ll(b)));
+    return v_int(r);
+}
+static Big *big_of_val(Val v) {
+    if (v.t == V_BIG) return v.bg;
+    if (v.t == V_BOOL) return big_from_ll(v.i ? 1 : 0);
+    if (v.t == V_INT) return big_from_ll(v.i);
+    return big_from_ll(rt_int(v));
+}
+static Val rt_big_binop(Val a, Val b, char op) {
+    Big *x, *y;
+    if (a.t == V_FLOAT || b.t == V_FLOAT) {
+        double da = rt_num(a), db = rt_num(b);
+        if (op == '+') return v_float(da + db);
+        if (op == '-') return v_float(da - db);
+        if (op == '*') return v_float(da * db);
+        if (op == '%') { if (db == 0) rt_throw("ZeroDivisionError", "integer division or modulo by zero"); return v_float(rt_fmod_py(da, db)); }
+        rt_abort("大整数不支持这个运算符");
+    }
+    x = big_of_val(a);
+    y = big_of_val(b);
+    if (op == '+') return v_big(big_add(x, y));
+    if (op == '-') return v_big(big_sub(x, y));
+    if (op == '*') return v_big(big_mul(x, y));
+    if (op == '%') return v_big(big_mod(x, y));
+    rt_abort("大整数不支持这个运算符");
+    return v_int(0);
+}
+static int rt_big_cmp_int(Val a, Val b) {
+    if (a.t == V_FLOAT || b.t == V_FLOAT) {
+        double da = rt_num(a), db = rt_num(b);
+        return da < db ? -1 : (da > db ? 1 : 0);
+    }
+    return big_cmp(big_of_val(a), big_of_val(b));
+}
 static int rt_isnum(Val v) { return v.t == V_INT || v.t == V_FLOAT || v.t == V_BOOL; }
 static double rt_num(Val v) {
     if (v.t == V_INT) return (double)v.i;
     if (v.t == V_FLOAT) return v.f;
     if (v.t == V_BOOL) return (double)v.i;
+    if (v.t == V_BIG) return big_double(v.bg);
     if (v.t == V_STR && v.s) return atof(v.s);
     return 0;
 }
@@ -1678,6 +2095,7 @@ static long long rt_int(Val v) {
     if (v.t == V_INT) return v.i;
     if (v.t == V_FLOAT) return (long long)v.f;
     if (v.t == V_BOOL) return v.i;
+    if (v.t == V_BIG) return big_ll(v.bg);
     if (v.t == V_STR && v.s) return atoll(v.s);
     return 0;
 }
@@ -2027,6 +2445,12 @@ static void rt_fmt_double(double d, char *buf, size_t n) {
 
 /* 数值格式化（对齐 Impor str()：整数 float 显示 .0） */
 static void rt_fmt_num(Val v, char *buf, size_t n) {
+    if (v.t == V_BIG) {
+        char *bs = big_str(v.bg);
+        snprintf(buf, n, "%s", bs);
+        free(bs);
+        return;
+    }
     if (v.t == V_FLOAT) {
         rt_fmt_double(v.f, buf, n);
     } else {
@@ -2041,6 +2465,7 @@ static Val rt_tostr(Val v) {
     char buf[80];    switch (v.t) {
         case V_NULL: return v_str("nil");
         case V_INT: snprintf(buf, sizeof(buf), "%lld", v.i); return v_str(buf);
+        case V_BIG: { char *bs = big_str(v.bg); Val r = v_str(bs); free(bs); return r; }
         case V_FLOAT: rt_fmt_num(v, buf, sizeof(buf)); return v_str(buf);
         case V_STR: return v_str(v.s ? v.s : "");
         case V_BOOL: return v_str(v.i ? "True" : "False");
@@ -2170,7 +2595,8 @@ static Val rt_add(Val a, Val b) {
     if (a.t == V_BOOL || b.t == V_BOOL)
         rt_abort("TypeError: bool 是独立类型，不参与算术（true/false 不是 1/0；要当 0/1 用请写 int(x)）");
     /* 5.17.13：整数直判（最常见的加法），跳过对象/数组/字符串三组分支 */
-    if (a.t == V_INT && b.t == V_INT) return v_int(rt_ck_add(a.i, b.i));
+    if (a.t == V_BIG || b.t == V_BIG) return rt_big_binop(a, b, '+');
+    if (a.t == V_INT && b.t == V_INT) return rt_int_add2(a.i, b.i);
     if (a.t == V_OBJ || b.t == V_OBJ) {
         Val r;
         if (rt_obj_binop(a, b, "+", &r)) return r;
@@ -2218,7 +2644,7 @@ static Val rt_add(Val a, Val b) {
         return rt_str_own(buf);
     }
     if (a.t == V_FLOAT || b.t == V_FLOAT) return v_float(rt_num(a) + rt_num(b));
-    return v_int(rt_ck_add(rt_int(a), rt_int(b)));
+    return rt_int_add2(rt_int(a), rt_int(b));
 }
 
 /* ================= 数组（v2.17） ================= */
@@ -2334,6 +2760,8 @@ static int rt_key_eq(Val a, Val b) {
     if (a.t == V_BOOL || b.t == V_BOOL)
         return (a.t == V_BOOL && b.t == V_BOOL) ? ((a.i != 0) == (b.i != 0)) : 0;
     if (rt_isnum(a) && rt_isnum(b)) return rt_num_eq_exact(a, b);
+    /* 5.27：大整数与 int/big 做键比较要走数值，不能按指针比 */
+    if (a.t == V_BIG || b.t == V_BIG) return rt_big_cmp_int(a, b) == 0;
     if (a.t == V_STR && b.t == V_STR)
         return strcmp(a.s ? a.s : "", b.s ? b.s : "") == 0;
     if (a.t == V_NULL && b.t == V_NULL) return 1;
@@ -4185,19 +4613,21 @@ static Val rt_sub(Val a, Val b) {
     if (a.t == V_BOOL || b.t == V_BOOL)
         rt_abort("TypeError: bool 是独立类型，不参与算术（true/false 不是 1/0；要当 0/1 用请写 int(x)）");
     /* 5.17.13：整数直判，避开下面的对象/浮点/字符串分支 */
-    if (a.t == V_INT && b.t == V_INT) return v_int(rt_ck_sub(a.i, b.i));
+    if (a.t == V_BIG || b.t == V_BIG) return rt_big_binop(a, b, '-');
+    if (a.t == V_INT && b.t == V_INT) return rt_int_sub2(a.i, b.i);
     if (a.t == V_OBJ || b.t == V_OBJ) {
         Val r;
         if (rt_obj_binop(a, b, "-", &r)) return r;
     }
     if (a.t == V_FLOAT || b.t == V_FLOAT) return v_float(rt_num(a) - rt_num(b));
-    return v_int(rt_ck_sub(rt_int(a), rt_int(b)));
+    return rt_int_sub2(rt_int(a), rt_int(b));
 }
 static Val rt_mul(Val a, Val b) {
     if (a.t == V_BOOL || b.t == V_BOOL)
         rt_abort("TypeError: bool 是独立类型，不参与算术（true/false 不是 1/0；要当 0/1 用请写 int(x)）");
     /* 5.17.13：整数直判，跳过对象/字符串/浮点分支 */
-    if (a.t == V_INT && b.t == V_INT) return v_int(rt_ck_mul(a.i, b.i));
+    if (a.t == V_BIG || b.t == V_BIG) return rt_big_binop(a, b, '*');
+    if (a.t == V_INT && b.t == V_INT) return rt_int_mul2(a.i, b.i);
     if (a.t == V_OBJ || b.t == V_OBJ) {
         Val r;
         if (rt_obj_binop(a, b, "*", &r)) return r;
@@ -4221,7 +4651,7 @@ static Val rt_mul(Val a, Val b) {
         return rt_arr_repeat(b, rt_int(a));
     }
     if (a.t == V_FLOAT || b.t == V_FLOAT) return v_float(rt_num(a) * rt_num(b));
-    return v_int(rt_ck_mul(rt_int(a), rt_int(b)));
+    return rt_int_mul2(rt_int(a), rt_int(b));
 }
 static Val rt_div(Val a, Val b) {
     if (a.t == V_BOOL || b.t == V_BOOL)
@@ -4238,6 +4668,7 @@ static Val rt_mod(Val a, Val b) {
         if (d == 0) rt_throw("ZeroDivisionError", "integer division or modulo by zero");
         return v_float(rt_fmod_py(rt_num(a), d));
     }
+    if (a.t == V_BIG || b.t == V_BIG) return rt_big_binop(a, b, '%');
     long long d = rt_int(b);
     if (d == 0) rt_throw("ZeroDivisionError", "integer modulo by zero");
     long long r = rt_int(a) % d;
@@ -4248,7 +4679,8 @@ static Val rt_neg(Val a) {
     if (a.t == V_BOOL)
         rt_abort("TypeError: bool 是独立类型，不参与算术（true/false 不是 1/0；要当 0/1 用请写 int(x)）");
     if (a.t == V_FLOAT) return v_float(-a.f);
-    if (rt_int(a) == LLONG_MIN) rt_abort("整数溢出：超出 64 位有符号整数范围（取负）");
+    if (a.t == V_BIG) return v_big(big_negv(a.bg));
+    if (rt_int(a) == LLONG_MIN) return v_big(big_negv(big_from_ll(rt_int(a))));
     return v_int(-rt_int(a));
 }
 static Val rt_not(Val a) { return v_bool(!rt_truth(a)); }
@@ -4293,6 +4725,7 @@ static int rt_cmp_i(Val a, Val b) {
      * 与原生 VM 对齐（那边一律 E1099「类型不可比较：bool 与 int」）。 */
     if (a.t == V_BOOL || b.t == V_BOOL) return -2;
     /* -2 表示不可比较；-1/0/1 为比较结果 */
+    if (a.t == V_BIG || b.t == V_BIG) return rt_big_cmp_int(a, b);
     if (a.t == V_STR && b.t == V_STR) {
         if (a.s == b.s) return 0;   /* 5.18.14：同一个共享串（短串缓存/字面量）直接相等 */
         int c = strcmp(a.s ? a.s : "", b.s ? b.s : "");
@@ -4318,6 +4751,7 @@ static int rt_val_eq(Val a, Val b) {
     if (a.t == V_BOOL || b.t == V_BOOL)
         return (a.t == V_BOOL && b.t == V_BOOL) ? ((a.i != 0) == (b.i != 0)) : 0;
     if (rt_isnum(a) && rt_isnum(b)) return rt_num_eq_exact(a, b);
+    if (a.t == V_BIG || b.t == V_BIG) return rt_big_cmp_int(a, b) == 0;
     if (a.t != b.t) return 0;
     if (a.t == V_NULL) return 1;
     if (a.t == V_STR) return a.s == b.s || strcmp(a.s ? a.s : "", b.s ? b.s : "") == 0;
@@ -4367,6 +4801,15 @@ static Val rt_expect(Val actual, Val expected, Val label) {
     return v_null();
 }
 static Val rt_cmp(Val a, Val b, const char *op) {
+    if (a.t == V_BIG || b.t == V_BIG) {
+        int bc = rt_big_cmp_int(a, b);
+        if (!strcmp(op, "==")) return v_bool(bc == 0);
+        if (!strcmp(op, "!=")) return v_bool(bc != 0);
+        if (!strcmp(op, "<")) return v_bool(bc < 0);
+        if (!strcmp(op, ">")) return v_bool(bc > 0);
+        if (!strcmp(op, "<=")) return v_bool(bc <= 0);
+        if (!strcmp(op, ">=")) return v_bool(bc >= 0);
+    }
     /* 5.17.13：整数对整数的比较走直判，跳过三次 strcmp(op, ...)。
        语义与下面完全一致（rt_cmp_i 对 int/int 就是数值比较），只是省掉字符串比较。 */
     if (a.t == V_INT && b.t == V_INT && op && op[0]) {
@@ -4413,21 +4856,21 @@ static Val rt_sub_fn(Val a, Val b) { return rt_sub(a, b); }
 static Val rt_mul_fn(Val a, Val b) { return rt_mul(a, b); }
 static Val rt_cmp_fn(Val a, Val b, const char *op) { return rt_cmp(a, b, op); }
 #define rt_add(A, B) ({ Val _ra = (A), _rb = (B); \
-    (_ra.t == V_INT && _rb.t == V_INT) ? v_int(rt_ck_add(_ra.i, _rb.i)) : rt_add_fn(_ra, _rb); })
+    (_ra.t == V_INT && _rb.t == V_INT) ? rt_int_add2(_ra.i, _rb.i) : rt_add_fn(_ra, _rb); })
 #define rt_sub(A, B) ({ Val _ra = (A), _rb = (B); \
-    (_ra.t == V_INT && _rb.t == V_INT) ? v_int(rt_ck_sub(_ra.i, _rb.i)) : rt_sub_fn(_ra, _rb); })
+    (_ra.t == V_INT && _rb.t == V_INT) ? rt_int_sub2(_ra.i, _rb.i) : rt_sub_fn(_ra, _rb); })
 #define rt_mul(A, B) ({ Val _ra = (A), _rb = (B); \
-    (_ra.t == V_INT && _rb.t == V_INT) ? v_int(rt_ck_mul(_ra.i, _rb.i)) : rt_mul_fn(_ra, _rb); })
+    (_ra.t == V_INT && _rb.t == V_INT) ? rt_int_mul2(_ra.i, _rb.i) : rt_mul_fn(_ra, _rb); })
 
 /* 5.18.1：给编译器直接发出的 RT_ADD / RT_CMP_* 等大写名字补定义。
    必须放在 rt_add_fn/rt_sub_fn/rt_mul_fn 之后，且回退时用 *_fn 别名 ——
    否则宏体里的 rt_add(...) 会被上面的 rt_add 宏再次展开，变成自引用初始化。 */
 #define RT_ADD(A, B) ({ Val _ra = (A), _rb = (B); \
-    (_ra.t == V_INT && _rb.t == V_INT) ? v_int(rt_ck_add(_ra.i, _rb.i)) : rt_add_fn(_ra, _rb); })
+    (_ra.t == V_INT && _rb.t == V_INT) ? rt_int_add2(_ra.i, _rb.i) : rt_add_fn(_ra, _rb); })
 #define RT_SUB(A, B) ({ Val _ra = (A), _rb = (B); \
-    (_ra.t == V_INT && _rb.t == V_INT) ? v_int(rt_ck_sub(_ra.i, _rb.i)) : rt_sub_fn(_ra, _rb); })
+    (_ra.t == V_INT && _rb.t == V_INT) ? rt_int_sub2(_ra.i, _rb.i) : rt_sub_fn(_ra, _rb); })
 #define RT_MUL(A, B) ({ Val _ra = (A), _rb = (B); \
-    (_ra.t == V_INT && _rb.t == V_INT) ? v_int(rt_ck_mul(_ra.i, _rb.i)) : rt_mul_fn(_ra, _rb); })
+    (_ra.t == V_INT && _rb.t == V_INT) ? rt_int_mul2(_ra.i, _rb.i) : rt_mul_fn(_ra, _rb); })
 #define RT_CMP_LT(A, B) ({ Val _ra = (A), _rb = (B); \
     (_ra.t == V_INT && _rb.t == V_INT) ? v_bool(_ra.i < _rb.i) : rt_cmp_fn(_ra, _rb, "<"); })
 #define RT_CMP_LE(A, B) ({ Val _ra = (A), _rb = (B); \
@@ -4479,7 +4922,32 @@ static Val rt_to_num(Val v) {
     /* 5.19：契约 E1005——字符串里没有数是 ValueError，不是静默 0。
        以前 num("abc") 给 0，调用方拿着 0 继续算，错得更远。 */
     if (rt_isnum(v)) return v;
+    if (v.t == V_BIG) return v;   /* 5.27：大整数本身就是数字 */
     if (v.t == V_BOOL) return v_int(v.i ? 1 : 0);
+    if (v.t == V_STR && v.s) {
+        /* 5.27：纯十进制长数字串直接升大整数，别被 atoll 截成 int64 */
+        const char *q = v.s, *d0;
+        int nd = 0, isint = 1;
+        while (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r') q++;
+        d0 = (*q == '+' || *q == '-') ? q + 1 : q;
+        q = d0;
+        while (isdigit((unsigned char)*q)) { q++; nd++; }
+        while (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r') q++;
+        if (*q) isint = 0;
+        if (nd > 18 && isint) {
+            char *buf = (char *)malloc((size_t)nd + 2);
+            int bi = 0;
+            if (!buf) rt_abort("内存不足");
+            if (d0 > v.s && d0[-1] == '-') buf[bi++] = '-';
+            memcpy(buf + bi, d0, (size_t)nd);
+            buf[bi + nd] = '\0';
+            {
+                Val rr = rt_big_of_str(buf);
+                free(buf);
+                return rr;
+            }
+        }
+    }
     if (v.t != V_STR) {
         rt_throw("ValueError", "只能把数字或数字字符串转成数字");
         return v_null();
@@ -4504,13 +4972,19 @@ static Val rt_to_num(Val v) {
             return v_null();
         }
         if (strchr(s, '.') || strchr(s, 'e') || strchr(s, 'E')) return v_float(d);
+        if (d >= 9223372036854775807.0 || d <= -9223372036854775808.0) return v_big(big_from_double(d));
         return v_int(atoll(s));
     }
 }
 static Val rt_to_int(Val v) {
     /* 5.19：同 E1005——int("x") 是 ValueError，不是 0。 */
     if (v.t == V_INT) return v;
-    if (v.t == V_FLOAT) return v_int((long long)v.f);
+    if (v.t == V_BIG) return v;   /* 5.27：codegen 是 int(x)=rt_to_int(rt_to_num(x))，大整数要原样过 */
+    if (v.t == V_FLOAT) {
+        if (v.f >= 9223372036854775807.0 || v.f <= -9223372036854775808.0)
+            return v_big(big_from_double(v.f));
+        return v_int((long long)v.f);
+    }
     if (v.t == V_BOOL) return v_int(v.i ? 1 : 0);
     if (v.t == V_STR) {
         const char *s = v.s ? v.s : "";
@@ -4534,6 +5008,29 @@ static Val rt_to_int(Val v) {
             rt_throw("ValueError", "字符串不是合法整数（int）");
             return v_null();
         }
+        /* 5.27：超过 18 位数字的串走大整数，int("999…9") 不再截成 int64 */
+        {
+            const char *q = v.s ? v.s : "";
+            const char *d0;
+            int nd = 0;
+            while (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r') q++;
+            d0 = (*q == '+' || *q == '-') ? q + 1 : q;
+            q = d0;
+            while (isdigit((unsigned char)*q)) { q++; nd++; }
+            if (nd > 18) {
+                char *buf = (char *)malloc((size_t)nd + 2);
+                int bi = 0;
+                if (!buf) rt_abort("内存不足");
+                if (d0 > (v.s ? v.s : "") && d0[-1] == '-') buf[bi++] = '-';
+                memcpy(buf + bi, d0, (size_t)nd);
+                buf[bi + nd] = '\0';
+                {
+                    Val rr = rt_big_of_str(buf);
+                    free(buf);
+                    return rr;
+                }
+            }
+        }
         return v_int(iv);
     }
     rt_throw("ValueError", "只能把数字或数字字符串转成整数");
@@ -4543,6 +5040,7 @@ static Val rt_type(Val v) {
     switch (v.t) {
         case V_NULL: return v_str("nil");
         case V_INT: return v_str("int");
+        case V_BIG: return v_str("int");
         case V_FLOAT: return v_str("float");
         case V_STR: return v_str("str");
         case V_BOOL: return v_str("bool");
@@ -4978,10 +5476,18 @@ static Val rt_max2(Val a, Val b) {
 }
 static Val rt_abs(Val v) {
     if (v.t == V_FLOAT) return v_float(fabs(v.f));
+    if (v.t == V_BIG) return v.bg->neg ? v_big(big_negv(v.bg)) : v;
     return v_int(v.i < 0 ? -v.i : v.i);
 }
 static Val rt_idiv(Val a, Val b) {
     long long x = rt_int(a), y = rt_int(b);
+    if (a.t == V_BIG || b.t == V_BIG) {
+        Big *q, *r;
+        if (big_is_zero(big_of_val(b))) rt_throw("ZeroDivisionError", "division by zero");
+        big_divmod(big_of_val(a), big_of_val(b), &q, &r);
+        if (!big_is_zero(r) && (r->neg != big_of_val(b)->neg)) q = big_sub(q, big_from_ll(1));
+        return v_big(q);
+    }
     if (y == 0) rt_throw("ZeroDivisionError", "division by zero");
     long long q = x / y;
     if ((x % y != 0) && ((x < 0) != (y < 0))) q -= 1;  /* 向下取整，与解释器一致 */
@@ -5607,6 +6113,7 @@ static void rt_json_enc(Val v, RtBuf *b) {
         case V_NULL: rt_buf_add(b, "null"); break;
         case V_BOOL: rt_buf_add(b, v.i ? "true" : "false"); break;
         case V_INT: snprintf(tmp, sizeof(tmp), "%lld", v.i); rt_buf_add(b, tmp); break;
+        case V_BIG: { char *bs = big_str(v.bg); rt_buf_add(b, bs); free(bs); break; }
         case V_FLOAT: rt_fmt_shortest_double(v.f, tmp, sizeof(tmp)); rt_buf_add(b, tmp); break;
         case V_STR: rt_json_escape(b, v.s ? v.s : ""); break;
         case V_ARR: rt_json_enc_arr(v, b); break;
@@ -5670,6 +6177,7 @@ static void rt_json_dp(Val v, RtBuf *b) {
         case V_NULL: rt_buf_add(b, "null"); break;
         case V_BOOL: rt_buf_add(b, v.i ? "true" : "false"); break;
         case V_INT: snprintf(tmp, sizeof(tmp), "%lld", v.i); rt_buf_add(b, tmp); break;
+        case V_BIG: { char *bs = big_str(v.bg); rt_buf_add(b, bs); free(bs); break; }
         case V_FLOAT: rt_fmt_shortest_double(v.f, tmp, sizeof(tmp)); rt_buf_add(b, tmp); break;
         case V_STR: rt_json_dp_str(b, v.s); break;
         case V_ARR:
@@ -7022,18 +7530,30 @@ static Val rt_atomic_cas(Val a, Val expect, Val nv) {
 static Val rt_pow_impor(Val a, Val b) {
     if (a.t == V_FLOAT || b.t == V_FLOAT)
         return v_float(pow(rt_num(a), rt_num(b)));
+    if (a.t == V_BIG || b.t == V_BIG) {
+        long long e2;
+        if (b.t == V_BIG) rt_throw("OverflowError", "大整数的指数太大");
+        e2 = rt_int(b);
+        if (e2 < 0) {
+            if (big_is_zero(big_of_val(a))) rt_throw("DivisionByZero", "0 的负数次幂未定义");
+            return v_float(pow(big_double(big_of_val(a)), (double)e2));
+        }
+        return v_big(big_pow_ll(big_of_val(a), e2));
+    }
     long long base = rt_int(a), e = rt_int(b);
     if (e < 0) {
         if (base == 0) rt_throw("DivisionByZero", "0 的负数次幂未定义");
         return v_float(pow((double)base, (double)e));
     }
-    long long acc = 1;
-    while (e > 0) {
-        if (e & 1) acc = rt_ck_mul(acc, base);
-        base = rt_ck_mul(base, base);
-        e >>= 1;
+    {
+        Val acc = v_int(1), bs = v_int(base);
+        while (e > 0) {
+            if (e & 1) acc = rt_mul(acc, bs);
+            e >>= 1;
+            if (e > 0) bs = rt_mul(bs, bs);
+        }
+        return acc;
     }
-    return v_int(acc);
 }
 
 /* 一元 +：数值原样，字符串/其它类型按解释器口径返回原值 */
