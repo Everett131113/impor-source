@@ -27,6 +27,7 @@ var gdecos = "" # 5.24：待应用的装饰器 C 表达式，换行分隔，后�
 var gfp = ""   # 5.25：形参名表，格式 |函数名#p0#p1#|
 var gfkw = ""  # 5.25：**kwargs 参数名表，格式 |函数名#kw名|
 var gkwcnt = 0 # 5.25：mi_kw_build / mi_kw_pad 算出的最终实参个数
+var ggenf = 0  # 5.26：当前正在生成的函数体里出现过 yield（生成器）
 # 5.18.13：转译输出不再用 Impor 字符串，改成运行库里的两段「可截断缓冲」
 #   seg 0 = 函数段（原 gfuncs），seg 1 = main 段（原 gout）
 # 追加摊还 O(1)、回退截断 O(1)，只有切片段 / 取成品文本时才物化一次。
@@ -6929,7 +6930,11 @@ def gen_stmt()
         if len(fpnames) > 0
             set gfp = gfp + "|" + fname + "#" + fpnames + "|"
         mi_skip_ret()
-        gf_add(gf_take() + "static Val c_" + fname + "(" + params + ") {\n")
+        # 5.26：函数头先不发射——函数体里可能出现 yield，那时才知道要不要把体改名
+        # 成 gb_<名> 并且补一个返回生成器的 c_<名> 工厂。
+        var fg_hdrpos = gf_len()
+        var fg_saved = ggenf
+        set ggenf = 0
         if isva == 1
             var fbi3 = 0
             if vanfixed > 0
@@ -6966,7 +6971,7 @@ def gen_stmt()
         # 5.17.5：隐式返回——函数体最外层最后一条是表达式语句时补 return。
         # 解释器 v6.x 的行为：`def f(x)` 末尾写 `x * 2` 等价于 `return x * 2`。
         gf_add(gf_take())
-        if gexprd == 1 and gexprpos >= fdeclpos and gexprpos <= sblen(0)
+        if gexprd == 1 and ggenf == 0 and gexprpos >= fdeclpos and gexprpos <= sblen(0)
             sbins(0, gexprpos, "return ")
             # 5.18.13：长度由缓冲自行维护
         set gexprd = 0
@@ -6976,6 +6981,31 @@ def gen_stmt()
             # 5.18.13：长度由缓冲自行维护
         set gdeclared = saved_decl
         gf_add(gf_take() + "return v_null();\n}\n")
+        if ggenf == 1
+            # 5.26：生成器。体的名字改成 gb_<名>，入口签名换成 fiber 的 (void*, Val*)；
+            # 再补一个同名的 c_<名> 工厂：调用点、函数值、fob 全都不需要改。
+            if isva == 1 or kwname != ""
+                mi_err("E2101", "生成器里暂不支持 *args / **kwargs")
+            var fg_body = "static Val gb_" + fname + "(void *_ge, Val *_ga) {\n    (void)_ge;\n    (void)_ga;\n"
+            var fg_i = 0
+            while fg_i < nparam
+                set fg_body = fg_body + "    Val p" + to_str(fg_i) + " = _ga[" + to_str(fg_i) + "];\n"
+                set fg_i = fg_i + 1
+            sbins(0, fg_hdrpos, fg_body)
+            var fg_fac = "static Val c_" + fname + "(" + params + ") {\n"
+            if nparam > 0
+                set fg_fac = fg_fac + "    Val _gp[" + to_str(nparam) + "];\n"
+                var fg_j = 0
+                while fg_j < nparam
+                    set fg_fac = fg_fac + "    _gp[" + to_str(fg_j) + "] = p" + to_str(fg_j) + ";\n"
+                    set fg_j = fg_j + 1
+                set fg_fac = fg_fac + "    return rt_gen_new((void *)gb_" + fname + ", 0, 0, 0, _gp, " + to_str(nparam) + ", \"" + fname + "\");\n}\n"
+            else
+                set fg_fac = fg_fac + "    return rt_gen_new((void *)gb_" + fname + ", 0, 0, 0, 0, 0, \"" + fname + "\");\n}\n"
+            gf_add(gf_take() + fg_fac)
+        else
+            sbins(0, fg_hdrpos, "static Val c_" + fname + "(" + params + ") {\n")
+        set ggenf = fg_saved
         # v4.2：顶层函数作为一等值
         set gdecls = gdecls + "static Fn fob_c_" + fname + ";\n"
         var argrefs = ""
@@ -7089,6 +7119,16 @@ def gen_stmt()
             out(wfast)
         else
             out("while (rt_truth(" + cond + ")) {\n" + wbody + "}\n")
+        return true
+    if t == "yield"
+        # 5.26：yield 生成器。函数体跑在运行时给的 fiber 上，yield 交出值并挂起，
+        # resume 时回到这里继续。语句形态只支持「yield 表达式」和「yield」两种。
+        scan()
+        set ggenf = 1
+        if gtype == 5 or gtype == 6 or gtype == 7
+            out("rt_gen_yield(v_null());\n")
+        else
+            out("rt_gen_yield(" + parse_expr() + ");\n")
         return true
     if t == "return"
         scan()
@@ -7230,7 +7270,8 @@ def gen_stmt()
                 out("}\n")
         else
             out("Val _t" + to_str(tag) + "_a = " + ite + ";\n")
-            out("Val _t" + to_str(tag) + "_k = (_t" + to_str(tag) + "_a.t == V_DICT) ? rt_dict_keys(_t" + to_str(tag) + "_a) : _t" + to_str(tag) + "_a;\n")
+            # 5.26：for 的集合统一过 rt_iter_list —— 字典给键，生成器给「剩下的值」。
+            out("Val _t" + to_str(tag) + "_k = rt_iter_list(_t" + to_str(tag) + "_a);\n")
             out("for (long long _t" + to_str(tag) + "_i = 0; _t" + to_str(tag) + "_i < rt_iter_n(_t" + to_str(tag) + "_k); _t" + to_str(tag) + "_i++) {\n")
             if ginfunc
                 out(var_ref(iv) + " = rt_iter_at(_t" + to_str(tag) + "_k, _t" + to_str(tag) + "_i);\n")
@@ -7544,7 +7585,7 @@ def gen_stmt()
         # 5.17.10：yield 需要真正的协程/状态机，C 后端没有。以前它落进兜底表达式，
         # 被译成 g_yield，C 层报 'g_yield' undeclared（指向生成文件的行号）。
         # 现在与 async / defer 同一口径：编译期明确拒绝，rc=2。
-        mi_err_code("E1016", "NotSupportedError", "imporc 暂不支持 yield 生成器（参考实现的 coroutine 尚未移植），本脚本请用 impor run / impor build / --py 跑", "yield 需要真正的协程和状态机，C 后端还没移植这部分，硬编会生成一个不存在的运行时符号。", "这段脚本先用 impor run / impor build / --py 跑；或把生成器改成一次性返回列表。")
+        mi_err_code("E1016", "NotSupportedError", "yield 只能作为语句用：`yield 值` 或 `yield`，不要写在表达式里", "编译器只把语句位置的 yield 翻译成挂起点；`var x = yield 1` 这种「取值 + 交出」的双向写法还没有实现。", "把它拆成两句：先 `yield 1` 交出去，需要回值时再单独接（当前版本没有 send 的语法）。")
         set grc = 2
         set gfail = true
         return false

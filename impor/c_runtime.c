@@ -8979,6 +8979,8 @@ static Val rt_bi_list(Val *a, int n) {
             for (k = 0; k < (long long)rt_num(x); k++) arr_push(r.a, v_int(0));
             return r;
         }
+        /* 5.26：生成器要给「它产出的值」，不是它自己 */
+        { long long gk = 0; if (rt_gen_vals_len(x, &gk)) return rt_gen_rest_array(rt_gen_of(x)); }
         arr_push(r.a, rt_val_dup(x));
         return r;
     }
