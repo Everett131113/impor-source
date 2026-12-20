@@ -76,7 +76,7 @@ def collect():
         upper = ord(_u) if len(_u) == 1 and _u != ch else 0
         lower = ord(_l) if len(_l) == 1 and _l != ch else 0
         title = ord(_t) if len(_t) == 1 and _t != ch else 0
-        if cat == "Cn" and not ccc and not bidi and width == "N" and not mirrored:
+        if cat == "Cn" and not ccc and not mirrored and width in ("N", "F"):
             continue                              # 未分配且全默认：不入表
         try:
             digit = unicodedata.decimal(ch)
@@ -280,6 +280,12 @@ def main():
     here = os.path.dirname(os.path.abspath(__file__))
     out_dir = os.path.join(os.path.dirname(here), "src", "ucd")
     os.makedirs(out_dir, exist_ok=True)
+    if unicodedata.unidata_version != "15.1.0":
+        sys.stderr.write(
+            "警告：本机 unicodedata 是 %s，仓库内的表是 15.1.0。\n"
+            "      数据版本不同，产出的表不会与仓库里的字节一致；\n"
+            "      要字节级复现，请用 Python 3.13（自带 UCD 15.1）。\n"
+            % unicodedata.unidata_version)
     sys.stderr.write("扫描 %d 个码位 ...\n" % MAXCP)
     recs, decomp, numeric, fold = collect()
     comp = build_comp(decomp)
