@@ -31,7 +31,7 @@ Look either up at <https://archive.softwareheritage.org>.
 
 ## 3. Verify the claim end to end
 
-Anyone can fork, rename, translate or re-publish this project — the MIT license allows it.
+Anyone can fork, rename, translate or re-publish this code — the repository license allows it.
 **What nobody else can produce is a commit history that:**
 
 - starts on or before **2026-11-15**, and
