@@ -9091,6 +9091,65 @@ def py_popscope()
         set gpy_decl = strcut(gpy_stack, 0, hk)
         set gpy_stack = strcut(gpy_stack, hk + 1, len(gpy_stack))
 
+def py_replall(s, a, b)
+    var i = 0
+    var t = s
+    while i < 64
+        var n2 = py_repl1(t, a, b)
+        if n2 == t
+            break
+        set t = n2
+        set i = i + 1
+    return t
+
+def py_boollit(line)
+    # Python 的 True/False/None 对应 Impor 的 true/false/nil。
+    # 只在整行不含引号时替换，避免改到字符串内容。
+    if strfind(line, "\"") >= 0
+        return line
+    if strfind(line, "'") >= 0
+        return line
+    var t = line
+    set t = py_replall(t, "None", "nil")
+    set t = py_replall(t, "True", "true")
+    set t = py_replall(t, "False", "false")
+    set t = py_replall(t, " is not nil", " != nil")
+    set t = py_replall(t, " is nil", " == nil")
+    return t
+
+def py_except(line)
+    # Python 的 `except X:` 对应 Impor 的 `catch e`（冒号已被前面剥掉）。
+    # 抛出的值一律绑到 e；原代码里没用 e 的地方不受影响。
+    var t = mi_trim(line)
+    var e = 0
+    while e < len(t)
+        if py_isid(strcut(t, e, e + 1)) == 0
+            break
+        set e = e + 1
+    if strcut(t, 0, e) == "except"
+        return mi_indent_of(line) + "catch e"
+    return line
+
+def py_repl1(s, a, b)
+    var k = strfind(s, a)
+    if k < 0
+        return s
+    return strcut(s, 0, k) + b + strcut(s, k + len(a), len(s))
+
+def py_del_kwonly(line)
+    # Python 的关键字参数分隔符 `*`（def f(a, *, key=None)）在 Impor 里没有对应语法，
+    # 直接删掉分隔符：参数变成普通位置参数，语义对调用方等价（都能按关键字/位置传）。
+    if strfind(line, "def ") < 0
+        return line
+    var s = line
+    var i = 0
+    while i < 8
+        set s = py_repl1(s, ", *,", ",")
+        set s = py_repl1(s, ", *)", ")")
+        set s = py_repl1(s, "(*, ", "(")
+        set i = i + 1
+    return s
+
 def py_split_args(s)
     # 按顶层逗号切开，返回 a|b|c；嵌套括号里的逗号不算分隔。
     var res = ""
@@ -9404,6 +9463,9 @@ def mi_pyrewrite(src)
                             py_declare(nmm)
                         set nl = strcut(nl, 0, p) + pre + strcut(nl, p, len(nl))
             set nl = py_fix_maxmin(nl)
+            set nl = py_del_kwonly(nl)
+            set nl = py_except(nl)
+            set nl = py_boollit(nl)
             # 这一行开了多行三引号：整行丢弃（收尾在后续行内检测）
             if st == 3 or st == 4
                 set nl = ""
@@ -9654,6 +9716,10 @@ if strfind(src, "important") == 0
         set src = strcut(src, nlp0 + 1, len(src))
     else
         set src = ""
+# 5.32：--py 重写必须赶在 import 展开之前——否则 `from _bisect import *` 这种
+# Python 导入会被当成 Impor 模块去磁盘找，直接 E1015。
+if gpy_on == 1
+    set src = mi_pyrewrite(src)
 set src = mi_expand_imports(src, gscript)
 # 调试口子：项目根放一个 _dump_expanded 标记文件，就把内联后的完整源码写出来，
 # 方便定位「import 某个模块后第 N 行报错」到底对应哪一行。
@@ -9676,10 +9742,6 @@ set src = mi_brace_to_indent(src)
 # 5.17.9：插值改为全局启用（以前只对 legacy-CN 源开启，普通源里 `"值 {n}"` 原样输出）。
 # 自举种子里会误伤的三处字符串已改成 `{{ ... }}` 转义（Method 表尾部、rt_throw_again）。
 set src = mi_interp(src)
-# 5.32：--py 必须赶在 mi_preregister 之前重写：函数表是按重写后的文本建的，
-# 否则 `def f(x):` 这种带冒号的头会在预登记里认不出来，后面调用 f 就整段塌掉。
-if gpy_on == 1
-    set src = mi_pyrewrite(src)
 set gsrc = src
 set gsrcn = len(gsrc)
 set gpdepth = 0
