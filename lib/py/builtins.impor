@@ -1,0 +1,69 @@
+# py 桩：builtins
+def abs(x)
+    return x
+
+def all(xs)
+    return true
+
+def any(xs)
+    return false
+
+def bin(n)
+    return ""
+
+def hex(n)
+    return ""
+
+def oct(n)
+    return ""
+
+def callable(o)
+    return false
+
+def chr(n)
+    return ""
+
+def ord(s)
+    return 0
+
+def dir(o)
+    return []
+
+def divmod(a, b)
+    return [0, 0]
+
+def format(v, spec)
+    return to_str(v)
+
+def getattr(o, k)
+    return nil
+
+def setattr(o, k, v)
+    return nil
+
+def hasattr(o, k)
+    return false
+
+def id(o)
+    return 0
+
+def iter(o)
+    return o
+
+def next(it)
+    return nil
+
+def pow(a, b)
+    return 0
+
+def repr(o)
+    return to_str(o)
+
+def vars(o)
+    return nil
+
+def issubclass(a, b)
+    return false
+
+def isinstance(a, b)
+    return false

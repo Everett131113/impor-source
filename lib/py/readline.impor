@@ -1,0 +1,7 @@
+# py 桩：readline（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+def parse_and_bind(a0)
+    return nil
+def read_history_file(a0)
+    return nil
+def write_history_file(a0)
+    return nil

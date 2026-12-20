@@ -6437,8 +6437,21 @@ def gen_stmt()
                 # 由 obj_call / rt_new 补齐的 16 槽缓冲兜住越界写。
                 var mexp = 0
                 var mdflt = ""
+                # 5.34：方法内 *args。以前这里只认标识符形参，遇到 `*` 就当参数名
+                # 去查，直接 E2101 —— 而标准库里带 *args 的方法遍地都是。
+                var mvlist = ""
                 if gtok != ")"
                     while 1
+                        if gtok == "*"
+                            scan()
+                            if gtype != 1
+                                mi_err("E2101", "变长参数名应为标识符")
+                                set gfail = true
+                                return false
+                            set mplocals = mplocals + gtok + "|"
+                            set mvlist = mvlist + gtok + "|" + to_str(mexp) + "|"
+                            scan()
+                            break
                         var pname = gtok
                         if gtype != 1
                             mi_err("E2101", "参数名应为标识符")
@@ -6499,6 +6512,20 @@ def gen_stmt()
                 # 5.18.18：方法形参也要有盒子。以前方法体内只认 self，读或调用形参名
                 # 会生成 (*l_f)，而 l_f 从没声明 —— C 报 'l_f' undeclared。
                 # lib/std/game 的 Grid.show(map_fn) 就卡在这一行。
+                # 5.34：*args 的盒子：从第 K 个显式实参起切一段数组出来
+                var mvr = mvlist
+                while len(mvr) > 0
+                    var mvb = strfind(mvr, "|")
+                    if mvb < 0
+                        break
+                    var mvn = strcut(mvr, 0, mvb)
+                    set mvr = strcut(mvr, mvb + 1, len(mvr))
+                    var mve = strfind(mvr, "|")
+                    if mve < 0
+                        break
+                    var mvk = strcut(mvr, 0, mve)
+                    set mvr = strcut(mvr, mve + 1, len(mvr))
+                    gf_add(gf_take() + "Val *l_" + mvn + " = rt_box_new(rt_arr_rest(args, rt_argc, " + mvk + "));\n")
                 var mrest = gparams
                 var mpi = 0
                 while len(mrest) > 0
@@ -8450,6 +8477,14 @@ def mi_read_module(modname, script)
         if fileexists(mpath)
             set msrc = fileread(mpath)
     if len(msrc) == 0
+        # 5.34：CPython 标准库兼容桩（lib\py\<名>.impor）。--py 直接把 Python
+        # 源码喂进来时，import os / sys / abc 这些名字在 Impor 侧没有对应模块，
+        # 在 import 展开阶段就 E1015，语法桥接层再对也没用。桩放 lib\py 而不是
+        # lib\ 根，避免顶掉 Impor 自己的同名模块（collections、time 等都有）。
+        set mpath = ghome + "/lib/py/" + rel
+        if fileexists(mpath)
+            set msrc = fileread(mpath)
+    if len(msrc) == 0
         # 5.17.x：lib\std 是原生标准库（41 个纯 Impor 模块），此前完全不在
         # 搜索路径里，import std.hashx 之类的 29 个模块永远读不到，只能被
         # 当成"纯内建"吞掉那一行，然后在 g_hashx 上报 C 编译错误。
@@ -8508,6 +8543,9 @@ def mi_read_module(modname, script)
     return msrc
 
 def mi_bind_from(names, syms, prefix)
+    return mi_bind_from4(names, syms, prefix, 0)
+
+def mi_bind_from4(names, syms, prefix, stub)
     # 生成 var a = prefixa；支持 a as b 与 *（全部导出）
     var out = ""
     if names == "*"
@@ -8539,9 +8577,17 @@ def mi_bind_from(names, syms, prefix)
                     set out = out + "var " + localname + " = " + prefix + orig + "\n"
                 else
                     if list_has(syms, item) == 0
-                        mi_err_code("E1010", "ImportError", "模块里没有 " + item, "from 导入的名字必须在这个模块的导出名单（或顶层 def/var）里。", "检查名字拼写，或改成该模块真正导出的名字。")
-                        set gfail = true
-                    set out = out + "var " + item + " = " + prefix + item + "\n"
+                        if stub == 1
+                            # 5.34：lib/py 下是 CPython 兼容桩，只保证「名字找得到」。
+                            # 桩没列到的名字绑成 nil，而不是把整个文件按 E1010 否掉——
+                            # 否则每漏一个冷门名字，整整一个标准库模块都读不进来。
+                            set out = out + "var " + item + " = nil\n"
+                        else
+                            mi_err_code("E1010", "ImportError", "模块里没有 " + item, "from 导入的名字必须在这个模块的导出名单（或顶层 def/var）里。", "检查名字拼写，或改成该模块真正导出的名字。")
+                            set gfail = true
+                            set out = out + "var " + item + " = " + prefix + item + "\n"
+                    else
+                        set out = out + "var " + item + " = " + prefix + item + "\n"
             set cur = ""
         else
             set cur = cur + ch
@@ -8852,6 +8898,10 @@ def mi_preregister(s)
                     if strcut(pnames, kk, kk + 1) == "#"
                         set np = np + 1
                     set kk = kk + 1
+                # **kwargs 在 def 处会追加一个 C 形参 Val _kw 并计入 nparam，
+                # 预扫个数要跟着 +1，否则前置原型少一个 Val，C 报 conflicting types
+                if strfind(inner, "**") >= 0
+                    set np = np + 1
                 if len(dn) > 0
                     add_func(dn, np)
         set i = eol + 1
@@ -8973,8 +9023,11 @@ def mi_expand_imports(src, script)
                 var fnames = strcut(fparts, fbar + 1, len(fparts))
                 var fsyms = "|"
                 var fprefix = mi_prefix_of(fmod)
+                var fstub = 0
                 if list_has(seen, fmod) == 0
                     var fsrc = mi_read_module(fmod, script)
+                    if strfind(g_mod_path, "lib/py/") >= 0 or strfind(g_mod_path, "lib\\py\\") >= 0
+                        set fstub = 1
                     if len(fsrc) == 0 and strfind(fmod, "std.") != 0
                         # 名字长到 200 字符以上时，原生编译器在缓冲区那一步就报 E2102；
                         # 自举侧如果直接去磁盘找，只会得到一句「找不到模块」，把真因藏了。
@@ -9001,7 +9054,7 @@ def mi_expand_imports(src, script)
                         set head = head + fbody
                         if strfind(fbody, "\n") != len(fbody) - 1
                             set head = head + "\n"
-                        set head = head + mi_bind_from(fnames, fsyms, fprefix)
+                        set head = head + mi_bind_from4(fnames, fsyms, fprefix, fstub)
                 else
                     # 已内联：仍按同一前缀生成局部绑定
                     var fsrc2 = mi_read_module(fmod, script)
@@ -9009,7 +9062,9 @@ def mi_expand_imports(src, script)
                     set fsyms = mi_export_symbols(fbody2)
                     if fsyms == "|"
                         set fsyms = mi_decl_symbols(fbody2)
-                    set head = head + mi_bind_from(fnames, fsyms, fprefix)
+                    if strfind(g_mod_path, "lib/py/") >= 0 or strfind(g_mod_path, "lib\\py\\") >= 0
+                        set fstub = 1
+                    set head = head + mi_bind_from4(fnames, fsyms, fprefix, fstub)
         else
             # `import` 单独一行也算命中（裸行以前落到兜底表达式，报「名字未定义：import」）。
             if strfind(t, "import ") == 0 or t == "import"

@@ -1,0 +1,66 @@
+# py 桩：io
+var SEEK_SET = 0
+var SEEK_CUR = 1
+var SEEK_END = 2
+var DEFAULT_BUFFER_SIZE = 8192
+
+def open(f, mode)
+    return nil
+
+class IOBase
+    def __init__(self)
+        self.closed = false
+
+    def close(self)
+        return nil
+
+    def read(self)
+        return ""
+
+    def write(self, s)
+        return 0
+
+    def seek(self, p)
+        return 0
+
+    def tell(self)
+        return 0
+
+    def flush(self)
+        return nil
+
+    def readline(self)
+        return ""
+
+class StringIO
+    def __init__(self, s)
+        self.v = s
+
+    def getvalue(self)
+        return self.v
+
+    def read(self)
+        return self.v
+
+    def write(self, s)
+        set self.v = self.v + s
+        return 0
+
+    def seek(self, p)
+        return 0
+
+    def close(self)
+        return nil
+
+class BytesIO
+    def __init__(self, b)
+        self.v = b
+
+    def read(self)
+        return self.v
+
+    def write(self, s)
+        return 0
+
+    def getvalue(self)
+        return self.v

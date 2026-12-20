@@ -1,0 +1,20 @@
+# py 桩：logging（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+def getLogger(a0)
+    return nil
+def debug(a0)
+    return nil
+def info(a0)
+    return nil
+def warning(a0)
+    return nil
+def error(a0)
+    return nil
+def critical(a0)
+    return nil
+def basicConfig()
+    return nil
+var DEBUG = nil
+var INFO = nil
+var WARNING = nil
+var ERROR = nil
+var CRITICAL = nil

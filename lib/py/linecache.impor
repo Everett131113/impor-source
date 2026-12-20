@@ -1,0 +1,12 @@
+# py 桩：linecache（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+def getline(a0, a1)
+    return nil
+def getlines(a0, a1)
+    return nil
+def clearcache()
+    return nil
+def checkcache(a0)
+    return nil
+def updatecache(a0)
+    return nil
+var cache = nil

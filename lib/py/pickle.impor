@@ -1,0 +1,16 @@
+# py 桩：pickle（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+def dumps(a0)
+    return nil
+def loads(a0)
+    return nil
+def dump(a0, a1)
+    return nil
+def load(a0)
+    return nil
+var HIGHEST_PROTOCOL = nil
+class Pickler
+    def __init__(self)
+        self.x = 0
+class Unpickler
+    def __init__(self)
+        self.x = 0

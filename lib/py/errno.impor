@@ -1,0 +1,10 @@
+# py 桩：errno（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+var ENOENT = nil
+var EEXIST = nil
+var EINVAL = nil
+var EACCES = nil
+var EISDIR = nil
+var ENOTDIR = nil
+var EPERM = nil
+var ENOSPC = nil
+var errorcode = nil

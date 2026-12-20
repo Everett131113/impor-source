@@ -1,0 +1,24 @@
+# py 桩：itertools
+def chain(a, b)
+    return a
+
+def count(a)
+    return []
+
+def repeat(x)
+    return []
+
+def islice(it, n)
+    return it
+
+def product(a, b)
+    return []
+
+def permutations(xs)
+    return []
+
+def combinations(xs, n)
+    return []
+
+def zip_longest(a, b)
+    return []

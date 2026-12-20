@@ -1,0 +1,18 @@
+# py 桩：random（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+def random()
+    return nil
+def randint(a0, a1)
+    return nil
+def choice(a0)
+    return nil
+def shuffle(a0)
+    return nil
+def seed(a0)
+    return nil
+def uniform(a0, a1)
+    return nil
+def sample(a0, a1)
+    return nil
+class Random
+    def __init__(self)
+        self.x = 0

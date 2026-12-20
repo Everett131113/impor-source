@@ -1,0 +1,9 @@
+# py 桩：importlib.util
+def spec_from_file_location(n, p)
+    return nil
+
+def module_from_spec(s)
+    return nil
+
+def find_spec(n)
+    return nil

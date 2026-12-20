@@ -1,0 +1,9 @@
+# py 桩：tarfile（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+class TarFile
+    def __init__(self)
+        self.x = 0
+class TarInfo
+    def __init__(self)
+        self.x = 0
+def open(a0, a1)
+    return nil

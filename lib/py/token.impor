@@ -1,0 +1,5 @@
+# py 桩：token（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+var NAME = nil
+var NUMBER = nil
+var STRING = nil
+var OP = nil

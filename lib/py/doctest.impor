@@ -1,0 +1,8 @@
+# py 桩：doctest（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+def testmod()
+    return nil
+def run_docstring_examples(a0, a1, a2)
+    return nil
+class DocTestSuite
+    def __init__(self)
+        self.x = 0

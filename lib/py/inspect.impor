@@ -1,0 +1,31 @@
+# py 桩：inspect（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+def getsource(a0)
+    return nil
+def getfile(a0)
+    return nil
+def signature(a0)
+    return nil
+def isfunction(a0)
+    return nil
+def isclass(a0)
+    return nil
+def ismodule(a0)
+    return nil
+def getmembers(a0)
+    return nil
+def getdoc(a0)
+    return nil
+def getmodule(a0)
+    return nil
+def currentframe()
+    return nil
+def stack()
+    return nil
+def getfullargspec(a0)
+    return nil
+class Signature
+    def __init__(self)
+        self.x = 0
+class Parameter
+    def __init__(self)
+        self.x = 0

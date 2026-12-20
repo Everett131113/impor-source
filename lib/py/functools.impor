@@ -1,0 +1,22 @@
+# py 桩：functools
+def reduce(f, xs)
+    return nil
+
+def partial(f)
+    return f
+
+def wraps(f)
+    return f
+
+def lru_cache(f)
+    return f
+
+def total_ordering(c)
+    return c
+
+def cmp_to_key(f)
+    return f
+
+class cached_property
+    def __init__(self, f)
+        self.f = f

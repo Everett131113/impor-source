@@ -1,0 +1,7 @@
+# py 桩：fileinput（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+def input()
+    return nil
+def filename()
+    return nil
+def nextfile()
+    return nil

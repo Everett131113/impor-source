@@ -1,0 +1,134 @@
+# py 桩：os
+var name = "nt"
+var sep = "/"
+var altsep = "/"
+var extsep = "."
+var pathsep = ";"
+var curdir = "."
+var pardir = ".."
+var linesep = "\n"
+var devnull = "nul"
+var environ = nil
+
+def getcwd()
+    return ""
+
+def listdir(p)
+    return []
+
+def mkdir(p)
+    return nil
+
+def makedirs(p)
+    return nil
+
+def rmdir(p)
+    return nil
+
+def remove(p)
+    return nil
+
+def unlink(p)
+    return nil
+
+def rename(a, b)
+    return nil
+
+def replace(a, b)
+    return nil
+
+def stat(p)
+    return nil
+
+def scandir(p)
+    return []
+
+def walk(top)
+    return []
+
+def getenv(k, d)
+    return d
+
+def putenv(k, v)
+    return nil
+
+def urandom(n)
+    return []
+
+def cpu_count()
+    return 1
+
+def getpid()
+    return 0
+
+def fspath(p)
+    return p
+
+class _PyPath
+    def join(self, *parts)
+        var r = ""
+        var i = 0
+        while i < len(parts)
+            var p = parts.get(i)
+            if len(p) > 0
+                if len(r) == 0
+                    set r = p
+                else
+                    set r = r + "/" + p
+            set i = i + 1
+        return r
+
+    def split(self, p)
+        var i = len(p) - 1
+        while i >= 0
+            if strcut(p, i, i + 1) == "/"
+                return [strcut(p, 0, i), strcut(p, i + 1, len(p))]
+            set i = i - 1
+        return ["", p]
+
+    def dirname(self, p)
+        var sp = self.split(p)
+        return sp.get(0)
+
+    def basename(self, p)
+        var sp = self.split(p)
+        return sp.get(1)
+
+    def splitext(self, p)
+        var b = self.basename(p)
+        var i = len(b) - 1
+        while i >= 0
+            if strcut(b, i, i + 1) == "."
+                return [strcut(p, 0, len(p) - len(b) + i), strcut(p, len(p) - len(b) + i, len(p))]
+            set i = i - 1
+        return [p, ""]
+
+    def exists(self, p)
+        return fileexists(p)
+
+    def isfile(self, p)
+        return fileexists(p)
+
+    def isdir(self, p)
+        return false
+
+    def isabs(self, p)
+        if len(p) > 0 and strcut(p, 0, 1) == "/"
+            return true
+        if len(p) > 1 and strcut(p, 1, 2) == ":"
+            return true
+        return false
+
+    def abspath(self, p)
+        return p
+
+    def realpath(self, p)
+        return p
+
+    def normpath(self, p)
+        return p
+
+    def getsize(self, p)
+        return 0
+
+var path = _PyPath()

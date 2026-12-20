@@ -1,0 +1,21 @@
+# py 桩：subprocess（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+def run(a0)
+    return nil
+def call(a0)
+    return nil
+def check_output(a0)
+    return nil
+def Popen(a0)
+    return nil
+var PIPE = nil
+var STDOUT = nil
+var DEVNULL = nil
+class CalledProcessError
+    def __init__(self)
+        self.x = 0
+class TimeoutExpired
+    def __init__(self)
+        self.x = 0
+class CompletedProcess
+    def __init__(self)
+        self.x = 0

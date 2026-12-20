@@ -1,0 +1,15 @@
+# py 桩：genericpath
+def exists(p)
+    return fileexists(p)
+
+def isfile(p)
+    return fileexists(p)
+
+def isdir(p)
+    return false
+
+def getsize(p)
+    return 0
+
+def commonprefix(xs)
+    return ""

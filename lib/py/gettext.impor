@@ -1,0 +1,15 @@
+# py 桩：gettext（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+def gettext(a0)
+    return nil
+def ngettext(a0, a1, a2)
+    return nil
+def install(a0)
+    return nil
+def translation(a0, a1)
+    return nil
+class NullTranslations
+    def __init__(self)
+        self.x = 0
+class GNUTranslations
+    def __init__(self)
+        self.x = 0

@@ -1,0 +1,40 @@
+# py 桩：collections.abc（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+class Iterable
+    def __init__(self)
+        self.x = 0
+class Iterator
+    def __init__(self)
+        self.x = 0
+class Mapping
+    def __init__(self)
+        self.x = 0
+class MutableMapping
+    def __init__(self)
+        self.x = 0
+class Sequence
+    def __init__(self)
+        self.x = 0
+class MutableSequence
+    def __init__(self)
+        self.x = 0
+class Set
+    def __init__(self)
+        self.x = 0
+class MutableSet
+    def __init__(self)
+        self.x = 0
+class Callable
+    def __init__(self)
+        self.x = 0
+class Generator
+    def __init__(self)
+        self.x = 0
+class Hashable
+    def __init__(self)
+        self.x = 0
+class Sized
+    def __init__(self)
+        self.x = 0
+class Container
+    def __init__(self)
+        self.x = 0

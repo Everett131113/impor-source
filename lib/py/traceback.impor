@@ -1,0 +1,13 @@
+# py 桩：traceback（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+def format_exc()
+    return nil
+def print_exc()
+    return nil
+def format_exception(a0, a1, a2)
+    return nil
+def print_exception(a0, a1, a2)
+    return nil
+def extract_tb(a0)
+    return nil
+def format_tb(a0)
+    return nil

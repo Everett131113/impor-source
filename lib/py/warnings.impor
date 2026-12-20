@@ -1,0 +1,34 @@
+# py 桩：warnings
+def warn(msg)
+    return nil
+
+def warn_explicit(msg, cat, fn)
+    return nil
+
+def filterwarnings(a)
+    return nil
+
+def simplefilter(a)
+    return nil
+
+def showwarning(msg, cat, fn, ln)
+    return nil
+
+def formatwarning(msg, cat, fn, ln)
+    return ""
+
+class UserWarning
+    def __init__(self, m)
+        self.m = m
+
+class DeprecationWarning
+    def __init__(self, m)
+        self.m = m
+
+class RuntimeWarning
+    def __init__(self, m)
+        self.m = m
+
+class FutureWarning
+    def __init__(self, m)
+        self.m = m

@@ -1,0 +1,14 @@
+# py 桩：_collections_abc
+var Iterable = nil
+var Iterator = nil
+var Mapping = nil
+var MutableMapping = nil
+var Sequence = nil
+var MutableSequence = nil
+var Set = nil
+var MutableSet = nil
+var Callable = nil
+var Generator = nil
+var Hashable = nil
+var Sized = nil
+var Container = nil

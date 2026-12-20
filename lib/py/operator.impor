@@ -1,0 +1,33 @@
+# py 桩：operator
+def itemgetter(i)
+    return nil
+
+def attrgetter(a)
+    return nil
+
+def methodcaller(n)
+    return nil
+
+def add(a, b)
+    return a + b
+
+def sub(a, b)
+    return a - b
+
+def mul(a, b)
+    return a * b
+
+def eq(a, b)
+    return a == b
+
+def lt(a, b)
+    return a < b
+
+def le(a, b)
+    return a <= b
+
+def gt(a, b)
+    return a > b
+
+def ne(a, b)
+    return a != b

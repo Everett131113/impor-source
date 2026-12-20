@@ -1,0 +1,13 @@
+# py 桩：codecs（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+def encode(a0, a1)
+    return nil
+def decode(a0, a1)
+    return nil
+def lookup(a0)
+    return nil
+def register(a0, a1)
+    return nil
+def open(a0, a1)
+    return nil
+var BOM_UTF8 = nil
+var BOM_UTF16 = nil

@@ -1,0 +1,10 @@
+# py 桩：optparse（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+class OptionParser
+    def __init__(self)
+        self.x = 0
+class OptionGroup
+    def __init__(self)
+        self.x = 0
+class Option
+    def __init__(self)
+        self.x = 0

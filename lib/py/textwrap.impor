@@ -1,0 +1,14 @@
+# py 桩：textwrap（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+def wrap(a0, a1)
+    return nil
+def fill(a0, a1)
+    return nil
+def dedent(a0)
+    return nil
+def indent(a0, a1)
+    return nil
+def shorten(a0, a1)
+    return nil
+class TextWrapper
+    def __init__(self)
+        self.x = 0

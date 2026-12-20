@@ -1,0 +1,18 @@
+# py 桩：heapq
+def heappush(h, x)
+    return nil
+
+def heappop(h)
+    return nil
+
+def heapify(h)
+    return nil
+
+def heapreplace(h, x)
+    return nil
+
+def nlargest(n, xs)
+    return []
+
+def nsmallest(n, xs)
+    return []

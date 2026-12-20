@@ -1,0 +1,8 @@
+# py 桩：py_compile（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+def compile(a0)
+    return nil
+def main()
+    return nil
+class PycInvalidationMode
+    def __init__(self)
+        self.x = 0

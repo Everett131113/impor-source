@@ -1,0 +1,33 @@
+# py 桩：time（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+var struct_time = nil
+var altzone = nil
+var daylight = nil
+var timezone = nil
+def time()
+    return nil
+def time_ns()
+    return nil
+def sleep(a0)
+    return nil
+def perf_counter()
+    return nil
+def perf_counter_ns()
+    return nil
+def monotonic()
+    return nil
+def process_time()
+    return nil
+def strftime(a0, a1)
+    return nil
+def strptime(a0, a1)
+    return nil
+def localtime(a0)
+    return nil
+def gmtime(a0)
+    return nil
+def mktime(a0)
+    return nil
+def ctime(a0)
+    return nil
+def asctime(a0)
+    return nil

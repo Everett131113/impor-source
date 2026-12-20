@@ -1,0 +1,42 @@
+# py 桩：sys（CPython 标准库的 Impor 侧影子，供 --py 直接吃 Python 源码）
+var argv = []
+var path = []
+var platform = "win32"
+var version = "3.13.0 (Impor py-stub)"
+var version_info = [3, 13, 0]
+var maxsize = 9223372036854775807
+var byteorder = "little"
+var executable = ""
+var modules = nil
+var stdin = nil
+var stdout = nil
+var stderr = nil
+var flags = nil
+var float_repr_style = "short"
+
+def getrecursionlimit()
+    return 1000
+
+def setrecursionlimit(n)
+    return nil
+
+def getdefaultencoding()
+    return "utf-8"
+
+def getfilesystemencoding()
+    return "utf-8"
+
+def getsizeof(o)
+    return 0
+
+def getrefcount(o)
+    return 1
+
+def intern(s)
+    return s
+
+def exit(c)
+    return nil
+
+def exc_info()
+    return [nil, nil, nil]

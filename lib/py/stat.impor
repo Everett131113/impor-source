@@ -1,0 +1,25 @@
+# py 桩：stat（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+var S_IFMT = nil
+var S_IFDIR = nil
+var S_IFREG = nil
+var S_IFLNK = nil
+var S_IFCHR = nil
+var S_IFBLK = nil
+var S_IFIFO = nil
+var S_IFSOCK = nil
+def S_ISDIR(a0)
+    return nil
+def S_ISREG(a0)
+    return nil
+def S_ISLNK(a0)
+    return nil
+def S_ISCHR(a0)
+    return nil
+def S_ISBLK(a0)
+    return nil
+def S_ISFIFO(a0)
+    return nil
+def S_ISSOCK(a0)
+    return nil
+def filemode(a0)
+    return nil

@@ -1,0 +1,8 @@
+# py 桩：types
+var FunctionType = nil
+var MethodType = nil
+var ModuleType = nil
+var GeneratorType = nil
+var NoneType = nil
+var SimpleNamespace = nil
+var MappingProxyType = nil

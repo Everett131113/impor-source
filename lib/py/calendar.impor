@@ -1,0 +1,24 @@
+# py 桩：calendar（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+class Calendar
+    def __init__(self)
+        self.x = 0
+class TextCalendar
+    def __init__(self)
+        self.x = 0
+class HTMLCalendar
+    def __init__(self)
+        self.x = 0
+def isleap(a0)
+    return nil
+def monthrange(a0, a1)
+    return nil
+def timegm(a0)
+    return nil
+def month(a0, a1)
+    return nil
+def weekday(a0, a1, a2)
+    return nil
+var month_name = nil
+var day_name = nil
+var day_abbr = nil
+var month_abbr = nil

@@ -1,0 +1,7 @@
+# py 桩：fnmatch（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+def fnmatch(a0, a1)
+    return nil
+def filter(a0, a1)
+    return nil
+def translate(a0)
+    return nil

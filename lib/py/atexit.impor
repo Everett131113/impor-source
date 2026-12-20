@@ -1,0 +1,5 @@
+# py 桩：atexit（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+def register(a0)
+    return nil
+def unregister(a0)
+    return nil

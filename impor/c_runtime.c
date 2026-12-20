@@ -1,3 +1,4 @@
+/* by imporc.impor (self-hosted) */
 
 /* Impor C 运行库 —— 由 impor build 自动内嵌，勿手改 */
 #include <stdio.h>
@@ -2726,6 +2727,14 @@ static Val rt_range(Val n) {
     Val r = v_arr();
     r.a = arr_new(cnt);
     for (long long k = 0; k < cnt; k++) arr_push(r.a, v_int(k));
+    return r;
+}
+static Val rt_arr_rest(Val *a, long long n, long long k) {
+    /* 5.34：方法内 *args —— args 是 Val* 缓冲，从第 k 个切到 n 个。 */
+    Val r = v_arr();
+    r.a = arr_new(0);
+    if (!a) return r;
+    for (long long i = k; i < n; i++) arr_push(r.a, rt_val_dup(a[i]));
     return r;
 }
 static Val rt_arr_get(Val a, Val b) {

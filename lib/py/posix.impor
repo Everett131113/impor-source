@@ -1,0 +1,11 @@
+# py 桩：posix（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+var sep = nil
+var curdir = nil
+var pardir = nil
+var environ = nil
+def getcwd()
+    return nil
+def listdir(a0)
+    return nil
+def stat(a0)
+    return nil

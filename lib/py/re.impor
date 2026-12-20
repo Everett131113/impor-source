@@ -1,0 +1,40 @@
+# py 桩：re（只有名字；正则引擎不在这一版范围内）
+var IGNORECASE = 2
+var MULTILINE = 8
+var DOTALL = 16
+var VERBOSE = 64
+var ASCII = 256
+var UNICODE = 32
+
+def compile(p)
+    return nil
+
+def match(p, s)
+    return nil
+
+def search(p, s)
+    return nil
+
+def fullmatch(p, s)
+    return nil
+
+def findall(p, s)
+    return []
+
+def finditer(p, s)
+    return []
+
+def sub(p, r, s)
+    return s
+
+def subn(p, r, s)
+    return [s, 0]
+
+def split(p, s)
+    return [s]
+
+def escape(s)
+    return s
+
+def purge()
+    return nil

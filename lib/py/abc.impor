@@ -1,0 +1,10 @@
+# py 桩：abc
+def abstractmethod(f)
+    return f
+
+def abstractproperty(f)
+    return f
+
+class ABC
+    def __init__(self)
+        self.x = 0

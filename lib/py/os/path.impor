@@ -1,0 +1,32 @@
+# py 桩：os.path（from os.path import join 走这条）
+var sep = "/"
+var curdir = "."
+var pardir = ".."
+var extsep = "."
+var pathsep = ";"
+
+def split(p)
+    return ["", p]
+
+def dirname(p)
+    return ""
+
+def basename(p)
+    return p
+
+def exists(p)
+    return fileexists(p)
+
+def isfile(p)
+    return fileexists(p)
+
+def isdir(p)
+    return false
+
+def splitext(p)
+    return [p, ""]
+
+def join(a, b)
+    if len(a) == 0
+        return b
+    return a + "/" + b

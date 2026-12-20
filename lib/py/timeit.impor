@@ -1,0 +1,8 @@
+# py 桩：timeit（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+def timeit(a0)
+    return nil
+def repeat(a0)
+    return nil
+class Timer
+    def __init__(self)
+        self.x = 0

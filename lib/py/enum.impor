@@ -1,0 +1,11 @@
+# py 桩：enum
+class Enum
+    def __init__(self, v)
+        self.value = v
+
+class IntEnum
+    def __init__(self, v)
+        self.value = v
+
+def unique(c)
+    return c

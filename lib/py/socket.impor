@@ -1,0 +1,23 @@
+# py 桩：socket（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+var AF_INET = nil
+var AF_INET6 = nil
+var SOCK_STREAM = nil
+var SOCK_DGRAM = nil
+var SOL_SOCKET = nil
+var SO_REUSEADDR = nil
+class socket
+    def __init__(self)
+        self.x = 0
+class error
+    def __init__(self)
+        self.x = 0
+def gethostname()
+    return nil
+def create_connection(a0)
+    return nil
+def getaddrinfo(a0, a1, a2)
+    return nil
+def inet_aton(a0)
+    return nil
+def inet_ntoa(a0)
+    return nil

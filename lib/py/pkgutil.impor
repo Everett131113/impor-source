@@ -1,0 +1,7 @@
+# py 桩：pkgutil（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+def iter_modules()
+    return nil
+def get_importer(a0)
+    return nil
+def walk_packages()
+    return nil

@@ -1,0 +1,25 @@
+# py 桩：threading（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+class Thread
+    def __init__(self)
+        self.x = 0
+class Lock
+    def __init__(self)
+        self.x = 0
+class RLock
+    def __init__(self)
+        self.x = 0
+class Event
+    def __init__(self)
+        self.x = 0
+class Condition
+    def __init__(self)
+        self.x = 0
+class Semaphore
+    def __init__(self)
+        self.x = 0
+def current_thread()
+    return nil
+def active_count()
+    return nil
+def get_ident()
+    return nil

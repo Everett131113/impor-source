@@ -1,0 +1,12 @@
+# py 桩：string
+var ascii_lowercase = "abcdefghijklmnopqrstuvwxyz"
+var ascii_uppercase = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+var ascii_letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+var digits = "0123456789"
+var hexdigits = "0123456789abcdefABCDEF"
+var octdigits = "01234567"
+var whitespace = " \t\n\r"
+
+class Template
+    def __init__(self, s)
+        self.template = s

@@ -1,0 +1,11 @@
+# py 桩：importlib.machinery
+var BYTECODE_SUFFIXES = []
+var EXTENSION_SUFFIXES = []
+var SOURCE_SUFFIXES = []
+var SourceFileLoader = nil
+var SourcelessFileLoader = nil
+var ExtensionFileLoader = nil
+var FileFinder = nil
+var ModuleSpec = nil
+var BuiltinImporter = nil
+var FrozenImporter = nil

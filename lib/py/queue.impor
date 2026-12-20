@@ -1,0 +1,16 @@
+# py 桩：queue（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+class Queue
+    def __init__(self)
+        self.x = 0
+class LifoQueue
+    def __init__(self)
+        self.x = 0
+class PriorityQueue
+    def __init__(self)
+        self.x = 0
+class Empty
+    def __init__(self)
+        self.x = 0
+class Full
+    def __init__(self)
+        self.x = 0

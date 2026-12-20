@@ -1,0 +1,16 @@
+# py 桩：numbers（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+class Number
+    def __init__(self)
+        self.x = 0
+class Complex
+    def __init__(self)
+        self.x = 0
+class Real
+    def __init__(self)
+        self.x = 0
+class Rational
+    def __init__(self)
+        self.x = 0
+class Integral
+    def __init__(self)
+        self.x = 0

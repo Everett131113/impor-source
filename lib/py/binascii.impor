@@ -1,0 +1,14 @@
+# py 桩：binascii（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+def hexlify(a0)
+    return nil
+def unhexlify(a0)
+    return nil
+def b2a_base64(a0)
+    return nil
+def a2b_base64(a0)
+    return nil
+def crc32(a0)
+    return nil
+class Error
+    def __init__(self)
+        self.x = 0

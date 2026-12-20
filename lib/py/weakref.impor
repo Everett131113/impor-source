@@ -1,0 +1,22 @@
+# py 桩：weakref（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+def ref(a0)
+    return nil
+def proxy(a0)
+    return nil
+def finalize(a0, a1)
+    return nil
+class WeakValueDictionary
+    def __init__(self)
+        self.x = 0
+class WeakKeyDictionary
+    def __init__(self)
+        self.x = 0
+class WeakSet
+    def __init__(self)
+        self.x = 0
+class WeakMethod
+    def __init__(self)
+        self.x = 0
+class ReferenceType
+    def __init__(self)
+        self.x = 0

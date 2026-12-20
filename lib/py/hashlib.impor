@@ -1,0 +1,11 @@
+# py 桩：hashlib（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+def md5(a0)
+    return nil
+def sha1(a0)
+    return nil
+def sha256(a0)
+    return nil
+def new(a0, a1)
+    return nil
+def pbkdf2_hmac(a0, a1, a2, a3)
+    return nil

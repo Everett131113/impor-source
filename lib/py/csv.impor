@@ -1,0 +1,9 @@
+# py 桩：csv（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+def reader(a0)
+    return nil
+def writer(a0)
+    return nil
+def DictReader(a0)
+    return nil
+def DictWriter(a0, a1)
+    return nil

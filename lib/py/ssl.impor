@@ -1,0 +1,16 @@
+# py 桩：ssl（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+def create_default_context()
+    return nil
+def wrap_socket(a0)
+    return nil
+class SSLContext
+    def __init__(self)
+        self.x = 0
+class SSLSocket
+    def __init__(self)
+        self.x = 0
+class SSLError
+    def __init__(self)
+        self.x = 0
+var CERT_NONE = nil
+var CERT_REQUIRED = nil

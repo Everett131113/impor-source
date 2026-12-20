@@ -1,0 +1,26 @@
+# py 桩：posixpath
+var sep = "/"
+var curdir = "."
+var pardir = ".."
+var extsep = "."
+var pathsep = ":"
+
+def join(a, b)
+    if len(a) == 0
+        return b
+    return a + "/" + b
+
+def split(p)
+    return ["", p]
+
+def dirname(p)
+    return ""
+
+def basename(p)
+    return p
+
+def exists(p)
+    return fileexists(p)
+
+def splitext(p)
+    return [p, ""]

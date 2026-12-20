@@ -1,0 +1,15 @@
+# py 桩：urllib（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+def urlopen(a0)
+    return nil
+def quote(a0)
+    return nil
+def unquote(a0)
+    return nil
+def urlencode(a0)
+    return nil
+class Request
+    def __init__(self)
+        self.x = 0
+class urlopen
+    def __init__(self)
+        self.x = 0

@@ -1,0 +1,8 @@
+# py 桩：getopt（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+def getopt(a0, a1)
+    return nil
+def gnu_getopt(a0, a1)
+    return nil
+class GetoptError
+    def __init__(self)
+        self.x = 0

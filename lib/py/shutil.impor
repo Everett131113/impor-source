@@ -1,0 +1,22 @@
+# py 桩：shutil（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+def copy(a0, a1)
+    return nil
+def copyfile(a0, a1)
+    return nil
+def copytree(a0, a1)
+    return nil
+def move(a0, a1)
+    return nil
+def rmtree(a0)
+    return nil
+def which(a0)
+    return nil
+def disk_usage(a0)
+    return nil
+def make_archive(a0, a1, a2)
+    return nil
+def unpack_archive(a0, a1)
+    return nil
+class Error
+    def __init__(self)
+        self.x = 0

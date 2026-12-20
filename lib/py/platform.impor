@@ -1,0 +1,17 @@
+# py 桩：platform（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+def system()
+    return nil
+def node()
+    return nil
+def release()
+    return nil
+def version()
+    return nil
+def machine()
+    return nil
+def python_version()
+    return nil
+def architecture()
+    return nil
+def platform()
+    return nil

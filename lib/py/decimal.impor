@@ -1,0 +1,22 @@
+# py 桩：decimal（名字级影子，供 --py 直接吃 Python 源码；行为未实现的不假装实现）
+class Decimal
+    def __init__(self)
+        self.x = 0
+class Context
+    def __init__(self)
+        self.x = 0
+class DecimalException
+    def __init__(self)
+        self.x = 0
+var ROUND_HALF_UP = nil
+var ROUND_HALF_EVEN = nil
+var ROUND_DOWN = nil
+var ROUND_UP = nil
+var ROUND_CEILING = nil
+var ROUND_FLOOR = nil
+def getcontext()
+    return nil
+def setcontext(a0)
+    return nil
+def localcontext()
+    return nil

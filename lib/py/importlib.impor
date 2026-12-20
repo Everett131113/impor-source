@@ -1,0 +1,12 @@
+# py 桩：importlib
+def import_module(n)
+    return nil
+
+def reload(m)
+    return m
+
+def invalidate_caches()
+    return nil
+
+def find_spec(n)
+    return nil
