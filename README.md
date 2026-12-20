@@ -617,7 +617,8 @@ python tools\capability_gate.py --check   # semantics: 10 probes × 3 backends; 
 
 ## License
 
-MIT
+**Code: Apache-2.0** — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+**Name and logo: not licensed** — the marks *Impor* and *I++* and the project logo may not be used by forks or derivatives. See [TRADEMARK.md](TRADEMARK.md).
 
 ## Toolchain (v2.3 P1)
 

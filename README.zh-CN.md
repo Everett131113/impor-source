@@ -518,7 +518,8 @@ python tools\capability_gate.py --check   # 语义：十个探针 × 三后端�
 
 ## 许可
 
-MIT
+**代码：Apache-2.0** —— 见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)。
+**名字与图标：不随代码授权** —— *Impor*、*I++* 与项目图标不允许被分支或衍生品使用，见 [TRADEMARK.md](TRADEMARK.md)。
 
 ## 工具链（v2.3 P1）
 

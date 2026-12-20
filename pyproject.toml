@@ -8,13 +8,13 @@ dynamic = ["version"]
 description = "Impor (I++) — 一个真正的编程语言：解释器、REPL、编译器、图形化编辑器"
 readme = "README.md"
 requires-python = ">=3.8"
-license = { text = "MIT" }
+license = { text = "Apache-2.0" }
 authors = [{ name = "Everett131113", email = "everett131113@users.noreply.github.com" }]
 keywords = ["language", "interpreter", "compiler", "impor", "lsp", "debugger"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
+    "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
     "Topic :: Software Development :: Compilers",
