@@ -21,6 +21,16 @@
 #define _WIN32 1
 #endif
 
+/* 5.30 修：runtime 裁剪器会把 CPython 桥里的函数搬到 rt_tostr 旁边输出，
+   而那里 py 段的全局定义还没出现，编译就报 g_py_ready 未声明。
+   这里先做前置声明（static 的 tentative definition，与后面的定义同类型，不算重定义），
+   这样无论函数被搬到哪儿都能解析。 */
+#ifdef _WIN32
+static int g_py_ready;
+static void *(*p_py_Object_Repr)(void *);
+static const char *(*p_py_Unicode_AsUTF8)(void *);
+#endif
+
 #ifdef _WIN32
 #include <windows.h>
 #include <direct.h>
@@ -296,7 +306,7 @@ static void *rt_counted_alloc(size_t n) {
 #define malloc(n) rt_counted_alloc((size_t)(n))
 #endif
 
-typedef enum { V_NULL, V_INT, V_FLOAT, V_STR, V_BOOL, V_ARR, V_OBJ, V_DICT, V_FUNC, V_MODULE, V_BIG } VType;
+typedef enum { V_NULL, V_INT, V_FLOAT, V_STR, V_BOOL, V_ARR, V_OBJ, V_DICT, V_FUNC, V_MODULE, V_BIG, V_PY } VType;
 typedef struct Arr Arr;
 typedef struct Big Big;   /* 5.27：任意精度整数 */
 static int big_is_zero(Big *b);
@@ -2032,7 +2042,10 @@ static Val rt_int_mul2(long long a, long long b) {
     if ((a == -1 && b == (-9223372036854775807LL - 1)) || (b == -1 && a == (-9223372036854775807LL - 1)))
         return v_big(big_mul(big_from_ll(a), big_from_ll(b)));
     r = a * b;
-    if (r / b != a) return v_big(big_mul(big_from_ll(a), big_from_ll(b)));
+    /* gcc 会依据「有符号溢出是 UB」把 r / b != a 直接折叠成假，溢出就检不出来。
+       改成无符号回乘：模 2^64 的乘积再除回去不等于原数，才是真溢出。 */
+    if ((unsigned long long)r / (unsigned long long)b != (unsigned long long)a)
+        return v_big(big_mul(big_from_ll(a), big_from_ll(b)));
     return v_int(r);
 }
 static Big *big_of_val(Val v) {
@@ -2461,6 +2474,9 @@ static void rt_fmt_num(Val v, char *buf, size_t n) {
 /* 嵌套容器里的字符串需要 repr（带引号），顶层 print 仍用 tostr */
 static Val rt_repr(Val v);
 
+/* 5.30：CPython 句柄的打印交给生态桥自己（能连上就让 CPython 做 repr） */
+static Val rt_py_tostr_val(Val v);
+
 static Val rt_tostr(Val v) {
     char buf[80];    switch (v.t) {
         case V_NULL: return v_str("nil");
@@ -2469,23 +2485,7 @@ static Val rt_tostr(Val v) {
         case V_FLOAT: rt_fmt_num(v, buf, sizeof(buf)); return v_str(buf);
         case V_STR: return v_str(v.s ? v.s : "");
         case V_BOOL: return v_str(v.i ? "True" : "False");
-        case V_FUNC: return v_str(v.fn && v.fn->name ? v.fn->name : "<函数>");
-        case V_MODULE: {
-            Mod *m = (Mod *)v.o;
-            char buf[160];
-            snprintf(buf, sizeof(buf), "<Impor 模块 %s>", m && m->name ? m->name : "?");
-            return v_str(buf);
-        }
-        case V_OBJ: {
-            char cbuf[160];
-            if (rt_obj_disp(v.o, cbuf, sizeof(cbuf))) return v_str(cbuf);
-            if (v.o && v.o->cls_id >= 0 && v.o->cls_id < g_cls_n && g_cls_tab[v.o->cls_id]) {
-                char buf[160];
-                snprintf(buf, sizeof(buf), "<%s 实例>", g_cls_tab[v.o->cls_id]->name);
-                return v_str(buf);
-            }
-            return v_str("<对象>");
-        }
+        case V_FUNC: return v_str(v.fn && v.fn->name ? v.fn->name : "<函数>");        case V_PY: return rt_py_tostr_val(v);
         case V_ARR: {
             size_t cap = (v.a ? (size_t)v.a->n : 0) * 8 + 16, n = 0;
             char *b = (char *)malloc(cap + 1);
@@ -4855,34 +4855,102 @@ static Val rt_add_fn(Val a, Val b) { return rt_add(a, b); }
 static Val rt_sub_fn(Val a, Val b) { return rt_sub(a, b); }
 static Val rt_mul_fn(Val a, Val b) { return rt_mul(a, b); }
 static Val rt_cmp_fn(Val a, Val b, const char *op) { return rt_cmp(a, b, op); }
-#define rt_add(A, B) ({ Val _ra = (A), _rb = (B); \
-    (_ra.t == V_INT && _rb.t == V_INT) ? rt_int_add2(_ra.i, _rb.i) : rt_add_fn(_ra, _rb); })
-#define rt_sub(A, B) ({ Val _ra = (A), _rb = (B); \
-    (_ra.t == V_INT && _rb.t == V_INT) ? rt_int_sub2(_ra.i, _rb.i) : rt_sub_fn(_ra, _rb); })
-#define rt_mul(A, B) ({ Val _ra = (A), _rb = (B); \
-    (_ra.t == V_INT && _rb.t == V_INT) ? rt_int_mul2(_ra.i, _rb.i) : rt_mul_fn(_ra, _rb); })
+/* 5.28：把三个最热的「返回 Val」的运行时函数改成内联宏。
+   实测（fib(27) 消融，同一份生成代码只改这一处）：
+     原样 67.8ms → 去掉 rt_cmp+rt_truth 的调用 28.6ms。
+   一个 rt_cmp(a,b,"<") 要走 strcmp 认运算符 + 类型分派 + 16 字节结构体返回，
+   在 tcc 下约 40ns；而整数比较本身是 1 条 cpu 指令。
+   宏里只对整数做原地比较，其它类型一律回落真函数（rt_cmp_fn / rt_truth 本体）。 */
+
+/* 编译器发的是 rt_cmp(a, b, "op") 三参形式，且后续改写器靠这段文本做条件化简，
+   所以名字和参数形式都不能动，只能在宏里把整数路径提速。 */
+#define rt_cmp(A, B, OP) ({ Val _ca = (A), _cb = (B); Val _cr; \
+    if (_ca.t == V_INT && _cb.t == V_INT) { \
+        const char *_op = (OP); int _r; \
+        if (_op[1] == 0) { \
+            switch (_op[0]) { case '<': _r = _ca.i < _cb.i; break; case '>': _r = _ca.i > _cb.i; break; case '=': _r = _ca.i == _cb.i; break; default: _r = 0; } \
+        } else if (_op[1] == '=') { \
+            switch (_op[0]) { case '<': _r = _ca.i <= _cb.i; break; case '>': _r = _ca.i >= _cb.i; break; case '=': _r = _ca.i == _cb.i; break; case '!': _r = _ca.i != _cb.i; break; default: _r = 0; } \
+        } else _r = 0; \
+        _cr.t = V_BOOL; _cr.i = _r; \
+    } else _cr = rt_cmp_fn(_ca, _cb, (OP)); \
+    _cr; })
+
+/* rt_truth 同理：真值判断就是几个字段读取，没必要一次函数调用。 */
+#define rt_truth(V) ({ Val _tv = (V); int _tb; \
+    switch (_tv.t) { \
+        case V_NULL: _tb = 0; break; \
+        case V_INT: _tb = _tv.i != 0; break; \
+        case V_FLOAT: _tb = _tv.f != 0.0; break; \
+        case V_STR: _tb = _tv.s != NULL && _tv.s[0] != '\0'; break; \
+        case V_BOOL: _tb = _tv.i != 0; break; \
+        case V_ARR: _tb = _tv.a != NULL && _tv.a->n > 0; break; \
+        case V_OBJ: _tb = _tv.o != NULL; break; \
+        case V_DICT: _tb = _tv.a != NULL && _tv.a->n > 0; break; \
+        case V_FUNC: _tb = _tv.fn != NULL; break; \
+        case V_MODULE: _tb = _tv.o != NULL; break; \
+        case V_BIG: _tb = !big_is_zero(_tv.bg); break; \
+        case V_PY: _tb = _tv.a != NULL; break; \
+        default: _tb = 0; break; \
+    } _tb; })
+
+/* 编译器给每个整数字面量都发一次 v_int(2) 这种调用，一次 16 字节返回；
+   fib(27) 里有 60 多万次。改成宏后是两条赋值。 */
+#define v_int(X) ({ Val _vi; _vi.t = V_INT; _vi.i = (long long)(X); _vi; })
+#define v_bool(X) ({ Val _vb; _vb.t = V_BOOL; _vb.i = (X) ? 1 : 0; _vb; })
+/* 5.28：运算符宏改成「整数路径零函数调用」。
+   tcc 不做内联：原来的 rt_int_add2 / v_bool / rt_cmp_fn 每个都是真实函数调用，
+   且返回 16 字节 Val（隐藏返回指针 + 内存拷贝），单次 10~20ns。
+   fib(27) 有 63 万次调用、每帧 4~5 个运算，光这些 helper 就吃掉 30ms 以上。
+   这里把整数分支直接内联成赋值，只有溢出 / 浮点 / 字符串 / 类型错误才落回 *_fn。 */
+/* 乘法溢出检测：有符号乘法溢出是 UB，gcc 会据此把 a*b/b!=a 折叠成假，
+   所以这里在无符号域里回乘。做成函数而不是宏，纯粹是为了不再数括号。 */
+static int mi_mul_ovf(long long x, long long y) {
+    if (x == 0 || y == 0) return 0;
+    return (unsigned long long)((unsigned long long)x * (unsigned long long)y) / (unsigned long long)y != (unsigned long long)x;
+}
+
+#define MI_VINT(x) ({ Val _mq; _mq.t = V_INT; _mq.i = (x); _mq; })
+#define MI_VBOOL(b) ({ Val _mq; _mq.t = V_BOOL; _mq.i = (b) ? 1 : 0; _mq; })
+#define MI_ADD_OVF(x, y) ((y) > 0 ? ((x) > 9223372036854775807LL - (y)) : ((y) < 0 ? ((x) < (-9223372036854775807LL - 1) - (y)) : 0))
+#define MI_SUB_OVF(x, y) ((y) < 0 ? ((x) > 9223372036854775807LL + (y)) : ((y) > 0 ? ((x) < (-9223372036854775807LL - 1) + (y)) : 0))
+#define rt_add(A, B) ({ Val _ra = (A), _rb = (B); Val _rr; \
+    if (_ra.t == V_INT && _rb.t == V_INT) { long long _x = _ra.i, _y = _rb.i; \
+        if (!MI_ADD_OVF(_x, _y)) { _rr.t = V_INT; _rr.i = _x + _y; } else _rr = rt_int_add2(_x, _y); } \
+    else _rr = rt_add_fn(_ra, _rb); _rr; })
+#define rt_sub(A, B) ({ Val _ra = (A), _rb = (B); Val _rr; \
+    if (_ra.t == V_INT && _rb.t == V_INT) { long long _x = _ra.i, _y = _rb.i; \
+        if (!MI_SUB_OVF(_x, _y)) { _rr.t = V_INT; _rr.i = _x - _y; } else _rr = rt_int_sub2(_x, _y); } \
+    else _rr = rt_sub_fn(_ra, _rb); _rr; })
+#define rt_mul(A, B) ({ Val _ra = (A), _rb = (B); Val _rr; \
+    if (_ra.t == V_INT && _rb.t == V_INT) { long long _x = _ra.i, _y = _rb.i; \
+        if (!mi_mul_ovf(_x, _y)) { _rr.t = V_INT; _rr.i = _x * _y; } else _rr = rt_int_mul2(_x, _y); } \
+    else _rr = rt_mul_fn(_ra, _rb); _rr; })
 
 /* 5.18.1：给编译器直接发出的 RT_ADD / RT_CMP_* 等大写名字补定义。
    必须放在 rt_add_fn/rt_sub_fn/rt_mul_fn 之后，且回退时用 *_fn 别名 ——
    否则宏体里的 rt_add(...) 会被上面的 rt_add 宏再次展开，变成自引用初始化。 */
-#define RT_ADD(A, B) ({ Val _ra = (A), _rb = (B); \
-    (_ra.t == V_INT && _rb.t == V_INT) ? rt_int_add2(_ra.i, _rb.i) : rt_add_fn(_ra, _rb); })
-#define RT_SUB(A, B) ({ Val _ra = (A), _rb = (B); \
-    (_ra.t == V_INT && _rb.t == V_INT) ? rt_int_sub2(_ra.i, _rb.i) : rt_sub_fn(_ra, _rb); })
-#define RT_MUL(A, B) ({ Val _ra = (A), _rb = (B); \
-    (_ra.t == V_INT && _rb.t == V_INT) ? rt_int_mul2(_ra.i, _rb.i) : rt_mul_fn(_ra, _rb); })
-#define RT_CMP_LT(A, B) ({ Val _ra = (A), _rb = (B); \
-    (_ra.t == V_INT && _rb.t == V_INT) ? v_bool(_ra.i < _rb.i) : rt_cmp_fn(_ra, _rb, "<"); })
-#define RT_CMP_LE(A, B) ({ Val _ra = (A), _rb = (B); \
-    (_ra.t == V_INT && _rb.t == V_INT) ? v_bool(_ra.i <= _rb.i) : rt_cmp_fn(_ra, _rb, "<="); })
-#define RT_CMP_GT(A, B) ({ Val _ra = (A), _rb = (B); \
-    (_ra.t == V_INT && _rb.t == V_INT) ? v_bool(_ra.i > _rb.i) : rt_cmp_fn(_ra, _rb, ">"); })
-#define RT_CMP_GE(A, B) ({ Val _ra = (A), _rb = (B); \
-    (_ra.t == V_INT && _rb.t == V_INT) ? v_bool(_ra.i >= _rb.i) : rt_cmp_fn(_ra, _rb, ">="); })
-#define RT_CMP_EQ(A, B) ({ Val _ra = (A), _rb = (B); \
-    (_ra.t == V_INT && _rb.t == V_INT) ? v_bool(_ra.i == _rb.i) : rt_cmp_fn(_ra, _rb, "=="); })
-#define RT_CMP_NE(A, B) ({ Val _ra = (A), _rb = (B); \
-    (_ra.t == V_INT && _rb.t == V_INT) ? v_bool(_ra.i != _rb.i) : rt_cmp_fn(_ra, _rb, "!="); })
+#define RT_ADD(A, B) rt_add(A, B)
+#define RT_SUB(A, B) rt_sub(A, B)
+#define RT_MUL(A, B) rt_mul(A, B)
+#define RT_CMP_LT(A, B) ({ Val _ra = (A), _rb = (B); Val _rr; \
+    if (_ra.t == V_INT && _rb.t == V_INT) { _rr.t = V_BOOL; _rr.i = _ra.i < _rb.i; } \
+    else _rr = rt_cmp_fn(_ra, _rb, "<"); _rr; })
+#define RT_CMP_LE(A, B) ({ Val _ra = (A), _rb = (B); Val _rr; \
+    if (_ra.t == V_INT && _rb.t == V_INT) { _rr.t = V_BOOL; _rr.i = _ra.i <= _rb.i; } \
+    else _rr = rt_cmp_fn(_ra, _rb, "<="); _rr; })
+#define RT_CMP_GT(A, B) ({ Val _ra = (A), _rb = (B); Val _rr; \
+    if (_ra.t == V_INT && _rb.t == V_INT) { _rr.t = V_BOOL; _rr.i = _ra.i > _rb.i; } \
+    else _rr = rt_cmp_fn(_ra, _rb, ">"); _rr; })
+#define RT_CMP_GE(A, B) ({ Val _ra = (A), _rb = (B); Val _rr; \
+    if (_ra.t == V_INT && _rb.t == V_INT) { _rr.t = V_BOOL; _rr.i = _ra.i >= _rb.i; } \
+    else _rr = rt_cmp_fn(_ra, _rb, ">="); _rr; })
+#define RT_CMP_EQ(A, B) ({ Val _ra = (A), _rb = (B); Val _rr; \
+    if (_ra.t == V_INT && _rb.t == V_INT) { _rr.t = V_BOOL; _rr.i = _ra.i == _rb.i; } \
+    else _rr = rt_cmp_fn(_ra, _rb, "=="); _rr; })
+#define RT_CMP_NE(A, B) ({ Val _ra = (A), _rb = (B); Val _rr; \
+    if (_ra.t == V_INT && _rb.t == V_INT) { _rr.t = V_BOOL; _rr.i = _ra.i != _rb.i; } \
+    else _rr = rt_cmp_fn(_ra, _rb, "!="); _rr; })
 
 /* ---------- 打印 ---------- */
 static void rt_pstr(const char *s) { rt_bg_out((long long)strlen(s ? s : "")); printf("%s", s ? s : ""); fflush(stdout); }
@@ -9550,6 +9618,318 @@ static int rt_std_extra(const char *name, Val *a, int n, Val *out) {
 static Val rt_ba(Val *a, int n, int i) { return i < n ? a[i] : v_null(); }
 static int rt_bi_nargs = 0;   /* 仅供 rt_builtin_call 内部用，避免逐函数传参 */
 
+
+/* ============ 5.30：CPython 生态桥 ============
+   这一段的立场：不假装「语法兼容 Python」，而是把 CPython 当成一个可选后端接进来。
+   py_open() 加载 python3xx.dll，之后 py_import / py_attr / py_call 走的是真 CPython，
+   所以 numpy 这种 C-ABI 扩展、以及任何 pip 装好的包，都是原样的东西，不是仿制。
+   句柄统一是 V_PY（payload 存 PyObject*），不进 GC 标记，生命周期交给 CPython 自己管。 */
+#ifdef _WIN32
+typedef void PyObj;
+static HMODULE g_pydll = NULL;
+static int g_py_ready = 0;
+static void     (*p_py_Initialize)(void);
+static PyObj *  (*p_py_ImportModule)(const char *);
+static PyObj *  (*p_py_GetAttrString)(PyObj *, const char *);
+static PyObj *  (*p_py_Call)(PyObj *, PyObj *, PyObj *);
+static PyObj *  (*p_py_Tuple_New)(long long);
+static int      (*p_py_Tuple_SetItem)(PyObj *, long long, PyObj *);
+static PyObj *  (*p_py_Long_FromLongLong)(long long);
+static long long(*p_py_Long_AsLongLong)(PyObj *);
+static int      (*p_py_Long_Check)(PyObj *);
+static PyObj *  (*p_py_Float_FromDouble)(double);
+static double   (*p_py_Float_AsDouble)(PyObj *);
+static PyObj *  (*p_py_Unicode_FromString)(const char *);
+static const char *(*p_py_Unicode_AsUTF8)(PyObj *);
+static PyObj *  (*p_py_List_New)(long long);
+static int      (*p_py_List_SetItem)(PyObj *, long long, PyObj *);
+static long long(*p_py_List_Size)(PyObj *);
+static PyObj *  (*p_py_List_GetItem)(PyObj *, long long);
+static PyObj *  (*p_py_Number_Index)(PyObj *);
+static PyObj *  (*p_py_Object_Repr)(PyObj *);
+static PyObj *  (*p_py_Object_Str)(PyObj *);
+static int      (*p_py_Err_Occurred)(void);
+static void     (*p_py_Err_Clear)(void);
+static void     (*p_py_Err_Print)(void);
+static PyObj *  (*p_py_Run_String)(const char *, int, PyObj *, PyObj *);
+static PyObj *  (*p_py_Module_GetDict)(PyObj *);
+static void     (*p_py_DecRef)(PyObj *);
+/* 3.13 起 Py_None / Py_True / Py_False 是宏（&_Py_NoneStruct 之类），dll 里没有
+   叫 Py_None 的导出，只有 _Py_NoneStruct 这个对象本体，所以这里存的是对象地址。 */
+static void *p_Py_None_obj = NULL;
+static void *p_Py_True_obj = NULL;
+static void *p_Py_False_obj = NULL;
+static void *p_PyLong_Type_obj = NULL;
+static void *p_PyFloat_Type_obj = NULL;
+static void *p_PyUnicode_Type_obj = NULL;
+static void *p_PyList_Type_obj = NULL;
+static void *p_PyTuple_Type_obj = NULL;
+static void *p_PyBool_Type_obj = NULL;
+static void *p_PyDict_Type_obj = NULL;
+
+static void *rt_py_sym(const char *n) {
+    void *v = (void *)GetProcAddress(g_pydll, n);
+    if (!v) {
+        char m[256];
+        snprintf(m, sizeof(m), "python3xx.dll 里找不到符号 %s（版本不匹配？）", n);
+        rt_throw("PyError", m);
+    }
+    return v;
+}
+static void *rt_py_typeof(PyObj *o) { return *(void **)((char *)o + sizeof(long long)); }
+static PyObj *rt_py_none(void) { return (PyObj *)p_Py_None_obj; }
+static PyObj *rt_py_bool_obj(int b) { return (PyObj *)(b ? p_Py_True_obj : p_Py_False_obj); }
+
+static void rt_py_need(void) {
+    if (!g_py_ready) rt_throw("PyError", "还没 py_open()：先让 Impor 接上本机的 CPython");
+}
+static Val rt_py_handle(PyObj *o) { Val v; memset(&v, 0, sizeof(v)); v.t = V_PY; v.a = (Arr *)o; return v; }
+
+static void rt_py_check_error(const char *what) {
+    if (p_py_Err_Occurred && p_py_Err_Occurred()) {
+        /* 先把 CPython 自己的 traceback 打到 stderr，再抛 Impor 错误：
+           省得为了取异常文本去接 PyErr_Fetch / PyObject_Str 一整套。 */
+        if (p_py_Err_Print) p_py_Err_Print();
+        else p_py_Err_Clear();
+        char m[256];
+        snprintf(m, sizeof(m), "CPython 在 %s 里报异常了（完整 traceback 已打到 stderr）", what);
+        rt_throw("PyError", m);
+    }
+}
+
+/* Val -> PyObject*：只搬能一一对应的类型，其它（对象/模块）直接把句柄递过去 */
+static PyObj *rt_py_from_val(Val v) {
+    switch (v.t) {
+        case V_NULL: return rt_py_none();
+        case V_INT: return p_py_Long_FromLongLong(v.i);
+        case V_BOOL: return rt_py_bool_obj(v.i != 0);
+        case V_FLOAT: return p_py_Float_FromDouble(v.f);
+        case V_STR: return p_py_Unicode_FromString(v.s ? v.s : "");
+        case V_PY: return (PyObj *)v.a;
+        case V_ARR: {
+            long long i, k = 0;
+            PyObj *lst = p_py_List_New(v.a ? v.a->n : 0);
+            for (i = 0; v.a && i < v.a->n; i++) p_py_List_SetItem(lst, k++, rt_py_from_val(v.a->items[i]));
+            return lst;
+        }
+        default: break;
+    }
+    rt_throw("PyError", "这个值暂时没法交给 CPython（支持 nil/int/float/str/bool/list）");
+    return NULL;
+}
+
+/* PyObject* -> Val：认识的类型就地转回来，不认识的把句柄交回去继续用 */
+static Val rt_py_to_val(PyObj *o) {
+    void *t;
+    if (!o) { rt_py_check_error("转换"); return v_null(); }
+    if (o == rt_py_none()) return v_null();
+    if (o == rt_py_bool_obj(1)) return v_bool(1);
+    if (o == rt_py_bool_obj(0)) return v_bool(0);
+    t = rt_py_typeof(o);
+    if (t == p_PyLong_Type_obj) return v_int(p_py_Long_AsLongLong(o));
+    if (t == p_PyFloat_Type_obj) return v_float(p_py_Float_AsDouble(o));
+    if (t == p_PyUnicode_Type_obj) {
+        const char *u = p_py_Unicode_AsUTF8(o);
+        return v_str(u ? u : "");
+    }
+    if (t == p_PyList_Type_obj || t == p_PyTuple_Type_obj) {
+        long long i, n = p_py_List_Size(o);
+        Arr *a = arr_new(n > 0 ? n : 1);
+        for (i = 0; i < n; i++) arr_push(a, rt_py_to_val(p_py_List_GetItem(o, i)));
+        { Val r; r.t = V_ARR; r.a = a; return r; }
+    }
+    /* numpy 的 int64 / float64 不是内置类型，但都实现了 __index__ / __float__。
+       先试着变成 Impor 的 int / float，变不成就把句柄交回去继续用。 */
+    {
+        PyObj *idx = p_py_Number_Index ? p_py_Number_Index(o) : NULL;
+        if (idx) return v_int(p_py_Long_AsLongLong(idx));
+        if (p_py_Err_Clear) p_py_Err_Clear();
+    }
+    {
+        double d = p_py_Float_AsDouble(o);
+        if (!(p_py_Err_Occurred && p_py_Err_Occurred())) return v_float(d);
+        if (p_py_Err_Clear) p_py_Err_Clear();
+    }
+    return rt_py_handle(o);
+}
+
+static Val rt_py_tostr_val(Val v) {
+    if (g_py_ready && p_py_Object_Repr && p_py_Unicode_AsUTF8 && v.a) {
+        PyObj *r = p_py_Object_Repr((PyObj *)v.a);
+        const char *u = r ? p_py_Unicode_AsUTF8(r) : NULL;
+        if (u) return v_str(u);
+    }
+    { char pb[96]; snprintf(pb, sizeof(pb), "<CPython 对象 %p>", (void *)v.a); return v_str(pb); }
+}
+
+static PyObj *rt_py_repr_obj(PyObj *o) {
+    return p_py_Object_Repr(o);
+}
+static Val rt_py_str_of(PyObj *o) {
+    const char *u;
+    if (!o) { rt_py_check_error("repr"); return v_str(""); }
+    u = p_py_Unicode_AsUTF8(o);
+    return v_str(u ? u : "");
+}
+
+static Val rt_py_open(Val path) {
+    char dll[1024];
+    const char *want = NULL;
+    if (g_py_ready) return v_bool(1);
+    if (path.t == V_STR && path.s && path.s[0]) want = path.s;
+    if (!want) want = getenv("IMPOR_PYTHON_DLL");
+    if (want && want[0]) {
+        snprintf(dll, sizeof(dll), "%s", want);
+    } else {
+        /* 没指定就现问一次 python 装在哪。只在这一步起一次子进程，不进热路径。 */
+        FILE *pp = _popen("python -c \"import sys,os;print(os.path.join(sys.base_prefix,'python%d%d.dll'%sys.version_info[:2]))\"", "r");
+        if (!pp) rt_throw("PyError", "找不到 python（请设 IMPOR_PYTHON_DLL 或把 python 放进 PATH）");
+        dll[0] = 0;
+        if (!fgets(dll, sizeof(dll), pp)) { _pclose(pp); rt_throw("PyError", "python 没有回报自己的安装目录"); }
+        _pclose(pp);
+        { size_t L = strlen(dll); while (L && (dll[L-1] == '\n' || dll[L-1] == '\r' || dll[L-1] == ' ')) dll[--L] = 0; }
+    }
+    g_pydll = LoadLibraryA(dll);
+    if (!g_pydll) {
+        char m[1200];
+        snprintf(m, sizeof(m), "加载 %s 失败（错误码 %lu）", dll, (unsigned long)GetLastError());
+        rt_throw("PyError", m);
+    }
+    p_py_Initialize            = (void (*)(void))rt_py_sym("Py_Initialize");
+    p_py_ImportModule          = (PyObj *(*)(const char *))rt_py_sym("PyImport_ImportModule");
+    p_py_GetAttrString         = (PyObj *(*)(PyObj *, const char *))rt_py_sym("PyObject_GetAttrString");
+    p_py_Call                  = (PyObj *(*)(PyObj *, PyObj *, PyObj *))rt_py_sym("PyObject_Call");
+    p_py_Tuple_New             = (PyObj *(*)(long long))rt_py_sym("PyTuple_New");
+    p_py_Tuple_SetItem         = (int (*)(PyObj *, long long, PyObj *))rt_py_sym("PyTuple_SetItem");
+    p_py_Long_FromLongLong     = (PyObj *(*)(long long))rt_py_sym("PyLong_FromLongLong");
+    p_py_Long_AsLongLong       = (long long (*)(PyObj *))rt_py_sym("PyLong_AsLongLong");
+    p_py_Float_FromDouble      = (PyObj *(*)(double))rt_py_sym("PyFloat_FromDouble");
+    p_py_Float_AsDouble        = (double (*)(PyObj *))rt_py_sym("PyFloat_AsDouble");
+    p_py_Unicode_FromString    = (PyObj *(*)(const char *))rt_py_sym("PyUnicode_FromString");
+    p_py_Unicode_AsUTF8        = (const char *(*)(PyObj *))rt_py_sym("PyUnicode_AsUTF8");
+    p_py_List_New              = (PyObj *(*)(long long))rt_py_sym("PyList_New");
+    p_py_List_SetItem          = (int (*)(PyObj *, long long, PyObj *))rt_py_sym("PyList_SetItem");
+    p_py_List_Size             = (long long (*)(PyObj *))rt_py_sym("PyList_Size");
+    p_py_List_GetItem          = (PyObj *(*)(PyObj *, long long))rt_py_sym("PyList_GetItem");
+    p_py_Number_Index          = (PyObj *(*)(PyObj *))rt_py_sym("PyNumber_Index");
+    p_py_Object_Repr           = (PyObj *(*)(PyObj *))rt_py_sym("PyObject_Repr");
+    p_py_Object_Str            = (PyObj *(*)(PyObj *))rt_py_sym("PyObject_Str");
+    p_py_Err_Occurred          = (int (*)(void))rt_py_sym("PyErr_Occurred");
+    p_py_Err_Clear             = (void (*)(void))rt_py_sym("PyErr_Clear");
+    p_py_Err_Print             = (void (*)(void))rt_py_sym("PyErr_Print");
+    p_py_Run_String            = (PyObj *(*)(const char *, int, PyObj *, PyObj *))rt_py_sym("PyRun_String");
+    p_py_Module_GetDict        = (PyObj *(*)(PyObj *))rt_py_sym("PyModule_GetDict");
+    p_py_DecRef                = (void (*)(PyObj *))rt_py_sym("Py_DecRef");
+    /* None / True / False 在 3.13 里既是宏又是对象，导出的 _Py_NoneStruct 直接当地址用
+       会拿到错的东西（实测把它是 kwargs 会得到 MemoryError）。最稳的办法是初始化完
+       之后让 CPython 自己求值一次 "None"，拿回来的就是真对象。 */
+    p_Py_None_obj = NULL;
+    p_Py_True_obj = NULL;
+    p_Py_False_obj = NULL;
+    p_PyLong_Type_obj    = (void *)rt_py_sym("PyLong_Type");
+    p_PyFloat_Type_obj   = (void *)rt_py_sym("PyFloat_Type");
+    p_PyUnicode_Type_obj = (void *)rt_py_sym("PyUnicode_Type");
+    p_PyList_Type_obj    = (void *)rt_py_sym("PyList_Type");
+    p_PyTuple_Type_obj   = (void *)rt_py_sym("PyTuple_Type");
+    p_PyBool_Type_obj    = (void *)rt_py_sym("PyBool_Type");
+    p_PyDict_Type_obj    = (void *)rt_py_sym("PyDict_Type");
+    p_py_Initialize();
+    {
+        PyObj *mm = p_py_ImportModule("__main__");
+        PyObj *dd = mm ? p_py_Module_GetDict(mm) : NULL;
+        if (dd) {
+            p_Py_None_obj  = (void *)p_py_Run_String("None", 258, dd, dd);
+            p_Py_True_obj  = (void *)p_py_Run_String("True", 258, dd, dd);
+            p_Py_False_obj = (void *)p_py_Run_String("False", 258, dd, dd);
+        }
+    }
+    if (!p_Py_None_obj || !p_Py_True_obj || !p_Py_False_obj)
+        rt_throw("PyError", "CPython 初始化后拿不到 None/True/False");
+    g_py_ready = 1;
+    return v_bool(1);
+}
+#endif /* _WIN32 */
+
+/* 内建入口：rt_builtin_call 里的钩子会先问这里一遍 */
+static int rt_py_builtin(const char *name, Val *a, int n, Val *out) {
+#ifndef _WIN32
+    (void)name; (void)a; (void)n; (void)out;
+    return 0;
+#else
+    if (!strcmp(name, "py_open")) { *out = rt_py_open(n > 0 ? a[0] : v_null()); return 1; }
+    if (!strcmp(name, "py_import")) {
+        PyObj *m;
+        rt_py_need();
+        if (n < 1 || a[0].t != V_STR) rt_throw("PyError", "py_import 需要模块名字符串");
+        m = p_py_ImportModule(a[0].s);
+        rt_py_check_error("py_import");
+        if (!m) rt_throw("PyError", "CPython 里没有这个模块（先 pip install）");
+        *out = rt_py_handle(m);
+        return 1;
+    }
+    if (!strcmp(name, "py_attr")) {
+        PyObj *o;
+        rt_py_need();
+        if (n < 2 || a[1].t != V_STR) rt_throw("PyError", "py_attr(对象, \"名字\")");
+        o = p_py_GetAttrString(rt_py_from_val(a[0]), a[1].s);
+        rt_py_check_error("py_attr");
+        *out = o ? rt_py_handle(o) : v_null();
+        return 1;
+    }
+    if (!strcmp(name, "py_call")) {
+        PyObj *fn, *args, *res;
+        long long i, k;
+        rt_py_need();
+        if (n < 1) rt_throw("PyError", "py_call(可调用对象, 参数列表?)");
+        fn = rt_py_from_val(a[0]);
+        /* 参数就是 py_call 的第 2、3、4… 个实参本身，不再用「列表当参数包」——
+           否则 py_call(numpy.array, [[1,2,3],[4,5,6]]) 会被当成两个参数。
+           要传一个列表，就把列表当成一个实参传进去。 */
+        args = p_py_Tuple_New(n - 1);
+        for (i = 1, k = 0; i < n; i++, k++)
+            p_py_Tuple_SetItem(args, k, rt_py_from_val(a[i]));
+        res = p_py_Call(fn, args, NULL);   /* CPython 的 PyObject_Call 是三参：callable, args, kwargs */
+        rt_py_check_error("py_call");
+        *out = rt_py_to_val(res);
+        return 1;
+    }
+    if (!strcmp(name, "py_repr")) {
+        rt_py_need();
+        if (n < 1) rt_throw("PyError", "py_repr(值)");
+        *out = rt_py_str_of(rt_py_repr_obj(rt_py_from_val(a[0])));
+        return 1;
+    }
+    if (!strcmp(name, "py_str")) {
+        rt_py_need();
+        if (n < 1) rt_throw("PyError", "py_str(值)");
+        *out = rt_py_str_of(p_py_Object_Str(rt_py_from_val(a[0])));
+        return 1;
+    }
+    if (!strcmp(name, "py_exec")) {
+        PyObj *m, *d, *r;
+        rt_py_need();
+        if (n < 1 || a[0].t != V_STR) rt_throw("PyError", "py_exec(\"python 代码\")");
+        m = p_py_ImportModule("__main__");
+        if (!m) rt_throw("PyError", "拿不到 __main__ 模块");
+        d = p_py_Module_GetDict(m);
+        r = p_py_Run_String(a[0].s, 257, d, d);
+        rt_py_check_error("py_exec");
+        *out = rt_py_to_val(r);
+        return 1;
+    }
+    if (!strcmp(name, "py_can_import")) {
+        PyObj *m;
+        rt_py_need();
+        if (n < 1 || a[0].t != V_STR) rt_throw("PyError", "py_can_import(\"模块名\")");
+        m = p_py_ImportModule(a[0].s);
+        if (p_py_Err_Occurred && p_py_Err_Occurred()) { p_py_Err_Clear(); *out = v_bool(0); return 1; }
+        *out = v_bool(m != NULL);
+        return 1;
+    }
+    return 0;
+#endif
+}
+
 static Val rt_builtin_call(const char *name, Val *a, int n) {
     if (!name) rt_abort("内建调用缺少函数名");
     /* v5.17.6：std 模块的裸名字（sorted / pad_left / find …）在生成区之外单独
@@ -9564,6 +9944,10 @@ static Val rt_builtin_call(const char *name, Val *a, int n) {
     {
         Val hs_out;
         if (rt_host_std(name, a, n, &hs_out)) return hs_out;
+    }    /* 5.30：CPython 生态桥的钩子。和上面两段一样必须在标记之外。 */
+    {
+        Val py_out;
+        if (rt_py_builtin(name, a, n, &py_out)) return py_out;
     }
     if (!strcmp(name, "print")) {   /* print 是多参数、无返回值的内建，单独处理 */
         int i;

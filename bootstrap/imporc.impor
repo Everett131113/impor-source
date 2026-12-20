@@ -2844,6 +2844,12 @@ def mi_comp_probe(ps)
     # 元素表达式时它必须已经绑定。这里只做字符级扫描，不动词法状态。
     var n = len(graw)
     var i = ps
+    # 防御：gpos 必须紧跟在开括号后面。实测 launcher 里出现过 ps 已经落在后面几行
+    # （区间里根本没有任何括号）却仍调用本函数的情况，那时前扫会撞上别处的 for，
+    # 把一个普通数组字面量判成推导式。看不到开括号就直接认作普通数组。
+    var win = strcut(graw, ps - 8, ps)
+    if strfind(win, "[") < 0 and strfind(win, "{") < 0
+        return ""
     # gpos 可能还停在开括号本身，也可能已越过它，两种都兼容
     var ch0 = strcut(graw, i, i + 1)
     if ch0 == "[" or ch0 == "{"
@@ -2852,6 +2858,20 @@ def mi_comp_probe(ps)
     var found = -1
     while i + 2 < n
         var ch = strcut(graw, i, i + 1)
+        if ch == "\""
+            # 结论：字符串字面量里的 for 不是推导式的 for。整段跳到串尾，再交给外层步进。
+            # 为什么以前会误判：字符级前扫不看引号，["a", "用 for 求和"] 第 2 个元素里的 for 被当真，
+            # 于是普通数组字面量被当成推导式，报 E2002 列表推导式需要 for。
+            var cq = ""
+            while i < n
+                set i = i + 1
+                set cq = strcut(graw, i, i + 1)
+                if cq == "\\"
+                    set i = i + 1
+                else
+                    if cq == "\""
+                        break
+            set ch = " "
         if ch == "[" or ch == "(" or ch == "{"
             set dep = dep + 1
         else
@@ -9125,6 +9145,25 @@ def cc_cmd(src, out, home)
     var df = ""
     if gsandbox == 1
         set df = " -DRT_STEPS"
+    # 5.29：有真优化器就用真优化器。
+    # tcc 不做寄存器分配、也不内联：同一份生成代码 fib(27) 在 tcc 下 51ms，
+    # gcc -O2 下 15ms（本机实测，CPython 3.13 是 32ms）。C 生成的路线本来就该
+    # 交给会优化的 C 编译器；tcc 保留为「没有工具链时的兜底」，仍然是零安装可用。
+    # 探测顺序：IMPOR_CC 环境变量 → 仓库旁 toolchains\w64devkit → 仓库内 tools\w64devkit。
+    var gccp = getenv("IMPOR_CC", "")
+    if len(gccp) == 0
+        var t1 = home + "\\..\\..\\toolchains\\w64devkit\\bin\\gcc.exe"
+        if fileexists(t1)
+            set gccp = t1
+    if len(gccp) == 0
+        var t2 = home + "\\tools\\w64devkit\\bin\\gcc.exe"
+        if fileexists(t2)
+            set gccp = t2
+    if len(gccp) > 0 and fileexists(gccp)
+        # -w：运行库里有大量有意的类型双关，警告刷屏没有意义；
+        # -fno-strict-aliasing：Val 的联合体被各分支按不同类型读，别让优化器乱推。
+        return "\"" + gccp + "\" " + src + " -o " + out + " -O2 -std=gnu11 -w -fno-strict-aliasing -Wl,--stack,67108864" + df
+
     var base = getenv("LOCALAPPDATA", "")
     if len(base) > 0
         var probe = base + "\\Impor\\cc_probe.txt"
