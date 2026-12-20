@@ -10065,6 +10065,7 @@ static Val rt_builtin_call(const char *name, Val *a, int n) {
     if (!strcmp(name, "mutex_trylock")) return rt_mutex_trylock(rt_ba(a, n, 0));
     if (!strcmp(name, "mutex_unlock")) return rt_mutex_unlock(rt_ba(a, n, 0));
     if (!strcmp(name, "now")) return rt_now();
+    if (!strcmp(name, "pid")) return v_int((long long)GetCurrentProcessId());
     if (!strcmp(name, "open")) return rt_file_open(rt_ba(a, n, 0), rt_ba(a, n, 1));
     if (!strcmp(name, "ord")) return rt_ord(rt_ba(a, n, 0));
     if (!strcmp(name, "copy")) return rt_copy(rt_ba(a, n, 0));

@@ -12,10 +12,19 @@
 #>
 param(
   [switch]$SkipTest,
-  [string]$Json = ""
+  [string]$Json = "",
+  # 5.31：编译后端。auto = 探到 w64devkit 的 gcc 就用 gcc -O2，探不到回落 tcc。
+  # 回归跑语义用 tcc（0.5s/例），跑性能用 gcc（4~7s/例），两种读数都要能复现。
+  [ValidateSet('auto', 'gcc', 'tcc')][string]$Compiler = 'auto'
 )
 
 $ErrorActionPreference = 'Continue'
+# 5.31：子进程（imporc / impor_native）输出的是 UTF-8，而 PowerShell 默认按控制台
+# 代码页（中文 Windows 上是 936）解码。同一个脚本，控制台代码页被别的程序改过就
+# 从「错误三段式 14/14 PASS」变成「0/14 FAIL」——测的是代码页，不是语言。
+# 显式钉死 UTF-8，读数才可复现。
+$OutputEncoding = [System.Text.Encoding]::UTF8
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 $Root  = Split-Path -Parent $PSScriptRoot
 $Imp   = Join-Path $Root 'impor_native.exe'
 $Cases = Join-Path $Root 'conformance\cases'
@@ -24,12 +33,38 @@ $Docs  = Join-Path $Root 'docs\errors.md'
 $Tmp   = Join-Path $env:TEMP ("impor_gates_" + [guid]::NewGuid().ToString('N').Substring(0,8))
 New-Item -ItemType Directory -Force -Path $Tmp | Out-Null
 
+# 5.31：选编译器。默认自动：探到 w64devkit 的 gcc 就用它，探不到回落 tcc。
+# IMPOR_CC=gcc / tcc 可以硬压——回归跑语义用 tcc（0.5s 一例，全套 3.5 分钟），
+# 跑性能用 gcc（4~7s 一例）。两种读数都要能复现，所以把后端名字打进报告。
+function Get-Compiler([string]$want = 'auto') {
+  $gccCand = @(
+    (Join-Path (Split-Path (Split-Path $Root -Parent) -Parent) 'toolchains\w64devkit\bin\gcc.exe'),
+    (Join-Path $Root 'tools\w64devkit\bin\gcc.exe')
+  ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+  $tccExe0 = Join-Path $Root 'impor\tcc\win64\tcc.exe'
+  if ($want -eq 'tcc') { return @{ exe = $tccExe0; name = 'tcc' } }
+  if ($want -eq 'gcc' -and $gccCand) { return @{ exe = $gccCand; name = 'gcc -O2' } }
+  if ($want -eq 'auto' -and $gccCand) { return @{ exe = $gccCand; name = 'gcc -O2' } }
+  return @{ exe = $tccExe0; name = 'tcc' }
+}
+
 $rows = [System.Collections.Generic.List[object]]::new()
 function Row($stage, $metric, $value, $unit, $gate, $pass) {
   $rows.Add([pscustomobject]@{ Stage=$stage; Metric=$metric; Value=$value; Unit=$unit; Gate=$gate; Pass=$pass })
-  $flag = if ($pass -eq $true) { 'PASS' } elseif ($pass -eq $false) { 'FAIL' } else { '----' }
+  # 5.31：---- 有两种含义，必须分开写，否则「测不出来」会被当成「不算数」悄悄溜掉。
+  #   PASS / FAIL —— 有门限，判定明确
+  #   参考值      —— 这一行只报数字，本来就没有门限（如进程地板）
+  #   门槛未达成  —— 有门限但没量出来（差值落在噪声里）。不算过，也不算明确失败。
+  $flag = if ($pass -eq $true) { 'PASS' } elseif ($pass -eq $false) { 'FAIL' }
+          elseif ($null -eq $pass -and $gate -like '*需*') { '未达成' }
+          elseif ($null -eq $pass) { '参考' } else { '----' }
   "{0} {1,-26} {2,26} {3,-4} [{4}]" -f $stage, $metric, $value, $unit, $flag | Write-Host
 }
+# 5.31：后端在这里就定下来。之前这段写在 G3 段里，导致 G1 的语义探针、
+# G2 的 pip 探针都跑在「未指定后端」的自动探测路径上，同一份 gate 两次读数不可比。
+$ccSel = Get-Compiler $Compiler
+$env:IMPOR_CC = $ccSel.exe
+
 function MinT([scriptblock]$b, [int]$n = 3) {
   $best = [double]::MaxValue
   for ($i = 0; $i -lt $n; $i++) {
@@ -174,6 +209,8 @@ if ($modNames.Count -gt 0) {
 }
 
 Write-Host "`n=== G3 性能（差值法：进程启动成本被减法消掉）===" -ForegroundColor Cyan
+# 数字必须带出处：tcc 后端与 gcc -O2 后端的稳态性能差 2.5 倍以上，不标清楚就是误导。
+Row 'G3' '编译后端' $ccSel.name '-' '记录' $null
 
 # 5.30 重写测量口径。
 # 旧做法：单独测地板、单独测目标，再相减。两次之间可能夹着 Defender 扫盘或 CPU 降频，
@@ -185,6 +222,9 @@ $tccExe = Join-Path $Root 'impor\tcc\win64\tcc.exe'
 if (-not (Test-Path -LiteralPath $timerExe)) {
   & $tccExe -O2 -o $timerExe (Join-Path $Root 'tools\timer.c') *> $null
 }
+# 5.31：编译后端先落地，G3 的三行数字必须标明是哪条后端跑出来的。
+
+
 function TimeMin([string]$exe, [string[]]$more = @()) {
   if (-not (Test-Path -LiteralPath $timerExe)) { return $null }
   # 先空跑一次不计时：新生成的 exe 首跑会被 Defender 扫盘，那一次最慢，留着就是污染源
@@ -256,7 +296,7 @@ if ((Test-Path -LiteralPath $loopExe) -and (Test-Path -LiteralPath $helExe)) {
       $r = [math]::Round($np / $ni, 2)
       Row 'G3' '循环+动态调用(500万)' ("净 {0}/{1}ms = {2}x" -f $ni, $np, $r) 'ms' '>=1.0x' ($r -ge 1.0)
     } else {
-      Row 'G3' '循环+动态调用(500万)' ("净 {0}/{1}ms 差太小" -f $ni, $np) 'ms' '参考值' $null
+      Row 'G3' '循环+动态调用(500万)' ("净 {0}/{1}ms 差太小" -f $ni, $np) 'ms' '需可分辨 >=3ms' $null
     }
   }
 }
@@ -363,10 +403,17 @@ Row 'G5' '审计资产' ("{0}+{1}" -f $(if($hasSbom){'SBOM'}else{'-'}), $(if($ha
 Row 'G5' '能力文档' $(if ($capNet) { '有' } else { '无' }) '-' '有' $capNet
 
 Write-Host ""
-$fails = @($rows | Where-Object { $_.Pass -eq $false }).Count
-$gates = @($rows | Where-Object { $null -ne $_.Pass }).Count
-Write-Host ("硬闸门: {0}/{1} 通过" -f ($gates - $fails), $gates) -ForegroundColor $(if ($fails) { 'Yellow' } else { 'Green' })
+# 5.31：分母不再只数「有判定的行」。参考值行（进程地板）本来没有门限，排除；
+# 「未达成」行有门限但没量出来，算进分母、不算通过——否则测不准就能靠删掉自己混过去。
+$fails   = @($rows | Where-Object { $_.Pass -eq $false }).Count
+$unknown = @($rows | Where-Object { $null -eq $_.Pass -and $_.Gate -like '*需*' }).Count
+$refs    = @($rows | Where-Object { $null -eq $_.Pass -and $_.Gate -notlike '*需*' }).Count
+$gates   = $rows.Count - $refs
+$okN     = $gates - $fails - $unknown
+$tail = if ($unknown) { "，另有 $unknown 项未达成（有门限但没量出来）" } else { "" }
+if ($refs) { $tail += "；$refs 项为参考值，无门限" }
+Write-Host ("硬闸门: {0}/{1} 通过{2}" -f $okN, $gates, $tail) -ForegroundColor $(if ($fails -or $unknown) { 'Yellow' } else { 'Green' })
 
 if ($Json) { $rows | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $Json -Encoding utf8; Write-Host "JSON: $Json" }
 Remove-Item -LiteralPath $Tmp -Recurse -Force -ErrorAction SilentlyContinue
-exit ([int]($fails -gt 0))
+exit ([int](($fails + $unknown) -gt 0))

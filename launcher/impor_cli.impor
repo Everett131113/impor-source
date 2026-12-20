@@ -242,17 +242,12 @@ var g_capn = 0
 # 这一次进程的临时记号：clock() 的微秒位，只留数字。
 # 用来把临时文件名在各进程之间错开（详见 compile_proc 里的注释）。
 def cap_tag()
-    var s = to_str(clock())
-    var r = ""
-    var i = 0
-    while i < len(s)
-        var c = strcut(s, i, i + 1)
-        if strfind("0123456789", c) >= 0
-            set r = r + c
-        set i = i + 1
-    if len(r) == 0
-        set r = "0"
-    return r
+    # 5.31：以前这里用 clock()，那是「本进程消耗的 CPU 时间」。两个刚起来的 impor
+    # 进程读到的值几乎一样（实测连续两次 run 都是 0005），于是两边算出同一个
+    # 临时文件名 impor_cc0005_1.txt，后到的那个撞上「文件被占用」，前台看到的是
+    # E1099「filewrite: 无法写入文件」——看着像编译器坏了，其实是自己踩自己。
+    # 现在用 pid()：同一台机器上两个活着的进程 pid 必然不同。
+    return "_p" + to_str(pid())
 
 # 5.18：所有面向人看的中文提示都走 say()。
 # --quiet（宿主/CI）或 IMPOR_LANG=en（英文用户）时自动闭嘴，
