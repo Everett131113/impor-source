@@ -140,10 +140,12 @@ mustnot=警告          # 不允许出现的子串，可写多条
 
 错误用例不参与 `-UpdateGolden`（期望是手写的，不需要生成）。
 
-当前 16 个：`001_cross_line_else`、`002_cross_line_elif`、`003_default_param`、
+当前 17 个（编号 003 在用例 `cases/`）：`001_cross_line_else`、`002_cross_line_elif`、`003_default_param`、
 `004_variadic_param`、`005_list_comprehension`、`006_dict_comprehension`、`007_syntax_error`、
 `008_const_reassign`、`009_const_reassign_set`、`010_int_annotation_float`、
-`011_str_annotation_num`、`012_async_rejected`、`013_yield_rejected`、`014_undeclared_set`、`015_implements_incomplete`、`016_new_abstract`。
+`011_str_annotation_num`、`012_async_rejected`、`013_yield_rejected`、`014_undeclared_set`、`015_implements_incomplete`、`016_new_abstract`、
+`017_increment_postfix_rejected`（`i++` 编译拒绝，锁「表达式错误」）、
+`018_empty_class_needs_block`（空类体锁「class 需要缩进块」）。
 
 后四个是 5.17.9 补的只读与标注校验，属于"imporc 拒绝、参考实现也拒绝但时机不同"——
 参考实现在运行期抛 `ConstError` / `TypeError`，这里锁的是编译期不给产物。它们在这里的

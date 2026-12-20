@@ -36,7 +36,7 @@ Impor 端不做 TLS —— 在纯 `.impor` 里手写 TLS 握手不值当，交�
 
 ```powershell
 # 终端 A：Impor 明文服务（只绑 127.0.0.1:18100）
-cd "C:\Users\41482\Desktop\总Impor文件\ImporWorkAI\Impor 5.2.0"
+cd "C:\Users\41482\Desktop\Impor_Master_Files\ImporWorkAI\Impor 5.2.0"
 python Impor.py run apps\impor_binhttp\server.impor
 
 # 终端 B：nginx

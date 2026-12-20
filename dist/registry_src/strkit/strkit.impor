@@ -1,0 +1,51 @@
+# strkit 0.1.0 — 字符串工具箱
+# 只用 VM 与 Python 后端都实现的内建，保证两端逐字一致。
+
+def repeat(s, n)
+    var out = ""
+    var i = 0
+    while i < n
+        set out = out + s
+        set i = i + 1
+    return out
+
+def center(s, width, ch)
+    var need = width - len(s)
+    if need <= 0
+        return s
+    var left = div(need, 2)
+    var right = need - left
+    return repeat(ch, left) + s + repeat(ch, right)
+
+def truncate(s, n, tail)
+    if len(s) <= n
+        return s
+    if n <= len(tail)
+        return strcut(s, 0, n)
+    return strcut(s, 0, n - len(tail)) + tail
+
+def word_count(s)
+    var parts = strsplit(trim(s), " ")
+    var c = 0
+    for p in parts
+        if len(p) > 0
+            set c = c + 1
+    return c
+
+def slug(s)
+    var parts = strsplit(lower(trim(s)), " ")
+    var out = []
+    for p in parts
+        if len(p) > 0
+            arrappend(out, p)
+    return strjoin(out, "-")
+
+def title(s)
+    var parts = strsplit(trim(s), " ")
+    var out = []
+    for p in parts
+        if len(p) == 0
+            arrappend(out, p)
+        else
+            arrappend(out, upper(strcut(p, 0, 1)) + strcut(p, 1, len(p)))
+    return strjoin(out, " ")

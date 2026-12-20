@@ -137,6 +137,9 @@ size_t imp_gc_live_objects(void);
 /* 调试：检查堆链表是否自洽（对象头被踩坏会立刻暴露） */
 int imp_gc_check_heap(char *msg, size_t cap);
 
+/* 工作线程退出前调用：让出扫根区间槽，避免 GC 扫到马上要释放的栈 */
+void imp_gc_range_detach(void);
+
 #ifdef __cplusplus
 }
 #endif

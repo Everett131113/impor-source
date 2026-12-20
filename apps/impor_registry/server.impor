@@ -229,7 +229,12 @@ def put_file(req) {
     if not auth_ok(req) {
         return hd.header(hd.text(401, "需要令牌：Authorization: Bearer <token>"), "WWW-Authenticate", "Bearer")
     }
-    var raw = to_str(req["params"]["file"])
+    // PUT /index.json 走的是精确路由（没有 :file 参数），所以这里不能对 params["file"]
+    // 用 [] 硬取 —— 那会 KeyError。缺省就当 index.json 本身。
+    var raw = to_str(json.get(req["params"], "file", ""))
+    if len(raw) == 0 {
+        raw = "index.json"
+    }
     var name = safe_name(raw)
     if len(name) == 0 {
         return hd.text(400, "文件名不合法：只收 [A-Za-z0-9._-] 且必须是 .zip 或 .json")
@@ -247,7 +252,7 @@ def put_file(req) {
         filewrite(dst, to_str(json.get(req, "body", "")))
     }
     var size = filesize(dst)
-    note("PUT " + name + " " + to_str(size) + " 字节")
+    hb.note("PUT " + name + " " + to_str(size) + " 字节")
     return hd.json_resp(200, { "ok": true, "file": name, "size": size })
 }
 

@@ -1,0 +1,3274 @@
+# ---- std.socket（拍平自 impor\std\socket.impor）----
+
+# std/socket.impor — TCP 服务端 / 客户端（v5.10.0）
+#
+# 这一层只做「把绑定 DLL 的函数包成 Impor 函数」，不做任何协议。
+# HTTP 在 std/httpd.impor 里，纯 Impor 实现。
+#
+# 用法：
+#   import std.socket as sock
+#   var srv = sock.listen("127.0.0.1", 8080)
+#   var c = sock.accept(srv, 1000)          # 1000ms 超时，0 = 没人来
+#   var line = sock.recv(c, 4096)           # 一次读最多 4096 字节
+#   sock.send(c, "pong")
+#   sock.close(c)
+#   sock.close_server(srv)
+#
+# 边界（和绑定层一致，别指望这一层兜住）：
+# - 传输按 UTF-8 文本处理。Impor 字符串装不下 NUL，所以二进制内容发不出去。
+# - 单进程最多 8 个监听、64 条连接。
+# - accept / wait 的 timeout_ms 是毫秒；accept 返回 0 表示「这段时间内没人连」，不是错误。
+
+var m_socket____lib = nil
+var m_socket____ready = false
+var m_socket____shim = ""
+var m_socket____why = ""
+
+def m_socket___try(path) {
+    var lib = nil
+    try {
+        set lib = ffi_open(path)
+    } catch e {
+        set m_socket____why = to_str(e.msg)
+        return false
+    }
+    if lib == nil {
+        return false
+    }
+    set m_socket____lib = lib
+    set m_socket____ready = true
+    set m_socket____shim = path
+    set m_socket____why = ""
+    return true
+}
+
+# 按顺序试几个常见位置。这里不做 fileexists 预检：
+# fileexists 按进程 cwd 解析，ffi_open 按脚本目录解析，两者不一致时
+# 会出现「存在检查过了、加载却报找不到」。直接试加载，失败就换下一个。
+def m_socket___ensure() {
+    if m_socket____ready {
+        return true
+    }
+    if len(m_socket____shim) > 0 and m_socket___try(m_socket____shim) {
+        return true
+    }
+    var cands = [
+        "bindings/socket/impor_bind_socket.dll",
+        "impor/bindings/socket/impor_bind_socket.dll",
+        "../bindings/socket/impor_bind_socket.dll",
+        "../../bindings/socket/impor_bind_socket.dll"
+    ]
+    for p in cands {
+        if m_socket___try(p) {
+            return true
+        }
+    }
+    if m_socket___try(exedir() + "/bindings/socket/impor_bind_socket.dll") {
+        return true
+    }
+    if m_socket___try(exedir() + "/../bindings/socket/impor_bind_socket.dll") {
+        return true
+    }
+    if m_socket____why == "" {
+        set m_socket____why = "没找到 impor_bind_socket.dll；用 sock.configure(路径) 显式指定"
+    }
+    return false
+}
+
+def m_socket__configure(path) {
+    set m_socket____shim = to_str(path)
+    set m_socket____ready = false
+    return m_socket___try(m_socket____shim)
+}
+
+def m_socket__ready() {
+    return m_socket___ensure()
+}
+
+def m_socket__why() {
+    return m_socket____why
+}
+
+def m_socket__last_error() {
+    if !m_socket___ensure() {
+        return m_socket____why
+    }
+    return ffi_call(m_socket____lib, "impor_socket_last_error",[], "cstr",[])
+}
+
+def m_socket__listen(host, m_socket__port) {
+    if !m_socket___ensure() {
+        return 0
+    }
+    return ffi_call(m_socket____lib, "impor_socket_listen",[to_str(host), int(m_socket__port)], "int",["cstr", "int"])
+}
+
+def m_socket__port(srv) {
+    if !m_socket___ensure() {
+        return 0
+    }
+    return ffi_call(m_socket____lib, "impor_socket_port",[srv], "int",["int"])
+}
+
+def m_socket__accept(srv, timeout_ms) {
+    if !m_socket___ensure() {
+        return - 1
+    }
+    return ffi_call(m_socket____lib, "impor_socket_accept",[srv, timeout_ms], "int",["int", "int"])
+}
+
+def m_socket__wait(conn, timeout_ms) {
+    if !m_socket___ensure() {
+        return - 1
+    }
+    return ffi_call(m_socket____lib, "impor_socket_wait",[conn, timeout_ms], "int",["int", "int"])
+}
+
+def m_socket__recv(conn, max_bytes) {
+    if !m_socket___ensure() {
+        return ""
+    }
+    return ffi_call(m_socket____lib, "impor_socket_recv",[conn, max_bytes], "cstr",["int", "int"])
+}
+
+def m_socket__last_len(conn) {
+    if !m_socket___ensure() {
+        return 0
+    }
+    return ffi_call(m_socket____lib, "impor_socket_last_len",[conn], "int",["int"])
+}
+
+def m_socket__closed(conn) {
+    if !m_socket___ensure() {
+        return true
+    }
+    return ffi_call(m_socket____lib, "impor_socket_closed",[conn], "int",["int"]) == 1
+}
+
+def m_socket__send(conn, data) {
+    if !m_socket___ensure() {
+        return - 1
+    }
+    return ffi_call(m_socket____lib, "impor_socket_send",[conn, to_str(data)], "int",["int", "cstr"])
+}
+
+def m_socket__close(conn) {
+    if !m_socket___ensure() {
+        return 0
+    }
+    return ffi_call(m_socket____lib, "impor_socket_close",[conn], "int",["int"])
+}
+
+def m_socket__close_server(srv) {
+    if !m_socket___ensure() {
+        return 0
+    }
+    return ffi_call(m_socket____lib, "impor_socket_close_server",[srv], "int",["int"])
+}
+
+def m_socket__nodelay(conn) {
+    if !m_socket___ensure() {
+        return 0
+    }
+    return ffi_call(m_socket____lib, "impor_socket_nodelay",[conn], "int",["int"])
+}
+
+def m_socket__peer(conn) {
+    if !m_socket___ensure() {
+        return ""
+    }
+    return ffi_call(m_socket____lib, "impor_socket_peer",[conn], "cstr",["int"])
+}
+
+def m_socket__count() {
+    if !m_socket___ensure() {
+        return 0
+    }
+    return ffi_call(m_socket____lib, "impor_socket_count",[], "int",[])
+}
+
+# UTF-8 字节长度（在 C 侧数，O(n) 但不经过语言层逐字符调用）
+def m_socket__bytelen(s) {
+    if !m_socket___ensure() {
+        return len(to_str(s))
+    }
+    return ffi_call(m_socket____lib, "impor_socket_bytelen",[to_str(s)], "int",["cstr"])
+}
+
+m_socket__configure
+m_socket__ready
+m_socket__why
+m_socket__last_error
+m_socket__listen
+m_socket__port
+m_socket__accept
+m_socket__wait
+m_socket__recv
+m_socket__last_len
+m_socket__closed
+m_socket__send
+m_socket__close
+m_socket__close_server
+m_socket__nodelay
+m_socket__peer
+m_socket__count
+m_socket__bytelen
+
+# ---- std.json（拍平自 impor\std\json.impor）----
+
+// std/json.impor — JSON 解析与序列化（运行时内建 json_encode/json_decode 的封装）
+// 4.5：补齐字典/数组取值、键列表、校验，避免调用方各自判空。
+
+def m_json__has_key(d, k) {
+    for x in d {
+        if x == k {
+            return true
+        }
+    }
+    return false
+}
+
+def m_json__parse(text) {
+    return json_decode(text)
+}
+
+def m_json__stringify(value) {
+    return json_encode(value)
+}
+
+def m_json__try_parse(text) {
+    // 解析失败返回 null，不抛异常；调用方必须显式判空。
+    try {
+        return json_decode(text)
+    } catch e {
+        return null
+    }
+}
+
+def m_json__is_valid(text) {
+    var v = m_json__try_parse(text)
+    return v != null
+}
+
+def m_json__get(obj, key, fallback) {
+    if type_of(obj) == "dict" {
+        if m_json__has_key(obj, key) {
+            return obj[key]
+        }
+    }
+    return fallback
+}
+
+def m_json__keys_of(obj) {
+    var out = []
+    if type_of(obj) != "dict" {
+        return out
+    }
+    for k in obj {
+        arrappend(out, k)
+    }
+    return out
+}
+
+def m_json__has(obj, key) {
+    if type_of(obj) != "dict" {
+        return false
+    }
+    return m_json__has_key(obj, key)
+}
+
+def m_json__array_len(obj) {
+    if type_of(obj) == "list" {
+        return len(obj)
+    }
+    return 0
+}
+
+def m_json__merge(a, b) {
+    var out = { }
+    for k in a {
+        out[k] = a[k]
+    }
+    for k in b {
+        out[k] = b[k]
+    }
+    return out
+}
+
+m_json__parse
+m_json__stringify
+m_json__try_parse
+m_json__is_valid
+m_json__get
+m_json__keys_of
+m_json__has
+m_json__array_len
+m_json__merge
+
+# ---- std.thread（拍平自 impor\std\thread.impor）----
+
+// std/thread.impor — 线程工具：起线程、等结果、并行 map（纯 Impor + 内建）
+// 使用：use std.thread  或  import std.thread → std.thread.map_parallel(...)
+//
+// 语义边界（与 C 后端一致，别指望语言层兜住）：
+// - spawn 的 fn 必须无参；join 返回 fn() 的结果，重复 join 拿同一份。
+// - 线程之间共享全局变量 / 列表时必须自己用 std.atomic 或 mutex 保护，
+//   Impor 不做引用计数，裸并发改同一个容器属于未定义行为。
+
+def m_thread__spawn(fn) {
+    return thread_spawn(fn)
+}
+
+def m_thread__join(handle) {
+    return thread_join(handle)
+}
+
+def m_thread__alive(handle) {
+    return thread_alive(handle)
+}
+
+def m_thread__current() {
+    return thread_id()
+}
+
+def m_thread__cpus() {
+    return cpu_count()
+}
+
+// 把 lst 的每个元素交给 fn，全部并行跑完再按原顺序返回结果数组。
+// 注意：fn(item) 通过闭包捕获，写共享状态仍需 mutex / atomic。
+def m_thread__map_parallel(lst, fn) {
+    var handles = []
+    for item in lst {
+        arrappend(handles, thread_spawn(m_thread__make_item_job(fn, item)))
+    }
+    var out = []
+    for h in handles {
+        arrappend(out, thread_join(h))
+    }
+    return out
+}
+
+def m_thread__make_item_job(fn, item) {
+    def job() {
+        return fn(item)
+    }
+    return job
+}
+
+// 用 n 个线程把 [0, total) 切成 n 段，每段交给 fn(start, end)。
+// 适合「按区间累加」这类不需要每个元素一个线程的场景。
+def m_thread__range_parallel(total, n, fn) {
+    if n <= 0 {
+        n = 1
+    }
+    var handles = []
+    var chunk = div(total, n)
+    if chunk < 1 {
+        chunk = 1
+    }
+    var i = 0
+    while i < total {
+        var start = i
+        var end = i + chunk
+        if end > total {
+            end = total
+        }
+        arrappend(handles, thread_spawn(m_thread__make_range_job(fn, start, end)))
+        i += chunk
+    }
+    for h in handles {
+        thread_join(h)
+    }
+    return len(handles)
+}
+
+def m_thread__make_range_job(fn, start, end) {
+    def job() {
+        fn(start, end)
+        return 0
+    }
+    return job
+}
+
+m_thread__spawn
+m_thread__join
+m_thread__alive
+m_thread__current
+m_thread__cpus
+m_thread__map_parallel
+m_thread__range_parallel
+
+# ---- std.httpd（拍平自 impor\std\httpd.impor）----
+
+# std/httpd.impor — 纯 Impor 的 HTTP/1.1 服务端（v5.10.0）
+#
+# 分层：
+#   bindings/socket/impor_bind_socket.c  只做 listen/accept/recv/send（C，Winsock）
+#   impor/std/socket.impor               把绑定包成 Impor 函数
+#   impor/std/httpd.impor（本文件）      纯 Impor：请求解析、路由、响应、静态文件
+#
+# 为什么协议层写在 Impor 里：socket 绑定只负责字节搬运，HTTP 的语义
+# （方法、头、Content-Length、keep-alive、路由）是语言层的活，改协议不用重编 DLL。
+#
+# 用法：
+#   import std.httpd as web
+#   var r = web.router()
+#   web.route(r, "GET", "/hello", hello)
+#   web.serve("127.0.0.1", 8080, 4, r)
+#
+#   def hello(req) { return web.html(200, "<h1>你好</h1>") }
+#
+# 处理器签名：def handler(req) → 返回 web.text/html/json_resp/redirect 的字典。
+# req = {"method","path","raw_path","query","raw_query","headers","body","form",
+#        "version","peer","params","pipelined","reject"}
+#
+# 边界（写清楚）：
+# - 只支持 HTTP/1.0、HTTP/1.1 明文请求；没有 TLS（要 https 就在前面放 nginx 反代）。
+# - 支持 keep-alive；不支持 HTTP 管道化（同一连接预塞多个请求）——遇到时按一个请求处理后关闭。
+# - 请求/响应都按 UTF-8 文本处理，二进制响应（图片/压缩包）发不出去（Impor 字符串装不下 NUL）。
+# - chunked 请求体不支持，明确返回 411，不猜。
+# - 单进程最多 8 个监听、64 条并发连接（绑定层上限）；并发靠 thread_spawn 的工作线程池。
+
+
+var m_httpd__VERSION = "5.10.0"
+var m_httpd____stop = false
+var m_httpd____verbose = false
+var m_httpd____served = 0
+
+var m_httpd__STATUS_TEXT = {
+    "200": "OK", "201": "Created", "202": "Accepted", "204": "No Content",
+    "206": "Partial Content", "301": "Moved Permanently", "302": "Found",
+    "304": "Not Modified", "307": "Temporary Redirect", "308": "Permanent Redirect",
+    "400": "Bad Request", "401": "Unauthorized", "403": "Forbidden",
+    "404": "Not Found", "405": "Method Not Allowed", "408": "Request Timeout",
+    "411": "Length Required", "413": "Payload Too Large", "415": "Unsupported Media Type",
+    "429": "Too Many Requests", "500": "Internal Server Error",
+    "501": "Not Implemented", "503": "Service Unavailable"
+}
+
+var m_httpd__MIME = {
+    "html": "text/html; charset=utf-8", "htm": "text/html; charset=utf-8",
+    "css": "text/css; charset=utf-8", "js": "application/javascript; charset=utf-8",
+    "json": "application/json; charset=utf-8", "txt": "text/plain; charset=utf-8",
+    "md": "text/markdown; charset=utf-8", "csv": "text/csv; charset=utf-8",
+    "svg": "image/svg+xml", "xml": "application/xml; charset=utf-8",
+    "ico": "image/x-icon", "png": "image/png", "jpg": "image/jpeg",
+    "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp",
+    "woff2": "font/woff2", "pdf": "application/pdf", "zip": "application/zip"
+}
+
+# ---------- 小工具（全部纯内建实现，不调宿主字符串方法，保证 C 后端逐字节一致） ----------
+
+def m_httpd___split(s, sep) {
+    var out = []
+    var m = len(sep)
+    if m == 0 {
+        return out
+    }
+    var start = 0
+    var i = 0
+    while i <= len(s) - m {
+        if strcut(s, i, i + m) == sep {
+            arrappend(out, strcut(s, start, i))
+            set start = i + m
+            set i = start
+        } else {
+            set i = i + 1
+        }
+    }
+    arrappend(out, strcut(s, start, len(s)))
+    return out
+}
+
+def m_httpd___hexval(ch) {
+    var c = ord(ch)
+    if c >= 48 and c <= 57 {
+        return c - 48
+    }
+    if c >= 97 and c <= 102 {
+        return c - 87
+    }
+    if c >= 65 and c <= 70 {
+        return c - 55
+    }
+    return - 1
+}
+
+# 取 "%XX" 位置上的字节值；不是合法 %XX 返回 -1
+def m_httpd___pct_byte(s, i) {
+    if i + 2 >= len(s) {
+        return - 1
+    }
+    if strcut(s, i, i + 1) != "%" {
+        return - 1
+    }
+    var h = m_httpd___hexval(strcut(s, i + 1, i + 2))
+    var l = m_httpd___hexval(strcut(s, i + 2, i + 3))
+    if h < 0 or l < 0 {
+        return - 1
+    }
+    return h * 16 + l
+}
+
+# percent-decode。UTF-8 的多字节序列要按字节拼回码点再 chr()：
+# 直接把 %E4 当成码点 0xE4 会得到 "ä" 而不是 "中"，这是最容易写错的地方。
+# plus=true 时把 '+' 也当空格（query / form 里是这样）。
+def m_httpd___decode(s, plus) {
+    var out = ""
+    var i = 0
+    while i < len(s) {
+        var ch = strcut(s, i, i + 1)
+        if ch == "%" {
+            var b0 = m_httpd___pct_byte(s, i)
+            if b0 < 0 {
+                out += ch
+                set i = i + 1
+            } else {
+                if b0 >= 240 {
+                    # 4 字节
+                    var b1 = m_httpd___pct_byte(s, i + 3)
+                    var b2 = m_httpd___pct_byte(s, i + 6)
+                    var b3 = m_httpd___pct_byte(s, i + 9)
+                    if b1 >= 128 and b1 < 192 and b2 >= 128 and b2 < 192 and b3 >= 128 and b3 < 192 {
+                        out += chr((b0 - 240) * 262144 +(b1 - 128) * 4096 +(b2 - 128) * 64 +(b3 - 128))
+                        set i = i + 12
+                    } else {
+                        out += ch
+                        set i = i + 1
+                    }
+                } else {
+                    if b0 >= 224 {
+                        var c1 = m_httpd___pct_byte(s, i + 3)
+                        var c2 = m_httpd___pct_byte(s, i + 6)
+                        if c1 >= 128 and c1 < 192 and c2 >= 128 and c2 < 192 {
+                            out += chr((b0 - 224) * 4096 +(c1 - 128) * 64 +(c2 - 128))
+                            set i = i + 9
+                        } else {
+                            out += ch
+                            set i = i + 1
+                        }
+                    } else {
+                        if b0 >= 192 {
+                            var d1 = m_httpd___pct_byte(s, i + 3)
+                            if d1 >= 128 and d1 < 192 {
+                                out += chr((b0 - 192) * 64 +(d1 - 128))
+                                set i = i + 6
+                            } else {
+                                out += ch
+                                set i = i + 1
+                            }
+                        } else {
+                            out += chr(b0)
+                            set i = i + 3
+                        }
+                    }
+                }
+            }
+        } else {
+            if plus and ch == "+" {
+                out += " "
+            } else {
+                out += ch
+            }
+            set i = i + 1
+        }
+    }
+    return out
+}
+
+# 按「字节」截断 UTF-8 串：只在客户端管道化时用来把请求体切干净
+def m_httpd___cut_bytes(s, nbytes) {
+    var i = 0
+    var acc = 0
+    while i < len(s) {
+        var c = ord(strcut(s, i, i + 1))
+        var w = 1
+        if c >= 65536 {
+            set w = 4
+        } else {
+            if c >= 2048 {
+                set w = 3
+            } else {
+                if c >= 128 {
+                    set w = 2
+                }
+            }
+        }
+        if acc + w > nbytes {
+            return strcut(s, 0, i)
+        }
+        set acc = acc + w
+        set i = i + 1
+    }
+    return s
+}
+
+def m_httpd__escape(s) {
+    var t = strreplace(to_str(s), "&", "&amp;")
+    set t = strreplace(t, "<", "&lt;")
+    set t = strreplace(t, ">", "&gt;")
+    set t = strreplace(t, "\"", "&quot;")
+    return t
+}
+
+def m_httpd___status_text(code) {
+    return to_str(m_json__get(m_httpd__STATUS_TEXT, to_str(code), "Status"))
+}
+
+def m_httpd___ext_of(path) {
+    var i = len(path) - 1
+    while i >= 0 {
+        var ch = strcut(path, i, i + 1)
+        if ch == "." {
+            return lower(strcut(path, i + 1, len(path)))
+        }
+        if ch == "/" or ch == "\\" {
+            return ""
+        }
+        set i = i - 1
+    }
+    return ""
+}
+
+def m_httpd___mime_of(path) {
+    return to_str(m_json__get(m_httpd__MIME, m_httpd___ext_of(path), "application/octet-stream"))
+}
+
+# ---------- 响应构造 ----------
+
+def m_httpd__response(status, ctype, body) {
+    return { "status": status, "headers": { "Content-Type": ctype }, "body": body }
+}
+
+def m_httpd__text(status, body) {
+    return m_httpd__response(status, "text/plain; charset=utf-8", body)
+}
+
+def m_httpd__html(status, body) {
+    return m_httpd__response(status, "text/html; charset=utf-8", body)
+}
+
+def m_httpd__json_resp(status, value) {
+    return m_httpd__response(status, "application/json; charset=utf-8", m_json__stringify(value))
+}
+
+def m_httpd__redirect(status, location) {
+    return { "status": status, "headers": { "Location": location }, "body": "" }
+}
+
+def m_httpd__notfound() {
+    return m_httpd__text(404, "404 Not Found")
+}
+
+def m_httpd__bad_request(why) {
+    return m_httpd__text(400, "400 Bad Request：" + to_str(why))
+}
+
+# 处理器里改响应头：web.header(resp, "X-Trace", "abc")
+def m_httpd__header(resp, name, value) {
+    var h = m_json__get(resp, "headers", nil)
+    if h == nil {
+        set h = { }
+    }
+    h[name] = value
+    resp["headers"] = h
+    return resp
+}
+
+# ---------- 路由 ----------
+
+def m_httpd__router() {
+    return { "routes": [], "mounts": [] }
+}
+
+def m_httpd__route(r, method, pattern, handler) {
+    var list = r["routes"]
+    arrappend(list, { "method": upper(method), "pattern": pattern, "handler": handler })
+    set r["routes"] = list
+    return r
+}
+
+def m_httpd__mount(r, prefix, rootdir) {
+    var list = r["mounts"]
+    arrappend(list, { "prefix": prefix, "root": rootdir })
+    set r["mounts"] = list
+    return r
+}
+
+# 匹配 /users/:id 这种模式；命中返回参数字典，不命中返回 nil
+def m_httpd___match(pattern, path) {
+    var ps = m_httpd___split(pattern, "/")
+    var xs = m_httpd___split(path, "/")
+    if len(ps) != len(xs) {
+        return nil
+    }
+    var out = { }
+    var i = 0
+    while i < len(ps) {
+        var seg = ps[i]
+        if strstart(seg, ":") {
+            out[strcut(seg, 1, len(seg))] = xs[i]
+        } else {
+            if seg != xs[i] {
+                return nil
+            }
+        }
+        set i = i + 1
+    }
+    return out
+}
+
+def m_httpd___try_static(r, path) {
+    for m in r["mounts"] {
+        var prefix = to_str(m["prefix"])
+        if strstart(path, prefix) {
+            var rel = strcut(path, len(prefix), len(path))
+            if strfind(rel, "..") >= 0 {
+                return m_httpd__text(403, "403 Forbidden：路径里不允许 ..")
+            }
+            var full = to_str(m["root"]) + "/" + rel
+            if !fileexists(full) {
+                return m_httpd__notfound()
+            }
+            return m_httpd__response(200, m_httpd___mime_of(full), fileread(full))
+        }
+    }
+    return nil
+}
+
+def m_httpd___dispatch(r, req) {
+    var path = to_str(req["path"])
+    var want = to_str(req["method"])
+    if want == "HEAD" {
+        set want = "GET"
+    }
+    var allowed = []
+    for rt in r["routes"] {
+        var pattern = to_str(rt["pattern"])
+        var params = m_httpd___match(pattern, path)
+        if params != nil {
+            var m = to_str(rt["method"])
+            if m != want and m != "*" {
+                arrappend(allowed, m)
+            } else {
+                req["params"] = params
+                var h = rt["handler"]
+                try {
+                    var resp = h(req)
+                    if resp == nil {
+                        return m_httpd__text(500, "处理器返回了 nil")
+                    }
+                    return resp
+                } catch e {
+                    return m_httpd__text(500, "处理器抛出异常：" + to_str(e.msg))
+                }
+            }
+        }
+    }
+    var st = m_httpd___try_static(r, path)
+    if st != nil {
+        return st
+    }
+    if len(allowed) > 0 {
+        var resp405 = m_httpd__text(405, "405 Method Not Allowed")
+        m_httpd__header(resp405, "Allow", strjoin(allowed, ", "))
+        return resp405
+    }
+    return m_httpd__notfound()
+}
+
+# ---------- 请求解析 ----------
+
+def m_httpd___parse_query(qs) {
+    var out = { }
+    if len(qs) == 0 {
+        return out
+    }
+    for pair in m_httpd___split(qs, "&") {
+        if len(pair) > 0 {
+            var eq = strfind(pair, "=")
+            if eq < 0 {
+                out[m_httpd___decode(pair, true)] = ""
+            } else {
+                out[m_httpd___decode(strcut(pair, 0, eq), true)] = m_httpd___decode(strcut(pair, eq + 1, len(pair)), true)
+            }
+        }
+    }
+    return out
+}
+
+# 读一个完整请求；nil 表示连接该关了（对端关了 / 超时 / 报文不合法）
+def m_httpd___read_request(c) {
+    var buf = ""
+    var nbytes = 0
+    var head_at =-1
+    while head_at < 0 {
+        if m_socket__wait(c, 5000) != 1 {
+            return nil
+        }
+        var chunk = m_socket__recv(c, 2048)
+        var n = m_socket__last_len(c)
+        if n > 0 {
+            set buf = buf + chunk
+            set nbytes = nbytes + n
+        }
+        if m_socket__closed(c) {
+            return nil
+        }
+        set head_at = strfind(buf, "\r\n\r\n")
+        if head_at < 0 and nbytes > 16384 {
+            return nil
+        }
+    }
+
+    var header_text = strcut(buf, 0, head_at)
+    var rest = strcut(buf, head_at + 4, len(buf))
+    var lines = m_httpd___split(header_text, "\r\n")
+    if len(lines) < 1 {
+        return nil
+    }
+
+    var parts = m_httpd___split(lines[0], " ")
+    if len(parts) < 3 {
+        return nil
+    }
+    var method = upper(parts[0])
+    var target = parts[1]
+    var version = parts[2]
+    if version != "HTTP/1.1" and version != "HTTP/1.0" {
+        return nil
+    }
+
+    var headers = { }
+    var i = 1
+    while i < len(lines) {
+        var line = lines[i]
+        if len(line) > 0 {
+            var colon = strfind(line, ":")
+            if colon > 0 {
+                headers[lower(trim(strcut(line, 0, colon)))] = trim(strcut(line, colon + 1, len(line)))
+            }
+        }
+        set i = i + 1
+    }
+
+    # 先把「明确不支持」的两类挡掉，不猜语义
+    if len(to_str(m_json__get(headers, "transfer-encoding", ""))) > 0 {
+        return { "method": method, "version": version, "target": target, "reject": 411 }
+    }
+    var cl = 0
+    var cl_raw = trim(to_str(m_json__get(headers, "content-length", "")))
+    if len(cl_raw) > 0 {
+        try {
+            set cl = int(cl_raw)
+        } catch e {
+            return nil
+        }
+        if cl < 0 {
+            return nil
+        }
+    }
+    if cl > 8388608 {
+        return { "method": method, "version": version, "target": target, "reject": 413 }
+    }
+
+    var body_bytes = m_socket__bytelen(rest)
+    while body_bytes < cl {
+        if m_socket__wait(c, 5000) != 1 {
+            return nil
+        }
+        var want = cl - body_bytes
+        if want > 262144 {
+            set want = 262144
+        }
+        var chunk = m_socket__recv(c, want)
+        var n = m_socket__last_len(c)
+        if n > 0 {
+            set rest = rest + chunk
+            set body_bytes = body_bytes + n
+        }
+        if m_socket__closed(c) {
+            return nil
+        }
+    }
+    var body = rest
+    var pipelined = false
+    if body_bytes > cl {
+        set body = m_httpd___cut_bytes(rest, cl)
+        set pipelined = true
+    }
+
+    var raw_path = target
+    var query = ""
+    var qm = strfind(target, "?")
+    if qm >= 0 {
+        set raw_path = strcut(target, 0, qm)
+        set query = strcut(target, qm + 1, len(target))
+    }
+    var path = m_httpd___decode(raw_path, false)
+    if len(path) == 0 {
+        set path = "/"
+    }
+
+    var form = { }
+    var ctype = lower(to_str(m_json__get(headers, "content-type", "")))
+    if strfind(ctype, "application/x-www-form-urlencoded") >= 0 and len(body) > 0 {
+        set form = m_httpd___parse_query(body)
+    }
+
+    return {
+        "method": method,
+        "path": path,
+        "raw_path": raw_path,
+        "query": m_httpd___parse_query(query),
+        "raw_query": query,
+        "headers": headers,
+        "body": body,
+        "form": form,
+        "version": version,
+        "peer": m_socket__peer(c),
+        "params": { },
+        "pipelined": pipelined,
+        "reject": 0
+    }
+}
+
+# ---------- 响应写出 ----------
+
+def m_httpd___keep_alive(req) {
+    if req["reject"] != 0 {
+        return false
+    }
+    if req["pipelined"] {
+        return false
+    }
+    if to_str(req["method"]) == "HEAD" {
+        return false
+    }
+    var version = to_str(req["version"])
+    var conn = lower(to_str(m_json__get(req["headers"], "connection", "")))
+    if conn == "close" {
+        return false
+    }
+    if version == "HTTP/1.0" {
+        return conn == "keep-alive"
+    }
+    return true
+}
+
+def m_httpd___write_response(c, req, resp) {
+    var body = to_str(m_json__get(resp, "body", ""))
+    var code = int(m_json__get(resp, "status", 200))
+    var extra = m_json__get(resp, "headers", nil)
+    var ctype = "text/plain; charset=utf-8"
+    if extra != nil {
+        set ctype = to_str(m_json__get(extra, "Content-Type", ctype))
+    }
+    var head = "HTTP/1.1 " + to_str(code) + " " + m_httpd___status_text(code) + "\r\n"
+    head += "Server: Impor-httpd/" + m_httpd__VERSION + "\r\n"
+    head += "Content-Type: " + ctype + "\r\n"
+    head += "Content-Length: " + to_str(m_socket__bytelen(body)) + "\r\n"
+    if extra != nil {
+        for k in extra {
+            if to_str(k) != "Content-Type" and to_str(k) != "Content-Length" {
+                head += to_str(k) + ": " + to_str(extra[k]) + "\r\n"
+            }
+        }
+    }
+    var keep = m_httpd___keep_alive(req)
+    if keep {
+        head += "Connection: keep-alive\r\n"
+    } else {
+        head += "Connection: close\r\n"
+    }
+    head += "\r\n"
+
+    m_socket__send(c, head)
+    if len(body) > 0 and to_str(req["method"]) != "HEAD" {
+        m_socket__send(c, body)
+    }
+    return keep
+}
+
+def m_httpd___handle_conn(c, r) {
+    # 注意：循环变量不能叫 round / text / header 等内建名，否则会把内建遮住
+    var turns = 0
+    var open = true
+    while open and turns < 200 {
+        var req = m_httpd___read_request(c)
+        if req == nil {
+            set open = false
+        } else {
+            if req["reject"] != 0 {
+                var code = int(req["reject"])
+                m_httpd___write_response(c, req, m_httpd__text(code, to_str(code) + " " + m_httpd___status_text(code)))
+                set open = false
+            } else {
+                var t0 = 0
+                if m_httpd____verbose {
+                    set t0 = clock()
+                }
+                var resp = m_httpd___dispatch(r, req)
+                var keep = m_httpd___write_response(c, req, resp)
+                set m_httpd____served = m_httpd____served + 1
+                if m_httpd____verbose {
+                    var ms = round((clock() - t0) * 1000)
+                    print(to_str(req["method"]) + " " + to_str(req["path"]) + " → "
+                          + to_str(m_json__get(resp, "status", 0)) + "  " + to_str(ms) + "ms  "
+                          + to_str(req["peer"]))
+                }
+                if !keep {
+                    set open = false
+                }
+            }
+        }
+        set turns = turns + 1
+    }
+    m_socket__close(c)
+}
+
+# ---------- 启动 ----------
+
+def m_httpd___make_worker(srv, r) {
+    def worker() {
+        while !m_httpd____stop {
+            var c = m_socket__accept(srv, 1000)
+            if c > 0 {
+                m_httpd___handle_conn(c, r)
+            } else {
+                if c < 0 {
+                    # 监听套接字被关闭 / 硬错误：所有工作线程一起收手
+                    set m_httpd____stop = true
+                }
+            }
+        }
+    }
+    return worker
+}
+
+def m_httpd__set_verbose(on) {
+    set m_httpd____verbose = on
+    return m_httpd____verbose
+}
+
+def m_httpd__served() {
+    return m_httpd____served
+}
+
+def m_httpd__stop() {
+    set m_httpd____stop = true
+    return true
+}
+
+# 阻塞式启动：host / port / workers / router。返回实际端口（0 = 失败）
+def m_httpd__serve(host, port, workers, r) {
+    if !m_socket__ready() {
+        print("socket 绑定不可用：" + m_socket__why())
+        return 0
+    }
+    var srv = m_socket__listen(host, port)
+    if srv <= 0 {
+        print("监听失败：" + m_socket__last_error())
+        return 0
+    }
+    var real = m_socket__port(srv)
+    var n = workers
+    if n < 1 {
+        set n = 1
+    }
+    if n > 8 {
+        set n = 8
+    }
+    print("Impor-httpd " + m_httpd__VERSION + " 已启动：http://" + to_str(host) + ":" + to_str(real)
+          + "/（" + to_str(n) + " 个工作线程，Ctrl+C 结束）")
+    set m_httpd____stop = false
+    var i = 1
+    while i < n {
+        m_thread__spawn(m_httpd___make_worker(srv, r))
+        set i = i + 1
+    }
+    var main_worker = m_httpd___make_worker(srv, r)
+    main_worker()
+    m_socket__close_server(srv)
+    print("已处理 " + to_str(m_httpd____served) + " 个请求，退出")
+    return real
+}
+
+# ---- std.mem（拍平自 impor\std\mem.impor）----
+
+// std/mem.impor — 原始内存（纯 .impor + ffi，v5.12.0）
+//
+// 为什么需要它：
+//   要发真二进制，就必须能在内存里拼出任意字节，再把「内存地址 + 长度」交给 send/WriteFile。
+//   Impor 没有指针类型，但 ffi 的参数是整数，VirtualAlloc 返回的地址就是个小整数（实测 < 8MB），
+//   所以「地址」可以当普通整数一路传下去。
+//
+// 写字节的办法：
+//   InterlockedExchange 这台机器没导出，所以用 memset(addr, byte, 1) 一次写一个字节。
+//   任意值 0..255 都是整数参数，不会被 UTF-8 重编码 —— 这正是它比 cstr 强的地方。
+
+var m_mem__K32 = "C:/Windows/System32/kernel32.dll"
+var m_mem__MSV = "C:/Windows/System32/msvcrt.dll"
+
+// 申请内存：MEM_COMMIT|MEM_RESERVE = 0x3000，PAGE_READWRITE = 4
+def m_mem__alloc(n) {
+    var size = int(n)
+    if size < 4096 {
+        set size = 4096
+    }
+    return ffi_call(m_mem__K32, "VirtualAlloc",[0, size, 12288, 4], "int",["int", "int", "int", "int"])
+}
+
+// 释放 alloc 申请的页：VirtualFree + MEM_RELEASE(0x8000)，dwSize 必须为 0。addr=0 直接返回。
+def m_mem__free(addr) {
+    var a = int(addr)
+    if a == 0 {
+        return - 1
+    }
+    return ffi_call(m_mem__K32, "VirtualFree",[a, 0, 32768], "int",["int", "int", "int"])
+}
+
+// 读页内某地址的原始字节（0..255）；配合 get8 可按字节扫描接收缓冲（二进制分帧用）
+def m_mem__get8(addr) {
+    return mem_get8(addr)
+}
+
+// 把 src 起 n 字节搬到 dst（重叠也安全）；返回 dst，供链式。槽位保留剩余报文时用
+def m_mem__move(dst, src, n) {
+    ffi_call(m_mem__MSV, "memmove",[int(dst), int(src), int(n)], "int",["int", "int", "int"])
+    return int(dst)
+}
+
+// 写一个字节（0..255），返回地址本身，便于链式
+def m_mem__put8(addr, b) {
+    ffi_call(m_mem__MSV, "memset",[int(addr), int(b) % 256, 1], "int",["int", "int", "int"])
+    return int(addr)
+}
+
+// 写一串字节：nums 是 0..255 的整数数组
+def m_mem__put_bytes(addr, nums) {
+    var a = int(addr)
+    var i = 0
+    while i < len(nums) {
+        ffi_call(m_mem__MSV, "memset",[a + i, int(nums[i]) % 256, 1], "int",["int", "int", "int"])
+        set i = i + 1
+    }
+    return a
+}
+
+// 把一块内存清零（memset 一次搞定，不必逐字节）
+def m_mem__zero(addr, n) {
+    ffi_call(m_mem__MSV, "memset",[int(addr), 0, int(n)], "int",["int", "int", "int"])
+    return int(addr)
+}
+
+// 把整数数组按小端写成 4 字节一组（写结构体字段用）
+def m_mem__put32(addr, v) {
+    var x = int(v)
+    if x < 0 {
+        set x = x + 4294967296
+    }
+    var a = int(addr)
+    set a = m_mem__put8(a, x % 256)
+    set a = m_mem__put8(a, int(x / 256) % 256)
+    set a = m_mem__put8(a, int(x / 65536) % 256)
+    set a = m_mem__put8(a, int(x / 16777216) % 256)
+    return int(addr) + 4
+}
+
+// 把文本按 UTF-8 写进内存（复用 std.bytes 的编码），返回结束地址（不含）
+def m_mem__put_text(addr, s) {
+    var b = m_mem__by_to_ints(s)
+    return m_mem__put_bytes(addr, b) + len(b)
+}
+
+// 内部：避免在 std 包里互相 import 造成循环，这里只做一次最小实现
+def m_mem__by_to_ints(s) {
+    var out = []
+    var i = 0
+    while i < len(s) {
+        var cp = ord(s[i])
+        if cp < 128 {
+            arrappend(out, cp)
+        } elif cp < 2048 {
+            arrappend(out, 192 + int(cp / 64))
+            arrappend(out, 128 + cp % 64)
+        } elif cp < 65536 {
+            arrappend(out, 224 + int(cp / 4096))
+            arrappend(out, 128 + int(cp / 64) % 64)
+            arrappend(out, 128 + cp % 64)
+        } else {
+            arrappend(out, 240 + int(cp / 262144))
+            arrappend(out, 128 + int(cp / 4096) % 64)
+            arrappend(out, 128 + int(cp / 64) % 64)
+            arrappend(out, 128 + cp % 64)
+        }
+        set i = i + 1
+    }
+    return out
+}
+
+// UTF-8 路径 -> UTF-16（CreateFileW 只收宽字符）
+def m_mem___wpath(wbuf, path) {
+    return ffi_call(m_mem__K32, "MultiByteToWideChar",[65001, 0, to_str(path),- 1, int(wbuf), 1024], "int",["int", "int", "cstr", "int", "int", "int"])
+}
+
+// 把内存里的原始字节写成文件（GENERIC_WRITE + CREATE_ALWAYS + FILE_ATTRIBUTE_NORMAL）
+def m_mem__save_buf(path, addr, n) {
+    var wb = m_mem__alloc(2048)
+    m_mem___wpath(wb, path)
+    var h = ffi_call(m_mem__K32, "CreateFileW",[wb, 1073741824, 0, 0, 2, 128, 0], "int",["int", "int", "int", "int", "int", "int", "int"])
+    if h < 0 {
+        m_mem__free(wb)
+        return - 1
+    }
+    var got = m_mem__alloc(8)
+    ffi_call(m_mem__K32, "WriteFile",[h, int(addr), int(n), got, 0], "int",["int", "int", "int", "int", "int"])
+    ffi_call(m_mem__K32, "CloseHandle",[h], "int",["int"])
+    m_mem__free(got)
+    m_mem__free(wb)
+    return int(n)
+}
+
+// 把一串 0..255 的整数直接落盘成二进制文件（生成 .wasm 这类产物用）
+def m_mem__save_ints(path, nums) {
+    var a = m_mem__alloc(len(nums) + 16)
+    m_mem__put_bytes(a, nums)
+    var r = m_mem__save_buf(path, a, len(nums))
+    m_mem__free(a)
+    return r
+}
+
+m_mem__save_buf
+m_mem__save_ints
+m_mem__alloc
+m_mem__free
+m_mem__get8
+m_mem__move
+m_mem__put8
+m_mem__put_bytes
+m_mem__put32
+m_mem__put_text
+m_mem__zero
+
+# ---- std.netbin（拍平自 impor\std\netbin.impor）----
+
+// std/netbin.impor — 真·二进制 TCP（纯 .impor + ffi，v5.12.0）
+//
+// 它绕开了 std/socket 的文本限制：
+//   std/socket 的 send 走 cstr，任意二进制会在第一个 NUL 处被截断；
+//   这里直接用 winsock 的 send(fd, 地址, 长度, 0)，地址来自 std.mem，字节由 memset 逐字节写入，
+//   所以 0x00 / 0xFF 这类字节都能原样发出去（见 apps/impor_binhttp 的验收）。
+//
+// 能做的：监听 / 接受 / 发任意字节 / 发文件 / 收请求
+// 不能做的：读内存里的内容（ffi 只能把值写进内存，没有「把内存读成整数」的导出函数；
+//           需要看请求内容时，本模块把收到的字节 WriteFile 落盘，再用 fileread 当文本读 —— 请求头是 UTF-8，够用）
+//
+// 内存约定：每个助手内部 mem.alloc 出来的临时页，在 FFI 调用结束后立即 mem.free 释放；
+//           只有跨调用复用的持久槽位（__wsa、__nd_buf、事件句柄）保留。
+
+
+var m_netbin__WS = "C:/Windows/System32/ws2_32.dll"
+var m_netbin__K32 = "C:/Windows/System32/kernel32.dll"
+var m_netbin____wsa =- 1
+var m_netbin____dbg = false
+
+// 打开 send_all 的失败诊断（只影响日志，不影响行为）
+def m_netbin__debug(on) {
+    set m_netbin____dbg = on
+    return m_netbin____dbg
+}
+
+// ffi 的 int 返回值是无符号的：-1 会变成 4294967295，直接比大小会全判错。
+// 所有「可能失败」的调用都先过 sgn 再判断。
+def m_netbin__sgn(n) {
+    var v = int(n)
+    if v > 2147483647 {
+        return v - 4294967296
+    }
+    return v
+}
+
+def m_netbin__startup() {
+    if m_netbin____wsa < 0 {
+        set m_netbin____wsa = m_mem__alloc(1024)
+    }
+    return ffi_call(m_netbin__WS, "WSAStartup",[514, m_netbin____wsa], "int",["int", "int"])
+}
+
+def m_netbin__cleanup() {
+    return ffi_call(m_netbin__WS, "WSACleanup",[], "int",[])
+}
+
+// 只在 127.0.0.1 上监听；port 建议 < 32768（sockaddr 字段用单字节写，高位字节保持小值更稳）
+def m_netbin__listen(port, backlog) {
+    var sa = m_mem__alloc(64)
+    m_mem__zero(sa, 16)
+    m_mem__put8(sa, 2)
+    m_mem__put8(sa + 2, int(int(port) / 256) % 256)
+    m_mem__put8(sa + 3, int(port) % 256)
+    m_mem__put8(sa + 4, 127)
+    m_mem__put8(sa + 7, 1)
+    var fd = ffi_call(m_netbin__WS, "socket",[2, 1, 0], "int",["int", "int", "int"])
+    if fd < 0 {
+        m_mem__free(sa)
+        return - 1
+    }
+    var rc = ffi_call(m_netbin__WS, "bind",[fd, sa, 16], "int",["int", "int", "int"])
+    if rc != 0 {
+        ffi_call(m_netbin__WS, "closesocket",[fd], "int",["int"])
+        m_mem__free(sa)
+        return - 2
+    }
+    rc = ffi_call(m_netbin__WS, "listen",[fd, int(backlog)], "int",["int", "int"])
+    if rc != 0 {
+        ffi_call(m_netbin__WS, "closesocket",[fd], "int",["int"])
+        m_mem__free(sa)
+        return - 3
+    }
+    m_mem__free(sa)
+    return fd
+}
+
+// 阻塞接受一个连接
+def m_netbin__accept(lfd) {
+    return ffi_call(m_netbin__WS, "accept",[int(lfd), 0, 0], "int",["int", "int", "int"])
+}
+
+// 主动连 127.0.0.1:port（自测客户端、健康检查探针用）
+def m_netbin__connect(port) {
+    var sa = m_mem__alloc(32)
+    m_mem__zero(sa, 32)
+    m_mem__put8(sa, 2)
+    m_mem__put8(sa + 1, 0)
+    m_mem__put8(sa + 2, int(int(port) / 256) % 256)
+    m_mem__put8(sa + 3, int(port) % 256)
+    m_mem__put8(sa + 4, 127)
+    m_mem__put8(sa + 7, 1)
+    var fd = ffi_call(m_netbin__WS, "socket",[2, 1, 0], "int",["int", "int", "int"])
+    if m_netbin__sgn(fd) < 0 {
+        m_mem__free(sa)
+        return - 1
+    }
+    var rc = m_netbin__sgn(ffi_call(m_netbin__WS, "connect",[int(fd), int(sa), 16], "int",["int", "int", "int"]))
+    if rc != 0 {
+        ffi_call(m_netbin__WS, "closesocket",[int(fd)], "int",["int"])
+        m_mem__free(sa)
+        return - 2
+    }
+    m_mem__free(sa)
+    return fd
+}
+
+// 追加一行文本（访问日志 / 守护日志）：OPEN_ALWAYS + FILE_APPEND_DATA
+def m_netbin__append_text(path, s) {
+    var wb = m_mem__alloc(2048)
+    m_netbin___wpath(wb, to_str(path))
+    // GENERIC_APPEND(0x40000000=1073741824) | OPEN_ALWAYS(4) | FILE_ATTRIBUTE_NORMAL(128)
+    var h = ffi_call(m_netbin__K32, "CreateFileW",[wb, 1073741824, 1, 0, 4, 128, 0], "int",["int", "int", "int", "int", "int", "int", "int"])
+    if m_netbin__sgn(h) < 0 {
+        m_mem__free(wb)
+        return - 1
+    }
+    var a = m_mem__alloc(len(s) * 4 + 64)
+    var end = m_mem__put_text(a, to_str(s))
+    var n = end - a
+    var got = m_mem__alloc(8)
+    ffi_call(m_netbin__K32, "WriteFile",[int(h), a, n, got, 0], "int",["int", "int", "int", "int", "int"])
+    ffi_call(m_netbin__K32, "CloseHandle",[int(h)], "int",["int"])
+    m_mem__free(a)
+    m_mem__free(got)
+    m_mem__free(wb)
+    return n
+}
+
+def m_netbin__send_buf(fd, addr, n) {
+    return ffi_call(m_netbin__WS, "send",[int(fd), int(addr), int(n), 0], "int",["int", "int", "int", "int"])
+}
+
+// 发一段文本（UTF-8；HTTP 头这种 ASCII 内容用它）
+def m_netbin__send_text(fd, s) {
+    var a = m_mem__alloc(len(s) * 4 + 64)
+    var end = m_mem__put_text(a, s)
+    var n = end - a
+    var rc = m_netbin__send_buf(fd, a, n)
+    m_mem__free(a)
+    return rc
+}
+
+// 文本直发：把 Impor 字符串当 cstr 交给 ffi，运行时在 C 侧一次性转成 UTF-8，
+// 然后再调 send。这条路径不用 mem.put_text（那个是逐字节 memset，一句 150 字的响应要约 140ms），
+// 实测把「一句响应」从 ~330ms 压到 ~1ms 级。字节内容与 send_text 完全一致。
+def m_netbin__send_text_fast(fd, s) {
+    var bytes = m_netbin__u8len(s)
+    var rc = m_netbin__sgn(ffi_call(m_netbin__WS, "send",[int(fd), s, bytes, 0], "int",["int", "cstr", "int", "int"]))
+    return rc
+}
+
+// UTF-8 字节数（按码点算，不算内容的字节，只是要告诉 send 发多少）
+def m_netbin__u8len(s) {
+    var t = to_str(s)
+    var n = len(t)
+    var total = 0
+    var i = 0
+    while i < n {
+        var cp = ord(t[i])
+        if cp < 128 {
+            set total = total + 1
+        } elif cp < 2048 {
+            set total = total + 2
+        } elif cp < 65536 {
+            set total = total + 3
+        } else {
+            set total = total + 4
+        }
+        set i = i + 1
+    }
+    return total
+}
+
+// UTF-8 路径 -> UTF-16 宽字符（CreateFileW 要宽的）
+def m_netbin___wpath(wbuf, path) {
+    return ffi_call(m_netbin__K32, "MultiByteToWideChar",[65001, 0, path,- 1, int(wbuf), 1024], "int",["int", "int", "cstr", "int", "int", "int"])
+}
+
+def m_netbin__file_size(path) {
+    var wb = m_mem__alloc(2048)
+    m_netbin___wpath(wb, to_str(path))
+    var h = ffi_call(m_netbin__K32, "CreateFileW",[wb, 2147483648, 1, 0, 3, 128, 0], "int",["int", "int", "int", "int", "int", "int", "int"])
+    if h < 0 {
+        m_mem__free(wb)
+        return - 1
+    }
+    var n = ffi_call(m_netbin__K32, "GetFileSize",[h, 0], "int",["int", "int"])
+    ffi_call(m_netbin__K32, "CloseHandle",[h], "int",["int"])
+    m_mem__free(wb)
+    return n
+}
+
+// 把一个文件的原始字节读进内存，再原样发给连接；返回发出的字节数
+def m_netbin__send_file(fd, path) {
+    var wb = m_mem__alloc(2048)
+    m_netbin___wpath(wb, to_str(path))
+    var h = ffi_call(m_netbin__K32, "CreateFileW",[wb, 2147483648, 1, 0, 3, 128, 0], "int",["int", "int", "int", "int", "int", "int", "int"])
+    if h < 0 {
+        m_mem__free(wb)
+        return - 1
+    }
+    var n = ffi_call(m_netbin__K32, "GetFileSize",[h, 0], "int",["int", "int"])
+    var buf = m_mem__alloc(n + 1)
+    var got = m_mem__alloc(8)
+    ffi_call(m_netbin__K32, "ReadFile",[h, buf, n, got, 0], "int",["int", "int", "int", "int", "int"])
+    ffi_call(m_netbin__K32, "CloseHandle",[h], "int",["int"])
+    var rc = m_netbin__send_buf(fd, buf, n)
+    m_mem__free(buf)
+    m_mem__free(got)
+    m_mem__free(wb)
+    return rc
+}
+
+// 把收到的字节落盘（请求头是 UTF-8 文本，之后用 fileread 读出来解析）；返回收到的字节数
+def m_netbin__recv_to_file(fd, path, max_bytes) {
+    var cap = int(max_bytes)
+    if cap < 1024 {
+        set cap = 1024
+    }
+    var buf = m_mem__alloc(cap)
+    var n = ffi_call(m_netbin__WS, "recv",[int(fd), buf, cap, 0], "int",["int", "int", "int", "int"])
+    if n <= 0 {
+        m_mem__free(buf)
+        return 0
+    }
+    var wb = m_mem__alloc(2048)
+    m_netbin___wpath(wb, to_str(path))
+    var h = ffi_call(m_netbin__K32, "CreateFileW",[wb, 1073741824, 0, 0, 2, 128, 0], "int",["int", "int", "int", "int", "int", "int", "int"])
+    if h < 0 {
+        m_mem__free(buf)
+        m_mem__free(wb)
+        return - 1
+    }
+    var got = m_mem__alloc(8)
+    ffi_call(m_netbin__K32, "WriteFile",[h, buf, n, got, 0], "int",["int", "int", "int", "int", "int"])
+    ffi_call(m_netbin__K32, "CloseHandle",[h], "int",["int"])
+    m_mem__free(buf)
+    m_mem__free(got)
+    m_mem__free(wb)
+    return n
+}
+
+def m_netbin__close_sock(fd) {
+    return ffi_call(m_netbin__WS, "closesocket",[int(fd)], "int",["int"])
+}
+
+// ---------- 非阻塞与并发支持（v5.13.0） ----------
+// FIONBIO = 0x8004667E，但 c_int 是 32 位有符号，只能传负数：2147775231 - 2^32 = -2147192065
+var m_netbin____FIONBIO =- 2147192065
+
+// 允许端口立刻复用（重启时不必等 TIME_WAIT）
+def m_netbin__reuseaddr(fd) {
+    var a = m_mem__alloc(16)
+    m_mem__put32(a, 1)
+    var rc = ffi_call(m_netbin__WS, "setsockopt",[int(fd), 65535, 4, int(a), 4], "int",["int", "int", "int", "int", "int"])
+    m_mem__free(a)
+    return rc
+}
+
+// 切成非阻塞：recv/accept 没数据时立刻返回 -1 而不是卡住
+def m_netbin__nonblock(fd) {
+    var a = m_mem__alloc(16)
+    m_mem__put32(a, 1)
+    var rc = ffi_call(m_netbin__WS, "ioctlsocket",[int(fd), int(a), m_netbin____FIONBIO, int(a)], "int",["int", "int", "int", "int"])
+    m_mem__free(a)
+    return rc
+}
+
+// 非阻塞监听：bind + listen + 非阻塞，失败返回 -1/-2/-3
+def m_netbin__bind_nb(port, backlog) {
+    var sa = m_mem__alloc(64)
+    m_mem__zero(sa, 16)
+    m_mem__put8(sa, 2)
+    m_mem__put8(sa + 2, int(int(port) / 256) % 256)
+    m_mem__put8(sa + 3, int(port) % 256)
+    m_mem__put8(sa + 4, 127)
+    m_mem__put8(sa + 7, 1)
+    var fd = ffi_call(m_netbin__WS, "socket",[2, 1, 0], "int",["int", "int", "int"])
+    if fd < 0 {
+        m_mem__free(sa)
+        return - 1
+    }
+    m_netbin__reuseaddr(fd)
+    var rc = ffi_call(m_netbin__WS, "bind",[fd, sa, 16], "int",["int", "int", "int"])
+    if rc != 0 {
+        ffi_call(m_netbin__WS, "closesocket",[fd], "int",["int"])
+        m_mem__free(sa)
+        return - 2
+    }
+    rc = ffi_call(m_netbin__WS, "listen",[fd, int(backlog)], "int",["int", "int"])
+    if rc != 0 {
+        ffi_call(m_netbin__WS, "closesocket",[fd], "int",["int"])
+        m_mem__free(sa)
+        return - 3
+    }
+    m_mem__free(sa)
+    m_netbin__arm(fd, 8)
+    return fd
+}
+
+// ---------- 非阻塞：走 WSAEventSelect（本机唯一可靠的一条路） --------------
+//
+// 本机实测：ioctlsocket(FIONBIO) 恒返回 -1；select 拼 fd_set 恒报就绪；WSAPoll 恒返回 -1。
+// 但 WSAEventSelect 是好的：
+//   它顺手把 socket 切成非阻塞（这是 winsock 的既定行为），于是 accept/recv 没数据时
+//   立刻返回 WSAEWOULDBLOCK（-1），我们只要把 -1 当「暂时没有」就行，不会再卡死。
+// 事件句柄本身也能用 WaitForSingleObject(h, 0) 做就绪探测（0=就绪，258=超时）。
+// mask：FD_READ=1 / FD_ACCEPT=8 / FD_CLOSE=32
+
+var m_netbin____efd = []
+var m_netbin____eev = []
+var m_netbin____nd =- 1
+
+def m_netbin___ev_new() {
+    return ffi_call(m_netbin__K32, "CreateEventW",[0, 0, 0, 0], "int",["int", "int", "int", "int"])
+}
+
+def m_netbin__arm(fd, mask) {
+    m_netbin__disarm(fd)
+    var h = m_netbin___ev_new()
+    var rc = ffi_call(m_netbin__WS, "WSAEventSelect",[int(fd), int(h), int(mask)], "int",["int", "int", "int"])
+    // TCP_NODELAY：不关掉 Nagle，keep-alive 上「先发头、再发体」会被延迟 ACK 拖到 300ms+（实测）
+    ffi_call(m_netbin__WS, "setsockopt",[int(fd), 6, 1, int(m_netbin____nd_buf()), 4], "int",["int", "int", "int", "int", "int"])
+    arrappend(m_netbin____efd, int(fd))
+    arrappend(m_netbin____eev, int(h))
+    return rc
+}
+
+def m_netbin____nd_buf() {
+    if m_netbin____nd < 0 {
+        set m_netbin____nd = m_mem__alloc(8)
+        m_mem__put32(m_netbin____nd, 1)
+    }
+    return m_netbin____nd
+}
+
+def m_netbin__disarm(fd) {
+    var i = 0
+    while i < len(m_netbin____efd) {
+        if m_netbin____efd[i] == int(fd) {
+            ffi_call(m_netbin__WS, "WSAEventSelect",[int(fd), 0, 0], "int",["int", "int", "int"])
+            ffi_call(m_netbin__K32, "CloseHandle",[m_netbin____eev[i]], "int",["int"])
+            m_netbin____eev[i] =- 1
+            return 0
+        }
+        set i = i + 1
+    }
+    return - 1
+}
+
+// 该 socket 现在有没有东西可读（0ms 等待事件）
+def m_netbin__can_read(fd) {
+    var i = 0
+    while i < len(m_netbin____efd) {
+        if m_netbin____efd[i] == int(fd) {
+            var w = ffi_call(m_netbin__K32, "WaitForSingleObject",[m_netbin____eev[i], 0], "int",["int", "int"])
+            return int(w) == 0
+        }
+        set i = i + 1
+    }
+    return false
+}
+
+// 非阻塞 accept：没新连接返回 0
+def m_netbin__accept_nb(lfd) {
+    var fd = m_netbin__sgn(ffi_call(m_netbin__WS, "accept",[int(lfd), 0, 0], "int",["int", "int", "int"]))
+    if fd < 0 {
+        return 0
+    }
+    m_netbin__arm(fd, 33)
+    return fd
+}
+
+// 非阻塞收：>0 收到字节数，0 对端已关，-1 暂时没数据
+def m_netbin__recv_some(fd, addr, max) {
+    var n = m_netbin__sgn(ffi_call(m_netbin__WS, "recv",[int(fd), int(addr), int(max), 0], "int",["int", "int", "int", "int"]))
+    if n < 0 {
+        return - 1
+    }
+    return n
+}
+
+// 发满 n 字节：send 可能只发一部分，这里循环补完；返回实际发出的字节数
+def m_netbin__send_all(fd, addr, n) {
+    var sent = 0
+    var total = int(n)
+    while sent < total {
+        var rc = m_netbin__sgn(m_netbin__send_buf(fd, int(addr) + sent, total - sent))
+        if rc <= 0 {
+            if m_netbin____dbg {
+                print("[nb] send rc=" + to_str(rc) + " err=" + to_str(m_netbin__sgn(ffi_call(m_netbin__WS, "WSAGetLastError",[], "int",[]))) + " 已发=" + to_str(sent) + "/" + to_str(total))
+            }
+            return sent
+        }
+        set sent = sent + rc
+    }
+    return sent
+}
+
+// 发文件（走 send_all，大图也不会半截）
+def m_netbin__send_file_all(fd, path) {
+    var wb = m_mem__alloc(2048)
+    m_netbin___wpath(wb, to_str(path))
+    var h = ffi_call(m_netbin__K32, "CreateFileW",[wb, 2147483648, 1, 0, 3, 128, 0], "int",["int", "int", "int", "int", "int", "int", "int"])
+    if h < 0 {
+        m_mem__free(wb)
+        return - 1
+    }
+    var n = ffi_call(m_netbin__K32, "GetFileSize",[h, 0], "int",["int", "int"])
+    var buf = m_mem__alloc(n + 1)
+    var got = m_mem__alloc(8)
+    ffi_call(m_netbin__K32, "ReadFile",[h, buf, n, got, 0], "int",["int", "int", "int", "int", "int"])
+    ffi_call(m_netbin__K32, "CloseHandle",[h], "int",["int"])
+    var rc = m_netbin__send_all(fd, buf, n)
+    m_mem__free(buf)
+    m_mem__free(got)
+    m_mem__free(wb)
+    return rc
+}
+
+// 毫秒级睡眠：事件循环空转时让出 CPU（Sleep(0) 表示只让出时间片）
+def m_netbin__sleep_ms(ms) {
+    ffi_call(m_netbin__K32, "Sleep",[int(ms)], "int",["int"])
+    return 0
+}
+
+// 把系统定时器精度抬到 1ms（Windows 默认 Sleep(1) 实际睡 15.6ms）
+// 服务端在 serve 开头 on=true，停机收尾时 on=false 归还
+def m_netbin__hi_res(on) {
+    var d = "C:/Windows/System32/winmm.dll"
+    if int(on) != 0 {
+        ffi_call(d, "timeBeginPeriod",[1], "int",["int"])
+    } else {
+        ffi_call(d, "timeEndPeriod",[1], "int",["int"])
+    }
+    return 0
+}
+
+// 单调毫秒（GetTickCount，开机以来；49.7 天回绕一次，用作间隔/限流足够）
+def m_netbin__tick_ms() {
+    return int(ffi_call(m_netbin__K32, "GetTickCount",[], "int",[]))
+}
+
+m_netbin__arm
+m_netbin__disarm
+m_netbin__debug
+m_netbin__hi_res
+m_netbin__can_read
+m_netbin__reuseaddr
+m_netbin__nonblock
+m_netbin__bind_nb
+m_netbin__accept_nb
+m_netbin__recv_some
+m_netbin__send_all
+m_netbin__send_file_all
+m_netbin__sleep_ms
+m_netbin__tick_ms
+m_netbin__connect
+m_netbin__append_text
+
+m_netbin__startup
+m_netbin__cleanup
+m_netbin__listen
+m_netbin__accept
+m_netbin__send_buf
+m_netbin__send_text
+m_netbin__send_text_fast
+m_netbin__u8len
+m_netbin__file_size
+m_netbin__send_file
+m_netbin__recv_to_file
+m_netbin__close_sock
+
+# ---- std.encoding（拍平自 impor\std\encoding.impor）----
+
+// std/encoding.impor — base64 / hex / URL 编码（纯 Impor，不用位运算以外的特性）
+// 注意：Impor 没有 `<<`/`>>` 运算符，这里用乘除 2 的幂等价实现。
+
+var m_encoding__B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+def m_encoding__base64_encode(s) {
+    var out = ""
+    var n = len(s)
+    var i = 0
+    while i + 2 < n {
+        var b0 = ord(s[i])
+        var b1 = ord(s[i + 1])
+        var b2 = ord(s[i + 2])
+        var v = b0 * 65536 + b1 * 256 + b2
+        out += m_encoding__B64[(int(v / 262144)) % 64]
+        out += m_encoding__B64[(int(v / 4096)) % 64]
+        out += m_encoding__B64[(int(v / 64)) % 64]
+        out += m_encoding__B64[v % 64]
+        set i = i + 3
+    }
+    var rest = n - i
+    if rest == 1 {
+        var v1 = ord(s[i]) * 65536
+        out += m_encoding__B64[(int(v1 / 262144)) % 64]
+        out += m_encoding__B64[(int(v1 / 4096)) % 64]
+        out += "=="
+    }
+    if rest == 2 {
+        var v2 = ord(s[i]) * 65536 + ord(s[i + 1]) * 256
+        out += m_encoding__B64[(int(v2 / 262144)) % 64]
+        out += m_encoding__B64[(int(v2 / 4096)) % 64]
+        out += m_encoding__B64[(int(v2 / 64)) % 64]
+        out += "="
+    }
+    return out
+}
+
+def m_encoding___b64_index(ch) {
+    var i = 0
+    while i < 64 {
+        if m_encoding__B64[i] == ch {
+            return i
+        }
+        set i = i + 1
+    }
+    return - 1
+}
+
+def m_encoding__base64_decode(s) {
+    var clean = ""
+    var i = 0
+    while i < len(s) {
+        var ch = s[i]
+        if ch != "=" and ch != "\n" and ch != "\r" {
+            if m_encoding___b64_index(ch) >= 0 {
+                clean += ch
+            }
+        }
+        set i = i + 1
+    }
+    var out = ""
+    var j = 0
+    while j + 3 < len(clean) {
+        var v = m_encoding___b64_index(clean[j]) * 262144
+        set v = v + m_encoding___b64_index(clean[j + 1]) * 4096
+        set v = v + m_encoding___b64_index(clean[j + 2]) * 64
+        set v = v + m_encoding___b64_index(clean[j + 3])
+        out += chr((int(v / 65536)) % 256)
+        out += chr((int(v / 256)) % 256)
+        out += chr(v % 256)
+        set j = j + 4
+    }
+    // 尾部 2~3 个字符（原串末尾带 = 补位）：补齐 0 再解出一个或两个字节
+    var rem = len(clean) - j
+    if rem >= 3 {
+        var w = m_encoding___b64_index(clean[j]) * 262144 + m_encoding___b64_index(clean[j + 1]) * 4096 + m_encoding___b64_index(clean[j + 2]) * 64
+        out += chr(int(w / 65536) % 256)
+        out += chr(int(w / 256) % 256)
+    }
+    if rem == 2 {
+        var x = m_encoding___b64_index(clean[j]) * 262144 + m_encoding___b64_index(clean[j + 1]) * 4096
+        out += chr(int(x / 65536) % 256)
+    }
+    return out
+}
+
+def m_encoding__to_hex(s) {
+    var out = ""
+    var i = 0
+    while i < len(s) {
+        var b = ord(s[i])
+        out += m_encoding___hex2(b)
+        set i = i + 1
+    }
+    return out
+}
+
+def m_encoding___hex2(b) {
+    var d = "0123456789abcdef"
+    return d[(int(b / 16)) % 16] + d[b % 16]
+}
+
+def m_encoding__from_hex(h) {
+    var out = ""
+    var i = 0
+    while i + 1 < len(h) {
+        var hi = m_encoding___hexval(h[i])
+        var lo = m_encoding___hexval(h[i + 1])
+        if hi < 0 {
+            return ""
+        }
+        if lo < 0 {
+            return ""
+        }
+        out += chr(hi * 16 + lo)
+        set i = i + 2
+    }
+    return out
+}
+
+def m_encoding___hexval(ch) {
+    var d = "0123456789abcdef"
+    var u = "0123456789ABCDEF"
+    var i = 0
+    while i < 16 {
+        if d[i] == ch {
+            return i
+        }
+        if u[i] == ch {
+            return i
+        }
+        set i = i + 1
+    }
+    return - 1
+}
+
+def m_encoding__url_encode(s) {
+    var out = ""
+    var i = 0
+    while i < len(s) {
+        var ch = s[i]
+        var b = ord(ch)
+        var safe = false
+        if b >= 48 and b <= 57 {
+            set safe = true
+        }
+        if b >= 65 and b <= 90 {
+            set safe = true
+        }
+        if b >= 97 and b <= 122 {
+            set safe = true
+        }
+        if ch == "-" or ch == "_" or ch == "." or ch == "~" {
+            set safe = true
+        }
+        if safe {
+            out += ch
+        } else {
+            out += "%" + m_encoding___hex2(b)
+        }
+        set i = i + 1
+    }
+    return out
+}
+
+m_encoding__base64_encode
+m_encoding__base64_decode
+m_encoding__to_hex
+m_encoding__from_hex
+m_encoding__url_encode
+
+# ---- std.bytes（拍平自 impor\std\bytes.impor）----
+
+// std/bytes.impor — 字节缓冲（纯 Impor，v5.11.0）
+//
+// 为什么这么设计：
+//   Impor 的字符串装不下 NUL，也不能直接表示任意二进制。但「0..255 的字符组成的字符串」
+//   本身就是一个天然的字节缓冲 —— 每个字符就是一个字节，len() 就是字节数，
+//   切片/拼接直接复用字符串能力，不需要任何运行时改动、不需要任何 C 绑定。
+//   于是：bytes 在本模块里 = 字节串（每个字符码点 0..255）。
+//
+// 能做什么：
+//   ✔ 正确地把中文/Emoji 编成 UTF-8 字节（不是把码点直接截断成 8 位）
+//   ✔ UTF-8 解码回文本（非法序列替换成 U+FFFD，不抛异常）
+//   ✔ hex / base64 / data URI 互转（图片可以直接内联进 HTML 显示）
+//   ✔ 字节级 len / get / slice / concat / 反转
+//   ✔ 文本安全检查（有没有 NUL、是不是合法 UTF-8）
+//
+// 不能做什么（照实写）：
+//   ✘ 不能把这些字节直接丢给 std/socket 的 send —— 绑定层是 cstr（strlen 截断、UTF-8 重编码），
+//     任意二进制会在第一个 NUL 处被切断。真正的二进制上线要等绑定层扩成 bytes 类型。
+//   ✘ 不能 fileread 一个 PNG 再当字节用 —— fileread 走文本路径，NUL 之后的内容会丢。
+//
+// 所以本模块的正确定位是：**编码层**。要发二进制，现在只有一条稳的路：
+//   小文件内联（data URI / hex 放 JSON 里交给前端自己还原），大文件交给 nginx 的静态目录。
+
+
+// ---------- 构造与基本操作 ----------
+
+// 整数数组 -> 字节串（每个元素取低 8 位）
+def m_bytes__from_ints(nums) {
+    var out = ""
+    var i = 0
+    while i < len(nums) {
+        out += chr(int(nums[i]) % 256)
+        set i = i + 1
+    }
+    return out
+}
+
+// 字节串 -> 整数数组
+def m_bytes__to_ints(b) {
+    var out = []
+    var i = 0
+    while i < len(b) {
+        out += [ord(b[i])]
+        set i = i + 1
+    }
+    return out
+}
+
+// 字节数（不是字符数：字节串里一个字符就是一个字节）
+def m_bytes__len_of(b) {
+    return len(b)
+}
+
+// 第 i 个字节（越界返回 -1，不抛异常，方便写扫描循环）
+def m_bytes__get(b, i) {
+    if i < 0 {
+        return - 1
+    }
+    if i >= len(b) {
+        return - 1
+    }
+    return ord(b[i])
+}
+
+// 切片：start 含、end 不含；自动夹到合法区间
+def m_bytes__slice(b, start, end) {
+    var s = int(start)
+    var e = int(end)
+    if s < 0 {
+        set s = 0
+    }
+    if e > len(b) {
+        set e = len(b)
+    }
+    if e <= s {
+        return ""
+    }
+    return strcut(b, s, e)
+}
+
+def m_bytes__concat(a, b) {
+    return a + b
+}
+
+// 反转字节序（小端/大端互转那种场景用）
+def m_bytes__reverse(b) {
+    var out = ""
+    var i = len(b) - 1
+    while i >= 0 {
+        out += b[i]
+        set i = i - 1
+    }
+    return out
+}
+
+// ---------- UTF-8 ----------
+
+// 文本 -> UTF-8 字节串（cp 按标准 1/2/3/4 字节规则编码）
+def m_bytes__utf8_encode(s) {
+    var out = ""
+    var i = 0
+    while i < len(s) {
+        var cp = ord(s[i])
+        if cp < 128 {
+            out += chr(cp)
+        } elif cp < 2048 {
+            out += chr(192 + int(cp / 64))
+            out += chr(128 + cp % 64)
+        } elif cp < 65536 {
+            out += chr(224 + int(cp / 4096))
+            out += chr(128 + int(cp / 64) % 64)
+            out += chr(128 + cp % 64)
+        } else {
+            out += chr(240 + int(cp / 262144))
+            out += chr(128 + int(cp / 4096) % 64)
+            out += chr(128 + int(cp / 64) % 64)
+            out += chr(128 + cp % 64)
+        }
+        set i = i + 1
+    }
+    return out
+}
+
+// UTF-8 字节串 -> 文本；非法序列替换成 U+FFFD，绝不抛异常（网络数据必须容错）
+def m_bytes__utf8_decode(b) {
+    var out = ""
+    var i = 0
+    var n = len(b)
+    while i < n {
+        var b0 = ord(b[i])
+        if b0 < 128 {
+            out += chr(b0)
+            set i = i + 1
+        } elif b0 >= 192 and b0 < 224 {
+            if i + 1 < n and ord(b[i + 1]) >= 128 and ord(b[i + 1]) < 192 {
+                var c2 =(b0 - 192) * 64 +(ord(b[i + 1]) - 128)
+                out += chr(c2)
+                set i = i + 2
+            } else {
+                out += chr(65533)
+                set i = i + 1
+            }
+        } elif b0 >= 224 and b0 < 240 {
+            if i + 2 < n and ord(b[i + 1]) >= 128 and ord(b[i + 1]) < 192 and ord(b[i + 2]) >= 128 and ord(b[i + 2]) < 192 {
+                var c3 =(b0 - 224) * 4096 +(ord(b[i + 1]) - 128) * 64 +(ord(b[i + 2]) - 128)
+                out += chr(c3)
+                set i = i + 3
+            } else {
+                out += chr(65533)
+                set i = i + 1
+            }
+        } elif b0 >= 240 and b0 < 248 {
+            if i + 3 < n and ord(b[i + 1]) >= 128 and ord(b[i + 1]) < 192 and ord(b[i + 2]) >= 128 and ord(b[i + 2]) < 192 and ord(b[i + 3]) >= 128 and ord(b[i + 3]) < 192 {
+                var c4 =(b0 - 240) * 262144 +(ord(b[i + 1]) - 128) * 4096 +(ord(b[i + 2]) - 128) * 64 +(ord(b[i + 3]) - 128)
+                out += chr(c4)
+                set i = i + 4
+            } else {
+                out += chr(65533)
+                set i = i + 1
+            }
+        } else {
+            out += chr(65533)
+            set i = i + 1
+        }
+    }
+    return out
+}
+
+def m_bytes__from_text(s) {
+    return m_bytes__utf8_encode(s)
+}
+
+def m_bytes__to_text(b) {
+    return m_bytes__utf8_decode(b)
+}
+
+// ---------- 检查 ----------
+
+// 是否含 NUL（含 NUL 就不能走 cstr 通道、也不能进 XML/JSON 的裸字符串）
+def m_bytes__has_nul(b) {
+    var i = 0
+    while i < len(b) {
+        if ord(b[i]) == 0 {
+            return true
+        }
+        set i = i + 1
+    }
+    return false
+}
+
+// 能不能安全当文本用：无 NUL + UTF-8 合法（解码后重新编码要逐字节一致）
+def m_bytes__is_text_safe(b) {
+    if m_bytes__has_nul(b) {
+        return false
+    }
+    return m_bytes__utf8_encode(m_bytes__utf8_decode(b)) == b
+}
+
+// ---------- hex / base64 / data URI ----------
+
+def m_bytes__to_hex(b) {
+    return m_encoding__to_hex(b)
+}
+
+def m_bytes__from_hex(h) {
+    return m_encoding__from_hex(h)
+}
+
+def m_bytes__to_base64(b) {
+    return m_encoding__base64_encode(b)
+}
+
+def m_bytes__from_base64(s) {
+    return m_encoding__base64_decode(s)
+}
+
+// 直接把字节内联成 data URI：小图片/图标可以塞进 HTML，不需要任何二进制传输通道
+//   html：<img src='" + data_uri("image/png", png_bytes) + "'>
+def m_bytes__data_uri(ctype, b) {
+    return "data:" + to_str(ctype) + ";base64," + m_bytes__to_base64(b)
+}
+
+// 字节的十六进制摘要（日志/调试用，不是哈希）
+def m_bytes__head_hex(b, max_bytes) {
+    var k = int(max_bytes)
+    if k > len(b) {
+        set k = len(b)
+    }
+    return m_bytes__to_hex(strcut(b, 0, k))
+}
+
+// ---------- 导出表 ----------
+m_bytes__from_ints
+m_bytes__to_ints
+m_bytes__len_of
+m_bytes__get
+m_bytes__slice
+m_bytes__concat
+m_bytes__reverse
+m_bytes__utf8_encode
+m_bytes__utf8_decode
+m_bytes__from_text
+m_bytes__to_text
+m_bytes__has_nul
+m_bytes__is_text_safe
+m_bytes__to_hex
+m_bytes__from_hex
+m_bytes__to_base64
+m_bytes__from_base64
+m_bytes__data_uri
+m_bytes__head_hex
+
+# ---- std.httpdbin（拍平自 impor\std\httpdbin.impor）----
+
+// std/httpdbin.impor — 纯 .impor 的 HTTP/1.1 服务：二进制 + keep-alive + 并发（v5.14.0）
+//
+// 为什么单独开一个而不改 std/httpd：
+//   std/httpd 走 bindings/socket，send 是 cstr —— 发不了图片；accept 是阻塞 + 每连接一个线程。
+//   这个版本把传输层换成 std/netbin（send(fd, addr, len)），于是：
+//     ① 二进制：静态资源直接 send_file_all，Content-Length 用真实字节数
+//     ② keep-alive：一条连接上连续处理多个请求，不再每请求重连
+//     ③ 并发：非阻塞 accept + 非阻塞 recv 的轮询事件循环，一条线程管 N 条连接，谁慢都拖不住别人
+//
+// 能力与限制（诚实写在这里）：
+//   - 头部仍落盘再 fileread 解析（FFI 取字段图省事）；但头部边界用原始字节扫描，不再依赖文本偏移
+//   - 管道化：keep-alive 上当前请求消费完，剩余报文搬回缓冲开头，下一轮接着解析（不再丢弃）
+//   - 二进制上传：非文本 Content-Type 的正文按原始字节直接落盘到 req["body_file"]，不过字符串往返
+//   - 限制：二进制正文只给到临时文件路径，运行时还不能把任意字节读成 Impor 数值数组
+
+
+var m_httpdbin____fds = []
+var m_httpdbin____tot = []
+var m_httpdbin____buf = []
+var m_httpdbin____file = []
+var m_httpdbin____idle = []
+var m_httpdbin____slots = 0
+var m_httpdbin____listen_fd = 0
+var m_httpdbin____served = 0
+var m_httpdbin____errors = 0
+var m_httpdbin____active = 0
+var m_httpdbin____closing = false
+var m_httpdbin____verbose = true
+var m_httpdbin____drop = 0
+var m_httpdbin____VER = "5.14.0"
+var m_httpdbin____cfg = { "max_conns": 12, "cap": 16384, "dumpdir": "apps/impor_httpbin/_live", "idle_ms": 8000, "sleep_ms": 1 }
+var m_httpdbin____mw = { "cors": false, "origin": "*", "limit_rps": 0, "logfile": "", "stopfile": "", "server": "Impor-httpdbin" }
+var m_httpdbin____rejected = 0
+var m_httpdbin____rps_sec = 0
+var m_httpdbin____rps_cnt = 0
+var m_httpdbin____t0 = 0
+var m_httpdbin____req_no = 0
+var m_httpdbin____last_stop_check = 0
+var m_httpdbin____router = nil
+var m_httpdbin____gc_last = 0
+
+var m_httpdbin____CODE_TEXT = { "200": "OK", "201": "Created", "204": "No Content", "301": "Moved Permanently",
+    "302": "Found", "304": "Not Modified", "400": "Bad Request", "401": "Unauthorized",
+    "403": "Forbidden", "404": "Not Found", "405": "Method Not Allowed", "408": "Request Timeout",
+    "413": "Payload Too Large", "415": "Unsupported Media Type", "429": "Too Many Requests",
+    "500": "Internal Server Error", "502": "Bad Gateway", "503": "Service Unavailable" }
+
+var m_httpdbin____MIME = { "html": "text/html; charset=utf-8", "htm": "text/html; charset=utf-8",
+    "css": "text/css; charset=utf-8", "js": "application/javascript; charset=utf-8",
+    "json": "application/json; charset=utf-8", "txt": "text/plain; charset=utf-8",
+    "svg": "image/svg+xml", "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg",
+    "gif": "image/gif", "webp": "image/webp", "ico": "image/x-icon", "wasm": "application/wasm",
+    "pdf": "application/pdf", "woff2": "font/woff2" }
+
+// ---------- 配置与统计 ----------
+
+def m_httpdbin__configure(d) {
+    for k in d {
+        m_httpdbin____cfg[to_str(k)] = d[k]
+    }
+    return m_httpdbin____cfg
+}
+
+// 薄中间件：一次声明，之后每个请求都过这四件事
+//   cors       : 允许跨域（预检 OPTIONS 直接 204，所有响应补 Access-Control-*）
+//   limit_rps  : 每秒请求上限（0 = 不限），超了回 429 + Retry-After
+//   logfile    : 访问日志落盘（"-" 或空 = 只打屏）
+//   stopfile   : 出现这个文件就优雅停机（等当前响应写完再退）
+//   server     : Server 响应头的名字
+def m_httpdbin__middleware(d) {
+    for k in d {
+        m_httpdbin____mw[to_str(k)] = d[k]
+    }
+    return m_httpdbin____mw
+}
+
+def m_httpdbin__set_verbose(on) {
+    set m_httpdbin____verbose = on
+    return m_httpdbin____verbose
+}
+
+def m_httpdbin__stats() {
+    return { "served": m_httpdbin____served, "errors": m_httpdbin____errors, "active": m_httpdbin____active, "slots": m_httpdbin____slots,
+        "closed": m_httpdbin____closing, "rejected": m_httpdbin____rejected, "uptime_ms": m_httpdbin___ms() - m_httpdbin____t0, "rps": m_httpdbin____rps_cnt }
+}
+
+def m_httpdbin__served() {
+    return m_httpdbin____served
+}
+
+def m_httpdbin__errors() {
+    return m_httpdbin____errors
+}
+
+def m_httpdbin__active() {
+    return m_httpdbin____active
+}
+
+def m_httpdbin__stop() {
+    set m_httpdbin____closing = true
+    return 0
+}
+
+// ---------- 小工具 ----------
+
+def m_httpdbin___ms() {
+    return m_netbin__tick_ms()
+}
+
+// ---------- 中间件本体 ----------
+
+// 一行日志：打屏 + 可选落盘。单行格式固定，方便 awk/grep
+def m_httpdbin__note(s) {
+    var line = to_str(now()) + " " + to_str(s)
+    if m_httpdbin____verbose {
+        print(line)
+    }
+    var lf = to_str(m_httpdbin____mw["logfile"])
+    if len(lf) > 0 {
+        m_netbin__append_text(lf, line + "\n")
+    }
+    return 0
+}
+
+// 每秒窗口限流：同一次开始里的第 N 个请求，超过 limit_rps 就 429
+def m_httpdbin___rate_ok() {
+    var lim = int(m_httpdbin____mw["limit_rps"])
+    if lim <= 0 {
+        return true
+    }
+    var sec = int(m_httpdbin___ms() / 1000)
+    if sec != m_httpdbin____rps_sec {
+        set m_httpdbin____rps_sec = sec
+        set m_httpdbin____rps_cnt = 0
+    }
+    set m_httpdbin____rps_cnt = m_httpdbin____rps_cnt + 1
+    return m_httpdbin____rps_cnt <= lim
+}
+
+// 给所有响应补 CORS 头（预检也走这里）
+def m_httpdbin___cors(resp, req) {
+    if !m_httpdbin____mw["cors"] {
+        return resp
+    }
+    var origin = to_str(m_httpdbin____mw["origin"])
+    if len(origin) == 0 {
+        set origin = "*"
+    }
+    var out = m_httpd__header(resp, "Access-Control-Allow-Origin", origin)
+    set out = m_httpd__header(out, "Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+    var reqh = trim(to_str(m_json__get(req["headers"], "access-control-request-headers", "")))
+    if len(reqh) == 0 {
+        set reqh = "Content-Type, Authorization"
+    }
+    set out = m_httpd__header(out, "Access-Control-Allow-Headers", reqh)
+    set out = m_httpd__header(out, "Access-Control-Max-Age", "600")
+    set out = m_httpd__header(out, "Vary", "Origin")
+    return out
+}
+
+// 预检请求不进路由，直接 204
+def m_httpdbin___preflight(req) {
+    if !m_httpdbin____mw["cors"] {
+        return nil
+    }
+    if to_str(req["method"]) != "OPTIONS" {
+        return nil
+    }
+    var resp = m_httpd__text(204, "")
+    return m_httpdbin___cors(resp, req)
+}
+
+def m_httpdbin___split(s, sep) {
+    var out = []
+    var m = len(sep)
+    if m == 0 {
+        return out
+    }
+    var start = 0
+    var i = 0
+    while i <= len(s) - m {
+        if strcut(s, i, i + m) == sep {
+            arrappend(out, strcut(s, start, i))
+            set start = i + m
+            set i = start
+        } else {
+            set i = i + 1
+        }
+    }
+    arrappend(out, strcut(s, start, len(s)))
+    return out
+}
+
+def m_httpdbin___hexval(ch) {
+    var c = ord(ch)
+    if c >= 48 and c <= 57 {
+        return c - 48
+    }
+    if c >= 97 and c <= 102 {
+        return c - 87
+    }
+    if c >= 65 and c <= 70 {
+        return c - 55
+    }
+    return - 1
+}
+
+def m_httpdbin___pct_byte(s, i) {
+    if i + 2 >= len(s) {
+        return - 1
+    }
+    if strcut(s, i, i + 1) != "%" {
+        return - 1
+    }
+    var h = m_httpdbin___hexval(strcut(s, i + 1, i + 2))
+    var l = m_httpdbin___hexval(strcut(s, i + 2, i + 3))
+    if h < 0 or l < 0 {
+        return - 1
+    }
+    return h * 16 + l
+}
+
+def m_httpdbin___decode(s, plus) {
+    var out = ""
+    var i = 0
+    while i < len(s) {
+        var ch = strcut(s, i, i + 1)
+        if ch == "%" {
+            var b0 = m_httpdbin___pct_byte(s, i)
+            if b0 < 0 {
+                set out = out + ch
+                set i = i + 1
+            } else {
+                if b0 >= 128 {
+                    var b1 = m_httpdbin___pct_byte(s, i + 3)
+                    if b0 >= 240 and b1 >= 128 {
+                        var b2 = m_httpdbin___pct_byte(s, i + 6)
+                        var b3 = m_httpdbin___pct_byte(s, i + 9)
+                        set out = out + chr((b0 - 240) * 262144 +(b1 - 128) * 4096 +(b2 - 128) * 64 +(b3 - 128))
+                        set i = i + 12
+                    } elif b0 >= 224 and b1 >= 128 {
+                        var c2 = m_httpdbin___pct_byte(s, i + 6)
+                        set out = out + chr((b0 - 224) * 4096 +(b1 - 128) * 64 +(c2 - 128))
+                        set i = i + 9
+                    } elif b0 >= 192 and b1 >= 128 {
+                        set out = out + chr((b0 - 192) * 64 +(b1 - 128))
+                        set i = i + 6
+                    } else {
+                        set out = out + ch
+                        set i = i + 1
+                    }
+                } else {
+                    set out = out + chr(b0)
+                    set i = i + 3
+                }
+            }
+        } else {
+            if plus and ch == "+" {
+                set out = out + " "
+            } else {
+                set out = out + ch
+            }
+            set i = i + 1
+        }
+    }
+    return out
+}
+
+def m_httpdbin___parse_qs(qs) {
+    var out = { }
+    if len(qs) == 0 {
+        return out
+    }
+    for pair in m_httpdbin___split(qs, "&") {
+        if len(pair) > 0 {
+            var eq = strfind(pair, "=")
+            if eq < 0 {
+                out[m_httpdbin___decode(pair, true)] = ""
+            } else {
+                out[m_httpdbin___decode(strcut(pair, 0, eq), true)] = m_httpdbin___decode(strcut(pair, eq + 1, len(pair)), true)
+            }
+        }
+    }
+    return out
+}
+
+def m_httpdbin___ext_of(path) {
+    var i = len(path) - 1
+    while i >= 0 {
+        var ch = strcut(path, i, i + 1)
+        if ch == "." {
+            return lower(strcut(path, i + 1, len(path)))
+        }
+        if ch == "/" or ch == "\\" {
+            return ""
+        }
+        set i = i - 1
+    }
+    return ""
+}
+
+def m_httpdbin___mime_of(path) {
+    return to_str(m_json__get(m_httpdbin____MIME, m_httpdbin___ext_of(path), "application/octet-stream"))
+}
+
+def m_httpdbin___code_text(code) {
+    return to_str(m_json__get(m_httpdbin____CODE_TEXT, to_str(code), "Status"))
+}
+
+// 发一段文本（走 send_all，长头部也不会半截）
+def m_httpdbin___send_text_all(fd, s) {
+    // 直发（cstr 一次性编码）：别用 mem.put_text，逐字节 memset 在解释器下是 1ms/字节。
+    // send 可能只收一部分（缓冲满），这里按 UTF-8 字节偏移切出剩余再发。
+    var total = m_netbin__u8len(s)
+    if total == 0 {
+        return 0
+    }
+    var sent = 0
+    var tries = 0
+    while sent < total and tries < 200 {
+        var rest = s
+        if sent > 0 {
+            set rest = m_httpdbin___u8_from(s, sent)
+        }
+        var rc = m_netbin__send_text_fast(fd, rest)
+        if rc <= 0 {
+            m_netbin__sleep_ms(1)
+            set tries = tries + 1
+        } else {
+            set sent = sent + rc
+            set tries = 0
+        }
+    }
+    return sent
+}
+
+// 从 UTF-8 字节偏移 byte_off 处切出后缀（按码点累加，不依赖逐字节写内存）
+def m_httpdbin___u8_from(s, byte_off) {
+    if int(byte_off) <= 0 {
+        return s
+    }
+    var n = len(s)
+    var acc = 0
+    var i = 0
+    while i < n {
+        if acc >= int(byte_off) {
+            return strcut(s, i, n)
+        }
+        var cp = ord(s[i])
+        if cp < 128 {
+            set acc = acc + 1
+        } else {
+            if cp < 2048 {
+                set acc = acc + 2
+            } else {
+                if cp < 65536 {
+                    set acc = acc + 3
+                } else {
+                    set acc = acc + 4
+                }
+            }
+        }
+        set i = i + 1
+    }
+    return ""
+}
+
+// ---------- 请求解析 ----------
+
+// 落盘后再读回来的文本会被 Python 的文本模式消掉 \r（universal newline），
+// 所以入口先统一成纯 \n，后面一律按 \n 解析。真正发出去的响应仍然用 \r\n。
+def m_httpdbin___tonl(s) {
+    var n = len(s)
+    var out = ""
+    var i = 0
+    while i < n {
+        var ch = strcut(s, i, i + 1)
+        if ch != "\r" {
+            set out = out + ch
+        }
+        set i = i + 1
+    }
+    return out
+}
+
+// 在原始接收缓冲里定位头部结束边界：返回「头部之后第一个字节」的偏移；-1 表示头部还没到齐。
+// 同时兼容 CRLF（\r\n\r\n）与 LF（\n\n）。请求行与头部是 ASCII，按字节扫即可，不必走文本往返。
+def m_httpdbin___raw_head_off(buf, tot) {
+    var b = int(buf)
+    var n = int(tot)
+    var i = 0
+    while i + 3 < n {
+        var c0 = m_mem__get8(b + i)
+        var c1 = m_mem__get8(b + i + 1)
+        if c0 == 13 and c1 == 10 and m_mem__get8(b + i + 2) == 13 and m_mem__get8(b + i + 3) == 10 {
+            return i + 4
+        }
+        if c0 == 10 and c1 == 10 {
+            return i + 2
+        }
+        set i = i + 1
+    }
+    return - 1
+}
+
+// 从原始接收缓冲的头部区间拼出 ASCII 文本：逐字节 get8 + chr，跳过 \r；
+// 头部是 ASCII，这样头部不再经过 fileread 文本往返（避免 \r 归一 / NUL 截断影响解析）。
+def m_httpdbin___head_str(buf, n) {
+    var b = int(buf)
+    var out = ""
+    var i = 0
+    while i < n {
+        var c = m_mem__get8(b + i)
+        if c != 13 {
+            set out = out + chr(c)
+        }
+        set i = i + 1
+    }
+    return out
+}
+
+// 只解析请求头（ASCII 文本）；正文是否到齐由调用方按字节数判断，这里不读正文、不做文本往返。
+// 返回 nil 表示报文不合法；reject 非 0 表示需要直接拒绝。
+def m_httpdbin___parse(head) {
+    var at = strfind(head, "\n\n")
+    if at < 0 {
+        return nil
+    }
+    var lines = m_httpdbin___split(strcut(head, 0, at), "\n")
+    if len(lines) < 1 {
+        return nil
+    }
+    var parts = m_httpdbin___split(lines[0], " ")
+    if len(parts) < 3 {
+        return nil
+    }
+    var method = upper(parts[0])
+    var target = parts[1]
+    var version = parts[2]
+    if version != "HTTP/1.1" and version != "HTTP/1.0" {
+        return nil
+    }
+    var headers = { }
+    var i = 1
+    while i < len(lines) {
+        var line = lines[i]
+        if len(line) > 0 {
+            var colon = strfind(line, ":")
+            if colon > 0 {
+                headers[lower(trim(strcut(line, 0, colon)))] = trim(strcut(line, colon + 1, len(line)))
+            }
+        }
+        set i = i + 1
+    }
+
+    var cl = 0
+    var cl_raw = trim(to_str(m_json__get(headers, "content-length", "")))
+    if len(cl_raw) > 0 {
+        try {
+            set cl = int(cl_raw)
+        } catch e {
+            return nil
+        }
+        if cl < 0 or cl > 1048576 {
+            return { "method": method, "version": version, "target": target, "headers": headers, "cl": cl, "reject": 413 }
+        }
+    }
+    if len(to_str(m_json__get(headers, "transfer-encoding", ""))) > 0 {
+        return { "method": method, "version": version, "target": target, "headers": headers, "cl": cl, "reject": 411 }
+    }
+
+    var raw_path = target
+    var query = ""
+    var qm = strfind(target, "?")
+    if qm >= 0 {
+        set raw_path = strcut(target, 0, qm)
+        set query = strcut(target, qm + 1, len(target))
+    }
+    var path = m_httpdbin___decode(raw_path, false)
+    if len(path) == 0 {
+        set path = "/"
+    }
+    return { "method": method, "path": path, "raw_path": raw_path, "query": m_httpdbin___parse_qs(query),
+        "raw_query": query, "headers": headers, "body": "", "form": { }, "body_file": "",
+        "version": version, "peer": "127.0.0.1", "params": { }, "pipelined": false,
+        "reject": 0, "partial": false, "cl": cl }
+}
+
+// ---------- 路由与派发 ----------
+
+def m_httpdbin___match(pattern, path) {
+    var ps = m_httpdbin___split(pattern, "/")
+    var xs = m_httpdbin___split(path, "/")
+    if len(ps) != len(xs) {
+        return nil
+    }
+    var out = { }
+    var i = 0
+    while i < len(ps) {
+        var seg = ps[i]
+        if strstart(seg, ":") {
+            out[strcut(seg, 1, len(seg))] = xs[i]
+        } else {
+            if seg != xs[i] {
+                return nil
+            }
+        }
+        set i = i + 1
+    }
+    return out
+}
+
+// 静态挂载：命中就返回「带 file 字段」的响应，由写出层用 send_file_all 发原始字节
+def m_httpdbin___static(r, path) {
+    for m in r["mounts"] {
+        var prefix = to_str(m["prefix"])
+        if strstart(path, prefix) {
+            var rel = strcut(path, len(prefix), len(path))
+            if strfind(rel, "..") >= 0 {
+                return m_httpd__text(403, "403 Forbidden：路径里不允许 ..")
+            }
+            var full = to_str(m["root"]) + "/" + rel
+            if !fileexists(full) {
+                return nil
+            }
+            return { "status": 200, "headers": { "Content-Type": m_httpdbin___mime_of(full) }, "body": "", "file": full }
+        }
+    }
+    return nil
+}
+
+def m_httpdbin__file_resp(status, path, ctype) {
+    return { "status": status, "headers": { "Content-Type": ctype }, "body": "", "file": path }
+}
+
+def m_httpdbin___dispatch(r, req) {
+    var path = to_str(req["path"])
+    var want = to_str(req["method"])
+    if want == "HEAD" {
+        set want = "GET"
+    }
+    var allowed = []
+    for rt in r["routes"] {
+        var params = m_httpdbin___match(to_str(rt["pattern"]), path)
+        if params != nil {
+            var m = to_str(rt["method"])
+            if m != want and m != "*" {
+                arrappend(allowed, m)
+            } else {
+                req["params"] = params
+                var h = rt["handler"]
+                try {
+                    var resp = h(req)
+                    if resp == nil {
+                        return m_httpd__text(500, "处理器返回了 nil")
+                    }
+                    return resp
+                } catch e {
+                    set m_httpdbin____errors = m_httpdbin____errors + 1
+                    return m_httpd__text(500, "处理器抛出异常：" + to_str(e.msg))
+                }
+            }
+        }
+    }
+    var st = m_httpdbin___static(r, path)
+    if st != nil {
+        return st
+    }
+    if len(allowed) > 0 {
+        var resp405 = m_httpd__header(m_httpd__text(405, "405 Method Not Allowed"), "Allow", strjoin(allowed, ", "))
+        return resp405
+    }
+    return m_httpd__notfound()
+}
+
+// ---------- 响应写出 ----------
+
+def m_httpdbin___keep_alive(req) {
+    if req["reject"] != 0 {
+        return false
+    }
+    var version = to_str(req["version"])
+    var conn = lower(to_str(m_json__get(req["headers"], "connection", "")))
+    if conn == "close" {
+        return false
+    }
+    if version == "HTTP/1.0" {
+        return conn == "keep-alive"
+    }
+    return true
+}
+
+def m_httpdbin___write(fd, req, resp) {
+    var code = int(m_json__get(resp, "status", 200))
+    var extra = m_json__get(resp, "headers", nil)
+    var ctype = "text/plain; charset=utf-8"
+    if extra != nil {
+        set ctype = to_str(m_json__get(extra, "Content-Type", ctype))
+    }
+    var body = to_str(m_json__get(resp, "body", ""))
+    var body_len = m_bytes__len_of(m_bytes__from_text(body))
+    var fpath = to_str(m_json__get(resp, "file", ""))
+    if len(fpath) > 0 {
+        var fs = m_netbin__file_size(fpath)
+        if fs >= 0 {
+            set body_len = fs
+        }
+    }
+    var keep = m_httpdbin___keep_alive(req)
+    var head = "HTTP/1.1 " + to_str(code) + " " + m_httpdbin___code_text(code) + "\r\n"
+    set head = head + "Server: Impor-httpdbin/" + m_httpdbin____VER + "\r\n"
+    set head = head + "Content-Type: " + ctype + "\r\n"
+    set head = head + "Content-Length: " + to_str(body_len) + "\r\n"
+    if keep {
+        set head = head + "Connection: keep-alive\r\n"
+    } else {
+        set head = head + "Connection: close\r\n"
+    }
+    if extra != nil {
+        for k in extra {
+            var kk = to_str(k)
+            if kk != "Content-Type" and kk != "Content-Length" {
+                set head = head + kk + ": " + to_str(extra[k]) + "\r\n"
+            }
+        }
+    }
+    set head = head + "\r\n"
+
+    if len(fpath) == 0 and to_str(req["method"]) != "HEAD" and body_len > 0 and body_len <= 8192 {
+        // 头和体合成一次 send：小响应少一次写入
+        m_httpdbin___send_text_all(fd, head + body)
+        set body = ""
+    } else {
+        m_httpdbin___send_text_all(fd, head)
+    }
+    if to_str(req["method"]) != "HEAD" {
+        if len(fpath) > 0 {
+            m_netbin__send_file_all(fd, fpath)
+        } else {
+            if len(body) > 0 {
+                m_httpdbin___send_text_all(fd, body)
+            }
+        }
+    }
+    return keep
+}
+
+// ---------- 连接槽 ----------
+
+def m_httpdbin___open_slot(i, fd) {
+    m_httpdbin____fds[i] = fd
+    m_httpdbin____tot[i] = 0
+    m_httpdbin____idle[i] = m_httpdbin___ms()
+}
+
+def m_httpdbin___close_slot(i) {
+    var fd = int(m_httpdbin____fds[i])
+    if fd > 0 {
+        m_netbin__disarm(fd)
+        m_netbin__close_sock(fd)
+    }
+    m_httpdbin____fds[i] = 0
+    m_httpdbin____tot[i] = 0
+}
+
+def m_httpdbin___reset_slot(i) {
+    m_httpdbin____tot[i] = 0
+    m_httpdbin____idle[i] = m_httpdbin___ms()
+}
+
+// 管道化：一条 keep-alive 连接上，当前请求已消费 consumed 字节，把剩余字节搬回缓冲开头，
+// 下一轮直接接着解析；没有剩余就清空。不再丢弃同一连接上后续请求的报文。
+def m_httpdbin___retain_slot(i, consumed) {
+    var tot = int(m_httpdbin____tot[i])
+    var left = tot - int(consumed)
+    if left < 0 {
+        set left = 0
+    }
+    if left > 0 {
+        m_mem__move(int(m_httpdbin____buf[i]), int(m_httpdbin____buf[i]) + int(consumed), left)
+    }
+    set m_httpdbin____tot[i] = left
+    m_httpdbin____idle[i] = m_httpdbin___ms()
+}
+
+// 一条连接上的一次读取尝试：返回 1=有进展，0=没数据，-1=连接已关
+// 内部按请求循环：缓冲里已经凑齐的下一段报文，本轮直接接着解析（HTTP 管道化），不等内核新数据。
+def m_httpdbin___pump_slot(i, r) {
+    var fd = int(m_httpdbin____fds[i])
+    var cap = int(m_httpdbin____cfg["cap"])
+    var dispatched = 0
+    var guard = 0
+    while guard < 8 {
+        set guard = guard + 1
+        var tot = int(m_httpdbin____tot[i])
+        if tot >= cap {
+            m_httpdbin___write(fd, { "method": "GET", "version": "HTTP/1.1", "headers": { }, "reject": 413 }, m_httpd__text(413, "413 Payload Too Large"))
+            set m_httpdbin____errors = m_httpdbin____errors + 1
+            m_httpdbin___close_slot(i)
+            return - 1
+        }
+
+        // 先在已有缓冲上按原始字节定位头部边界；定位不到说明头部还没到齐，去收新数据
+        var raw_off = m_httpdbin___raw_head_off(m_httpdbin____buf[i], tot)
+        var need_recv = false
+        var req = nil
+        var cl = 0
+        if raw_off < 0 {
+            set need_recv = true
+        } else {
+            var head = m_httpdbin___head_str(m_httpdbin____buf[i], raw_off)
+            req = m_httpdbin___parse(head)
+            if req == nil {
+                m_httpdbin___write(fd, { "method": "GET", "version": "HTTP/1.1", "headers": { }, "reject": 400 }, m_httpd__text(400, "400 报文不合法"))
+                set m_httpdbin____errors = m_httpdbin____errors + 1
+                m_httpdbin___close_slot(i)
+                return - 1
+            }
+            if int(req["reject"]) != 0 {
+                var code = int(req["reject"])
+                m_httpdbin___write(fd, req, m_httpd__text(code, to_str(code) + " " + m_httpdbin___code_text(code)))
+                set m_httpdbin____errors = m_httpdbin____errors + 1
+                m_httpdbin___close_slot(i)
+                return - 1
+            }
+            set cl = int(req["cl"])
+            if tot - raw_off < cl {
+                // 头部完整但正文还没到齐：去收新数据，下一轮再判
+                set need_recv = true
+            }
+        }
+
+        if need_recv {
+            var n = m_netbin__recv_some(fd, int(m_httpdbin____buf[i]) + tot, cap - tot)
+            if n == 0 {
+                m_httpdbin___close_slot(i)
+                return - 1
+            }
+            if n < 0 {
+                var idle = m_httpdbin___ms() - int(m_httpdbin____idle[i])
+                if idle > int(m_httpdbin____cfg["idle_ms"]) {
+                    m_httpdbin___close_slot(i)
+                    return - 1
+                }
+                if dispatched > 0 {
+                    return 1
+                }
+                return 0
+            }
+            set tot = tot + n
+            m_httpdbin____tot[i] = tot
+            continue
+        }
+
+        // 二进制上传：非文本 Content-Type 且带正文时，把原始字节直接落盘，正文不经过字符串往返；
+        // 处理器从 req["body_file"] 读这个临时文件，避免 NUL / 0xFF 字节被文本模式破坏。
+        var ctype = lower(to_str(m_json__get(req["headers"], "content-type", "")))
+        var textish = strfind(ctype, "text/") >= 0 or strfind(ctype, "x-www-form-urlencoded") >= 0 or strfind(ctype, "json") >= 0 or len(ctype) == 0
+        if !textish and cl > 0 {
+            var upath = to_str(m_httpdbin____cfg["dumpdir"]) + "/u" + to_str(i) + ".bin"
+            m_mem__save_buf(upath, int(m_httpdbin____buf[i]) + raw_off, cl)
+            req["body_file"] = upath
+            req["body"] = ""
+        } else if cl > 0 {
+            // 文本类正文（表单/JSON/纯文本）：临时落盘再以文本读回；这类正文不含 NUL，文本往返安全。
+            m_mem__save_buf(m_httpdbin____file[i], int(m_httpdbin____buf[i]) + raw_off, cl)
+            var bd = ""
+            try {
+                set bd = m_httpdbin___tonl(fileread(m_httpdbin____file[i]))
+            } catch e {
+                set bd = ""
+            }
+            req["body"] = bd
+            if strfind(ctype, "x-www-form-urlencoded") >= 0 {
+                req["form"] = m_httpdbin___parse_qs(bd)
+            }
+        }
+        req["head_off"] = raw_off
+        req["cl"] = cl
+
+        set m_httpdbin____req_no = m_httpdbin____req_no + 1
+
+        // 限流：超了就 429，带 Retry-After，并且不浪费一个槽位继续陪它
+        if !m_httpdbin___rate_ok() {
+            set m_httpdbin____rejected = m_httpdbin____rejected + 1
+            set m_httpdbin____errors = m_httpdbin____errors + 1
+            var r429 = m_httpd__header(m_httpd__text(429, "429 Too Many Requests"), "Retry-After", "1")
+            set r429 = m_httpdbin___cors(r429, req)
+            m_httpdbin___write(fd, req, r429)
+            m_httpdbin__note("限流 429 " + to_str(req["method"]) + " " + to_str(req["path"]))
+            m_httpdbin___close_slot(i)
+            return - 1
+        }
+
+        // 预检直接回，不进路由
+        var pre = m_httpdbin___preflight(req)
+        if pre != nil {
+            var kept = m_httpdbin___write(fd, req, pre)
+            m_httpdbin__note("OPTIONS " + to_str(req["path"]) + " → 204（预检）")
+            if kept {
+                m_httpdbin___retain_slot(i, raw_off + cl)
+                return 1
+            }
+            m_httpdbin___close_slot(i)
+            return - 1
+        }
+
+        var t0 = m_httpdbin___ms()
+        var resp = nil
+        try {
+            set resp = m_httpdbin___dispatch(r, req)
+        } catch e {
+            // 兜底：任何没被处理器自己接住的异常都变成 500，进程不倒
+            set m_httpdbin____errors = m_httpdbin____errors + 1
+            set resp = m_httpd__json_resp(500, { "ok": false, "error": to_str(e.msg), "path": to_str(req["path"]) })
+            m_httpdbin__note("未捕获异常 " + to_str(req["path"]) + "：" + to_str(e.msg))
+        }
+        if resp == nil {
+            set m_httpdbin____errors = m_httpdbin____errors + 1
+            set resp = m_httpd__json_resp(500, { "ok": false, "error": "处理器没有返回响应" })
+        }
+        set resp = m_httpdbin___cors(resp, req)
+        if to_str(m_json__get(resp, "status", 200)) != "204" {
+            set resp = m_httpd__header(resp, "X-Request-No", to_str(m_httpdbin____req_no))
+        }
+        var keep = m_httpdbin___write(fd, req, resp)
+        set m_httpdbin____served = m_httpdbin____served + 1
+        set dispatched = dispatched + 1
+        m_httpdbin__note(to_str(req["method"]) + " " + to_str(req["path"]) + " → "
+             + to_str(m_json__get(resp, "status", 0)) + " " + to_str(m_httpdbin___ms() - t0) + "ms")
+        if !keep {
+            m_httpdbin___close_slot(i)
+            return - 1
+        }
+        // 管道化：保留同一连接上还没消费的下一段报文；缓冲空了就结束本轮，还有就继续循环解析
+        m_httpdbin___retain_slot(i, raw_off + cl)
+        if int(m_httpdbin____tot[i]) == 0 {
+            return 1
+        }
+    }
+    return 1
+}
+
+// ---------- 主循环 ----------
+
+def m_httpdbin___accept_some() {
+    var got = 0
+    while got < 64 {
+        var i = 0
+        var free =- 1
+        while i < m_httpdbin____slots {
+            if int(m_httpdbin____fds[i]) == 0 {
+                set free = i
+                set i = m_httpdbin____slots
+            } else {
+                set i = i + 1
+            }
+        }
+        if free < 0 {
+            return got
+        }
+        var fd = m_netbin__accept_nb(m_httpdbin____listen_fd)
+        if fd == 0 {
+            return got
+        }
+        m_httpdbin___open_slot(free, fd)
+        set got = got + 1
+    }
+    return got
+}
+
+def m_httpdbin__serve(port, r) {
+    set m_httpdbin____router = r
+    set m_httpdbin____closing = false
+    set m_httpdbin____served = 0
+    set m_httpdbin____errors = 0
+    set m_httpdbin____active = 0
+    set m_httpdbin____t0 = m_httpdbin___ms()
+    set m_httpdbin____req_no = 0
+    set m_httpdbin____rejected = 0
+    set m_httpdbin____rps_sec = 0
+    set m_httpdbin____rps_cnt = 0
+    var rc = m_netbin__startup()
+    if rc != 0 {
+        print("WSAStartup 失败 rc=" + to_str(rc))
+        return - 1
+    }
+    var dir = to_str(m_httpdbin____cfg["dumpdir"])
+    filemkdir(dir)
+    set m_httpdbin____slots = int(m_httpdbin____cfg["max_conns"])
+    if m_httpdbin____slots < 1 {
+        set m_httpdbin____slots = 1
+    }
+    set m_httpdbin____fds = []
+    set m_httpdbin____tot = []
+    set m_httpdbin____buf = []
+    set m_httpdbin____file = []
+    set m_httpdbin____idle = []
+    var i = 0
+    while i < m_httpdbin____slots {
+        arrappend(m_httpdbin____fds, 0)
+        arrappend(m_httpdbin____tot, 0)
+        arrappend(m_httpdbin____buf, m_mem__alloc(int(m_httpdbin____cfg["cap"]) + 16))
+        arrappend(m_httpdbin____file, dir + "/c" + to_str(i) + ".req")
+        arrappend(m_httpdbin____idle, 0)
+        set i = i + 1
+    }
+
+    m_netbin__hi_res(true)
+    set m_httpdbin____listen_fd = m_netbin__bind_nb(port, 64)
+    if m_httpdbin____listen_fd < 0 {
+        print("bind 失败：" + to_str(m_httpdbin____listen_fd))
+        return - 2
+    }
+    if m_httpdbin____verbose {
+        print("httpdbin 监听 http://127.0.0.1:" + to_str(port) + "/（槽位 " + to_str(m_httpdbin____slots) + "）")
+    }
+
+    while !m_httpdbin____closing {
+        var got = m_httpdbin___accept_some()
+        var acts = 0
+        var i = 0
+        while i < m_httpdbin____slots {
+            if int(m_httpdbin____fds[i]) > 0 {
+                var rr = 0
+                try {
+                    set rr = m_httpdbin___pump_slot(i, r)
+                } catch e {
+                    // 兜底二号：连「槽位内部」出的事也不能带走整个进程
+                    set m_httpdbin____errors = m_httpdbin____errors + 1
+                    m_httpdbin__note("槽位异常 slot=" + to_str(i) + " 行" + to_str(e.line) + "：" + to_str(e.msg))
+                    m_httpdbin___close_slot(i)
+                    set rr =- 1
+                }
+                if rr != 0 {
+                    set acts = acts + 1
+                }
+            }
+            set i = i + 1
+        }
+        var act = 0
+        var j = 0
+        while j < m_httpdbin____slots {
+            if int(m_httpdbin____fds[j]) > 0 {
+                set act = act + 1
+            }
+            set j = j + 1
+        }
+        set m_httpdbin____active = act
+
+        // 安全点回收：本轮所有槽位处理器已返回，栈上无存活局部；每 250ms 跑一次标记-清扫
+        var gc_now = m_httpdbin___ms()
+        if gc_now - int(m_httpdbin____gc_last) > 250 {
+            set m_httpdbin____gc_last = gc_now
+            gc()
+        }
+
+        // 优雅停机：每 200ms 看一眼 stopfile，有就开始收尾（当前响应已经写完才会走到这里）
+        var sf = to_str(m_httpdbin____mw["stopfile"])
+        if len(sf) > 0 {
+            var nowms = m_httpdbin___ms()
+            if nowms - int(m_httpdbin____last_stop_check) > 200 {
+                set m_httpdbin____last_stop_check = nowms
+                if fileexists(sf) {
+                    m_httpdbin__note("检测到 stopfile，开始优雅停机")
+                    set m_httpdbin____closing = true
+                }
+            }
+        }
+        if acts == 0 {
+            m_netbin__sleep_ms(int(m_httpdbin____cfg["sleep_ms"]))
+        }
+    }
+
+    var k = 0
+    while k < m_httpdbin____slots {
+        m_httpdbin___close_slot(k)
+        set k = k + 1
+    }
+    m_netbin__close_sock(m_httpdbin____listen_fd)
+    set m_httpdbin____listen_fd = 0
+    m_netbin__cleanup()
+    m_netbin__hi_res(false)
+    if m_httpdbin____verbose {
+        print("httpdbin 已停机：共处理 " + to_str(m_httpdbin____served) + " 个请求，错误 " + to_str(m_httpdbin____errors) + " 次")
+    }
+    return m_httpdbin____served
+}
+
+# ---- 入口 ----
+
+// apps/impor_httpbin/server.impor — 二进制 + keep-alive + 并发 + 中间件 + 可运维（v5.13.0）
+//
+// 与 5.12 的 apps/impor_binhttp 的区别：
+//   5.12：阻塞单线程 accept，一个连接处理完才接下一个（够发二进制，但并发差）
+//   这里：非阻塞 + 多槽位事件循环 + keep-alive + 二进制，一套栈同时满足三件事
+//
+// 配置全部外置在 config.json：端口、槽位数、限流、CORS、日志文件、停机信号文件都在里面。
+// 运维入口：GET /healthz（探活）、GET /admin/stats（指标）、POST /admin/stop（优雅停机）
+
+
+var CFG_FILE = "apps/impor_httpbin/config.json"
+
+var DEFAULTS = { "port": 18101, "max_conns": 12, "cap": 16384, "idle_ms": 6000, "sleep_ms": 1,
+    "cors": true, "origin": "*", "limit_rps": 200,
+    "logfile": "apps/impor_httpbin/_live/access.log",
+    "stopfile": "apps/impor_httpbin/_live/stop.flag",
+    "static_root": "apps/impor_httpbin/public", "verbose": true }
+
+var CFG = DEFAULTS
+
+def load_cfg() {
+    try {
+        var text = fileread(CFG_FILE)
+        var d = m_json__try_parse(text)
+        if d != nil {
+            return m_json__merge(DEFAULTS, d)
+        }
+    } catch e {
+        print("没读到 " + CFG_FILE + "，用内置默认值（" + to_str(e.msg) + "）")
+    }
+    return DEFAULTS
+}
+
+def index(req) {
+    return m_httpd__html(200, "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><title>Impor httpdbin</title>"
+        + "<style>body{margin:0;background:#0f1420;color:#e8eefc;font-family:'Segoe UI',sans-serif;padding:32px}"
+        + "h1{font-size:22px;margin:0 0 6px}p{color:#93a3c0;font-size:13px}"
+        + "img{max-width:560px;border-radius:12px;border:1px solid #2a3a54;margin-top:12px}"
+        + ".ok{color:#86efac;font-family:Consolas,monospace;font-size:12px}</style></head><body>"
+        + "<h1>httpdbin：二进制 + keep-alive + 并发</h1>"
+        + "<p>这张图是 <code>send_file_all</code> 发的原始 PNG 字节，不是 base64。</p>"
+        + "<img src='/shot.png' alt='png'>"
+        + "<p class='ok'>同一套 netbin 传输层：图片走原字节，普通响应走文本，连接不断开。</p>"
+        + "<p class='ok'>中间件：日志 / 错误兜底 / 限流 / CORS 全在 std/httpdbin 里，应用只写路由。</p>"
+        + "</body></html>")
+}
+
+def health(req) {
+    var st = m_httpdbin__stats()
+    return m_httpd__json_resp(200, { "ok": true, "served": st["served"], "errors": st["errors"],
+        "active": st["active"], "rejected": st["rejected"], "uptime_ms": st["uptime_ms"] })
+}
+
+def admin_stats(req) {
+    var st = m_httpdbin__stats()
+    return m_httpd__json_resp(200, { "stats": st, "config": { "port": CFG["port"], "max_conns": CFG["max_conns"],
+        "limit_rps": CFG["limit_rps"], "cors": CFG["cors"], "cap": CFG["cap"] } })
+}
+
+def admin_stop(req) {
+    m_httpdbin__stop()
+    return m_httpd__json_resp(200, { "ok": true, "stopping": true })
+}
+
+def admin_mem(req) {
+    return m_httpd__json_resp(200, { "mem": mem() })
+}
+
+// 故意炸一个，用来验证「错误兜底」：返回 500 JSON，进程不倒
+def boom(req) {
+    var d = { "a": 1 }
+    return to_str(d["不存在"])
+}
+
+def bytes_bin(req) {
+    return m_httpdbin__file_resp(200, to_str(CFG["static_root"]) + "/bytes.bin", "application/octet-stream")
+}
+
+def shot(req) {
+    return m_httpdbin__file_resp(200, to_str(CFG["static_root"]) + "/shot.png", "image/png")
+}
+
+def echo(req) {
+    return m_httpd__json_resp(200, { "method": req["method"], "path": req["path"], "body": req["body"],
+        "chars": len(to_str(req["body"])) })
+}
+
+// 二进制上传验收：非文本正文被 httpdbin 按原始字节落到 req["body_file"]，这里回传文件大小。
+// 大小等于上传字节数（含 0x00 / 0xFF）即说明 NUL 没有被字符串路径截断。
+def upload(req) {
+    var fp = to_str(m_json__get(req, "body_file", ""))
+    if len(fp) == 0 {
+        return m_httpd__json_resp(400, { "ok": false, "error": "no body_file" })
+    }
+    var sz = filesize(fp)
+    return m_httpd__json_resp(200, { "ok": true, "size": sz, "path": fp })
+}
+
+def main() {
+    set CFG = load_cfg()
+    var r = m_httpd__router()
+    m_httpd__route(r, "GET", "/", index)
+    m_httpd__route(r, "GET", "/healthz", health)
+    m_httpd__route(r, "GET", "/bytes", bytes_bin)
+    m_httpd__route(r, "GET", "/shot.png", shot)
+    m_httpd__route(r, "POST", "/echo", echo)
+    m_httpd__route(r, "POST", "/upload", upload)
+    m_httpd__route(r, "GET", "/admin/stats", admin_stats)
+    m_httpd__route(r, "POST", "/admin/stop", admin_stop)
+    m_httpd__route(r, "GET", "/admin/mem", admin_mem)
+    m_httpd__route(r, "GET", "/debug/boom", boom)
+    m_httpd__mount(r, "/static", to_str(CFG["static_root"]))
+    m_httpdbin__configure({ "max_conns": CFG["max_conns"], "cap": CFG["cap"], "dumpdir": "apps/impor_httpbin/_live",
+        "idle_ms": CFG["idle_ms"], "sleep_ms": CFG["sleep_ms"] })
+    m_httpdbin__middleware({ "cors": CFG["cors"], "origin": CFG["origin"], "limit_rps": CFG["limit_rps"],
+        "logfile": CFG["logfile"], "stopfile": CFG["stopfile"] })
+    m_httpdbin__set_verbose(CFG["verbose"])
+    m_netbin__debug(CFG["verbose"])
+    print("启动 httpdbin，端口 " + to_str(CFG["port"]) + "（配置 " + CFG_FILE + "）")
+    m_httpdbin__serve(int(CFG["port"]), r)
+    print("已退出，共 " + to_str(m_httpdbin__served()) + " 个请求 / " + to_str(m_httpdbin__errors()) + " 次错误")
+}
+
+main()

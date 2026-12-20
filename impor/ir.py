@@ -133,16 +133,23 @@ class Instr:
 
 
 class IRFunction:
-    __slots__ = ("name", "params", "body", "lineno", "is_main", "is_method")
+    __slots__ = ("name", "params", "body", "lineno", "is_main", "is_method",
+                 "param_types", "ret_type", "ndefaults")
 
     def __init__(self, name, params=None, body=None, lineno=0, is_main=False,
-                 is_method=False):
+                 is_method=False, param_types=None, ret_type="", ndefaults=0):
         self.name = name
         self.params = list(params or [])
         self.body = list(body or [])
         self.lineno = int(lineno or 0)
         self.is_main = is_main
         self.is_method = is_method
+        # 形参/返回类型标注（未标注为 ""）。后端可以据此静态定类：
+        # `def describe(r: Rect)` 里的 r 就是 __m_shape_Rect 实例。
+        self.param_types = list(param_types or [])
+        self.ret_type = ret_type or ""
+        # 尾部带默认值的形参个数：闭包对象在运行时按它补缺省实参
+        self.ndefaults = int(ndefaults or 0)
 
 
 class IRClass:
@@ -776,6 +783,19 @@ class Evaluator:
             return lhs and rhs
         if op == "or":
             return lhs or rhs
+        # 位运算：IR 参考求值器必须和 C 后端/VM 同语义，否则对拍一跑就分叉。
+        if op in ("&", "|", "^", "<<", ">>"):
+            if not isinstance(lhs, int) or not isinstance(rhs, int):
+                raise IRError("位运算 %s 需要整数操作数" % op, code="IR3008")
+            if op == "&":
+                return lhs & rhs
+            if op == "|":
+                return lhs | rhs
+            if op == "^":
+                return lhs ^ rhs
+            if op == "<<":
+                return lhs << rhs
+            return lhs >> rhs
         raise IRError("未知运算符 %s" % op, code="IR3007")
 
 

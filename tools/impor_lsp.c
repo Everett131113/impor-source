@@ -27,6 +27,23 @@
 
 #include "front_core.h"
 
+/* 2026-12-19：把真实编译器的诊断接进编辑器。
+ * 以前这里只有 front_core.h 那套「容错解析」自己写的几句话
+ * （"未闭合的 {"、"冒号之后应为缩进块"），跟 imp.exe 说的不是一套话：
+ * 没有错误码、没有为什么/修复，而且同一个文件在两处报的位置都可能不同。
+ * 现在语法错一律以 imp_compile_set 为准（同一条码、同一个行号、同一段修复），
+ * 容错解析只留它擅长的：未使用变量这类 lint 提示。 */
+#include "../imporc_core/src/core/imp_diag.h"
+#include "../imporc_core/src/core/imp_catalog.h"
+#include "../imporc_core/src/core/imp_alloc.h"
+#include "../imporc_core/src/core/imp_gc.h"
+#include "../imporc_core/src/core/imp_obj.h"
+#include "../imporc_core/src/core/imp_int.h"
+#include "../imporc_core/src/core/imp_set.h"
+#include "../imporc_core/src/core/imp_vm.h"
+
+#include <string.h>
+
 /* ================= 最小 JSON（读参数用） ================= */
 
 typedef struct JV JV;
@@ -370,6 +387,9 @@ static void node_free(Node *n)
 
 static void build_lines(Doc *d);
 
+/* 定义在后面（诊断推送那一节），doc_parse 先用到 */
+static void core_diag_run(const char *src, int len);
+
 /* 解析当前文档：重置所有前端全局状态 */
 static void doc_parse(Doc *d)
 {
@@ -390,6 +410,9 @@ static void doc_parse(Doc *d)
     g_tp = 0;
     d->ast = parse_program();
     build_lines(d);
+    /* 容错解析之后跑一次真实编译器：拿它的码和行号，
+     * 容错解析只负责 AST（补全/跳转/大纲要用），不再负责说「哪里错了」。 */
+    core_diag_run(d->text, d->len);
 }
 
 static void doc_set_text(Doc *d, const char *text, int len)
@@ -644,36 +667,112 @@ static void doc_ensure(Doc *d)
 
 static void semantic_check(Doc *d);
 
+/* ================= 真实编译器的诊断 ================= */
+
+static ImpDiagSet g_cdiag;      /* 上一次 doc_parse 收到的编译诊断 */
+static int        g_cdiag_n;    /* 其中真正有错几条（0 = 编译干净） */
+static int        g_core_ready;
+
+/* 核心的一次性初始化：与 imp.exe 的初始化顺序一致。
+ * GC 给 8 MB，和命令行相同口径——LSP 是常驻进程，省这点内存没意义。 */
+static void core_diag_init(void)
+{
+    if (g_core_ready) return;
+    imp_alloc_init();
+    imp_gc_init(8u * 1024u * 1024u);
+    imp_obj_init();
+    imp_int_init();
+    imp_set_init();
+    imp_vm_init();
+    g_core_ready = 1;
+}
+
+static void core_diag_run(const char *src, int len)
+{
+    core_diag_init();
+    g_cdiag_n = 0;
+    if (len <= 0) return;
+    /* 收集模式下产出的字节码是半截的，不能执行；这里只要诊断。 */
+    imp_diag_collect(src, (size_t)len, &g_cdiag);
+    g_cdiag_n = g_cdiag.n;
+}
+
 /* ================= 诊断推送 ================= */
+
+/* 一条诊断写进 JSON 数组。行/列是 1 基字节位置（内核口径），
+ * 出口处一律换算成 LSP 要求的 0 基 UTF-16 —— 中文行不会错位。 */
+static void diag_emit(Buf *b, int *first, Doc *d, int line, int col,
+                      int eline, int ecol, int sev, const char *code, const char *msg)
+{
+    int l0, c0, el0, ec0;
+    if (line < 1) line = 1;
+    if (col < 1) col = 1;
+    if (eline < line) eline = line;
+    if (eline == line && ecol <= col) ecol = col + 1;
+    l0 = line - 1;
+    el0 = eline - 1;
+    c0 = b2u16(line_start(d, line), col - 1);
+    if (c0 < 0) c0 = 0;
+    ec0 = b2u16(line_start(d, eline), ecol - 1);
+    if (ec0 < 0) ec0 = 0;
+    if (el0 == l0 && ec0 <= c0) ec0 = c0 + 1;
+    if (!*first) buf_putc(b, ',');
+    *first = 0;
+    buf_puts(b, "{\"range\":{\"start\":{\"line\":");
+    buf_puti(b, l0);
+    buf_puts(b, ",\"character\":");
+    buf_puti(b, c0);
+    buf_puts(b, "},\"end\":{\"line\":");
+    buf_puti(b, el0);
+    buf_puts(b, ",\"character\":");
+    buf_puti(b, ec0);
+    buf_puts(b, "}},\"severity\":");
+    buf_puti(b, sev ? sev : 1);
+    if (code && code[0]) {
+        buf_puts(b, ",\"code\":");
+        buf_json(b, code, (int)strlen(code));
+    }
+    buf_puts(b, ",\"source\":\"impor\",\"message\":");
+    buf_json(b, msg, (int)strlen(msg));
+    buf_putc(b, '}');
+}
 
 static void publish_diags(Doc *d)
 {
     Buf b;
-    int i;
+    int i, first = 1;
     buf_init(&b);
     buf_puts(&b, "{\"uri\":");
     buf_json(&b, d->uri, (int)strlen(d->uri));
     buf_puts(&b, ",\"diagnostics\":[");
-    for (i = 0; i < g_ndiag; i++) {
-        int l0 = g_diags[i].line - 1;
-        int c0;
-        if (l0 < 0) l0 = 0;
-        c0 = b2u16(line_start(d, g_diags[i].line), g_diags[i].col - 1);
-        if (c0 < 0) c0 = 0;
-        if (i) buf_putc(&b, ',');
-        buf_puts(&b, "{\"range\":{\"start\":{\"line\":");
-        buf_puti(&b, l0);
-        buf_puts(&b, ",\"character\":");
-        buf_puti(&b, c0);
-        buf_puts(&b, "},\"end\":{\"line\":");
-        buf_puti(&b, l0);
-        buf_puts(&b, ",\"character\":");
-        buf_puti(&b, c0 + 1);
-        buf_puts(&b, "}},\"severity\":");
-        buf_puti(&b, g_diags[i].sev ? g_diags[i].sev : 1);
-        buf_puts(&b, ",\"source\":\"impor\",\"message\":");
-        buf_json(&b, g_diags[i].msg, (int)strlen(g_diags[i].msg));
-        buf_puts(&b, "}");
+
+    /* 有编译错误就以编译器为准：front_core 的容错解析这时只会重复报同一处，
+     * 而且措辞不同，两条并排出现等于让用户猜哪条是真的。 */
+    if (g_cdiag_n > 0) {
+        for (i = 0; i < g_cdiag.n; i++) {
+            const ImpDiag *g = &g_cdiag.it[i];
+            char msg[640];
+            snprintf(msg, sizeof msg, "[%s] %s\n为什么：%s\n修复：%s",
+                     g->code, g->what, g->why, g->fix);
+            diag_emit(&b, &first, d,
+                      g->line, g->col,
+                      g->end_line > 0 ? g->end_line : g->line,
+                      g->end_col,
+                      1, g->code, msg);
+        }
+    } else {
+        for (i = 0; i < g_ndiag; i++) {
+            const char *code = "";
+            if (g_diags[i].sev == 4 && strstr(g_diags[i].msg, "未被使用")) code = "E3101";
+            else {
+                ImpDiag probe;
+                memset(&probe, 0, sizeof probe);
+                if (imp_catalog_lookup(g_diags[i].msg, &probe)) code = probe.code;
+            }
+            diag_emit(&b, &first, d, g_diags[i].line, g_diags[i].col,
+                      0, 0, g_diags[i].sev ? g_diags[i].sev : 1,
+                      code, g_diags[i].msg);
+        }
     }
     buf_puts(&b, "]}");
     notify("textDocument/publishDiagnostics", b.p);

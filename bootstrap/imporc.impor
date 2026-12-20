@@ -24,6 +24,9 @@ var gfdflt = "|" # 5.19：形参默认值表，格式 |函数名#参数序号#C�
 var gtype = 0 # 1=标识符 2=数字 3=字符串 4=操作符 5=EOF 6=缩进增 7=缩进减
 var gvars = "" # 收集到的全局变量名（| 分隔）
 var gdecos = "" # 5.24：待应用的装饰器 C 表达式，换行分隔，后写的在前
+var gfp = ""   # 5.25：形参名表，格式 |函数名#p0#p1#|
+var gfkw = ""  # 5.25：**kwargs 参数名表，格式 |函数名#kw名|
+var gkwcnt = 0 # 5.25：mi_kw_build / mi_kw_pad 算出的最终实参个数
 # 5.18.13：转译输出不再用 Impor 字符串，改成运行库里的两段「可截断缓冲」
 #   seg 0 = 函数段（原 gfuncs），seg 1 = main 段（原 gout）
 # 追加摊还 O(1)、回退截断 O(1)，只有切片段 / 取成品文本时才物化一次。
@@ -1524,6 +1527,200 @@ def mi_lambda()
         return "({ Val *_lem" + to_str(gclos_seq) + "[" + to_str(capn) + "] = {" + env_ptrs2(caps, saved_caps) + "}; rt_fn_new(" + cname + ", _lem" + to_str(gclos_seq) + ", " + to_str(capn) + ", \"lambda\", " + to_str(lnp) + "); })"
     return "({ rt_fn_new(" + cname + ", 0, 0, \"lambda\", " + to_str(lnp) + "); })"
 
+def mi_item(s, idx, sep)
+    # 5.25：取 sep 分隔列表的第 idx 项，越界返回 ""。实参/形参名都靠它取。
+    var k = 0
+    var st = 0
+    var n = len(s)
+    while st <= n
+        var e = strfind(s, sep, st)
+        if e < 0
+            set e = n
+        if k == idx
+            return strcut(s, st, e)
+        set k = k + 1
+        set st = e + 1
+    return ""
+
+def mi_fp_of(fname)
+    # 5.25：形参名串，形如 "a#b#"；没有登记返回 ""。
+    var q = "|" + fname + "#"
+    var p = strfind(gfp, q, 0)
+    if p < 0
+        return ""
+    var s = p + len(q)
+    var e = strfind(gfp, "|", s)
+    if e < 0
+        return strcut(gfp, s, len(gfp))
+    return strcut(gfp, s, e)
+
+def mi_kw_of(fname)
+    # 5.25：**kwargs 的形参名；没有返回 ""。
+    var q = "|" + fname + "#"
+    var p = strfind(gfkw, q, 0)
+    if p < 0
+        return ""
+    var s = p + len(q)
+    var e = strfind(gfkw, "|", s)
+    if e < 0
+        return ""
+    return strcut(gfkw, s, e)
+
+def mi_np_of(fname)
+    # 5.25：形参个数（形参名串里 # 的个数）。
+    var names = mi_fp_of(fname)
+    var n = 0
+    var i = 0
+    while i < len(names)
+        if strcut(names, i, i + 1) == "#"
+            set n = n + 1
+        set i = i + 1
+    return n
+
+def mi_in_names(names, x)
+    # 5.25：x 是不是这个名字串里的某个形参名。
+    var n = 0
+    var i = 0
+    while i < len(names)
+        if strcut(names, i, i + 1) == "#"
+            set n = n + 1
+        set i = i + 1
+    var k = 0
+    while k < n
+        if mi_item(names, k, "#") == x
+            return 1
+        set k = k + 1
+    return 0
+
+def mi_kw_ahead(pos)
+    # 5.25：从标识符后的原文直接判断是不是关键字实参。跳过空白后若紧跟单个
+    # "="（不是 "=="），就是 name=value。不能先 parse_expr 再回看：f(x=1) 里
+    # 的 x 未必是已声明变量，先解析会报 E1008，把语法问题说成名字问题。
+    # 注意：gpos 是 gsrc 的偏移，不是 graw 的。带文件头（important<<...）或
+    # import 预处理过的源，graw 与 gsrc 长度不同，用 graw 会整体错位。
+    var n = gsrcn
+    var i = pos
+    while i < n
+        var ch = strcut(gsrc, i, i + 1)
+        if ch == " "
+            set i = i + 1
+        else
+            break
+    if i >= n
+        return 0
+    if strcut(gsrc, i, i + 1) != "="
+        return 0
+    if strcut(gsrc, i + 1, i + 2) == "="
+        return 0
+    return 1
+
+def mi_kw_pad(t, avals, narg)
+    # 5.25：给 **kwargs 函数补一个空字典，让 C 签名对齐。
+    var np = mi_np_of(t)
+    var outa = ""
+    var cnt = 0
+    var i = 0
+    while i < np
+        var v = ""
+        if i < narg
+            set v = mi_item(avals, i, "\n")
+        else
+            set v = mi_dsame(t, i)
+        if v == ""
+            mi_err("E2007", "调用 " + t + " 缺少第 " + to_str(i + 1) + " 个参数")
+            set gfail = true
+            return ""
+        if cnt > 0
+            set outa = outa + ", "
+        set outa = outa + v
+        set cnt = cnt + 1
+        set i = i + 1
+    if narg > np
+        mi_err("E2007", "调用 " + t + " 位置实参太多：形参 " + to_str(np) + " 个，却给了 " + to_str(narg) + " 个")
+        set gfail = true
+        return ""
+    if cnt > 0
+        set outa = outa + ", "
+    set outa = outa + "rt_dict_of(0)"
+    set cnt = cnt + 1
+    set gkwcnt = cnt
+    return outa
+
+def mi_kw_build(t, avals, kwnms, apos, narg)
+    # 5.25：关键字实参 → 位置实参。只在"直接调用本文件已知函数"时做，
+    # 因为形参名是编译期信息；动态调用（函数值）没有形参名可查，直接报错。
+    # 多出来的关键字实参：函数有 **kwargs 就收进字典，没有就是调用错误。
+    set gkwcnt = 0
+    if not is_func(t) or list_has(gvars, t) == 1
+        mi_err("E2002", "关键字实参只能用于直接调用本文件里的函数：" + t)
+        set gfail = true
+        return ""
+    var names = mi_fp_of(t)
+    var vkw = mi_kw_of(t)
+    var np = mi_np_of(t)
+    if apos > np
+        mi_err("E2007", "调用 " + t + " 位置实参太多：形参 " + to_str(np) + " 个，却给了 " + to_str(apos) + " 个")
+        set gfail = true
+        return ""
+    # 先校验"多余且对不上任何形参名"的关键字实参：没有 **kwargs 直接报错。
+    # 放在位置映射之前，否则 add(c=1) 会先报"缺少参数：a"，把真错误盖掉。
+    var jx = apos
+    while jx < narg
+        var knx = mi_item(kwnms, jx, "\n")
+        if len(knx) > 0 and mi_in_names(names, knx) == 0 and len(vkw) == 0
+            mi_err("E2007", "函数 " + t + " 没有名为 " + knx + " 的参数")
+            set gfail = true
+            return ""
+        set jx = jx + 1
+    var outa = ""
+    var cnt = 0
+    var i = 0
+    while i < np
+        var pn = mi_item(names, i, "#")
+        var v = ""
+        if i < apos
+            set v = mi_item(avals, i, "\n")
+        else
+            var j = apos
+            while j < narg
+                if mi_item(kwnms, j, "\n") == pn
+                    set v = mi_item(avals, j, "\n")
+                set j = j + 1
+            if v == ""
+                set v = mi_dsame(t, i)
+        if v == ""
+            mi_err("E2007", "调用 " + t + " 缺少参数：" + pn)
+            set gfail = true
+            return ""
+        if cnt > 0
+            set outa = outa + ", "
+        set outa = outa + v
+        set cnt = cnt + 1
+        set i = i + 1
+    if len(vkw) > 0
+        var dx = "({ Val _kwd = rt_dict_of(0);"
+        var j2 = apos
+        while j2 < narg
+            var kn = mi_item(kwnms, j2, "\n")
+            if len(kn) > 0 and mi_in_names(names, kn) == 0
+                set dx = dx + " rt_dict_set(_kwd, v_str(\"" + kn + "\"), " + mi_item(avals, j2, "\n") + ");"
+            set j2 = j2 + 1
+        set dx = dx + " _kwd; })"
+        if cnt > 0
+            set outa = outa + ", "
+        set outa = outa + dx
+        set cnt = cnt + 1
+    else
+        var j3 = apos
+        while j3 < narg
+            var kn3 = mi_item(kwnms, j3, "\n")
+            if len(kn3) > 0 and mi_in_names(names, kn3) == 0
+                mi_err("E2007", "函数 " + t + " 没有名为 " + kn3 + " 的参数")
+                set gfail = true
+                return ""
+            set j3 = j3 + 1
+    set gkwcnt = cnt
+    return outa
 def parse_primary0()
     var t = gtok
     # 这里在要「一个值」，却来了个语句关键字：表达式在这一行就断了。
@@ -1725,11 +1922,32 @@ def parse_primary0()
                         mi_skip_layout()
                         var args = ""
                         var narg = 0
+                        # 5.25：关键字实参。avals/kwnms 是逐项文本与名字（"\n" 分隔，
+                        # 名字为空表示位置实参），apos 是第一个关键字实参之前的位置实参个数。
+                        var avals = ""
+                        var kwnms = ""
+                        var apos = 0
+                        var anykw = 0
                         if gtok != ")"
                             while 1
+                                var thiskw = ""
+                                if gtype == 1 and mi_kw_ahead(gpos) == 1
+                                    set thiskw = gtok
+                                    scan()
+                                    scan()
+                                    mi_skip_layout()
+                                var one = parse_expr()
                                 if narg > 0
                                     set args = args + ", "
-                                set args = args + parse_expr()
+                                    set avals = avals + "\n"
+                                    set kwnms = kwnms + "\n"
+                                set args = args + one
+                                set avals = avals + one
+                                set kwnms = kwnms + thiskw
+                                if thiskw == ""
+                                    set apos = apos + 1
+                                else
+                                    set anykw = 1
                                 set narg = narg + 1
                                 if gtok == ","
                                     scan()
@@ -1738,6 +1956,17 @@ def parse_primary0()
                                     break
                         mi_skip_layout()
                         expect_op(")")
+                        if anykw == 1
+                            set args = mi_kw_build(t, avals, kwnms, apos, narg)
+                            set narg = gkwcnt
+                            if gfail
+                                return "v_null()"
+                        else
+                            if is_func(t) and list_has(gvars, t) == 0 and len(mi_kw_of(t)) > 0
+                                set args = mi_kw_pad(t, avals, narg)
+                                set narg = gkwcnt
+                                if gfail
+                                    return "v_null()"
                         if t == "len"
                             set base = "rt_len(" + args + ")"
                         else
@@ -6586,10 +6815,33 @@ def gen_stmt()
         var isva = 0 # 本函数是否声明了 *args
         var vaname = "" # *args 的名字
         var vanfixed = 0 # * 之前的位置参数个数
+        var fpnames = "" # 5.25：形参名串（a#b#），供关键字实参在调用点映射
+        var kwname = "" # 5.25：**kwargs 的形参名
         set glocals = ""
         set gdeclared = "|"
         if gtok != ")"
             while 1
+                if gtok == "**"
+                    # 5.25：**kwargs。必须最后一个，收的是"没对上任何形参名"的关键字实参
+                    # 组成的字典；调用点在编译期就把它拼好（见 mi_kw_build）。
+                    scan()
+                    if gtype != 1
+                        mi_err("E2101", "**kwargs 的参数名应为标识符")
+                        set gfail = true
+                        return false
+                    if list_has(gstmtkw, gtok) == 1
+                        mi_err("E2101", "参数名不能是关键字")
+                        set gfail = true
+                        return false
+                    set kwname = gtok
+                    set fplist = fplist + gtok + "|"
+                    set glocals = glocals + gtok + "|"
+                    scan()
+                    if gtok == ","
+                        mi_err("E2101", "**kwargs 必须放在参数表最后")
+                        set gfail = true
+                        return false
+                    break
                 if gtok == "*"
                     # 5.22：变长参数 *args，必须是最后一个形参。
                     scan()
@@ -6625,6 +6877,7 @@ def gen_stmt()
                 if nparam > 0
                     set params = params + ", "
                 set params = params + "Val p" + to_str(nparam)
+                set fpnames = fpnames + pname + "#"
                 set fplist = fplist + pname + "|"
                 set glocals = glocals + pname + "|"
                 set nparam = nparam + 1
@@ -6662,6 +6915,19 @@ def gen_stmt()
             # 变长函数的 C 签名只收一个数组：调用点用 rt_arr_of 把全部实参打包进来。
             # 位置参数和 *args 在函数体序言里从数组拆出来（见下面的拆包循环）。
             set params = "Val _va"
+        if kwname != ""
+            # 5.25：**kwargs 追加成最后一个 C 形参（一整本字典），位置参数序号不变。
+            if isva == 1
+                mi_err("E2101", "*args 与 **kwargs 不能同时用")
+                set gfail = true
+                return false
+            if nparam > 0
+                set params = params + ", "
+            set params = params + "Val _kw"
+            set nparam = nparam + 1
+            set gfkw = gfkw + "|" + fname + "#" + kwname + "|"
+        if len(fpnames) > 0
+            set gfp = gfp + "|" + fname + "#" + fpnames + "|"
         mi_skip_ret()
         gf_add(gf_take() + "static Val c_" + fname + "(" + params + ") {\n")
         if isva == 1
@@ -6675,10 +6941,16 @@ def gen_stmt()
                 set fbi3 = fbi3 + 1
             gf_add(gf_take() + "Val *l_" + vaname + " = rt_box_new(rt_slice(_va, v_int(" + to_str(vanfixed) + "), v_null(), v_null()));\n")
         else
+            # 5.25：**kwargs 那个字典形参叫 _kw，不是 p<N>，装盒循环要把它让开。
+            var flim = nparam
+            if kwname != ""
+                set flim = nparam - 1
             var fbi = 0
-            while fbi < nparam
+            while fbi < flim
                 gf_add(gf_take() + "Val *l_" + list_at(fplist, fbi) + " = rt_box_new(p" + to_str(fbi) + ");\n")
                 set fbi = fbi + 1
+        if kwname != ""
+            gf_add(gf_take() + "Val *l_" + kwname + " = rt_box_new(_kw);\n")
         set ginfunc = true
         var saved_decl = gdeclared
         set gdeclared = "|"
@@ -6727,6 +6999,11 @@ def gen_stmt()
                     set fmin = fi
                 set fdfl = fdfl + "    if (rt_argc <= " + to_str(fi) + ") args[" + to_str(fi) + "] = " + fdv + ";\n"
             set fi = fi + 1
+        if kwname != ""
+            # 5.25：动态调用可能不带字典——补一个空字典，并把 min_arity 让出一格。
+            if fmin == nparam
+                set fmin = nparam - 1
+            set fdfl = fdfl + "    if (rt_argc <= " + to_str(nparam - 1) + ") args[" + to_str(nparam - 1) + "] = rt_dict_of(0);\n"
         var fary = nparam
         if mi_va_nfixed(fname) >= 0
             # 5.22：变长函数没有固定形参表可展开 —— 适配层改成把 args[0..rt_argc) 打包成数组。
@@ -8975,6 +9252,14 @@ while gtype != 5
                     scan()
                     if gtok != ")"
                         while 1
+                            if gtok == "**"
+                                # 5.25：**kwargs 也是 C 签名里的一个 Val，先数进去，
+                                # 前向声明才能和定义对上（否则 C 报 conflicting types）。
+                                set np = np + 1
+                                scan()
+                                if gtype == 1
+                                    scan()
+                                break
                             if gtok == "*"
                                 # 5.22：变长参数。* 之前已数过的位置参数个数就是 nfixed。
                                 scan()

@@ -309,9 +309,16 @@ class TypeChecker:
             if len(ptypes) < len(node.params or []):
                 ptypes += [""] * (len(node.params or []) - len(ptypes))
             ret = normalize_type(getattr(node, "ret_type", ""))
+            nd = 0
+            _ds = list(getattr(node, "param_defaults", []) or [])
+            if _ds and len(_ds) == len(node.params or []) + 1:
+                _ds = _ds[1:]          # 方法：解析器多塞的 self 占位
+            while nd < len(_ds) and _ds[len(_ds) - 1 - nd] is not None:
+                nd += 1
             self._sigs.setdefault(node.name, {
                 "params": ptypes,
                 "ret": "?" if ret in tparams else ret,
+                "ndef": nd,
             })
             if tparams:
                 self._generics[node.name] = {"tparams": tparams, "raw": raw}
@@ -343,9 +350,16 @@ class TypeChecker:
                     elif vis == "protected":
                         info["protected"].add(st.name)
                     ptypes = [normalize_type(x) for x in (getattr(st, "param_types", []) or [])]
+                    nd = 0
+                    _ds = list(getattr(st, "param_defaults", []) or [])
+                    if _ds and len(_ds) == len(st.params or []) + 1:
+                        _ds = _ds[1:]
+                    while nd < len(_ds) and _ds[len(_ds) - 1 - nd] is not None:
+                        nd += 1
                     info["methods"][st.name] = {
                         "ret": normalize_type(getattr(st, "ret_type", "")),
                         "params": ptypes,
+                        "ndef": nd,
                         # 5.17.2：方法可能写 self 也可能不写，调用检查要看形参名才知道要不要跳过第 0 个
                         "pnames": [str(p) for p in (st.params or [])],
                     }
@@ -411,6 +425,11 @@ class TypeChecker:
         if isinstance(node, BinOp):
             lt = self._type_of(node.left, env)
             rt = self._type_of(node.right, env)
+            # 比较一律出 bool，跟操作数是什么类型无关。
+            # 少了这一条，1.5 == 1.5 会被推成 float，传给 def f(x: bool) 就误报类型错。
+            # and / or 不算：它们返回的是操作数本来的值，不是 bool。
+            if node.op in ("==", "!=", "<", ">", "<=", ">="):
+                return "bool"
             if node.op in ("+",) and (lt == "str" or rt == "str"):
                 return "str"
             if "float" in (lt, rt):
@@ -657,11 +676,18 @@ class TypeChecker:
         if not sig:
             return
         params = sig["params"][off:]
-        if params and len(node.args) + extra_args != len(params):
+        ndef = int(sig.get("ndef", 0) or 0)
+        if not (0 <= off <= len(sig["params"])):
+            ndef = 0
+        if ndef > len(params):
+            ndef = len(params)
+        need = len(params) - ndef
+        given = len(node.args) + extra_args
+        if params and not (need <= given <= len(params)):
             self.issues.append(TypeIssue(
                 node.lineno, node.col or 1, "arg-count",
                 "%s 需要 %d 个参数，实际 %d 个" % (
-                    label, len(params), len(node.args) + extra_args)))
+                    label, len(params), given)))
         for i, arg in enumerate(node.args):
             idx = i + extra_args
             if idx >= len(params):

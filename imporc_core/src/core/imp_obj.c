@@ -401,6 +401,21 @@ size_t imp_dict_obj_len(ImpV dict)
     return imp_dict_size(&d->d);
 }
 
+/* 按插入序遍历字典对象：给"字典相等"用。
+ * 只暴露迭代，不暴露 ImpDictO —— 外面不需要知道 items/index 两层布局。 */
+int imp_dict_obj_key_at(ImpV dict, size_t *cur,
+                        const char **key, size_t *klen, ImpV *val)
+{
+    ImpDictO *d;
+    int64_t v = 0;
+    if (!imp_v_is_ptr(dict) || !cur) return 0;
+    d = (ImpDictO *)imp_v_as_ptr(dict);
+    if (imp_obj_of(d)->type != IMP_OT_DICT) return 0;
+    if (!imp_dict_iter(&d->d, cur, key, klen, &v)) return 0;
+    if (val) *val = (ImpV)(uint64_t)v;
+    return 1;
+}
+
 /* ================= 类与实例 ================= */
 
 static void class_trace(ImpObj *o, void (*mark)(ImpV))

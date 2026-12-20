@@ -200,7 +200,7 @@ DLL 只在首次使用时编一次，落在 `~/.impor/fastvm/fastvm64_1.dll`。�
 ## 六、复现与回退
 
 ```powershell
-cd "C:\Users\41482\Desktop\总Impor文件\关于Impor\Impor 5.17.0"
+cd "C:\Users\41482\Desktop\Impor_Master_Files\About_Impor\Impor 5.17.0"
 
 # 整份基准（9 轮中位/最快/最慢 + 三段分节）
 & "D:\编程软件\python3.11\python.exe" tools\_interp_speed.py 9

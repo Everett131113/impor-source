@@ -13,7 +13,7 @@
 ## 跑起来
 
 ```bat
-cd /d "C:\Users\41482\Desktop\总Impor文件\ImporWorkAI\Impor 5.2.0"
+cd /d "C:\Users\41482\Desktop\Impor_Master_Files\ImporWorkAI\Impor 5.2.0"
 python Impor.py run apps\impor_httpd\server.impor 8080
 ```
 

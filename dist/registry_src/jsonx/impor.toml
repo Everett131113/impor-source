@@ -1,0 +1,8 @@
+[project]
+name = "jsonx"
+version = "0.1.0"
+description = "JSON 便捷层：安全取键、列键、存在性判断，坏输入返回默认值而不是崩"
+tags = ["json", "data", "parse"]
+entry = "jsonx.impor"
+
+[dependencies]

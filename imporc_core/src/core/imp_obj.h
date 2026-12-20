@@ -80,6 +80,9 @@ int  imp_dict_obj_set(ImpV dict, const char *key, size_t klen, ImpV val);
 int  imp_dict_obj_get(ImpV dict, const char *key, size_t klen, ImpV *out);
 int  imp_dict_obj_del(ImpV dict, const char *key, size_t klen);
 size_t imp_dict_obj_len(ImpV dict);
+/* 按插入序遍历：*cur 初值 0，取到一项返回 1；用于字典的深比较 */
+int  imp_dict_obj_key_at(ImpV dict, size_t *cur,
+                         const char **key, size_t *klen, ImpV *val);
 
 /* ---------------- 类与实例 ---------------- */
 

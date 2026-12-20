@@ -389,10 +389,16 @@ def _render_exc(e, src_lines=None, head_skip=0, filename=None):
     if isinstance(e, ImporException):
         ln = (e.lineno or 0) + head_skip
         col = getattr(e, "col", 0) or 0
-        msg = f"{e.name}: {e.msg}" + ("" if dbg else "\n（设 IMPOR_DEBUG=1 可查看完整调试栈）")
-        return render_diagnostic("运行错误", msg, ln, col, src_lines,
-                                 filename=filename or getattr(e, "filename", None),
-                                 subject=e.name, context=1)
+        # 调试提示不能拼进消息里：消息要整条过一遍词表翻译，
+        # 尾巴上挂一句中文会让整条翻译作废（英文模式下消息直接被清空）。
+        msg = f"{e.name}: {e.msg}"
+        out = render_diagnostic("运行错误", msg, ln, col, src_lines,
+                                filename=filename or getattr(e, "filename", None),
+                                subject=e.name, context=1)
+        if not dbg:
+            out += "\n" + ("(set IMPOR_DEBUG=1 for the full stack)" if lang.is_en()
+                           else "（设 IMPOR_DEBUG=1 可查看完整调试栈）")
+        return out
     # 其他 Python 异常（内部 bug / 未包装）：不泄露内部堆栈
     hint = "" if dbg else "（设 IMPOR_DEBUG=1 可查看完整调试栈）"
     if lang.is_en():
@@ -403,7 +409,11 @@ def _render_exc(e, src_lines=None, head_skip=0, filename=None):
 def _read_source(path):
     if not os.path.exists(path):
         raise FileNotFoundError(f"文件不存在: {path}")
-    with open(path, "r", encoding="utf-8") as f:
+    # 用 utf-8-sig：Windows 记事本、PowerShell 5 的 Out-File、Set-Content -Encoding utf8
+    # 写出的 UTF-8 常带 BOM（EF BB BF）。BOM 混进生成的 .c 就是
+    # `error: stray '\357' in program`，用户只看到一句无头错误、指向缓存的临时文件。
+    # 源文件在入口统一剥掉，后端不各自处理（无 BOM 时 utf-8-sig 与 utf-8 等价）。
+    with open(path, "r", encoding="utf-8-sig") as f:
         return f.read()
 
 
@@ -698,6 +708,16 @@ def _native_product(fname, src, ast, opt, backend="fast", cc_choice=None, verbos
         _err("[native] 编译失败（%s 后端），改用下一档：%s"
              % (backend, first[0] if first else "退出码 %d" % p.returncode))
         if keep_c:
+            # 编译器吐的第一行常常只给文件名:行:列，看不到出错的 C 是什么样。
+            # 设 IMPOR_KEEP_FAILED_C=<路径> 就把失败的那份 .c 留在那里，便于定位。
+            keep_to = os.environ.get("IMPOR_KEEP_FAILED_C", "").strip()
+            if keep_to:
+                try:
+                    import shutil
+                    shutil.copyfile(cpath, keep_to)
+                    _err("[native] 失败现场已保留：%s" % keep_to)
+                except OSError:
+                    note_swallowed("keep failed c")
             try:
                 os.unlink(cpath)
             except OSError:
@@ -4407,9 +4427,9 @@ def cmd_native(args):
         if not _type_gate(source, fname, "native"):
             return EXIT_SYNTAX
         if elf_mode:
-            data = build_elf_from_source(source, os.path.basename(fname))
+            data = build_elf_from_source(source, fname)
         else:
-            data = build_exe_from_source(source, os.path.basename(fname))
+            data = build_exe_from_source(source, fname)
     except ImporException as e:
         _err(_render_exc(e, source.splitlines() if source else None))
         return EXIT_RUNTIME

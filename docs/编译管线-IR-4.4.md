@@ -91,7 +91,7 @@ AST ──lower──▶ IR（三地址码） ──┬── impor ir        �
 ## 五、验收（本机实测）
 
 ```powershell
-cd 'C:\Users\41482\Desktop\总Impor文件\关于Impor\Impor 4.0.0'
+cd 'C:\Users\41482\Desktop\Impor_Master_Files\About_Impor\Impor 4.0.0'
 py -3 -m unittest tests.test_ir -v      # 12 项，1.1 s
 ```
 

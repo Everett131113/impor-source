@@ -164,11 +164,16 @@ _UNSUP_NODE = {
 # ---------------- C 运行库（内嵌到每个编译产物） ----------------
 def _load_runtime_c():
     """优先读取随包分发的 impor/c_runtime.c（与 C 编译器 imporc 共享同一运行时），
-    文件缺失时回退内嵌副本。"""
+    文件缺失时回退内嵌副本。
+
+    用 utf-8-sig：这份 .c 是运行库本体，谁来编辑都可能存成带 BOM 的 UTF-8
+    （Windows 记事本默认就加）。BOM 会原样落进每个编译产物的第 39 行，
+    变成 `error: stray '\357' in program`，而用户看到的只是"编译失败"。
+    """
     try:
         here = os.path.dirname(os.path.abspath(__file__))
-        with open(os.path.join(here, "c_runtime.c"), "r", encoding="utf-8") as f:
-            return f.read()
+        with open(os.path.join(here, "c_runtime.c"), "r", encoding="utf-8-sig") as f:
+            return f.read().lstrip("\ufeff")
     except OSError:
         return _RUNTIME_C_EMBEDDED
 

@@ -65,7 +65,11 @@ static const char *const g_pk_names[] = {
     "split", "split_lines", "count_sub", "list_has",
     "any", "all", "enumerate", "take", "drop",
     /* 排序 / 查找 / 摘要 4 */
-    "sorted", "sorted_desc", "index_of", "hash"
+    "sorted", "sorted_desc", "index_of", "hash",
+    /* 输出段缓冲 7（5.19：自举编译器 bootstrap/imporc.impor 一进来就要，缺了直接 NameError） */
+    "sbadd", "sblen", "sbtrunc", "sbcut", "sbins", "sbtext", "sbset",
+    /* 进程 1（5.19：imporc build/run 的收尾三调用都靠它） */
+    "system"
 };
 
 #define PK_COUNT ((int)(sizeof(g_pk_names) / sizeof(g_pk_names[0])))
@@ -2027,6 +2031,207 @@ static ImpV pk_sorted_desc(ImpV *a, int n);
 static ImpV pk_index_of(ImpV *a, int n);
 static ImpV pk_hash(ImpV *a, int n);
 
+/* ---------------- 输出段缓冲 sb*（7 个） ----------------
+ *
+ * 口径来源：impor/c_runtime.c 的 rt_sbadd / rt_sblen / rt_sbtrunc / rt_sbcut /
+ * rt_sbins / rt_sbtext / rt_sbset，逐条对齐。
+ *
+ * 为什么必须有：bootstrap/imporc.impor 用 sb* 攒 C 源码段（追加摊还 O(1)、
+ * 截断只改长度），代替 `s = s + x` 那种在几十万字符上退化成 O(n²) 的写法。
+ * 这组内建原来只存在于**自举产物的 C 运行时**里，VM 侧一个都没有 ——
+ * 于是自举编译器在 VM 上第 8204 行就 `NameError: sbtrunc`，永远跑不到后面。
+ *
+ * 口径细节：
+ *   - 下标一律**字节偏移**，和 sblen 返回的字节数同一套（不是 strcut 的字符下标）。
+ *   - 缓冲号只认 0/1，其它一律当 0（与 rt_sb_get 一致，不报错）。
+ *   - 缓冲在 C 侧 malloc，不进 GC 堆：它是编译器自己的状态，不该被 gc() 收走。
+ */
+typedef struct { char *buf; size_t len; size_t cap; } PkSb;
+static PkSb g_pk_sb[2];
+
+static PkSb *pk_sb_of(ImpV v)
+{
+    long long k = pk_i64(v, "sb");
+    if (k < 0 || k > 1) k = 0;
+    return &g_pk_sb[k];
+}
+
+static int pk_sb_grow(PkSb *b, size_t need)
+{
+    size_t nc;
+    char *nb;
+    if (b->cap >= need) return 0;
+    nc = b->cap ? b->cap : 16384;
+    while (nc < need) nc *= 2;
+    nb = (char *)realloc(b->buf, nc);
+    if (!nb) return -1;
+    b->buf = nb;
+    b->cap = nc;
+    return 0;
+}
+
+static ImpV pk_sbadd(ImpV *a, int n)
+{
+    PkSb *b;
+    const char *s;
+    size_t len;
+    if (n < 2) {
+        PK_VAL_ERR("sbadd 要 (缓冲号, 字符串) 两个参数。", "写成 sbadd(0, \"x\")。", "sbadd() 参数不足");
+        return imp_v_nil();
+    }
+    b = pk_sb_of(a[0]);
+    s = pk_str(a[1], &len, "sbadd");
+    if (len == 0) return imp_v_int((int32_t)b->len);
+    if (pk_sb_grow(b, b->len + len + 1)) {
+        PK_VAL_ERR("缓冲扩容失败：内存不够。", "把大段文本分多次 flush 出去。", "sbadd() realloc 失败");
+        return imp_v_nil();
+    }
+    memcpy(b->buf + b->len, s, len);
+    b->len += len;
+    b->buf[b->len] = '\0';
+    return imp_v_int((int32_t)b->len);
+}
+
+static ImpV pk_sblen(ImpV *a, int n)
+{
+    (void)n;
+    if (n < 1) return imp_v_int(0);
+    return imp_v_int((int32_t)pk_sb_of(a[0])->len);
+}
+
+static ImpV pk_sbtrunc(ImpV *a, int n)
+{
+    PkSb *b;
+    long long k;
+    if (n < 2) {
+        PK_VAL_ERR("sbtrunc 要 (缓冲号, 长度) 两个参数。", "写成 sbtrunc(0, 0) 清空。", "sbtrunc() 参数不足");
+        return imp_v_nil();
+    }
+    b = pk_sb_of(a[0]);
+    k = pk_i64(a[1], "sbtrunc");
+    if (k < 0) k = 0;
+    if ((size_t)k < b->len) {
+        b->len = (size_t)k;
+        if (b->buf) b->buf[b->len] = '\0';
+    }
+    return imp_v_int((int32_t)b->len);
+}
+
+static ImpV pk_sbcut(ImpV *a, int n)
+{
+    PkSb *b;
+    long long x, y;
+    if (n < 3) {
+        PK_VAL_ERR("sbcut 要 (缓冲号, 起, 止) 三个参数。", "写成 sbcut(0, 0, sblen(0)) 取全文。", "sbcut() 参数不足");
+        return imp_str_new("", 0);
+    }
+    b = pk_sb_of(a[0]);
+    x = pk_i64(a[1], "sbcut");
+    y = pk_i64(a[2], "sbcut");
+    if (x < 0) x = 0;
+    if (y > (long long)b->len) y = (long long)b->len;
+    if (x >= y) return imp_str_new("", 0);
+    return imp_str_new(b->buf + x, (size_t)(y - x));
+}
+
+static ImpV pk_sbins(ImpV *a, int n)
+{
+    PkSb *b;
+    long long p;
+    const char *s;
+    size_t len;
+    if (n < 3) {
+        PK_VAL_ERR("sbins 要 (缓冲号, 位置, 字符串) 三个参数。", "写成 sbins(0, sblen(0), \"x\")。", "sbins() 参数不足");
+        return imp_v_nil();
+    }
+    b = pk_sb_of(a[0]);
+    p = pk_i64(a[1], "sbins");
+    s = pk_str(a[2], &len, "sbins");
+    if (len == 0) return imp_v_int((int32_t)b->len);
+    if (p < 0) p = 0;
+    if ((size_t)p > b->len) p = (long long)b->len;
+    if (pk_sb_grow(b, b->len + len + 1)) {
+        PK_VAL_ERR("缓冲扩容失败：内存不够。", "分段插入，别一次性插很大的串。", "sbins() realloc 失败");
+        return imp_v_nil();
+    }
+    memmove(b->buf + p + len, b->buf + p, b->len - (size_t)p);
+    memcpy(b->buf + p, s, len);
+    b->len += len;
+    b->buf[b->len] = '\0';
+    return imp_v_int((int32_t)b->len);
+}
+
+static ImpV pk_sbtext(ImpV *a, int n)
+{
+    PkSb *b;
+    if (n < 1) return imp_str_new("", 0);
+    b = pk_sb_of(a[0]);
+    if (b->len == 0 || !b->buf) return imp_str_new("", 0);
+    return imp_str_new(b->buf, b->len);
+}
+
+static ImpV pk_sbset(ImpV *a, int n)
+{
+    PkSb *b;
+    const char *s;
+    size_t len;
+    if (n < 2) {
+        PK_VAL_ERR("sbset 要 (缓冲号, 字符串) 两个参数。", "写成 sbset(0, \"abc\")。", "sbset() 参数不足");
+        return imp_v_nil();
+    }
+    b = pk_sb_of(a[0]);
+    s = pk_str(a[1], &len, "sbset");
+    if (pk_sb_grow(b, len + 1)) {
+        PK_VAL_ERR("缓冲扩容失败：内存不够。", "别一次性塞过大的串。", "sbset() realloc 失败");
+        return imp_v_nil();
+    }
+    if (len) memcpy(b->buf, s, len);
+    b->len = len;
+    if (b->buf) b->buf[b->len] = '\0';
+    return imp_v_int((int32_t)b->len);
+}
+
+/* ---------------- 进程（1 个） ----------------
+ *
+ * system(cmd)：起一个子进程、等它跑完、返回退出码。语义对齐 impor/c_runtime.c 的
+ * rt_system —— 统一经 cmd.exe /c 转发，于是 .bat/.cmd 和 echo/cd/set 这类 cmd 内建
+ * 命令都能跑（CreateProcessW 直调只能跑 PE，自举链当年就是卡在这）。
+ *
+ * 谁在依赖它：bootstrap/imporc.impor 的 build / run / --lib 三条收尾路全压在这一个
+ * 内建上。5.19 之前 VM 没有它，`imp.exe imporc.impor build x.impor` 一定在
+ * 「第 8442 行: NameError: system [E1008]」停下 —— 自举编译器改用 VM 跑的那天起，
+ * 这条链就是断的，只是 check 模式提前 exit(0) 掩盖了它。
+ *
+ * 能力档位：这是「能起任意进程」的口子，和 filewrite 同属高危。CLI 里默认给；
+ * imp_embed 的宿主若要跑不可信 AST，应在沙箱策略里把它关掉（见 imp_embed.h）。
+ */
+static ImpV pk_system(ImpV *a, int n)
+{
+    const char *cmd;
+    if (n < 1 || !pk_is_str(a[0])) {
+        PK_TYPE_ERR("system() 要一个命令行字符串。", "写成 system(\"dir\") 这样。",
+                    "system() 的第 1 个参数不是字符串");
+        return imp_v_int(-1);
+    }
+    cmd = pk_str(a[0], NULL, "system");
+    if (!cmd || !cmd[0]) return imp_v_int(0);
+    fflush(stdout);
+    fflush(stderr);
+#if defined(_WIN32)
+    {
+        wchar_t w[8192];
+        int need = MultiByteToWideChar(65001 /* CP_UTF8；tcc 的精简 windows.h 没有这个宏 */, 0, cmd, -1, NULL, 0);
+        if (need <= 0) return imp_v_int(-1);
+        /* 超长宁可失败也不截断执行：截断后的命令行可能语义完全不同。 */
+        if (need > (int)(sizeof(w) / sizeof(w[0]))) return imp_v_int(-1);
+        MultiByteToWideChar(65001, 0, cmd, -1, w, need);
+        return imp_v_int((int32_t)_wsystem(w));
+    }
+#else
+    return imp_v_int((int32_t)system(cmd));
+#endif
+}
+
 typedef ImpV (*PkFn)(ImpV *, int);
 
 static const PkFn g_pk_fn[] = {
@@ -2049,7 +2254,9 @@ static const PkFn g_pk_fn[] = {
     pk_s_lower, pk_s_upper, pk_s_trim, pk_s_pad_left, pk_s_pad_right,
     pk_s_split, pk_s_split_lines, pk_s_count_sub, pk_s_list_has,
     pk_s_any, pk_s_all, pk_s_enumerate, pk_s_take, pk_s_drop,
-    pk_sorted, pk_sorted_desc, pk_index_of, pk_hash
+    pk_sorted, pk_sorted_desc, pk_index_of, pk_hash,
+    pk_sbadd, pk_sblen, pk_sbtrunc, pk_sbcut, pk_sbins, pk_sbtext, pk_sbset,
+    pk_system
 };
 
 /* 两张表必须一样长：错位一项就等于把 filemv 当 strcount 跑，且不报错。
@@ -2123,13 +2330,29 @@ static ImpV pk_sorted_impl(ImpV *a, int n, int desc)
     size_t cnt, k;
     ImpV out;
     ImpV *buf, *tmp;
+    ImpV src;
     if (n < 1) return imp_list_obj_new(0);
-    if (!pk_is_list(a[0])) {
+    src = a[0];
+    /* 字典按 key 排序（与自举后端 c_runtime.c 的 rt_std_extra("sorted") 同口径）：
+       调用方常写 sorted(pk) 直接拿字典，手写 .keys() 不该是必须的 */
+    if (imp_v_is_ptr(src) && imp_obj_type(src) == IMP_OT_DICT) {
+        ImpDictO *D = (ImpDictO *)imp_v_as_ptr(src);
+        ImpV keys = imp_list_obj_new(8);
+        size_t cursor = 0, klen;
+        const char *kk;
+        int64_t val;
+        if (D) {
+            while (imp_dict_iter(&D->d, &cursor, &kk, &klen, &val))
+                imp_list_obj_push(keys, imp_str_new(kk, klen));
+        }
+        src = keys;
+    }
+    if (!pk_is_list(src)) {
         PK_TYPE_ERR("sorted 要一个数组。", "传数组，例如 sorted([3, 1, 2])。",
-                    "sorted() 拿到的是 %s，不是数组", imp_obj_type_name(a[0]));
+                    "sorted() 拿到的是 %s，不是数组", imp_obj_type_name(src));
         return imp_v_nil();
     }
-    cnt = imp_list_obj_len(a[0]);
+    cnt = imp_list_obj_len(src);
     out = imp_list_obj_new(cnt);
     if (cnt == 0) return out;
     buf = (ImpV *)malloc(sizeof(ImpV) * cnt);
@@ -2140,7 +2363,7 @@ static ImpV pk_sorted_impl(ImpV *a, int n, int desc)
                "sorted: 申请 %lld 字节失败", (long long)(sizeof(ImpV) * cnt * 2));
         return imp_v_nil();
     }
-    for (k = 0; k < cnt; k++) buf[k] = imp_list_obj_get(a[0], k);
+    for (k = 0; k < cnt; k++) buf[k] = imp_list_obj_get(src, k);
     pk_msort2(buf, tmp, 0, cnt);
     if (desc) for (k = cnt; k > 0; k--) imp_list_obj_push(out, buf[k - 1]);
     else      for (k = 0; k < cnt; k++) imp_list_obj_push(out, buf[k]);

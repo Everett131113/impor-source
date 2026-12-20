@@ -1,0 +1,33 @@
+# retryx 0.1.0 — 失败兜底
+# Impor 的函数是一等值，所以可以直接把"可能失败的那段"当参数传进来。
+# 这两个函数吞掉异常但**不吞证据**：失败信息还给调用方（last_error）。
+
+def try_call(fn, dflt)
+    try
+        return fn()
+    catch e
+        return dflt
+
+def attempt(fn, n, dflt)
+    expect(n >= 1, true, "attempt 的次数必须 >= 1")
+    var i = 0
+    while i < n
+        try
+            return fn()
+        catch e
+            set i = i + 1
+    return dflt
+
+def last_error(fn)
+    try
+        fn()
+        return ""
+    catch e
+        return str(e)
+
+def ok(fn)
+    try
+        fn()
+        return true
+    catch e
+        return false

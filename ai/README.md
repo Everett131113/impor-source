@@ -12,6 +12,10 @@ ai/
   build_spec.ps1             从 spec/ 生成两个派生版本（-Check 可校验没漂移）
   IMPOR-FOR-AI.md            全文（299 行，生成物）
   IMPOR-FOR-AI.compact.md    精简版（190 行，贴进短上下文，生成物）
+  keywords.json              55 关键字签名/状态/绕行/每章坑（生成物，勿手改）
+  tools/
+    extract_keywords.py      教材高亮版 -> ai/keywords.json
+    build_pitfalls.py        附录 E -> conformance/pitfalls.json
   examples/                  9 个参考实现，两个后端逐字节一致
   eval/
     run.ps1                  评测脚本
@@ -23,6 +27,15 @@ ai/
     results/                 每轮真机盲测的一手记录
     README.md                三模型对照的跑法
 ```
+
+## 教材沉淀资产（服务「让 AI 直接写 Impor」）
+
+| 资产 | 内容 | 再生命令 |
+| --- | --- | --- |
+| `ai/keywords.json` | 55 个关键字的签名语法、5.17 状态、卷末四档、绕行写法、每章陷阱与教材溯源行号；供规格检索片段与文档站点复用 | `python ai/tools/extract_keywords.py` |
+| `conformance/pitfalls.json` | 附录 E 二十七件展品：教材说法 `doc`、现行实测 `observed`、已锁现行行为的用例 `locked_by`、状态与是否入闸门 | `python ai/tools/build_pitfalls.py` |
+
+口径：断言只跟现行后端，不照抄教材滞后段落。`drift` / `historical_fixed` / `gap_silent` 条目的现行行为以 `locked_by` 用例 golden 或 `observed` 实跑记录为准；各章陷阱清单已结构化进 `keywords.json` 每章 `pitfalls` 字段。
 
 ## 三种用法
 

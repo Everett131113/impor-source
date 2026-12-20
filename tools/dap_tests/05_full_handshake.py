@@ -3,7 +3,7 @@ import queue
 import subprocess
 import threading
 
-ROOT = r"C:\Users\41482\Desktop\总Impor文件\关于Impor\Impor 5.17.0"
+ROOT = r"C:\Users\41482\Desktop\Impor_Master_Files\About_Impor\Impor 5.17.0"
 EXE = ROOT + r"\tools\impor_dap.exe"
 PROG = ROOT + r"\examples\debug_demo.impor"
 

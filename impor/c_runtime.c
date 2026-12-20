@@ -5990,6 +5990,17 @@ static int rt_ffi_ieq(const char *a, const char *b) {
 /* 自举编译器（imporc）的产物没有编译期烘焙的清单，运行时从最近的
    .impor/ffi_allow.json 里做「文件名出现过」的简易匹配。
    只读不扩：清单里没有的库照样拒绝。 */
+static int rt_ffi_load_json(const char *path) {
+    static char buf[8192];
+    FILE *f = fopen(path, "rb");
+    size_t got;
+    if (!f) return 0;
+    got = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[got] = '\0';
+    return got > 0;
+}
+
 static int rt_ffi_allow_from_json(const char *base) {
     static char buf[8192];
     static int loaded = 0;
@@ -6009,9 +6020,43 @@ static int rt_ffi_allow_from_json(const char *base) {
             buf[got] = '\0';
             break;
         }
+        /* v5.18：前三层没找到就继续上溯到 8 层。test / conformance 会在
+           _run_conformance\xxx 这类工作目录里编译用例，清单在仓库根，
+           原来 3 层够不到。只读不扩：找到后仍按"文件名出现过"匹配。 */
+        if (!buf[0]) {
+            char path[512];
+            int k;
+            for (k = 4; k <= 8 && !buf[0]; k++) {
+                int j;
+                path[0] = '\0';
+                for (j = 0; j < k; j++) strcat(path, "../");
+                strcat(path, ".impor/ffi_allow.json");
+                if (rt_ffi_load_json(path)) break;
+            }
+        }
     }
     if (!buf[0] || !base || !*base) return 0;
     return strstr(buf, base) != NULL;
+}
+
+/* v5.18：IMPOR_FFI_ALLOW 环境变量（分号/逗号分隔的库文件名）。
+   E1099 的文案一直宣称"清单来自 .impor/ffi_allow.json 与 IMPOR_FFI_ALLOW"，
+   但此前只实现了前者；宿主进程想临时授权一个库没有任何办法。
+   这里补上，语义与清单一致：只按文件名匹配，不做通配。 */
+static int rt_ffi_env_allows(const char *base) {
+    const char *env = getenv("IMPOR_FFI_ALLOW");
+    const char *p;
+    if (!env || !*env || !base || !*base) return 0;
+    p = env;
+    while (*p) {
+        char item[256];
+        int n = 0;
+        while (*p && *p != ';' && *p != ',' && n < 255) item[n++] = *p++;
+        item[n] = '\0';
+        while (*p == ';' || *p == ',' || *p == ' ') p++;
+        if (n > 0 && rt_ffi_ieq(item, base)) return 1;
+    }
+    return 0;
 }
 #endif
 
@@ -6022,6 +6067,7 @@ static int rt_ffi_allowed(const char *path) {
             return 1;
     }
 #ifndef IMPOR_FFI_ALLOW_BAKED
+    if (g_ffi_allow_n == 0 && rt_ffi_env_allows(base)) return 1;
     if (g_ffi_allow_n == 0 && rt_ffi_allow_from_json(base)) return 1;
 #endif
     return 0;

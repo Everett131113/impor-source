@@ -17,6 +17,7 @@
 """
 
 from . import ast_nodes as A
+from .ast_nodes import BindingPattern, AdtPattern
 from .ir import IRModule, IRFunction, IRClass, Instr, Lit, UnsupportedNode
 from .lexer import unescape_impor
 
@@ -48,14 +49,59 @@ _COMPOUND_OPS = {
 }
 
 
+# 顶层 def 的名字 → 形参表（lower_ast 填）。函数名出现在表达式位置时要变成
+# 函数值（闭包对象），所以 lowering 需要这份表。
+_TOP_FUNCS = set()
+_TOP_PARAMS = {}
+# 嵌套 def / lambda 降出来的函数先收在这里，再由 lower_ast 挂进 module.funcs
+_PENDING = []
+
+
+def _trailing_defaults(ds):
+    """末尾连续不为 None 的默认值个数（Impor 只允许尾部形参带默认值）。"""
+    n = 0
+    while n < len(ds) and ds[len(ds) - 1 - n] is not None:
+        n += 1
+    return n
+
+
 class Lowerer:
-    def __init__(self, filename=None, cls=None):
+    # 函数名 -> (形参个数, 每位的默认值表达式或 None)。由 lower_ast 预先扫好，
+    # 供调用点补默认实参（默认值按调用点求值）。
+    _DEF_DEFAULTS = {}
+    # 顶层函数名 -> (形参个数, 每位的默认值表达式或 None)；把函数当值取用时
+    # 要把尾部默认值塞进闭包，`h(2)` 少给的实参由被调方补。
+    _TOP_DEFAULTS = {}
+    # 类名 -> {方法名: 默认值表达式列表}；类构造 / 静态可定类的方法调用补默认实参。
+    _CLASS_DEFAULTS = {}
+
+    def __init__(self, filename=None, cls=None, parent_scopes=None,
+                 nested_out=None, name_prefix=None):
         self.filename = filename
         self.cur_class = cls          # 方法体内的 super() 需要知道起始类
         self.instrs = []
         self._tmp = 0
         self._label = 0
         self._loop_stack = []     # [(continue_label, break_label)]
+        # ---- 函数值 / 闭包 ----
+        # _parent_scopes：外层作用域链（每层是“本层局部名集合”），用于判捕获；
+        # _cap_names / _caps：本函数从外层捕获的名字（按环境槽序号）；
+        # _clo_locals：本函数里已知存放函数值的局部名（调用它们走 CALLVAL）；
+        # _nested_out：需要补进 module.funcs 的嵌套函数（由 lower_ast 收走）。
+        self._parent_scopes = list(parent_scopes or [])
+        self._cap_names = []
+        self._caps = {}
+        self._clo_locals = set()
+        self._local_names = set()
+        self._nested_out = nested_out if nested_out is not None else []
+        self._name_prefix = name_prefix or ""
+        self._lambda_n = 0
+        # with 帧：[(返回值变量, 返回值标志变量, fin 标签)]。
+        # 块体内的 return 不直接 RETURN，而是把值写进返回值变量再跳到 fin，
+        # 保证 __exit__/close 一定先跑完（语义与解释器 finally 一致）。
+        self._ret_stack = []
+        # 变量名 -> 静态可定的类名（`var b = Box()`），给方法调用补默认实参用
+        self._var_cls = {}
 
     # ---------- 基础 ----------
     def emit(self, op, *args, **kw):
@@ -77,9 +123,102 @@ class Lowerer:
                               getattr(node, "col", 0), self.filename,
                               reason or UNSUPPORTED_REASONS.get(name, ""))
 
+    # ---------- 名字 / 闭包 ----------
+    def _mark_local(self, name):
+        """登记本函数的局部名（含捕获名）。"""
+        if name:
+            self._local_names.add(name)
+
+    def _load_name(self, name, lineno=0):
+        """读一个名字：捕获名走 CAPGET，函数名走 MKCLOSURE，其余是普通 LOAD。"""
+        if name in self._caps:
+            dst = self.temp()
+            self.emit("CAPGET", dst, Lit(self._caps[name]), lineno=lineno)
+            return dst
+        if name in _TOP_FUNCS:
+            # 具名函数当值用（`var h = mul`）：造一个无捕获的闭包对象，
+            # 顺带把尾部默认值一起装进去。
+            dst = self.temp()
+            ds = list((Lowerer._TOP_DEFAULTS.get(name) or (0, []))[1])
+            nd = _trailing_defaults(ds)
+            dvals = [self.expr(d) for d in ds[len(ds) - nd:]]
+            self.emit("MKCLOSURE", dst, Lit(name),
+                      Lit(len(_TOP_PARAMS.get(name, []))), Lit(nd),
+                      *dvals, lineno=lineno)
+            return dst
+        dst = self.temp()
+        self.emit("LOAD", dst, name, lineno=lineno)
+        return dst
+
+    def _free_name(self, name):
+        """本函数里引用 name 时，是否要当成“外层捕获”？"""
+        if name in self._caps or name in self._local_names:
+            return False
+        for scope in reversed(self._parent_scopes):
+            if name in scope:
+                return True
+        return False
+
+    def _capture(self, name, lineno=0):
+        """登记一次捕获并给出它的环境槽序号。"""
+        idx = self._caps.get(name)
+        if idx is None:
+            idx = len(self._cap_names)
+            self._caps[name] = idx
+            self._cap_names.append(name)
+        return idx
+
+    def _nested_function(self, name, params, body_stmts, defaults, lineno,
+                         body_expr=None, name_prefix=None):
+        """把嵌套 def / lambda 降成独立的 IRFunction（env 作第 0 个形参）。
+
+        做法：先建子 Lowerer（作用域链 + 同一份 nested_out），把外层能看到的
+        局部名交下去；子 Lowerer 在遇到自由名时自己登记捕获，再由这里读回。
+        """
+        out = self._nested_out
+        child = Lowerer(self.filename, cls=self.cur_class,
+                        parent_scopes=self._parent_scopes
+                        + [set(self._local_names)],
+                        nested_out=out,
+                        name_prefix=(name if name_prefix is None
+                                     else name_prefix))
+        child._local_names = set(params)
+        if body_expr is not None:
+            val = child.expr(body_expr)
+            child.emit("RETURN", val, lineno=lineno)
+        else:
+            child._stmts(body_stmts, implicit_return=True)
+        _syn = child.emit("RETURN", Lit(None), lineno=lineno)
+        _syn.synthetic = True
+        # 闭包环境走运行时全局（n64 的 __env_cur），函数不多一个隐藏形参，
+        # 这样顶层函数当值用与嵌套闭包的调用约定完全一致。
+        fparams = list(params)
+        ftypes = [""] * len(fparams)
+        ds = list(defaults or [])
+        nd = _trailing_defaults(ds)
+        out.append(IRFunction(name, fparams, child.instrs, lineno,
+                              param_types=ftypes, ndefaults=nd))
+        # 捕获表：子 Lowerer 记录的第一个使用顺序就是环境槽顺序
+        caps = list(child._cap_names)
+        dst = self.temp()
+        cap_vals = [self._load_name(c, lineno) for c in caps]
+        # 只装尾部连续有默认值的那些（None 占位不能进环境）
+        def_vals = [self.expr(d) for d in ds[len(ds) - nd:]]
+        # 环境布局：默认值在前、捕获在后（CAPGET / 补默认值都按固定偏移取）
+        self.emit("MKCLOSURE", dst, Lit(name), Lit(len(params)),
+                  Lit(nd), *def_vals, *cap_vals, lineno=lineno)
+        return dst, caps
+
     # ---------- 表达式 ----------
     def expr(self, n):
         t = type(n)
+        if t is A.Lambda:
+            self._lambda_n += 1
+            lname = "%s$<lambda>%d" % (self._name_prefix or "fn", self._lambda_n)
+            dst, _caps = self._nested_function(
+                lname, list(n.params or []), [], [], n.lineno,
+                body_expr=n.expr, name_prefix=lname)
+            return dst
         if t is A.Num:
             return Lit(n.val)
         if t is A.Str:
@@ -94,9 +233,9 @@ class Lowerer:
                                       "IR 后端口径不含线程/锁/条件变量运行时"
                                       "（参考求值器单线程、无调度语义）；"
                                       "并发请走解释器或 ctrans 后端")
-            dst = self.temp()
-            self.emit("LOAD", dst, n.name, lineno=n.lineno)
-            return dst
+            if self._free_name(n.name):
+                self._capture(n.name, n.lineno)
+            return self._load_name(n.name, n.lineno)
         if t is A.BinOp:
             return self._binop(n)
         if t is A.UnaryOp:
@@ -230,6 +369,12 @@ class Lowerer:
                 self.emit("SUPERCALL", dst, Lit(self.cur_class),
                           Lit(callee.attr_name), *args, lineno=n.lineno)
             else:
+                objc = self._expr_class(callee.obj_expr)
+                md = (Lowerer._CLASS_DEFAULTS.get(objc) or {}).get(
+                    callee.attr_name) if objc else None
+                if md:
+                    args = self._fill_defaults(callee.attr_name, args, md,
+                                               len(md), n.lineno)
                 obj = self.expr(callee.obj_expr)
                 self.emit("CALLMETHOD", dst, obj, Lit(callee.attr_name),
                           *args, lineno=n.lineno)
@@ -245,9 +390,40 @@ class Lowerer:
             return dst
         if isinstance(callee, A.Var):
             callee_op = callee.name
+            cd = (Lowerer._CLASS_DEFAULTS.get(callee.name) or {}).get("__init__")
+            if cd:
+                args = self._fill_defaults(callee.name, args, cd, len(cd),
+                                           n.lineno)
+            # 形参默认值：实参不足时在调用点补上默认表达式（按调用点求值）
+            sig = Lowerer._DEF_DEFAULTS.get(callee.name)
+            if sig and len(args) < sig[0]:
+                extra = []
+                for pos in range(len(args), sig[0]):
+                    d = sig[1][pos] if pos < len(sig[1]) else None
+                    if d is None:
+                        raise UnsupportedNode(
+                            "default-param", n.lineno, n.col, self.filename,
+                            "调用 %s 时缺少没有默认值的第 %d 个实参"
+                            % (callee.name, pos + 1))
+                    extra.append(self.expr(d))
+                args = tuple(args) + tuple(extra)
         else:
             callee_op = self.expr(callee)
         dst = self.temp()
+        if isinstance(callee, A.Var):
+            nm = callee.name
+            is_val = (nm in self._clo_locals
+                      or (nm in self._local_names and nm not in _TOP_FUNCS))
+            if is_val:
+                # 名字里装的是函数值（闭包 / 具名函数引用 / 形参传来的函数）：
+                # 目标地址要到运行期才知道，走间接调用。
+                fobj = self._load_name(nm, n.lineno)
+                self.emit("CALLVAL", dst, fobj, *args, lineno=n.lineno)
+                return dst if want_value else Lit(None)
+        else:
+            # callee 本身是表达式（如 `acc(10)(5)`、立刻调用的 lambda）：间接调用
+            self.emit("CALLVAL", dst, callee_op, *args, lineno=n.lineno)
+            return dst if want_value else Lit(None)
         self.emit("CALL", dst, callee_op, *args, lineno=n.lineno)
         return dst if want_value else Lit(None)
 
@@ -271,6 +447,9 @@ class Lowerer:
         if t is A.ExprStmt:
             if isinstance(n.expr, A.Call):
                 self._call(n.expr, want_value=False)
+            elif isinstance(n.expr, A.Var) and n.expr.name == "pass":
+                # `pass` 是占位语句，不产生 IR
+                return
             else:
                 self.expr(n.expr)
             return
@@ -284,6 +463,14 @@ class Lowerer:
             self._for(n)
             return
         if t is A.Return:
+            if self._ret_stack:
+                # with 体内 return：先记值再跳去收尾，收尾完才真正返回
+                rv, rm, rt = self._ret_stack[-1]
+                val = self.expr(n.expr) if n.expr is not None else Lit(None)
+                self.emit("STORE", rv, "local", val, lineno=n.lineno)
+                self.emit("STORE", rm, "local", Lit(True), lineno=n.lineno)
+                self.emit("JUMP", rt, lineno=n.lineno)
+                return
             if n.expr is None:
                 self.emit("RETURN", Lit(None), lineno=n.lineno)
             else:
@@ -318,6 +505,12 @@ class Lowerer:
         if t is A.TryCatch:
             self._try(n)
             return
+        if t is A.MatchNode:
+            self._match(n)
+            return
+        if t is A.WithNode:
+            self._with(n)
+            return
         if t is A.Raise:
             self._raise(n)
             return
@@ -329,8 +522,17 @@ class Lowerer:
             self._stmts(n.stmts)
             return
         if t is A.Def:
-            raise UnsupportedNode("嵌套 def", n.lineno, n.col, self.filename,
-                                  "IR 只支持顶层函数；嵌套函数需要闭包表示")
+            # 嵌套 def：降成独立 IRFunction（env 作第 0 个形参），
+            # 在定义位置造一个闭包对象绑到该名字上。
+            fname = "%s$%s" % (self._name_prefix or "fn", n.name)
+            defaults = list(getattr(n, "param_defaults", []) or [])
+            dst, _caps = self._nested_function(
+                fname, list(n.params or []), list(n.body or []), defaults,
+                n.lineno)
+            self._mark_local(n.name)
+            self._clo_locals.add(n.name)
+            self.emit("STORE", n.name, "local", dst, lineno=n.lineno)
+            return
         self.unsupported(n)
 
     def _try(self, n):
@@ -344,32 +546,108 @@ class Lowerer:
         catch_lbl = self.new_label("catch")
         fin_lbl = self.new_label("fin")
         rh = "__rh_%s" % tag
+        catches = list(getattr(n, "catches", None) or
+                       ([(n.err_type, n.err_var, n.catch_body)]
+                        if n.catch_body else []))
         self.emit("CONST", rh, Lit(0), lineno=n.lineno)
         self.emit("TRY_BEGIN", tag,
-                  Lit(catch_lbl if n.catch_body else None),
+                  Lit(catch_lbl if catches else None),
                   Lit(fin_lbl), rh, lineno=n.lineno)
         self._stmts(n.body)
         self.emit("TRY_END", tag, lineno=n.lineno)
-        if n.catch_body:
+        if catches:
             self.emit("LABEL", catch_lbl, lineno=n.lineno)
-            self.emit("CATCH_BEGIN", tag, n.err_var or "__err", lineno=n.lineno)
-            if n.err_type:
-                dst = self.temp()
-                self.emit("ERR_MATCH", dst, Lit(n.err_type), lineno=n.lineno)
-                nomatch = self.new_label("catch_nomatch")
-                self.emit("JUMP_IF_FALSE", dst, nomatch, lineno=n.lineno)
-                self._stmts(n.catch_body)
-                self.emit("JUMP", fin_lbl, lineno=n.lineno)
-                self.emit("LABEL", nomatch, lineno=n.lineno)
-                self.emit("STORE", rh, "local", Lit(1), lineno=n.lineno)
-            else:
-                self._stmts(n.catch_body)
-                self.emit("JUMP", fin_lbl, lineno=n.lineno)
+            for i, (et, ev, body) in enumerate(catches):
+                last = (i == len(catches) - 1)
+                self.emit("CATCH_BEGIN", tag, ev or "__err", lineno=n.lineno)
+                if et:
+                    dst = self.temp()
+                    self.emit("ERR_MATCH", dst, Lit(et), lineno=n.lineno)
+                    nomatch = self.new_label("catch_nomatch")
+                    self.emit("JUMP_IF_FALSE", dst, nomatch, lineno=n.lineno)
+                    self._stmts(body)
+                    self.emit("JUMP", fin_lbl, lineno=n.lineno)
+                    self.emit("LABEL", nomatch, lineno=n.lineno)
+                    if last:
+                        # 没有通配 catch：不匹配就记下重抛标志，finally 后重抛
+                        self.emit("STORE", rh, "local", Lit(1), lineno=n.lineno)
+                else:
+                    # 通配 catch（无类型）：直接接管
+                    self._stmts(body)
+                    self.emit("JUMP", fin_lbl, lineno=n.lineno)
             self.emit("CATCH_END", tag, lineno=n.lineno)
         self.emit("LABEL", fin_lbl, lineno=n.lineno)
         if n.finally_body:
             self._stmts(n.finally_body)
         self.emit("TRY_CLOSE", tag, rh, lineno=n.lineno)
+
+    def _with(self, n):
+        """with 表达式 as 名字 → WITH_ENTER / 异常区间 / WITH_FINISH。
+
+        收尾（__exit__ 或 close）必须无条件执行，所以块体整体包在异常区间里：
+        正常路径由 TRY_END 跳到 fin，异常路径由展开机制跳到 catch 再到 fin。
+        return 走返回值变量 + 跳 fin，保证收尾先于返回。
+        """
+        tag = self.new_label("with")
+        catch_lbl = self.new_label("with_catch")
+        fin_lbl = self.new_label("with_fin")
+        skip_lbl = self.new_label("with_ret")
+        n_id = self._label
+        rh = "__wrh_%d" % n_id
+        excf = "__wex_%d" % n_id
+        rv = "__wv_%d" % n_id
+        rm = "__wm_%d" % n_id
+        obj = self.expr(n.expr)
+        entered = self.temp()
+        self.emit("WITH_ENTER", entered, obj, lineno=n.lineno)
+        if n.name:
+            self.emit("STORE", n.name, "local", entered, lineno=n.lineno)
+        self.emit("CONST", rh, Lit(0), lineno=n.lineno)
+        self.emit("CONST", excf, Lit(False), lineno=n.lineno)
+        self.emit("CONST", rm, Lit(False), lineno=n.lineno)
+        self.emit("CONST", rv, Lit(0), lineno=n.lineno)
+        self.emit("TRY_BEGIN", tag, Lit(catch_lbl), Lit(fin_lbl), rh,
+                  lineno=n.lineno)
+        self._ret_stack.append((rv, rm, fin_lbl))
+        self._stmts(n.body)
+        self._ret_stack.pop()
+        self.emit("TRY_END", tag, lineno=n.lineno)
+        self.emit("LABEL", catch_lbl, lineno=n.lineno)
+        self.emit("STORE", excf, "local", Lit(True), lineno=n.lineno)
+        self.emit("LABEL", fin_lbl, lineno=n.lineno)
+        self.emit("WITH_FINISH", obj, excf, lineno=n.lineno)
+        self.emit("JUMP_IF_FALSE", rm, skip_lbl, lineno=n.lineno)
+        self.emit("RETURN", rv, lineno=n.lineno)
+        self.emit("LABEL", skip_lbl, lineno=n.lineno)
+
+    def _match(self, n):
+        """match/switch → 等值比较 + 条件跳转链（模式只支持字面量/枚举常量/绑定）。
+
+        绑定模式 `case v` 恒成立：把主语写进变量 v，然后进分支。
+        """
+        subj = self.expr(n.subject)
+        end = self.new_label("match_end")
+        for pattern, body in n.cases:
+            if isinstance(pattern, BindingPattern):
+                if pattern.name:
+                    self.emit("STORE", pattern.name, "local", subj, lineno=n.lineno)
+                self._stmts(body)
+                self.emit("JUMP", end, lineno=n.lineno)
+                continue
+            if isinstance(pattern, AdtPattern):
+                raise UnsupportedNode("AdtPattern", n.lineno, n.col, self.filename,
+                                      "IR 暂不支持带载荷 ADT 模式")
+            cond = self.temp()
+            pat_val = self.expr(pattern)
+            self.emit("BINOP", cond, "==", subj, pat_val, lineno=n.lineno)
+            nxt = self.new_label("match_next")
+            self.emit("JUMP_IF_FALSE", cond, nxt, lineno=n.lineno)
+            self._stmts(body)
+            self.emit("JUMP", end, lineno=n.lineno)
+            self.emit("LABEL", nxt, lineno=n.lineno)
+        if n.elseb is not None:
+            self._stmts(n.elseb)
+        self.emit("LABEL", end, lineno=n.lineno)
 
     def _raise(self, n):
         if n.cause_expr is not None:
@@ -384,7 +662,43 @@ class Lowerer:
         if scope == "const":
             scope = "local"     # const 的只读校验留在语义层，IR 里等价于声明
         value = self.expr(n.expr)
+        # v7.4 类型标注参与运行语义：`var a: float = 1` 的初值按 float 定型，
+        # 后续 `set a = 3` 也会因目标槽为浮点而被强转（n64 / imporc 共用口径）。
+        ann = (getattr(n, "type_ann", "") or "").replace(" ", "").lower()
+        if (ann in ("float", "float32", "float64") and scope in ("local", "update")
+                and isinstance(value, Lit) and isinstance(value.value, int)
+                and not isinstance(value.value, bool)):
+            value = Lit(float(value.value))
+        self._mark_local(n.name)
+        cls = self._expr_class(n.expr)
+        if cls:
+            self._var_cls[n.name] = cls
+        elif scope == "local":
+            self._var_cls.pop(n.name, None)
         self.emit("STORE", n.name, scope, value, lineno=n.lineno)
+
+    def _expr_class(self, e):
+        """静态判断一个表达式构造的是哪个类的实例（只认直接构造）。"""
+        if isinstance(e, A.NewInstance):
+            return getattr(e, "cls_name", None)
+        if isinstance(e, A.Call) and isinstance(e.callee, A.Var):
+            if e.callee.name in Lowerer._CLASS_DEFAULTS:
+                return e.callee.name
+        if isinstance(e, A.Var):
+            return self._var_cls.get(e.name)
+        return None
+
+    def _fill_defaults(self, name, args, defaults, sz, lineno):
+        """实参不足时在调用点补默认表达式（默认值按调用点求值）。"""
+        if not defaults or len(args) >= sz:
+            return args
+        out = list(args)
+        for pos in range(len(args), sz):
+            d = defaults[pos] if pos < len(defaults) else None
+            if d is None:
+                return args
+            out.append(self.expr(d))
+        return tuple(out)
 
     def _compound_assign(self, n):
         if n.op not in _COMPOUND_OPS:
@@ -446,9 +760,19 @@ class Lowerer:
         stmts = list(stmts or [])
         for i, s in enumerate(stmts):
             if (implicit_return and i == len(stmts) - 1
-                    and isinstance(s, A.ExprStmt)):
+                    and isinstance(s, A.ExprStmt)
+                    and not (isinstance(s.expr, A.Var) and s.expr.name == "pass")):
                 # 对齐解释器：函数末行的裸表达式即隐式返回值
                 self.emit("RETURN", self.expr(s.expr), lineno=s.lineno)
+                continue
+            if (implicit_return and i == len(stmts) - 1
+                    and isinstance(s, A.Call)
+                    and not (isinstance(s.callee, A.Var)
+                             and s.callee.name == "print")):
+                # 末行是调用语句（解析器把它落成 A.Call 而不是 ExprStmt）：
+                # 同样把它的返回值当作隐式返回值；print 例外（返回 nil）。
+                self.emit("RETURN", self._call(s, want_value=True),
+                          lineno=s.lineno)
                 continue
             self.stmt(s)
 
@@ -459,36 +783,65 @@ def lower_function(node, filename=None, cls=None):
     `cls` 非空时是类方法：参数表首位补 `self`，并标记 is_method，
     让 C 后端按 (Obj *self, Val *args) 包装。
     """
-    lw = Lowerer(filename, cls=cls)
+    nested = _PENDING
+    lw = Lowerer(filename, cls=cls, nested_out=nested,
+                 name_prefix=(node.name if not cls else "%s$%s" % (cls, node.name)))
     params = list(node.params or [])
-    if cls:
+    lw._local_names = set(params)
+    # 模块链接（clink）已经把 self 放到方法形参最前面了，这里别再加一遍：
+    # 重复的 self 会让实参错位（w 读到 h 的寄存器、h 读到栈垃圾）。
+    if cls and not (params and params[0] == "self"):
         params = ["self"] + params
     body = list(node.body or [])
     lw._stmts(body, implicit_return=True)
     _syn = lw.emit("RETURN", Lit(None), lineno=getattr(node, "lineno", 0))
     _syn.synthetic = True
+    ptypes = list(getattr(node, "param_types", []) or [])
+    if cls and len(ptypes) < len(params):
+        ptypes = [""] * (len(params) - len(ptypes)) + ptypes
+    # 尾部默认值个数：闭包调用时被调方据此补缺省实参
+    ds = list(getattr(node, "param_defaults", []) or [])
+    if ds and len(ds) == len(list(node.params or [])) + 1:
+        ds = ds[1:]          # 方法：解析器多塞了一个 self 的 None 占位
+    nd = 0 if cls else _trailing_defaults(ds)
     return IRFunction(node.name, params, lw.instrs,
-                      getattr(node, "lineno", 0), is_method=bool(cls))
+                      getattr(node, "lineno", 0), is_method=bool(cls),
+                      param_types=ptypes,
+                      ret_type=getattr(node, "ret_type", "") or "",
+                      ndefaults=nd)
 
 
 def lower_class(node, filename=None):
-    """类定义 → IRClass：方法进 methods，`set self.x = ...` 进字段初始化。"""
+    """类定义 → IRClass：方法进 methods，字段声明进字段初始化段。
+
+    字段可以用两种写法声明：`var x = 0`（struct/class 常见）与
+    `set self.x = ...`（等价，早期写法）。
+    """
     cls = node.cls_name
     methods = []
     field_body = []
     for s in node.body:
         if isinstance(s, A.Def):
             methods.append(lower_function(s, filename, cls=cls))
+        elif isinstance(s, A.Assign):
+            # 类体里的 `var x = 默认值`：字段声明 + 默认值
+            lw = Lowerer(filename, cls=cls)
+            val = lw.expr(s.expr)
+            lw.emit("SETATTR", "self", Lit(s.name), val, lineno=s.lineno)
+            field_body.extend(lw.instrs)
         elif isinstance(s, A.AttrSet) and isinstance(s.obj_expr, A.Var) \
                 and s.obj_expr.name == "self":
             lw = Lowerer(filename, cls=cls)
             val = lw.expr(s.value)
             lw.emit("SETATTR", "self", Lit(s.attr_name), val, lineno=s.lineno)
             field_body.extend(lw.instrs)
+        elif isinstance(s, A.ExprStmt) and isinstance(s.expr, A.Var) \
+                and s.expr.name == "pass":
+            continue
         else:
             raise UnsupportedNode(type(s).__name__, getattr(s, "lineno", 0),
                                   getattr(s, "col", 0), filename,
-                                  "类体只支持方法定义与 `set self.字段 = 值`")
+                                  "类体只支持方法定义与字段声明（var x = ...）")
     return IRClass(cls, node.base_name or None, methods, field_body, node.lineno)
 
 
@@ -532,17 +885,55 @@ def lower_ast(ast, filename=None):
         ast = link_ast(ast, filename)
     module = IRModule(filename)
     stmts = list(getattr(ast, "stmts", []) or [])
+    # 形参默认值表：调用点补默认实参要用（先扫一遍顶层 def）
+    defaults_map = {}
+    for s in stmts:
+        if isinstance(s, A.Def):
+            ds = list(getattr(s, "param_defaults", []) or [])
+            defaults_map[s.name] = (len(s.params), ds,
+                                    {m.name: list(getattr(m, "param_defaults", []) or [])
+                                     for m in (s.body or []) if isinstance(m, A.Def)})
+            Lowerer._TOP_DEFAULTS[s.name] = (len(s.params), ds)
+            if any(d is not None for d in ds):
+                Lowerer._DEF_DEFAULTS[s.name] = (len(s.params), ds)
+        elif isinstance(s, A.ClassDef):
+            md = {}
+            for m in (s.body or []):
+                if not isinstance(m, A.Def):
+                    continue
+                ds = list(getattr(m, "param_defaults", []) or [])
+                # 解析器给方法多塞了一个 self 的 None 占位（params 里没有 self）
+                if ds and len(ds) == len(getattr(m, "params", []) or []) + 1:
+                    ds = ds[1:]
+                if any(d is not None for d in ds):
+                    md[m.name] = ds
+            if md:
+                Lowerer._CLASS_DEFAULTS[s.cls_name] = md
+    _TOP_FUNCS.clear()
+    _TOP_PARAMS.clear()
+    for s in stmts:
+        if isinstance(s, A.Def):
+            _TOP_FUNCS.add(s.name)
+            _TOP_PARAMS[s.name] = list(s.params or [])
+    del _PENDING[:]
     for s in stmts:
         if isinstance(s, A.Def):
             module.funcs.append(lower_function(s, filename))
         elif isinstance(s, A.ClassDef):
             module.classes.append(lower_class(s, filename))
-    lw = Lowerer(filename)
+    lw = Lowerer(filename, nested_out=_PENDING, name_prefix="__main__")
     main_body = [s for s in stmts if not isinstance(s, (A.Def, A.ClassDef))]
     lw._stmts(main_body)
     _msyn = lw.emit("RETURN", Lit(None), lineno=0)
     _msyn.synthetic = True
     module.main = IRFunction("__main__", [], lw.instrs, 0, is_main=True)
+    # 嵌套 def / lambda 降出来的函数挂到模块上（同名去重，顺序保持定义顺序）
+    have = {fn.name for fn in module.funcs}
+    for fn in _PENDING:
+        if fn.name not in have:
+            module.funcs.append(fn)
+            have.add(fn.name)
+    del _PENDING[:]
     return module
 
 

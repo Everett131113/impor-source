@@ -1,0 +1,20 @@
+# uuidx 0.1.0 — 标识生成
+# 不承诺密码学随机；用于请求 id、名词去重、临时文件名这类场景。
+
+def hex(n)
+    var chars = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+    var out = ""
+    var i = 0
+    while i < n
+        set out = out + chars[randi(0, 15)]
+        set i = i + 1
+    return out
+
+def new_id()
+    return hex(8) + "-" + hex(4) + "-" + hex(4) + "-" + hex(4) + "-" + hex(12)
+
+def short(n)
+    return hex(n)
+
+def prefixed(prefix, n)
+    return prefix + "-" + hex(n)

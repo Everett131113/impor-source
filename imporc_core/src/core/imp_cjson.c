@@ -4,15 +4,20 @@
  * 方法调用；这里一次线性扫描建出对象图，速度差两个数量级。
  *
  * 约束：
- *   - 整数超过 int32 一律退化成 double（ImpV 的整数标签只有 32 位）；
+ *   - 整数走 imp_int_from_str：能塞进立即数就塞，装不下升成大整数对象；
+ *     以前这里是"超过 int32 退成 double"，2^53 以上的整数会被静默改值；
  *   - 容器全部由 GC 管理，函数中途不主动跑 GC（VM 一直开着 defer）；
  *   - 出错返回 nil，不抛异常 —— 调用方自己判空。
  */
 #include "imp_obj.h"
+#include "imp_int.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+
+/* 最近一次解析是否失败（0 = 成功）。定义在文件末尾 imp_cjson_parse 之后。 */
+static int g_cjson_err = 0;
 
 /* ---------------- 字符串缓冲 ---------------- */
 
@@ -228,31 +233,65 @@ static ImpV j_object(JP *p)
     }
 }
 
+static int j_digit(char c) { return c >= '0' && c <= '9'; }
+
+/* JSON 数字文法（RFC 8259）： -?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?
+ *
+ * 老实现把 [0-9-+.eE] 一路扫进 buf 就交给 strtod，于是 "1-2"、"01"、"-"、"1e"
+ * 都能捞出一个"看着成功"的值：strtod 只认前缀，剩下的字符被丢掉且不报错。
+ * 这里先按文法走一遍，走不通就是解析失败，不再让 strtod 替我们猜。
+ *
+ * 整数也不经过 double。以前是"超过 int32 就退成 double"，实测
+ * json_parse("9007199254740993") 给出 9007199254740992.0，最后一位没了；
+ * 现在直接 imp_int_from_str，任意精度，2^53 以上也一位不差。 */
 static ImpV j_number(JP *p)
 {
-    char buf[72];
-    size_t k = 0;
-    int is_int = 1;
     size_t start = p->i;
-    while (p->i < p->n) {
-        char c = p->s[p->i];
-        if ((c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E') {
-            if (c == '.' || c == 'e' || c == 'E') is_int = 0;
-            if (k + 1 < sizeof(buf)) buf[k++] = c;
-            p->i++;
-        } else {
-            break;
-        }
+    size_t i = p->i;
+    int is_int = 1;
+    size_t len;
+    char *tmp;
+    ImpV out;
+
+    if (i < p->n && p->s[i] == '-') i++;
+    if (i >= p->n) { p->err = 1; return imp_v_nil(); }
+    if (p->s[i] == '0') {
+        i++;
+        if (i < p->n && j_digit(p->s[i])) { p->err = 1; return imp_v_nil(); }  /* 01 不是 JSON */
+    } else if (j_digit(p->s[i])) {
+        while (i < p->n && j_digit(p->s[i])) i++;
+    } else {
+        p->err = 1; return imp_v_nil();
     }
-    buf[k] = 0;
-    if (k == 0 || p->i == start) { p->err = 1; return imp_v_nil(); }
+    if (i < p->n && p->s[i] == '.') {
+        is_int = 0;
+        i++;
+        if (i >= p->n || !j_digit(p->s[i])) { p->err = 1; return imp_v_nil(); }
+        while (i < p->n && j_digit(p->s[i])) i++;
+    }
+    if (i < p->n && (p->s[i] == 'e' || p->s[i] == 'E')) {
+        is_int = 0;
+        i++;
+        if (i < p->n && (p->s[i] == '+' || p->s[i] == '-')) i++;
+        if (i >= p->n || !j_digit(p->s[i])) { p->err = 1; return imp_v_nil(); }
+        while (i < p->n && j_digit(p->s[i])) i++;
+    }
+    len = i - start;
+    p->i = i;
+
     if (is_int) {
-        double d = strtod(buf, NULL);
-        if (d >= -2147483647.0 && d <= 2147483647.0 && d == floor(d))
-            return imp_v_int((int32_t)d);
-        return imp_v_double(d);
+        out = imp_int_from_str(p->s + start, len, 10);
+        if (imp_v_is_nil(out)) { p->err = 1; return imp_v_nil(); }
+        return out;
     }
-    return imp_v_double(strtod(buf, NULL));
+
+    tmp = (char *)malloc(len + 1);
+    if (!tmp) { p->err = 1; return imp_v_nil(); }
+    memcpy(tmp, p->s + start, len);
+    tmp[len] = 0;
+    out = imp_v_double(strtod(tmp, NULL));
+    free(tmp);
+    return out;
 }
 
 static ImpV j_value(JP *p)
@@ -323,8 +362,25 @@ ImpV imp_cjson_parse(const char *s, size_t n)
     dsave = imp_gc_defer_save();
     v = j_value(&p);
     imp_gc_defer_restore(dsave);
+    if (!p.err) {
+        /* 整份文档必须合法：尾随空白允许，别的一律算失败。
+         * 以前不查这一段，"{\"a\":1} x" 和 "1 2" 都能解析成功，返回前半截，
+         * 剩下的字符静默丢掉 —— 数据被截断的地方不会有人发现。 */
+        j_ws(&p);
+        if (p.i < p.n) p.err = 1;
+    }
+    g_cjson_err = p.err;   /* 合法 JSON "null" 也返回 nil，只能靠这个标志区分 */
     if (p.err) return imp_v_nil();
     return v;
+}
+
+/* 上一次 imp_cjson_parse 是否失败。
+ * 存在的理由：解析失败与合法 "null" 都返回 nil，调用方无法区分 —— VM 的
+ * json_decode 因此对坏输入静默给 nil，而 Python 后端的 json.loads 直接抛错，
+ * 同一行代码在两端一个崩一个静默。 */
+int imp_cjson_last_error(void)
+{
+    return g_cjson_err;
 }
 
 /* ---------------- 序列化 ---------------- */
@@ -395,24 +451,32 @@ static int dump_list(SB *b, ImpV v, int depth)
 static int dump_val(SB *b, ImpV v, int depth)
 {
     if (depth > 200) return 0;
+    if (imp_v_is_exact_int(v)) {
+        /* 整数直接写，不走 double：2^53 以上的值在 double 里低位已经丢了 */
+        char tmp[48];
+        size_t n = imp_int_to_str(v, tmp, sizeof(tmp));
+        if (n > 0 && n < sizeof(tmp)) return sb_mem(b, tmp, n);
+        {
+            char *s = imp_int_strdup(v);
+            int okw;
+            if (!s) return 0;
+            okw = sb_cstr(b, s);
+            free(s);
+            return okw;
+        }
+    }
     if (imp_v_is_number(v)) {
         double d = imp_v_as_double(v);
-        if (d == floor(d) && fabs(d) < 1.0e15) {
-            char tmp[40];
-            snprintf(tmp, sizeof(tmp), "%lld", (long long)d);
-            return sb_cstr(b, tmp);
-        } else {
-            /* 最短往返：先用 15 位试，strtod 能还原就收工 —— 17 位会把 5.17
-             * 打成 5.1699999999999999，JSON 里没人想看到这个 */
-            char tmp[40];
-            int prec;
-            for (prec = 15; prec < 17; prec++) {
-                snprintf(tmp, sizeof(tmp), "%.*g", prec, d);
-                if (strtod(tmp, NULL) == d) break;
-            }
-            if (prec == 17) snprintf(tmp, sizeof(tmp), "%.17g", d);
-            return sb_cstr(b, tmp);
+        /* 最短往返：先用 15 位试，strtod 能还原就收工 —— 17 位会把 5.17
+         * 打成 5.1699999999999999，JSON 里没人想看到这个 */
+        char tmp[40];
+        int prec;
+        for (prec = 15; prec < 17; prec++) {
+            snprintf(tmp, sizeof(tmp), "%.*g", prec, d);
+            if (strtod(tmp, NULL) == d) break;
         }
+        if (prec == 17) snprintf(tmp, sizeof(tmp), "%.17g", d);
+        return sb_cstr(b, tmp);
     }
     if (imp_v_is_ptr(v)) {
         int t = imp_obj_type(v);

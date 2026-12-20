@@ -29,6 +29,7 @@ M_DIV_ZERO = "__bim_div_zero"
 M_LINE_PRE = "__bim_line_pre"
 M_LINE_POST = "__bim_line_post"
 M_STR_INDEX = "__bim_str_index"
+M_UNCAUGHT_EXC = "__bim_uncaught"
 BUILTIN_RDATA = {
     M_ORD_EMPTY: "ord 的参数不能是空串\n".encode("utf-8") + b"\0",
     M_CHR_RANGE: "chr 的码点超出范围（0..1114111）\n".encode("utf-8") + b"\0",
@@ -36,6 +37,7 @@ BUILTIN_RDATA = {
     M_LINE_PRE: "运行错误（第 ".encode("utf-8") + b"\0",
     M_LINE_POST: " 行）：".encode("utf-8") + b"\0",
     M_STR_INDEX: "字符串下标越界\n".encode("utf-8") + b"\0",
+    M_UNCAUGHT_EXC: "未捕获的异常\n".encode("utf-8") + b"\0",
 }
 
 

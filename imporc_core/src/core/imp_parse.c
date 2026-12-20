@@ -14,6 +14,8 @@
 
 #include "imp_obj.h"
 #include "imp_int.h"   /* imp_int_from_i64：大整数字面量要在常量池里精确保存 */
+#include "imp_diag.h"  /* ImpDiag：错误先成结构，文本由结构渲染 */
+#include "imp_catalog.h" /* 码表：消息 → 码/类别/为什么/怎么改 */
 
 /* ================= 记号 ================= */
 
@@ -49,12 +51,14 @@ typedef struct {
     uint32_t    line;
     Token       tok;
     char        err[256];
+    char        msg[192];      /* 纯消息（不带「第 N 行：」前缀），给 ImpDiag.what 用 */
     int         failed;
     /* 缩进块用的状态。拷贝整个 Lexer 就能一起回退（解析器里有几处前瞻就是这么干的） */
     int         indent_stack[64];
     int         indent_n;
     int         pending_dedent;
     int         paren_depth;
+    int         paren_line[64];   /* 每个未闭合括号是在第几行开的，见 fail() 的行号回指 */
     int         at_bol;
 } Lexer;
 
@@ -63,7 +67,7 @@ enum { KW_NONE = 0, KW_VAR, KW_CONST, KW_DEF, KW_IF, KW_ELSE, KW_WHILE, KW_FOR, 
        KW_ELIF, KW_SET, KW_CLASS, KW_NEW, KW_SUPER, KW_ENUM, KW_MATCH, KW_CASE, KW_DEFAULT,
   KW_INTERFACE, KW_ABSTRACT, KW_IMPLEMENTS, KW_LAMBDA,
   KW_TRY, KW_CATCH, KW_FINALLY, KW_RAISE, KW_EXCEPTION, KW_WITH, KW_AS,
-  KW_IMPORT, KW_FROM };
+  KW_IMPORT, KW_FROM, KW_GLOBAL, KW_NONLOCAL };
 
 static const struct { const char *name; int kw; } g_kws[] = {
     { "var", KW_VAR }, { "const", KW_CONST }, { "readonly", KW_CONST }, { "static", KW_CONST },
@@ -80,6 +84,7 @@ static const struct { const char *name; int kw; } g_kws[] = {
     { "case", KW_CASE }, { "default", KW_DEFAULT },
     { "interface", KW_INTERFACE }, { "abstract", KW_ABSTRACT }, { "implements", KW_IMPLEMENTS },
     { "import", KW_IMPORT }, { "from", KW_FROM },
+    { "global", KW_GLOBAL }, { "nonlocal", KW_NONLOCAL },
     { "lambda", KW_LAMBDA },
     { "try", KW_TRY }, { "catch", KW_CATCH }, { "finally", KW_FINALLY },
     { "raise", KW_RAISE }, { "exception", KW_EXCEPTION }, { "with", KW_WITH }, { "as", KW_AS }
@@ -88,6 +93,7 @@ static const struct { const char *name; int kw; } g_kws[] = {
 static void lex_error(Lexer *lx, const char *msg)
 {
     if (!lx->failed) {
+        snprintf(lx->msg, sizeof(lx->msg), "%s", msg);
         snprintf(lx->err, sizeof(lx->err), "第 %u 行：%s", lx->line, msg);
         lx->failed = 1;
     }
@@ -417,11 +423,11 @@ static void lex_next(Lexer *lx)
         case '|': t->kind = TK_BOR; break;
         case '^': t->kind = TK_BXOR; break;
         case '~': t->kind = TK_BNOT; break;
-        case '(': lx->paren_depth++; t->kind = TK_LP; break;
+        case '(': if (lx->paren_depth < 64) lx->paren_line[lx->paren_depth] = (int)lx->line; lx->paren_depth++; t->kind = TK_LP; break;
         case ')': if (lx->paren_depth > 0) lx->paren_depth--; t->kind = TK_RP; break;
-        case '[': lx->paren_depth++; t->kind = TK_LB; break;
+        case '[': if (lx->paren_depth < 64) lx->paren_line[lx->paren_depth] = (int)lx->line; lx->paren_depth++; t->kind = TK_LB; break;
         case ']': if (lx->paren_depth > 0) lx->paren_depth--; t->kind = TK_RB; break;
-        case '{': lx->paren_depth++; t->kind = TK_LBRACE; break;
+        case '{': if (lx->paren_depth < 64) lx->paren_line[lx->paren_depth] = (int)lx->line; lx->paren_depth++; t->kind = TK_LBRACE; break;
         case '}': if (lx->paren_depth > 0) lx->paren_depth--; t->kind = TK_RBRACE; break;
         case ',': t->kind = TK_COMMA; break;
         case ':': t->kind = TK_COLON; break;
@@ -456,8 +462,19 @@ typedef struct FnStateTag {
 typedef struct {
     Lexer   lx;
     FnState fs;
-    char    err[256];
+    /* 2026-12-19：256 → 1024。256 字节只装得下约 85 个汉字，六段式契约的
+     * 「修复：」实测被截成「补齐这」，模型拿到的就是半句话。文本一律由
+     * C->d 渲染出来（见 dcommit），屏幕上和 JSON 里不可能不一致。 */
+    char    err[1024];
+    ImpDiag d;                 /* 第一处错误的完整结构 */
+    ImpDiagSet *out;           /* 收集模式：非 NULL 时逐条追加，而不是只留第一条 */
+    int     stop;              /* 恢复时发现「同一个错反复出现」，放弃继续 */
     int     failed;
+    /* 上一个被吃掉的记号的行号。换行符这个记号记的是**下一行**的行号，
+     * 所以「表达式不完整」这种报在当前记号上的错，实际缺陷在上一行。
+     * 没有这个字段时，`var b =` 会被报成第 3 行（真正的缺陷在第 2 行），
+     * 行号一错，AI 就会照着正确的那一行改错东西。 */
+    uint32_t prev_line;
     int     loop_depth;
     int     in_class;          /* 在类体里：def 变成方法，var 变成字段默认值 */
     char   *consts[256];       /* const 声明的名字：赋值时编译期拒绝（E1009） */
@@ -486,12 +503,83 @@ typedef struct {
     int      ngnames;
 } Comp;
 
+/* 一处错误落定：先填结构，再由结构渲染文本，一次成型。
+ *
+ * 以前这里是两套写法：fail() 拼一句「第 N 行：xxx」，fail6_at() 自己拼六段式。
+ * 于是「屏幕上写的」和「结构里的」是两份东西，迟早对不上——事实上就已经对不上：
+ * E1014 的文本被 256 字节缓冲区截断，而结构本来能完整表达。
+ * 现在只有一条路：dcommit 拿 ImpDiag，文本由 imp_diag_render 出。
+ *
+ * failed 之后不再记第二处：这是「一次编译报几条」的上限。多条由
+ * imp_diag_collect() 的逐轮消错负责（见 imp_diag.c），不在这里硬撑。 */
+static void dcommit(Comp *C, ImpDiag *d)
+{
+    if (C->failed) return;
+    C->failed = 1;
+
+    if (C->out) {
+        if (C->out->n > 0) {
+            const ImpDiag *p = &C->out->it[C->out->n - 1];
+            /* 同一条错误在同一个行号上又来一次：说明上一轮的恢复没把状态带出去，
+             * 再报就是重复行。宁可少一条，不要给模型同一条错的两份。 */
+            if (p->line == d->line && strcmp(p->what, d->what) == 0) {
+                C->stop = 1;
+                C->d = *d;
+                imp_diag_render(&C->d, C->err, sizeof(C->err));
+                return;
+            }
+            /* 同一行上的第二种错，多半是上一条的连带（`var  = 1` 先报「要跟变量名」、
+             * 再把 `= 1` 当成残句报「表达式不完整」）。一行只报第一条：
+             * 模型改完这一行重编就会看到下一条，而两行互相矛盾的提示只会让它乱改。
+             * 注意这里不设 stop —— 后面的行还要继续扫。 */
+            if (p->line == d->line) {
+                C->d = *d;
+                imp_diag_render(&C->d, C->err, sizeof(C->err));
+                return;
+            }
+        }
+        if (C->out->n < IMP_DIAG_MAX) C->out->it[C->out->n++] = *d;
+        else C->out->truncated = 1;
+    }
+
+    C->d = *d;
+    imp_diag_render(&C->d, C->err, sizeof(C->err));
+}
+
 static void fail(Comp *C, const char *msg)
 {
-    if (!C->failed) {
-        C->failed = 1;
-        snprintf(C->err, sizeof(C->err), "第 %u 行：%s", C->lx.tok.line, msg);
+    ImpDiag d;
+    int line;
+    if (C->failed) return;
+    memset(&d, 0, sizeof(d));
+    /* 报在「行尾/文件尾」上的错，真实缺陷在上一行：见 prev_line 的说明 */
+    line = (int)C->lx.tok.line;
+    if ((C->lx.tok.kind == TK_NEWLINE || C->lx.tok.kind == TK_SEMI ||
+         C->lx.tok.kind == TK_EOF) && C->prev_line > 0) {
+        line = (int)C->prev_line;
     }
+    /* 「缺少 ')' / ']' / '}'」的缺陷在开括号那一行，不在发现它的那一行。
+     * 括号没闭合时词法器把后面的换行全吞了，tok.line 会一路走到文件尾：
+     * 实测 `print(add(1, 2)` 报成第 2 行、多行实参报成第 3 行，模型照着
+     * 行号去改，改的是根本没问题的下一行。取**最外层**那个还没闭合的括号
+     * 所在行：它就是这个语句/表达式开始的地方。取最内层不行——`catch (` 后面
+     * 跟 `print(2)` 时，最内层是 print 的括号（第 4 行），而那对括号本身会闭合。 */
+    if (C->lx.paren_depth > 0 && strstr(msg, "缺少 '") != NULL &&
+        C->lx.paren_line[0] > 0) {
+        line = C->lx.paren_line[0];
+    }
+    d.line = line;
+    d.end_line = d.line;
+    snprintf(d.code, sizeof(d.code), "%s", "E2099");
+    snprintf(d.exc, sizeof(d.exc), "%s", "SyntaxError");
+    snprintf(d.what, sizeof(d.what), "%s", msg ? msg : "语法错误");
+    /* 消息 → 码表。命中就带上「为什么/怎么改/文档锚点」；没命中落 E2099，
+     * 并留着空的 why/fix 让渲染层给兜底说明——不假装自己知道原因。 */
+    if (!imp_catalog_lookup(msg, &d)) {
+        snprintf(d.code, sizeof(d.code), "%s", "E2099");
+        snprintf(d.doc, sizeof(d.doc), "docs/errors.md#%s", "E2099");
+    }
+    dcommit(C, &d);
 }
 
 /* 5.19：六段式编译期错误（行号/异常名/原因/码/为什么/修复/文档）。
@@ -499,11 +587,18 @@ static void fail(Comp *C, const char *msg)
 static void fail6_at(Comp *C, uint32_t line, const char *code, const char *exc, const char *what,
                      const char *why, const char *fix)
 {
+    ImpDiag d;
     if (C->failed) return;
-    C->failed = 1;
-    snprintf(C->err, sizeof(C->err),
-             "第%u行: %s: %s [%s]\n  为什么： %s\n  修复： %s\n  文档： docs/errors.md#%s",
-             line, exc, what, code, why, fix, code);
+    memset(&d, 0, sizeof(d));
+    d.line = (int)line;
+    d.end_line = d.line;
+    snprintf(d.code, sizeof(d.code), "%s", code ? code : "E2099");
+    snprintf(d.exc, sizeof(d.exc), "%s", exc ? exc : "Error");
+    snprintf(d.what, sizeof(d.what), "%s", what ? what : "");
+    snprintf(d.why, sizeof(d.why), "%s", why ? why : "");
+    snprintf(d.fix, sizeof(d.fix), "%s", fix ? fix : "");
+    snprintf(d.doc, sizeof(d.doc), "docs/errors.md#%s", d.code);
+    dcommit(C, &d);
 }
 static void fail6(Comp *C, const char *code, const char *exc, const char *what,
                   const char *why, const char *fix)
@@ -543,8 +638,11 @@ static void add_const_name(Comp *C, const char *nm, size_t l)
 
 static void next(Comp *C)
 {
+    C->prev_line = C->lx.tok.line;
     lex_next(&C->lx);
-    if (C->lx.failed) fail(C, C->lx.err);
+    /* 用 msg 而不是 err：err 已经带了「第 N 行：」前缀，再进 ImpDiag 会变成
+     * 「第2行: SyntaxError: 第 2 行：非法字符」这种自家话重复一遍的句子。 */
+    if (C->lx.failed) fail(C, C->lx.msg[0] ? C->lx.msg : C->lx.err);
 }
 
 static int accept(Comp *C, int kind) { if (C->lx.tok.kind == kind) { next(C); return 1; } return 0; }
@@ -733,6 +831,28 @@ static void store_name(Comp *C, const char *name, size_t len)
             imp_emit_u32(chunk_of(C), k, line);
         }
     }
+}
+
+/* 5.19：`global set x = ...` 专用。store_name 遇到同名局部会写局部，那是普通
+ * set 的正确语义；`global` 存在的意义恰恰是「即使本层有同名局部，也去改模块
+ * 作用域那个」。注意只作用于「写」—— 参考实现 interpreter.py 的 Env.get 是沿
+ * 作用域链局部优先，global set 也只改最外层 store，所以 `global set g = g + 1`
+ * 右边那个 g 读的是同名局部。VM / 自举 / 参考实现三者就按这个口径对齐。 */
+static void store_global_forced(Comp *C, const char *name, size_t len, uint32_t line)
+{
+    uint32_t k;
+    reg_global(C, name, len);
+    k = add_const(C, name_const(C, name, len));
+    imp_emit(chunk_of(C), OP_STORE_GLOBAL, line);
+    imp_emit_u32(chunk_of(C), k, line);
+}
+
+/* `global set g += 1` 的读端：读的是模块作用域那个，与写端同侧 */
+static void load_global_forced(Comp *C, const char *name, size_t len, uint32_t line)
+{
+    uint32_t k = add_const(C, name_const(C, name, len));
+    imp_emit(chunk_of(C), OP_LOAD_GLOBAL, line);
+    imp_emit_u32(chunk_of(C), k, line);
 }
 
 /* lambda x : 表达式 / lambda(a, b): 表达式 —— 编成一个「模板函数 + 捕获表」，
@@ -3002,6 +3122,57 @@ static int compile_stmt(Comp *C)
             if (C->failed) return 0;
             if (C->lx.tok.kind == TK_ID) return compile_ident_stmt(C);
             return 0;
+        /* 5.19：global / nonlocal 是 5.17 的保留字，但 VM 的词法表里一直没有它们，
+         * 于是 `global set total = 0` 被当成「名字 global」去 LOAD_GLOBAL，
+         * 报错是 "名字未定义：global" —— 把人往拼写上引的假报错。
+         * global 现在真正实现：无视同名局部，强制读写模块作用域。
+         * nonlocal 见下面 case：VM 的捕获是按值拷贝，写不回外层，明确拒绝。 */
+        case KW_GLOBAL: {
+            uint32_t gline = C->lx.tok.line;
+            const char *gp;
+            size_t glen;
+            char *gn;
+            next(C);                                  /* 吃 global */
+            if (C->lx.tok.kind == TK_KW && C->lx.tok.ival == KW_SET) next(C);
+            if (C->lx.tok.kind != TK_ID) { fail(C, "global 后面要跟变量名，例如 global set total = 0"); return 0; }
+            gp = C->lx.tok.start;
+            glen = C->lx.tok.len;
+            gn = (char *)malloc(glen + 1);
+            if (!gn) { fail(C, "内存不足"); return 0; }
+            memcpy(gn, gp, glen);
+            gn[glen] = 0;
+            next(C);
+            if (C->lx.tok.kind == TK_ASSIGN) {
+                next(C);
+                compile_expr(C);
+                store_global_forced(C, gn, glen, gline);
+            } else {
+                int aop = assign_op_of(C->lx.tok.kind);
+                if (aop >= 0) {
+                    next(C);
+                    load_global_forced(C, gn, glen, gline);
+                    compile_expr(C);
+                    imp_emit(chunk_of(C), (uint8_t)aop, gline);
+                    store_global_forced(C, gn, glen, gline);
+                }
+                /* 光声明 `global x` 不赋值：只登记，让它后面的裸 set x = 也知道是全局 */
+                else reg_global(C, gn, glen);
+            }
+            free(gn);
+            return 0;
+        }
+        case KW_NONLOCAL:
+            /* 宁可编译期就拒绝，也不许「名字未定义：nonlocal」这种假报错，
+             * 更不许把它当普通赋值悄悄写进本层局部（那才是真正的静默算错）。
+             * 要做对，捕获必须从「按值拷贝」改成「引用（cell）」，
+             * 那是 L_CLOSURE 那一整套的改动，不是补一个关键字的事。 */
+            fail6_at(C, C->lx.tok.line, "E1016", "NotSupportedError",
+                     "nonlocal 暂不支持在 VM 后端使用",
+                     "VM 的闭包捕获是按值拷贝，写 upval 只改闭包自己的副本，回不到外层函数；"
+                     "硬实现会让「改了外层变量」变成假象。",
+                     "改用 list/dict 承载跨层状态（arr[1] = 新值 是引用语义，两后端都正确），"
+                     "或用 impor build 把脚本编成原生产物（C 后端支持 nonlocal）。");
+            return 0;
         case KW_IMPORT:
             compile_import(C);
             return 0;
@@ -3065,13 +3236,41 @@ static int compile_stmt(Comp *C)
 
 /* ================= 入口 ================= */
 
-ImpFunc *imp_compile(const char *src, size_t len, char *err, size_t errcap)
+/* 出错之后的恢复：把这条语句剩下的记号吃掉，停在下一行行首。
+ * 返回 0 = 推不动了，调用方必须收尾（不是「没问题」）。 */
+static int recover_next_line(Comp *C, uint32_t from_line)
+{
+    int guard = 0;
+
+    /* 括号没闭合时，词法器把后面的换行全吞了（paren_depth 抑制 NEWLINE），
+     * 于是「下一行」在记号流里根本不存在。这时候按行恢复会把整段代码
+     * 都当成同一条语句的残骸，越恢复越乱、报出一串假的「缺少 ')'」。
+     * 实测过：一个 `print(add(1, 2)` 能一路报 8 行。宁可只报这一条。 */
+    if (C->lx.paren_depth > 0) return 0;
+
+    while (C->lx.tok.kind != TK_EOF && C->lx.tok.line <= from_line) {
+        next(C);
+        if (C->lx.failed) return 0;      /* 词法器卡在这个字符上，位置推不动 */
+        if (++guard > 200000) return 0;
+    }
+    while (C->lx.tok.kind == TK_NEWLINE || C->lx.tok.kind == TK_SEMI) {
+        next(C);
+        if (C->lx.failed) return 0;
+        if (++guard > 200000) return 0;
+    }
+    return C->lx.tok.kind != TK_EOF;
+}
+
+ImpFunc *imp_compile_set(const char *src, size_t len, char *err, size_t errcap, ImpDiagSet *set)
 {
     Comp *C = (Comp *)calloc(1, sizeof(Comp));
     ImpFunc *top;
     ImpV topv;
 
+    if (set) imp_diag_set_clear(set);   /* 默认「没有诊断」 */
+
     if (!C) return NULL;
+    C->out = set;                       /* 非 NULL = 收集模式，允许 panic 恢复 */
     C->lx.src = src;
     C->lx.len = len;
     C->lx.pos = 0;
@@ -3091,11 +3290,46 @@ ImpFunc *imp_compile(const char *src, size_t len, char *err, size_t errcap)
     C->lx.at_bol = 1;
 
     lex_next(&C->lx);
-    while (C->lx.tok.kind != TK_EOF && !C->failed) {
+    while (C->lx.tok.kind != TK_EOF) {
         int pushed;
+        uint32_t bad_line;
+        size_t   mark_pos;
+        int      mark_kind;
+
+        mark_pos  = C->lx.pos;
+        mark_kind = C->lx.tok.kind;
+
+        /* 顶层不该有裸缩进记号。函数体里出错、恢复回来时，DEDENT/INDENT 会
+         * 剩在流里：compile_stmt 不认识它，既不报错也不吃记号，于是外层
+         * `while (kind != TK_EOF)` 原地空转 —— 实测 def 体内一条语法错能把这
+         * 个循环挂死（`def f():\n    break\n` 跑到 65 万行日志还没退出）。
+         * 这里的处理就是：缩进记号在顶层没有语义，直接吃掉。 */
+        if (C->lx.tok.kind == TK_INDENT || C->lx.tok.kind == TK_DEDENT) { next(C); continue; }
+
         if (C->lx.tok.kind == TK_NEWLINE || C->lx.tok.kind == TK_SEMI) { next(C); continue; }
+
+        bad_line = C->lx.tok.line;
         pushed = compile_stmt(C);
-        if (C->failed) break;
+
+        /* 防空转兜底：这一轮记号没动、也没报错，说明 compile_stmt 没认这个记号；
+         * 强制推一个，推不动就收尾。少了这道闸，任何一种「不认识的记号 + 不报错」
+         * 都会把编译挂死（不是慢，是永远不返回）。 */
+        if (!C->failed && C->lx.tok.kind == mark_kind && C->lx.pos == mark_pos) {
+            next(C);
+            if (C->lx.tok.kind == mark_kind && C->lx.pos == mark_pos) break;
+            continue;
+        }
+
+        if (C->failed) {
+            /* 非收集模式：老行为，第一条错就停。
+             * 收集模式：panic 恢复，吃到下一个行首再继续，多报几条真实错误。
+             * 关键在于只在这一层恢复——内层所有 `while (!C->failed)` 照旧解开，
+             * 所以半截的回填跳转只是产出不可执行的字节码，不会把解析器搞死。 */
+            if (!C->out || C->stop) break;
+            C->failed = 0;
+            if (!recover_next_line(C, bad_line)) break;
+            continue;
+        }
         if (!pushed) imp_emit(chunk_of(C), OP_NIL, C->lx.tok.line);
         imp_emit(chunk_of(C), OP_STORE_LOCAL, C->lx.tok.line);
         imp_emit_u16(chunk_of(C), 0, C->lx.tok.line);
@@ -3105,8 +3339,28 @@ ImpFunc *imp_compile(const char *src, size_t len, char *err, size_t errcap)
     imp_emit(&top->chunk, OP_RET, C->lx.line);
     top->nlocals = (uint16_t)C->fs.maxlocals;
 
-    if (C->failed || C->lx.failed) {
+    if (C->failed || C->lx.failed || (set && set->n > 0)) {
         if (err && errcap) snprintf(err, errcap, "%s", C->failed ? C->err : C->lx.err);
+        /* 只有词法层失败、解析器一次 fail 都没调用时，C->d 是空的。
+         * 补一条结构，让宿主拿到的仍然是「码 + 位置 + 类别」。
+         * 码必须查表，不能钉死：以前这里写死 E2002，于是「无法识别的字符」
+         * 被报成「var 后面要跟变量名」——码和文案对不上，宿主按码分流全错。 */
+        if (set && set->n == 0 && C->lx.failed) {
+            ImpDiag d;
+            memset(&d, 0, sizeof(d));
+            d.line = (int)C->lx.line;
+            d.end_line = d.line;
+            snprintf(d.what, sizeof(d.what), "%s", C->lx.msg[0] ? C->lx.msg : C->lx.err);
+            if (!imp_catalog_lookup(d.what, &d)) {
+                /* 表里没这条文案：落「未分类」，但码和位置仍然是真的 */
+                snprintf(d.code, sizeof(d.code), "%s", "E2099");
+                snprintf(d.exc, sizeof(d.exc), "%s", "SyntaxError");
+                snprintf(d.doc, sizeof(d.doc), "docs/errors.md#E2099");
+            }
+            d.line = (int)C->lx.line;      /* 查表不改进位，行号以词法器为准 */
+            d.end_line = d.line;
+            set->it[set->n++] = d;
+        }
         top = NULL;
     } else if (err && errcap) {
         err[0] = 0;
@@ -3127,6 +3381,25 @@ ImpFunc *imp_compile(const char *src, size_t len, char *err, size_t errcap)
     imp_gc_pop_temps(1);
     free(C);
     return top;
+}
+
+/* 老接口：只要文本。所有既有调用方（CLI、tests、embed）继续用它。
+ * 注意走的是 set=NULL 分支：出错即停，**不**做 panic 恢复，行为与 5.19 完全一致。 */
+ImpFunc *imp_compile(const char *src, size_t len, char *err, size_t errcap)
+{
+    return imp_compile_set(src, len, err, errcap, NULL);
+}
+
+/* 单条结构化诊断：给只想要「第一处错 + 它的码」的调用方（嵌入 API 等） */
+ImpFunc *imp_compile_ex(const char *src, size_t len, char *err, size_t errcap, ImpDiag *out)
+{
+    ImpDiagSet s;
+    ImpFunc *f = imp_compile_set(src, len, err, errcap, &s);
+    if (out) {
+        if (s.n > 0) *out = s.it[0];
+        else memset(out, 0, sizeof(*out));
+    }
+    return f;
 }
 
 void imp_lex_dump(const char *src, size_t len)

@@ -107,7 +107,7 @@
 启用方式（要开机自启就放快捷方式到启动目录）：
 
 ```powershell
-Start-Process "D:\编程软件\python3.11\pythonw.exe" -ArgumentList "-S","launcher\impor_resident.py","--serve" -WorkingDirectory "C:\Users\41482\Desktop\总Impor文件\关于Impor\Impor 5.17.0"
+Start-Process "D:\编程软件\python3.11\pythonw.exe" -ArgumentList "-S","launcher\impor_resident.py","--serve" -WorkingDirectory "C:\Users\41482\Desktop\Impor_Master_Files\About_Impor\Impor 5.17.0"
 ```
 
 ---

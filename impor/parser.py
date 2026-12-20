@@ -185,8 +185,8 @@ class Parser:
         if self._is_key("not") or self._is_op("!"):
             ln, cl = self._peek_ln_col()
             self.consume()
-            return UnaryOp("not", self.neg(), ln, cl)
-        return self.neg()
+            return UnaryOp("not", self.cmp(), ln, cl)
+        return self.cmp()
 
     def neg(self):
         if self._is_op("-"):
@@ -197,7 +197,11 @@ class Parser:
             ln, cl = self._peek_ln_col()
             self.consume()
             return UnaryOp("+", self.neg(), ln, cl)
-        return self.cmp()
+        if self._is_op("~"):
+            ln, cl = self._peek_ln_col()
+            self.consume()
+            return UnaryOp("~", self.neg(), ln, cl)
+        return self.primary()
 
     def _rhs(self, lower):
         """二元/比较运算符右侧：支持一元正负号（语法宽松，如 a != -1、x * -2）。"""
@@ -208,11 +212,11 @@ class Parser:
         return lower()
 
     def cmp(self):
-        n = self.add()
+        n = self.bor()
         while True:
             if self._is_op((">", "<", ">=", "<=", "==", "!=")):
                 op = self.consume()
-                n = BinOp(n, op.value, self._rhs(self.add), op.line, op.col)
+                n = BinOp(n, op.value, self._rhs(self.bor), op.line, op.col)
                 continue
             # 4.9.1 `x have int`：软关键字（不是保留字，避免撞已有标识符）。
             # 只在比较层这个位置生效，其他地方 `have` 仍是普通名字。
@@ -227,7 +231,50 @@ class Parser:
                 self.consume()
                 n = TypeTest(n, ty.value, ln, cl)
                 continue
+            # `x in y` / `x not in y`：成员判断（列表/字典/子串），与比较同级
+            if t.type == TOK_KEY and t.value == "in":
+                ln, cl = t.line, t.col
+                self.consume()
+                n = BinOp(n, "in", self._rhs(self.add), ln, cl)
+                continue
+            if t.type == TOK_KEY and t.value == "not":
+                nxt = self.peek(1)
+                if nxt.type == TOK_KEY and nxt.value == "in":
+                    ln, cl = t.line, t.col
+                    self.consume()
+                    self.consume()
+                    n = BinOp(n, "not in", self._rhs(self.add), ln, cl)
+                    continue
             return n
+
+    def bor(self):
+        """位运算优先级（与 Python 一致）：`|` < `^` < `&` < 移位 < 加减。"""
+        n = self.bxor()
+        while self._is_op("|"):
+            op = self.consume()
+            n = BinOp(n, "|", self._rhs(self.bxor), op.line, op.col)
+        return n
+
+    def bxor(self):
+        n = self.band()
+        while self._is_op("^"):
+            op = self.consume()
+            n = BinOp(n, "^", self._rhs(self.band), op.line, op.col)
+        return n
+
+    def band(self):
+        n = self.shift()
+        while self._is_op("&"):
+            op = self.consume()
+            n = BinOp(n, "&", self._rhs(self.shift), op.line, op.col)
+        return n
+
+    def shift(self):
+        n = self.add()
+        while self._is_op(("<<", ">>")):
+            op = self.consume()
+            n = BinOp(n, op.value, self._rhs(self.add), op.line, op.col)
+        return n
 
     def add(self):
         n = self.mul()
@@ -237,10 +284,10 @@ class Parser:
         return n
 
     def mul(self):
-        n = self.primary()
+        n = self.neg()
         while self._is_op(("*", "/", "%")):
             op = self.consume()
-            n = BinOp(n, op.value, self._rhs(self.primary), op.line, op.col)
+            n = BinOp(n, op.value, self._rhs(self.neg), op.line, op.col)
         return n
 
     def _parse_call_args(self):
@@ -291,7 +338,11 @@ class Parser:
                 node = self._parse_index_or_slice(node, ln, cl)
             else:
                 self.consume()
-                attr = self.expect(TOK_ID).value
+                # 点后面的属性名/方法名允许是软关键字（如 list.set / dict.get）
+                at = self.peek()
+                if at.type not in (TOK_ID, TOK_KEY):
+                    self.expect(TOK_ID)
+                attr = self.consume().value
                 node = AttrGet(node, attr, ln, cl)
         return node
 
@@ -434,7 +485,10 @@ class Parser:
                 else:
                     ln, cl = self._peek_ln_col()
                     self.consume()
-                    attr = self.expect(TOK_ID).value
+                    # 方法名/属性名允许是软关键字（list.set、dict.get）
+                    if self.peek().type not in (TOK_ID, TOK_KEY):
+                        self.expect(TOK_ID)
+                    attr = self.consume().value
                     node = self._enum_attr(node, attr, ln, cl)
             return node
 
@@ -542,9 +596,11 @@ class Parser:
         2. quick 单行块：if x > 0 print(x)（块体仅一条语句，省略大括号）
         3. 旧缩进块（兼容）：if x > 0\n    print(x)
         """
+        self._last_block_braced = False
         if self._is_op("{"):
             bln, bcl = self._peek_ln_col()
             self.consume()
+            self._last_block_braced = True
             return self._brace_block(bln)
         if self.peek().type == TOK_NEWLINE:
             self.consume()
@@ -552,6 +608,7 @@ class Parser:
             if self._is_op("{"):
                 bln, bcl = self._peek_ln_col()
                 self.consume()
+                self._last_block_braced = True
                 return self._brace_block(bln)
             self.expect(TOK_INDENT)
             bd = self.block()
@@ -813,6 +870,18 @@ class Parser:
         cd.struct_fields = list(fields)
         return cd
 
+    def _skip_else_layout(self):
+        """`}` 之后换行再写 else/elif 是合法写法：只在刚解析完大括号块时，
+        把行尾与块收尾 token 吃掉（缩进块的 DEDENT 属于外层，不能动）。"""
+        if not getattr(self, "_last_block_braced", False):
+            return
+        while True:
+            t = self.peek()
+            if t.type in (TOK_NEWLINE, TOK_DEDENT):
+                self.consume()
+                continue
+            return
+
     def _brace_block(self, bln=0):
         """大括号块体：跳过缩进/换行 token，解析语句直到 } 闭合。
         bln：大括号起始行（缺 } 时用于报错定位）。"""
@@ -885,9 +954,14 @@ class Parser:
         return names
 
     def _parse_params(self):
-        """v4.0：函数参数只接受括号形式 `def f(a, b)`；无括号写法已删除。"""
+        """v4.0：函数参数只接受括号形式 `def f(a, b)`；无括号写法已删除。
+
+        v5.21：支持形参默认值 `def f(a, b = 1)`，默认值是表达式，按调用点求值。
+        """
         params = []
+        defaults = []
         self._last_param_types = []
+        self._last_param_defaults = []
         self.expect(TOK_OP, "(")
         self._skip_fill()
         while not self._is_op(")"):
@@ -895,6 +969,18 @@ class Parser:
             params.append(self._param_name())
             self._reject_unsupported_param()
             self._skip_fill()
+            if self._is_op("="):
+                # 形参默认值：`=` 后面是表达式（右结合的箭头函数等不在参数表里）
+                self.consume()
+                self._skip_fill()
+                defaults.append(self.expr())
+                self._last_param_defaults.append(defaults[-1])
+                self._skip_fill()
+                self._reject_unsupported_param()
+                self._skip_fill()
+            else:
+                defaults.append(None)
+                self._last_param_defaults.append(None)
             if self._is_op(","):
                 self.consume()
                 self._skip_fill()
@@ -904,12 +990,13 @@ class Parser:
             break
         self._skip_fill()
         self.expect(TOK_OP, ")")
+        self._param_defaults = defaults
         return params
 
     def _reject_unsupported_param(self):
         t = self.peek()
-        if t.type == TOK_OP and t.value in ("=", "...", "?", "*", "**"):
-            name = {"=": "默认参数", "...": "变参", "?": "可选参数",
+        if t.type == TOK_OP and t.value in ("...", "?", "*", "**"):
+            name = {"...": "变参", "?": "可选参数",
                     "*": "变参", "**": "关键字变参"}[t.value]
             raise ImporSyntaxError(
                 f"{name}尚未实现（v3.x 计划）", t.line, t.col,
@@ -1163,6 +1250,7 @@ class Parser:
             self._opt_colon()
             bd = self._parse_block()
             eif_list = []
+            self._skip_else_layout()
             while self._is_key(("elseif", "elif")):
                 eln, cl = self._peek_ln_col()
                 self.consume()
@@ -1170,6 +1258,7 @@ class Parser:
                 self._opt_colon()
                 ebd = self._parse_block()
                 eif_list.append((ec, ebd))
+                self._skip_else_layout()
             elsbd = []
             if self._is_key("else"):
                 self.consume()
@@ -1223,6 +1312,7 @@ class Parser:
             self._opt_colon()
             bd = self._parse_block()
             node = Def(name, params, bd, ln, cl)
+            node.param_defaults = list(getattr(self, "_param_defaults", []) or [])
             node.param_types = ptypes
             node.ret_type = ret_type
             node.type_params = tparams
@@ -1251,6 +1341,7 @@ class Parser:
             else:
                 bd = self._parse_block()
             node = Def(name, params, bd, ln, cl)
+            node.param_defaults = list(getattr(self, "_param_defaults", []) or [])
             node.param_types = ptypes
             node.ret_type = ret_type
             node.type_params = tparams
@@ -1311,48 +1402,65 @@ class Parser:
             self.consume()
             self._opt_colon()
             trybd = self._parse_block()
-            self._skip_fill()
-            self.expect(TOK_KEY, "catch")
-            et, ev = None, None
-            self._skip_fill()
-            # v3.4：catch 后的变量可省略，也可加括号：catch { } / catch (e) { }
-            if self._is_op("("):
-                self.consume()
+
+            def parse_clause():
+                """解析一个 catch 头的类型/变量部分（不含体）。"""
+                et2, ev2 = None, None
                 self._skip_fill()
-                first = self.expect(TOK_ID).value
-                self._skip_fill()
-                if self._is_op(","):
+                if self._is_op("("):
                     self.consume()
                     self._skip_fill()
-                    et = first
-                    ev = self.expect(TOK_ID).value
-                else:
-                    ev = first
-                self._skip_fill()
-                self.expect(TOK_OP, ")")
-            else:
-                nxt1 = self.peek()
-                if nxt1.type == TOK_ID:
-                    nxt2 = self.peek(1)
-                    if nxt2.type == TOK_ID:
-                        et = self.expect(TOK_ID).value
-                        ev = self.expect(TOK_ID).value
-                    elif nxt2.type == TOK_OP and nxt2.value == ",":
-                        et = self.expect(TOK_ID).value
-                        self.expect(TOK_OP, ",")
-                        ev = self.expect(TOK_ID).value
+                    first = self.expect(TOK_ID).value
+                    self._skip_fill()
+                    if self._is_op(","):
+                        self.consume()
+                        self._skip_fill()
+                        et2 = first
+                        ev2 = self.expect(TOK_ID).value
                     else:
-                        ev = self.expect(TOK_ID).value
+                        ev2 = first
+                    self._skip_fill()
+                    self.expect(TOK_OP, ")")
+                else:
+                    nxt1 = self.peek()
+                    if nxt1.type == TOK_ID:
+                        nxt2 = self.peek(1)
+                        if nxt2.type == TOK_ID:
+                            et2 = self.expect(TOK_ID).value
+                            ev2 = self.expect(TOK_ID).value
+                        elif nxt2.type == TOK_OP and nxt2.value == ",":
+                            et2 = self.expect(TOK_ID).value
+                            self.expect(TOK_OP, ",")
+                            ev2 = self.expect(TOK_ID).value
+                        else:
+                            ev2 = self.expect(TOK_ID).value
+                return et2, ev2
+
+            self._skip_fill()
+            self.expect(TOK_KEY, "catch")
+            # v7.5：一个 try 可以挂多个 catch，按书写顺序匹配第一个类型相符的。
+            et, ev = parse_clause()
             ev = ev or "__err"  # 省略变量时用内部名接收异常，catch 体照常执行
             self._opt_colon()
             catchbd = self._parse_block()
-            finallybd = []
+            catches = [(et, ev, catchbd)]
             self._skip_fill()
+            while self._is_key("catch"):
+                self.consume()
+                et2, ev2 = parse_clause()
+                ev2 = ev2 or "__err"
+                self._opt_colon()
+                body2 = self._parse_block()
+                catches.append((et2, ev2, body2))
+                self._skip_fill()
+            finallybd = []
             if self._is_key("finally"):
                 self.consume()
                 self._opt_colon()
                 finallybd = self._parse_block()
-            return TryCatch(trybd, et, ev, catchbd, finallybd, ln, cl)
+            node = TryCatch(trybd, et, ev, catchbd, finallybd, ln, cl)
+            node.catches = catches
+            return node
 
         # v3.7：struct 是“显式字段记录”的语法糖：字段仍按声明顺序初始化，
         # 构造参数即字段名（struct Point { var x = 0 var y = 0 } → new Point(3, 4)）。
@@ -1609,6 +1717,7 @@ class Parser:
             self._opt_colon()
             bd = self._parse_block()
             node = Def(name, params, bd, ln, cl)
+            node.param_defaults = list(getattr(self, "_param_defaults", []) or [])
             node.param_types = ptypes
             node.ret_type = ret_type
             node.type_params = tparams

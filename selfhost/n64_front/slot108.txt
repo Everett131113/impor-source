@@ -10,4 +10,4 @@ SLOT108 fn=emit_row name=t3717 nslots=169
 SLOT108 fn=lex_op name=t4249 nslots=133
 SLOT108 fn=parse_for name=t5254 nslots=111
 SLOT108 fn=__main name=params nslots=251
-wrote C:\Users\41482\Desktop\总Impor文件\ImporWorkAI\Impor 5.2.0\selfhost\n64_front\tmp_gen2.exe
+wrote C:\Users\41482\Desktop\Impor_Master_Files\ImporWorkAI\Impor 5.2.0\selfhost\n64_front\tmp_gen2.exe

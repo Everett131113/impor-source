@@ -192,6 +192,10 @@ class Asm:
     def neg(self, dst):
         self._one_rm(3, dst)
 
+    def not_rr(self, dst):
+        """按位取反 NOT r/m64（F7 /2）。"""
+        self._one_rm(2, dst)
+
     def imul_rr(self, dst, src):
         """imul dst, src（两操作数，64 位有符号）。"""
         self._emit_rex(True, dst, 0, src)
@@ -413,6 +417,27 @@ class Asm:
         self.extern.add(target)
         self.fixups.append((self.here(), target, 4, start, True))
         self.buf += b"\x00\x00\x00\x00"
+
+    def lea_label(self, dst, target):
+        """lea dst, [rip+disp32]：加载代码标签（内部符号）的绝对运行时地址。"""
+        start = self.here()
+        self._emit_rex(True, dst, 0, 5)
+        self.buf.append(0x8D)              # LEA
+        self.buf.append((dst & 7) << 3 | 5)   # mod=00, r/m=5 (RIP)
+        self.fixups.append((self.here(), target, 4, start, False))
+        self.buf += b"\x00\x00\x00\x00"
+
+    def jmp_rr(self, r):
+        """jmp r64：寄存器间接跳转（FF /4，mod=11）。"""
+        self._emit_rex(False, 0, 0, r)
+        self.buf.append(0xFF)
+        self.buf.append(0xE0 | (r & 7))
+
+    def call_rr(self, r):
+        """call r64：寄存器间接调用（FF /2，mod=11）。"""
+        self._emit_rex(False, 0, 0, r)
+        self.buf.append(0xFF)
+        self.buf.append(0xD0 | (r & 7))
 
     def rel32(self, opcode, target):
         """E8/E9 或 0F 8x 这类相对当前指令的 rel32 跳转/调用。"""

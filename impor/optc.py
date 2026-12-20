@@ -135,6 +135,40 @@ def _analyze(ins):
         dst, uses = a[0], [x for x in a[1:] if _var(x)]
     elif op == "CALLMETHOD":
         dst, uses = a[0], [x for x in (a[1], *a[3:]) if _var(x)]
+    elif op == "NEW":
+        dst, uses = a[0], [x for x in a[2:] if _var(x)]
+    elif op == "GETATTR":
+        dst, uses = a[0], [a[1]] if _var(a[1]) else []
+    elif op == "SETATTR":
+        dst, uses = None, [x for x in (a[0], a[2]) if _var(x)]
+    elif op == "SUPERCALL":
+        # super().m(...)：接收者固定是当前方法的 self（IR 里不带这个操作数），
+        # 这里补上让它的活跃区间存在，否则 self 拿不到栈槽。
+        dst, uses = a[0], [x for x in a[3:] if _var(x)] + ["self"]
+    elif op == "TRY_BEGIN":
+        # TRY_BEGIN tag, catch_label|None, finally_label, rhs_flag
+        dst, uses = None, [a[3]] if _var(a[3]) else []
+    elif op == "CATCH_BEGIN":
+        # CATCH_BEGIN tag, errvar：把异常值绑定到 errvar（对它有定义）
+        dst, uses = a[1], []
+    elif op == "ERR_MATCH":
+        dst, uses = a[0], []
+    elif op == "TRY_CLOSE":
+        dst, uses = None, [a[1]] if _var(a[1]) else []
+    elif op == "MKCLOSURE":
+        # MKCLOSURE dst, 函数名, 参数个数, 默认值个数, 捕获..., 默认值...
+        dst, uses = a[0], [x for x in a[4:] if _var(x)]
+    elif op == "CAPGET":
+        dst, uses = a[0], []
+    elif op == "CALLVAL":
+        # CALLVAL dst, 函数值, 实参...
+        dst, uses = a[0], [x for x in a[1:] if _var(x)]
+    elif op == "WITH_ENTER":
+        # WITH_ENTER dst, 被管理对象
+        dst, uses = a[0], [a[1]] if _var(a[1]) else []
+    elif op == "WITH_FINISH":
+        # WITH_FINISH 对象, 异常标志
+        dst, uses = None, [x for x in a[:2] if _var(x)]
     elif op == "ITER":
         dst, uses = a[0], [a[1]] if _var(a[1]) else []
     elif op == "ITER_NEXT":
@@ -533,6 +567,19 @@ def _apply_bin(op, x, y, lineno=0):
         return x <= y
     elif op == ">=":
         return x >= y
+    elif op in ("&", "|", "^", "<<", ">>"):
+        # 位运算：整数专用（与 interpreter / ir / C 后端一致）
+        if type(x) is not int or type(y) is not int:
+            raise ImporException("TypeError", "位运算 %s 需要整数操作数" % op, lineno)
+        if op == "&":
+            return x & y
+        if op == "|":
+            return x | y
+        if op == "^":
+            return x ^ y
+        if op == "<<":
+            return x << y
+        return x >> y
     else:
         raise ImporException("BackendError", "未知运算符 %s" % op, lineno)
 

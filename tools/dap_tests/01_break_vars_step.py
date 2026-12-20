@@ -1,6 +1,6 @@
 import json, os, subprocess, sys, time
 
-ROOT = r"C:\Users\41482\Desktop\总Impor文件\关于Impor\Impor 5.17.0"
+ROOT = r"C:\Users\41482\Desktop\Impor_Master_Files\About_Impor\Impor 5.17.0"
 DAP = os.path.join(ROOT, "tools", "impor_dap.exe")
 DEMO = os.path.join(os.environ["TEMP"], "dap_demo.impor")
 

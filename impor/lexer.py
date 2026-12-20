@@ -116,11 +116,22 @@ from .builtin_manifest import ALL_BUILTINS
 BUILTIN_NAMES = frozenset(ALL_BUILTINS)
 
 TWO_CHAR_OPS = ("==", "!=", ">=", "<=", "+=", "-=", "*=", "/=", "%=", "|>",
-                "..", "->", "++", "--", "&&", "||", "<>", ":=")  # v3.4 宽容语法别名
-SINGLE_OPS = "+-*/%<>()=:,[]{}!?.;"
+                "..", "->", "++", "--", "&&", "||", "<>", ":=", "<<", ">>",
+                "&=", "|=", "^=")  # v3.4 宽容语法别名；5.18 补位运算移位与复合赋值
+SINGLE_OPS = "+-*/%<>()=:,[]{}!?.;&|^~"
 
 _ESCAPE_MAP = {'n': '\n', 't': '\t', 'r': '\r', '\\': '\\', '"': '"', "'": "'",
                '{': '{', '}': '}'}  # v2.9：\{ \} 转义为字面花括号
+
+
+def _escaped_at(s, i):
+    """s[i] 前面有没有未配对的反斜杠（即它是不是转义出来的字符）。"""
+    k = i - 1
+    bs = 0
+    while k >= 0 and s[k] == '\\':
+        bs += 1
+        k -= 1
+    return bs % 2 == 1
 
 
 class Token:
@@ -237,9 +248,9 @@ def _scan_line(tokens, s, line_no):
                     continue
                 if ch == c:
                     break
-                if ch == '{' and s[i - 1:i] != '\\':
-                    # 插值开始：{表达式}（{ 前无反斜杠；} 必须在本字符串闭合引号之前，
-                    # 防止与后续字符串字面量里的 } 跨串配对）
+                if ch == '{' and not _escaped_at(s, i):
+                    # 插值开始：{表达式}。} 必须在本字符串闭合引号之前，
+                    # 防止与后续字符串字面量里的 } 跨串配对。
                     q_end = i + 1
                     while q_end < n:
                         if s[q_end] == c and s[q_end - 1] != '\\':
@@ -247,6 +258,11 @@ def _scan_line(tokens, s, line_no):
                         q_end += 1
                     j = s.find('}', i + 1, q_end if q_end < n else n)
                     if j == -1:
+                        buf.append(ch); i += 1
+                        continue
+                    # 括号里带引号的，按字面花括号处理：`"{\"a\":1}"` 是嵌在字符串里的
+                    # JSON，不是插值。插值表达式里正常不会出现引号；写成 \{ 也能明确转义。
+                    if '"' in s[i + 1:j] or "'" in s[i + 1:j]:
                         buf.append(ch); i += 1
                         continue
                     if parts is None:
@@ -287,6 +303,19 @@ def _scan_line(tokens, s, line_no):
             continue
         if c.isdigit() or (c == '.' and i + 1 < n and s[i + 1].isdigit()):
             col0 = i + 1
+            if c == '0' and i + 1 < n and s[i + 1] in ('x', 'X'):
+                j = i + 2
+                hx = []
+                while j < n and (s[j] in '0123456789abcdefABCDEF_'):
+                    if s[j] != '_':
+                        hx.append(s[j])
+                    j += 1
+                if not hx:
+                    raise ImporSyntaxError("0x 后面要跟十六进制数字，例如 0xFF",
+                                           line_no, col0, "<source>")
+                tokens.append(Token(TOK_NUM, int("".join(hx), 16), line_no, col0))
+                i = j
+                continue
             val, i = _scan_number(s, i, n)
             tokens.append(Token(TOK_NUM, val, line_no, col0))
             continue

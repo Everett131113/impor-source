@@ -152,7 +152,7 @@ ctypes = lazy("ctypes")      # 用法与真模块一模一样：ctypes.c_int64(.
 ## 复验命令
 
 ```powershell
-cd "C:\Users\41482\Desktop\总Impor文件\关于Impor\Impor 5.17.0"
+cd "C:\Users\41482\Desktop\Impor_Master_Files\About_Impor\Impor 5.17.0"
 $py = "D:\编程软件\python3.11\python.exe"
 
 # 启动成本（单次新进程才有意义，取最小值）

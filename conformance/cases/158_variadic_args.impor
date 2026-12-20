@@ -1,0 +1,18 @@
+# 变长参数 *args（5.22）
+# 语义口径与 CPython 一致：*a 收集调用点多出来的实参，按原顺序成一个列表；
+# 位置参数照常绑定，*a 必须写在最后一个形参。
+def total(*a)
+    return len(a)
+
+def head(x, *a)
+    return x * 100 + len(a)
+
+print(total())
+print(total(1))
+print(total(1, 2, 3))
+print(head(10))
+print(head(10, 1, 2))
+
+# 函数值路径：变长函数被赋给变量后再调用，也要能收到全部实参
+var g = total
+print(g(7, 8, 9))

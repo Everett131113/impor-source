@@ -1,0 +1,8 @@
+[project]
+name = "csvx"
+version = "0.1.0"
+description = "CSV 读写：带引号字段的行解析、行序列化、整表解析"
+tags = ["csv", "data", "table"]
+entry = "csvx.impor"
+
+[dependencies]

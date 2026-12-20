@@ -555,6 +555,333 @@ def ceil(x):
     return math.ceil(x)
 
 
+# ---- 数学 / getenv：原生 VM 一直有，解释器与转译运行时以前都没有 ----
+# 三个后端同一批名字、同一批语义：数学一律返回 float，getenv 取不到给 nil。
+def sqrt(x):
+    return math.sqrt(x)
+
+
+def sin(x):
+    return math.sin(x)
+
+
+def cos(x):
+    return math.cos(x)
+
+
+def tan(x):
+    return math.tan(x)
+
+
+def asin(x):
+    return math.asin(x)
+
+
+def acos(x):
+    return math.acos(x)
+
+
+def atan(x):
+    return math.atan(x)
+
+
+def atan2(y, x):
+    return math.atan2(y, x)
+
+
+def exp(x):
+    return math.exp(x)
+
+
+def log(x):
+    return math.log(x)
+
+
+def log2(x):
+    return math.log2(x)
+
+
+def log10(x):
+    return math.log10(x)
+
+
+def pow(x, y):  # noqa: A001 - Impor 内建名
+    return math.pow(x, y)
+
+
+def hypot(x, y):
+    return math.hypot(x, y)
+
+
+def getenv(name):
+    v = os.environ.get(_b.str(name))
+    return v if v is not None else None
+
+
+# ---- 位运算：口径与原生 imp_int_* 一致（任意精度、负数走补码），非整数给 nil ----
+def _int_or_none(v):
+    if isinstance(v, _b.bool):
+        return 1 if v else 0
+    if isinstance(v, _b.int):
+        return v
+    if isinstance(v, _b.float):
+        return _b.int(v)
+    return None
+
+
+def band(a=0, b=0):
+    x, y = _int_or_none(a), _int_or_none(b)
+    return None if x is None or y is None else x & y
+
+
+def bor(a=0, b=0):
+    x, y = _int_or_none(a), _int_or_none(b)
+    return None if x is None or y is None else x | y
+
+
+def bxor(a=0, b=0):
+    x, y = _int_or_none(a), _int_or_none(b)
+    return None if x is None or y is None else x ^ y
+
+
+def bnot(a=0):
+    x = _int_or_none(a)
+    return None if x is None else ~x
+
+
+def shl(a=0, b=0):
+    x, y = _int_or_none(a), _int_or_none(b)
+    if x is None or y is None:
+        return None
+    if y < 0:
+        return x >> (-y)
+    if y > 1 << 20:
+        return None
+    return x << y
+
+
+def shr(a=0, b=0):
+    x, y = _int_or_none(a), _int_or_none(b)
+    if x is None or y is None:
+        return None
+    if y < 0:
+        return x << (-y)
+    return x >> y
+
+
+def u32hex(v=0):
+    x = _int_or_none(v)
+    return "00000000" if x is None else "%08x" % (x & 0xFFFFFFFF)
+
+
+def _dwidth_cp(cp):
+    if cp == 0 or cp < 32:
+        return 0
+    if cp < 0x1100:
+        return 1
+    if cp <= 0x115F:
+        return 2
+    if 0x2E80 <= cp <= 0x303E:
+        return 2
+    if 0x3041 <= cp <= 0x33FF:
+        return 2
+    if 0x3400 <= cp <= 0x4DBF:
+        return 2
+    if 0x4E00 <= cp <= 0x9FFF:
+        return 2
+    if 0xA000 <= cp <= 0xA4CF:
+        return 2
+    if 0xAC00 <= cp <= 0xD7A3:
+        return 2
+    if 0xF900 <= cp <= 0xFAFF:
+        return 2
+    if 0xFE30 <= cp <= 0xFE6F:
+        return 2
+    if 0xFF00 <= cp <= 0xFF60:
+        return 2
+    if 0xFFE0 <= cp <= 0xFFE6:
+        return 2
+    if 0x1F300 <= cp <= 0x1F64F:
+        return 2
+    if 0x1F900 <= cp <= 0x1F9FF:
+        return 2
+    if 0x20000 <= cp <= 0x3FFFD:
+        return 2
+    if 0x0300 <= cp <= 0x036F:
+        return 0
+    if 0x200B <= cp <= 0x200F:
+        return 0
+    return 1
+
+
+def dwidth(s):
+    if not isinstance(s, _b.str):
+        return 0
+    return _b.sum(_dwidth_cp(_b.ord(ch)) for ch in s)
+
+
+def dpad(s, want=0):
+    if not isinstance(s, _b.str):
+        s = ""
+    try:
+        want = _b.int(want)
+    except Exception:
+        want = 0
+    fill = want - dwidth(s)
+    return s + " " * fill if fill > 0 else s
+
+
+# ---- 文件：字节口径，失败给 nil / false / -1，不抛 ----
+def _read_bytes(path):
+    try:
+        with _b.open(_b.str(path), "rb") as f:
+            return f.read()
+    except Exception:
+        return None
+
+
+def read_file(path):
+    raw = _read_bytes(path)
+    return None if raw is None else raw.decode("utf-8", "surrogateescape")
+
+
+def _write_bytes(path, data, mode):
+    try:
+        raw = data.encode("utf-8", "surrogateescape") if isinstance(data, _b.str) \
+            else to_str(data).encode("utf-8", "surrogateescape")
+        with _b.open(_b.str(path), mode) as f:
+            f.write(raw)
+        return True
+    except Exception:
+        return False
+
+
+def write_file(path, content=""):
+    return _write_bytes(path, content, "wb")
+
+
+def append_file(path, content=""):
+    return _write_bytes(path, content, "ab")
+
+
+def file_exists(path):
+    try:
+        return os.path.isfile(_b.str(path))
+    except Exception:
+        return False
+
+
+def file_size(path):
+    try:
+        return os.path.getsize(_b.str(path)) if os.path.isfile(_b.str(path)) else -1
+    except Exception:
+        return -1
+
+
+def remove_file(path):
+    try:
+        os.remove(_b.str(path))
+        return True
+    except Exception:
+        return False
+
+
+# ---- 数值转换 ----
+def float(x=0):  # noqa: A001 - Impor 内建名
+    if isinstance(x, _b.str):
+        m = re.match(r"\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?", x)
+        return _b.float(m.group(0)) if m else 0.0
+    if isinstance(x, _b.bool):
+        return 1.0 if x else 0.0
+    try:
+        return _b.float(x)
+    except Exception:
+        return 0.0
+
+
+def _strict_number(v, who):
+    if isinstance(v, _b.bool):
+        raise ValueError("%s 不接受 bool；要 0/1 就写 int(x)" % who)
+    if isinstance(v, (_b.int, _b.float)):
+        return v
+    if not isinstance(v, _b.str):
+        raise ValueError("%s 只能吃数字或数字字符串" % who)
+    text = v.strip(" \t\r\n")
+    if not text:
+        raise ValueError("%s 的入参是空字符串，里面没有数字" % who)
+    m = re.match(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?", text)
+    if not m or m.group(0) != text:
+        raise ValueError("%s 不是合法数字（不做部分解析）：%r" % (who, v))
+    if "." in text or "e" in text or "E" in text:
+        return _b.float(text)
+    return _b.int(text)
+
+
+def num(v):
+    return _strict_number(v, "num")
+
+
+def to_float(v):
+    return _strict_number(v, "to_float")
+
+
+# ---- 字节视图 ----
+def strbyte(s, i=0):
+    if not isinstance(s, _b.str):
+        return 0
+    try:
+        i = _b.int(i)
+    except Exception:
+        return 0
+    if i < 0 or i >= _b.len(s):
+        return 0
+    return s[i].encode("utf-8", "surrogateescape")[0]
+
+
+def strbytes(s):
+    if not isinstance(s, _b.str):
+        return []
+    return _b.list(s.encode("utf-8", "surrogateescape"))
+
+
+# ---- 时间 ----
+def now_us():
+    return time.perf_counter_ns() // 1000
+
+
+def now_ms():
+    return time.perf_counter_ns() // 1000000
+
+
+def now_s():
+    return time.perf_counter_ns() / 1e9
+
+
+def wall_s():
+    return _b.float(_b.int(time.time()))
+
+
+def sleep_ms(ms=0):
+    try:
+        ms = _b.int(ms)
+    except Exception:
+        return None
+    if ms > 0:
+        time.sleep(ms / 1000.0)
+    return None
+
+
+# ---- 浅拷贝 ----
+def copy(a=None):  # noqa: A001 - Impor 内建名
+    if isinstance(a, _b.list):
+        return _b.list(a)
+    if isinstance(a, _b.dict):
+        return _b.dict(a)
+    if isinstance(a, (_b.set, _b.frozenset)):
+        return _b.set(a)
+    return a
+
+
 def any(arr):  # noqa: A001 - Impor 内建名
     return _b.any(arr)
 

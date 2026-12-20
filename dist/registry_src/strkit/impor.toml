@@ -1,0 +1,8 @@
+[project]
+name = "strkit"
+version = "0.1.0"
+description = "字符串工具箱：重复、居中、截断、分词、slug、标题化"
+tags = ["string", "text", "format"]
+entry = "strkit.impor"
+
+[dependencies]

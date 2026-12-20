@@ -9,7 +9,7 @@
 import std.ipc as ipc
 import std.json as json
 
-var ROOT = "C:\\Users\\41482\\Desktop\\总Impor文件\\ImporWorkAI\\Impor 5.2.0"
+var ROOT = "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\ImporWorkAI\\Impor 5.2.0"
 var HERE = ROOT + "\\bindings\\webview2"
 var HOST = HERE + "\\impor_webview_host.exe"
 var SHOT = "C:\\TempShots\\_wv_selftest.png"

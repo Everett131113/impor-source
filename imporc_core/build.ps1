@@ -73,7 +73,10 @@ if ($Compiler -eq 'zig') {
     $ccName = "zig $((& $Zig version) -join ' ') cc（-O1）"
 } else {
     if (-not $Tcc) {
-        $Tcc = if ($Arch -eq 64) { Join-Path $root '..\impor\tcc\win32\x86_64-win32-tcc.exe' }
+        # 2026-12-19：64 位改用 impor\tcc\win64\tcc.exe（PE 0x8664，真 64 位驱动）。
+        # 旧路径 win32\x86_64-win32-tcc.exe 名字带 x86_64，但二进制是 32 位进程，
+        # 只有 2 GB 地址空间，编 ~1 MB 源码会偶发 "memory full (malloc)"。
+        $Tcc = if ($Arch -eq 64) { Join-Path $root '..\impor\tcc\win64\tcc.exe' }
                 else            { Join-Path $root '..\impor\tcc\win32\tcc.exe' }
     }
     if (-not (Test-Path -LiteralPath $Tcc)) {
@@ -101,7 +104,7 @@ if ($Gen) {
 }
 
 $srcUcd  = 'src/ucd/ucd_tables.c'
-$srcCore = @('src/core/imp_unicode.c', 'src/core/imp_hash.c', 'src/core/imp_dict.c', 'src/core/imp_buf.c', 'src/core/imp_list.c', 'src/core/imp_alloc.c', 'src/core/imp_gc.c', 'src/core/imp_obj.c', 'src/core/imp_int.c', 'src/core/imp_set.c', 'src/core/imp_code.c', 'src/core/imp_vm.c', 'src/core/imp_parse.c', 'src/core/imp_cjson.c', 'src/core/imp_jsonast.c', 'src/core/imp_cregex.c', 'src/core/imp_ctime.c', 'src/core/imp_ffi.c', 'src/core/imp_bi_pack.c')
+$srcCore = @('src/core/imp_unicode.c', 'src/core/imp_hash.c', 'src/core/imp_dict.c', 'src/core/imp_buf.c', 'src/core/imp_list.c', 'src/core/imp_alloc.c', 'src/core/imp_gc.c', 'src/core/imp_obj.c', 'src/core/imp_int.c', 'src/core/imp_set.c', 'src/core/imp_code.c', 'src/core/imp_vm.c', 'src/core/imp_thread.c', 'src/core/imp_parse.c', 'src/core/imp_diag.c', 'src/core/imp_catalog.c', 'src/core/imp_cjson.c', 'src/core/imp_jsonast.c', 'src/core/imp_cregex.c', 'src/core/imp_ctime.c', 'src/core/imp_ffi.c', 'src/core/imp_bi_pack.c')
 $inc     = @('-I', 'src/ucd', '-I', 'src/core')
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
@@ -156,6 +159,21 @@ if (-not $Lib) {
 $objTag = if ($Compiler -eq 'zig') { 'obj-zig' } else { 'obj' }
 $objDir = "$outDir/$objTag"
     New-Item -ItemType Directory -Force -Path $objDir | Out-Null
+    # 2026-12-19：编译器换了但 obj 不清，增量检查只比 .c 时间戳，会静默复用旧驱动编的 .o。
+    # tcc win32（32 位驱动，2 GB）与 tcc win64（真 64 位驱动）编出的 .o 链接后哈希不同，
+    # 同一份源码因此会产出两个不同的 imp.exe（实测 E95B3979… 与 4D0E0257…，大小都是 10,493,440）。
+    # 把编译器身份钉进 obj 目录的 stamp 文件，身份变了就整体清空。
+    $stampPath = Join-Path $objDir '.cc-stamp'
+    $ccHash = try { (Get-FileHash -LiteralPath $ccExe -Algorithm SHA256).Hash } catch { 'nohash' }
+    $ccId = "$ccExe|$ccHash|$Compiler"
+    $oldId = if (Test-Path -LiteralPath $stampPath) { (Get-Content -LiteralPath $stampPath -Raw).Trim() } else { '' }
+    if ($oldId -ne $ccId) {
+        if ($oldId) {
+            Write-Host "    编译器身份变了（$($oldId.Split('|')[0]) → $ccExe），清空 $objDir 以免复用旧 .o" -ForegroundColor Yellow
+        }
+        Get-ChildItem -LiteralPath $objDir -Filter '*.o' -ErrorAction SilentlyContinue | Remove-Item -Force
+        Set-Content -LiteralPath $stampPath -Value $ccId -NoNewline
+    }
     $objs = @()
     foreach ($f in @($srcCore) + @($srcUcd)) {
         $o = "$objDir/" + [IO.Path]::GetFileNameWithoutExtension($f) + '.o'

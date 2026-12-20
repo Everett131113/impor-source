@@ -19,7 +19,7 @@ WebView2 宿主与 Impor 之间原来靠「写文件 + 200ms 轮询」，延迟�
 
 ```bat
 set PATH=C:\Program Files (x86)\Dev-Cpp\MinGW64\bin;%PATH%
-cd /d "C:\Users\41482\Desktop\总Impor文件\ImporWorkAI\Impor 5.2.0\bindings\ipc"
+cd /d "C:\Users\41482\Desktop\Impor_Master_Files\ImporWorkAI\Impor 5.2.0\bindings\ipc"
 build.bat
 ```
 

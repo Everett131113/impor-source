@@ -1,0 +1,4 @@
+export imx_modx_add, imx_modx_base
+def imx_modx_add(a, b)
+    return a + b
+var imx_modx_base = 10

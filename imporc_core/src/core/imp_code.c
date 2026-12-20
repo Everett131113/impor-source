@@ -140,8 +140,24 @@ static void func_trace(ImpObj *o, void (*mark)(ImpV))
 {
     ImpFunc *f = (ImpFunc *)imp_obj_payload(o);
     uint32_t i;
-    for (i = 0; i < f->chunk.nconst; i++) mark(f->chunk.consts[i]);
-    for (i = 0; i < f->nupvals; i++) mark(f->upvals[i]);   /* 捕获值也是引用 */
+    int dbg = getenv("IMP_DBG_GC2") ? 1 : 0;
+    if (dbg)
+        fprintf(stderr, "[dbg] func_trace o=%p func=%p nconst=%u nupvals=%u consts=%p upvals=%p\n",
+                (void *)o, (void *)f, (unsigned)f->chunk.nconst, (unsigned)f->nupvals,
+                (void *)f->chunk.consts, (void *)f->upvals);
+    for (i = 0; i < f->chunk.nconst; i++) {
+        /* getenv 必须提到循环外：以前每次 GC 的每个常量都 getenv 一次，
+         * 正式运行时白付几十万次字符串查找。 */
+        if (dbg) { fprintf(stderr, "[dbg]   const[%u] tag=%d\n", i, imp_v_tag(f->chunk.consts[i])); fflush(stderr); }
+        mark(f->chunk.consts[i]);
+    }
+    /* 编译期「函数原型」只有 nupvals 计数、没有 upvals 数组：imp_func_new 出来是
+     * upvals=NULL，imp_parse 之后才把 nupvals 写成捕获个数（imp_parse.c:778/1477），
+     * 真正的数组由运行时 OP_CLOSURE 在实例上分配。原型对象照样会被 GC 扫到，
+     * 这里不判空就是空指针加偏移（实测：任何带捕获的函数一 import 就 0xC0000005，
+     * 崩在这一行）。 */
+    if (f->upvals)
+        for (i = 0; i < f->nupvals; i++) mark(f->upvals[i]);   /* 捕获值也是引用 */
     /* 5.19 修（P0）：模块字典也必须标。顶层 var 全存在 fn->mod 这张 dict 里，
      * 以前这里漏了它 —— 函数对象是唯一能到达模块字典的路径，mark 链条到这里就断了，
      * 于是第一次整堆回收会把模块字典连同里面所有顶层变量一起收掉。

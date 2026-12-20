@@ -2,17 +2,13 @@
 """
 Impor (I++) 解释器。
 
-作用域语义（v2，Python 式）：
-  - 顶层赋值写入全局环境
-  - 函数内赋值默认创建/写入当前函数的局部环境
-  - nonlocal set x = v : 修改最近外层函数的局部变量
-  - global set x = v  : 直接写全局环境
-  - x = v / x += v     : 顶层=全局；函数内=局部（x += v 就近更新找到的绑定）
+作用域走 Python 那套，从 v2 起没变：顶层赋值写全局，函数里的赋值默认写局部。
+要改外层函数的局部变量写 nonlocal set，要直接写全局写 global set；
+x += v 就地更新最近的那个绑定。
 
-异常体系：
-  - ImporException(name, msg, lineno) 为语言层异常
-  - 内建函数抛出的 Python 异常会在进入 try 或顶层时包装成 ImporException
-  - exception 声明自定义异常类型；raise 抛出；catch Type e / catch e 捕获
+异常：语言层的错误统一抛 ImporException。内建函数冒出来的 Python 异常，
+进 try 或到顶层的时候再包成 ImporException。exception 声明自己的异常类型，
+raise 抛出，catch Type e 或 catch e 接住。
 """
 
 import os
@@ -57,16 +53,17 @@ class ReturnExc(Exception):
 class Closure:
     __slots__ = ("params", "body", "outer_env", "bound_self", "bound_cls",
                  "is_method", "is_async", "interp", "name", "tail_expr", "head_len",
-                 "is_generator")
+                 "is_generator", "defaults")
 
-    # 4.2：解释器本身不是重入的（cur_env / call_stack 是实例属性），
-    # 所以 thread_spawn 会给每个线程准备一份执行副本放进这个线程局部槽；
-    # Closure 调用时优先用副本，避免两个线程互相踩 cur_env。
+    # 解释器本身不是重入的：cur_env、call_stack 都挂在实例上。
+    # 所以 thread_spawn 给每个线程备一份执行副本，放在这个线程局部槽里，
+    # Closure 调用时优先用副本，两个线程才不会互相踩 cur_env。
     _thread_interp = threading.local()
-    def __init__(self, params, body, outer_env, interp=None, name=None):
+    def __init__(self, params, body, outer_env, interp=None, name=None, defaults=None):
         self.params = params
         self.body = body
         self.outer_env = outer_env
+        self.defaults = list(defaults or [])
         self.bound_self = None
         self.bound_cls = None
         self.is_method = False
@@ -74,15 +71,31 @@ class Closure:
         self.is_generator = False
         self.interp = interp
         self.name = name
-        # v6.2 性能：函数每次调用都要判断隐式返回并切 body 列表，改为创建时算好
+        # 末尾是不是隐式返回，建的时候算好；每次调用再判一遍太浪费
         self.tail_expr = bool(body and isinstance(body[-1], (Call, ExprStmt)))
         self.head_len = len(body) - 1 if self.tail_expr else len(body)
 
+    def arity_span(self):
+        """(最少实参, 最多实参)。只有尾部连着带默认值的形参可以缺，中间不能跳。
+
+        原生那边同一套判法（VM 的 cf->arity / cf->ndefs）；两边都按这个区间放行，
+        少给不补 nil、多给不吞，越界就是 E1099。
+        """
+        total = len(self.params)
+        ds = self.defaults
+        if len(ds) != total:            # 方法可能多塞一个 self 占位，也可能根本没有
+            ds = (ds + [None] * total)[:total] if len(ds) < total else ds[-total:]
+        nd = 0
+        while nd < total and ds[total - 1 - nd] is not None:
+            nd += 1
+        return total - nd, total
+
     def __call__(self, *args):
         """让 Closure 可直接调用（编译产物从模块取函数后调用）。"""
-        if len(args) != len(self.params):
+        need, total = self.arity_span()
+        if not (need <= len(args) <= total):
             raise ImporException("CallError",
-                                 f"函数需要 {len(self.params)} 个参数，给了 {len(args)} 个", 0)
+                                 f"函数需要 {total} 个参数，给了 {len(args)} 个", 0)
         interp = getattr(Closure._thread_interp, "inst", None) or self.interp
         if interp is None:
             from .runtime import _get_interp
@@ -123,12 +136,11 @@ class Task:
 
 
 class ImporGenerator:
-    """6.0：yield 的产物——一个可遍历的取值序列。
+    """yield 的产物：一个能 for 遍历的取值序列。
 
-    语义说明（写在代码里，也写在报错里）：Impor 的解释器是树遍历式的，
-    真要做出惰性流，得把"执行到一半"的整条调用栈冻起来再解冻。
-    这里选择即时收集：调用函数时把函数体跑完，按顺序收下每个 yield 的值。
-    所以：能 for 遍历、能 list() 展开；不是惰性流，也不能 send。
+    Impor 是树遍历解释器。要真做出惰性流，就得把"跑到一半"的调用栈冻起来再解冻，
+    这里没这么干，选了即时收集：函数体跑完，把每个 yield 的值按顺序收下来。
+    所以它能 for、能 list() 展开，但不是惰性流，也不能 send。
     """
 
     MAX_ITEMS = 100000
@@ -210,7 +222,7 @@ class ImporClass:
         self.base = base
         self.methods = methods
         self.class_fields = class_fields
-        # v7.3：显式 private/protected 成员名（不含 public）
+        # 显式标了 private/protected 的成员名；public 不进这两张表
         self.private_names = set(private or ())
         self.protected_names = set(protected or ())
 
@@ -266,6 +278,14 @@ class Module:
 
     def __contains__(self, name):
         return name in self._store
+
+    def __iter__(self):
+        # 模块当字典用：原生模块就是 dict，for k in mod 走的是键。
+        # std 里 has_key(d, k) 就是 for 循环扫键，缺这个 d 不可迭代。
+        return iter(self._store)
+
+    def __len__(self):
+        return len(self._store)
 
     def __str__(self):
         kind = "包" if self.__is_package__ else "模块"
@@ -411,7 +431,10 @@ def typename(v):
     if isinstance(v, ImporClass):
         return "class"
     if isinstance(v, Module):
-        return "module"
+        # 原生 import 回来的模块就是一张 dict（imp_vm.c 的 BI_IMPORT 直接
+        # new_module_dict() 返回普通字典），type 给 "dict"、len 给键数、
+        # json.keys() 能调。解释器这边是 Module 对象，对外口径跟着那张字典走。
+        return "dict"
     if isinstance(v, Closure):
         return "func"
     if isinstance(v, Vec2):
@@ -451,8 +474,8 @@ def wrap_py_error(e, lineno=0, col=0, filename=None):
     return ImporRuntimeError(type(e).__name__, str(e), lineno, col, filename, cause=e)
 
 
-# v4.1：C 后端（c_runtime.c 的 rt_ck_add/sub/mul 与 rt_neg）用 int64 上下界判定；
-# 解释器在 --int64 模式下用同一组常量与同一句文案，保证输出可逐字比对。
+# C 后端（c_runtime.c 里的 rt_ck_add/sub/mul、rt_neg）按 int64 上下界判；
+# 解释器在 --int64 模式下用同一组常量和同一句文案，两个后端的输出能逐字比对。
 I64_MIN = -9223372036854775808
 I64_MAX = 9223372036854775807
 I64_MSG = "整数溢出：超出 64 位有符号整数范围"
@@ -466,9 +489,9 @@ class Interpreter:
                  fast_mode=False, int64_mode=False, max_depth=None):
         self.fast_mode = bool(fast_mode)
         self._fast_disabled = False
-        # v4.1：后端对齐模式。False = Python 任意精度（默认，与 4.0.0 一致）；
-        # True = 与 C 后端同一 int64 语义：加减乘与字面量越界一律报 OverflowError[E1012]。
-        # 用 `impor run --int64` 打开，可在交付前把"两后端答案不一致"变成可检出的错误。
+        # 后端对齐模式。False 走 Python 任意精度，默认；True 跟 C 后端一样按 int64 算，
+        # 加减乘和字面量越界都报 OverflowError[E1012]。
+        # 用 `impor run --int64` 打开，交付前能把"两个后端答案不一样"变成一条看得见的错。
         self.int64_mode = bool(int64_mode)
         _depth_override = max_depth is not None
         if max_depth is None:
@@ -480,7 +503,7 @@ class Interpreter:
         # 绕过了 visit_* 里的溢出与深度闸门，因此打开任一开关时关掉转译后端的快路径。
         if self.int64_mode or _depth_override:
             self.fast_mode = False
-        # 4.1：稳定性内核。None = 关闭（默认，行为与 4.0.0 一致）；打开后五道闸门生效。
+        # 稳定性内核，默认关着（行为和 4.0.0 一样）；打开后五道闸门才生效。
         self.stab = None
         self.global_env = Env()
         self.cur_env = self.global_env
@@ -493,18 +516,18 @@ class Interpreter:
         self.debug_mode = debug_mode
         self.debug_pause_callback = debug_pause_callback
         self.argv = list(argv) if argv is not None else []
-        self.filename = filename    # v2.10：当前执行脚本名（运行时错误定位用）
-        self.assert_count = 0       # v4.2：已执行的 assert 条数（impor test 统计用）
-        # 3.2.2 运行时行覆盖：默认关闭，避免常驻开销；run_code(coverage=True) 打开
+        self.filename = filename    # 当前执行的脚本名，运行时错误靠它定位
+        self.assert_count = 0       # 已执行的 assert 条数，impor test 拿来统计
+        # 运行时行覆盖默认关着，省得常驻开销；要统计就 run_code(coverage=True)
         self.coverage_enabled = False
         self.coverage = {}
         self.coverage_hits = 0
-        # v3.7.8：defer 帧栈。函数/模块进入时压入一个列表，退出时按 LIFO 执行。
+        # defer 帧栈：函数或模块进来时压一个列表，出去按 LIFO 跑
         self._defer_frames = []
 
-        # v3.7.1：树遍历与快速后端统一为同一层数（默认 3200，可由
-        # --max-depth / IMPOR_MAX_DEPTH 覆盖），避免脚本里有没有 class 改变递归上限。
-        # 每层 Impor 调用约消耗 6-7 个 Python 帧，故 Python 帧上限按深度等比放宽。
+        # 树遍历和快速后端用同一个层数（默认 3200，可由 --max-depth 或 IMPOR_MAX_DEPTH 改），
+        # 免得脚本里有没有 class 就悄悄换了递归上限。
+        # 每层 Impor 调用大概吃 6~7 个 Python 帧，所以 Python 那边的上限按深度放宽。
         _REC_LIMIT = max(200000, self.max_depth * 70)
         if sys.getrecursionlimit() < _REC_LIMIT:
             sys.setrecursionlimit(_REC_LIMIT)
@@ -518,7 +541,7 @@ class Interpreter:
         self._export_stack = []      # 模块执行期间的 export 名字收集栈
         self.watch_list = set()
 
-        # v3.2：自动内存管理（阈值触发回收 + 缓存清理 + 统计）
+        # 自动内存管理：到阈值就回收，顺带清缓存、记统计
         self.memory = MemoryManager()
         self.memory.add_cleaner(self._memory_cleanup)
 
@@ -527,7 +550,7 @@ class Interpreter:
         self._fps = 0.0
         self._fps_t0 = time.time()
         self._fps_count = 0
-        # v6.1 性能：帧采样每 1024 轮一次；出现过 const 后才做可变性检查
+        # 帧采样每 1024 轮才做一次；只有真出现过 const，才去查可变性
         self._tick_sample = 0
         self._any_const = False
 
@@ -588,10 +611,10 @@ class Interpreter:
         return gov
 
     def run(self, node):
-        # 4.1：每次顶层执行重置额度；REPL/编辑器复用解释器不会被上一条命令拖累。
+        # 每次顶层执行都把额度清零，REPL 和编辑器复用解释器时不会被上一条命令拖累。
         if self.stab is not None:
             self.stab.begin()
-        # v3.7.8：模块级 defer 帧。退出（正常/异常/exit）时按 LIFO 执行。
+        # 模块级的 defer 帧；退出时按 LIFO 跑，正常退出、抛异常、exit 都算。
         frame = []
         self._defer_frames.append(frame)
         try:
@@ -673,8 +696,8 @@ class Interpreter:
         from .transpiler import transpile
         code = transpile(node, skip_tick=True)
         ns = {"__name__": "__main__", "__file__": self.filename or "<impor>"}
-        # v3.7.1：快速后端直接借用 Python 递归，必须和树遍历的 3200 层闸门对齐。
-        # 否则纯递归脚本在快速后端能过 3300 层，加一个 class 回退树遍历却报 3200。
+        # 快速后端直接借 Python 的递归，就得和树遍历的 3200 层闸门对齐。
+        # 不对齐的话，纯递归脚本在快速后端能跑过 3300 层，加一个 class 退回树遍历却报 3200。
         old_limit = sys.getrecursionlimit()
         from . import runtime as _runtime
         old_smoke = _runtime._SMOKE_MODE
@@ -841,7 +864,7 @@ class Interpreter:
 
     # ---------- 字面量 ----------
     def visit_Num(self, n):
-        # v4.1：--int64 模式下，字面量本身越界也要报错（C 后端同样编译期/运行期拒绝）。
+        # --int64 模式下字面量本身越界也要报；C 后端编译期和运行期都拒这类数。
         if self.int64_mode:
             return self._i64(n.val, n)
         return n.val
@@ -857,7 +880,7 @@ class Interpreter:
         return n.val
 
     def visit_FStr(self, n):
-        # v2.9 字符串插值："x = {expr}" → 逐段拼接
+        # 字符串插值：`x = {expr}` 拆成几段再拼起来
         from .lexer import unescape_impor
         out = []
         ei = 0
@@ -933,13 +956,18 @@ class Interpreter:
                 mc = cur.methods[name]
                 be = Env(outer=mc.outer_env)
                 be.set_local("self", inst)
-                # 5.17.2：self 可以写也可以不写。绑定后的闭包必须把 self 从形参表里摘掉，
-                # 否则 visit_Call 的参数个数检查会把 c.m(1,2) 判成"需要 3 个参数"，
-                # 而且 _call_closure 的 zip 会把 1 绑给 self、2 绑给 a，b 直接没值。
+                # self 写不写都行。绑定后的闭包必须把 self 从形参表里摘掉，
+                # 不然 visit_Call 查参数个数时会把 c.m(1,2) 判成"需要 3 个参数"，
+                # _call_closure 的 zip 还会把 1 绑给 self、2 绑给 a，b 直接没值。
                 params = list(mc.params or [])
+                defaults = list(getattr(mc, "defaults", []) or [])
                 if params and params[0] in ("self", "this", "cls"):
                     params = params[1:]
-                clo = Closure(params, mc.body, be)
+                    # 默认值跟形参一一对齐，摘掉 self 那格时它也得跟着摘，
+                    # 否则 b.scale() 会把 self 的占位当成 scale 的默认值用。
+                    if len(defaults) == len(mc.params or []):
+                        defaults = defaults[1:]
+                clo = Closure(params, mc.body, be, defaults=defaults)
                 clo.bound_self = inst
                 clo.bound_cls = cur
                 clo.is_method = True
@@ -997,8 +1025,8 @@ class Interpreter:
             raise ImporException("AttributeError", f"父类无属性 {attr}", n.lineno, col=n.col)
 
         if isinstance(obj, ImporClass):
-            # 5.17.1：类属性/类方法沿继承链向上找（原先只看当前类，
-            # 于是子类读父类的类字段会报"类无属性"，与实例读取行为不一致）
+            # 类属性、类方法沿继承链往上找。以前只看当前类，
+            # 子类读父类的类字段就报"类无属性"，跟实例读取的行为对不上。
             cls = obj
             guard = 0
             while isinstance(cls, ImporClass) and guard < 64:
@@ -1021,7 +1049,7 @@ class Interpreter:
                 cls = nxt if isinstance(nxt, ImporClass) else None
             raise ImporException("AttributeError", f"类无属性 {attr}", n.lineno, col=n.col)
 
-        # v4.2：字典方法统一返回数组（与 C 后端一致，避免 dict_keys 之类内部类型外泄）
+        # 字典方法统一返回数组，跟 C 后端一致，也别让 dict_keys 这类内部类型漏出去
         if isinstance(obj, dict):
             if attr == "keys":
                 return lambda: list(obj.keys())
@@ -1033,6 +1061,320 @@ class Interpreter:
                 return lambda k, d=None: obj.get(k, d)
             if attr in ("has", "contains"):
                 return lambda k: k in obj
+            # set/remove/clear/len：原生 method_id 表里有，解释器以前只有前五个，
+            # 于是 d.set(k, v) 在原生能跑、换解释器就 E1006。
+            if attr == "set":
+                def _d_set(k, v):
+                    obj[k] = v
+                    return obj
+                return _d_set
+            if attr == "remove":
+                def _d_remove(k):
+                    obj.pop(k, None)
+                    return None
+                return _d_remove
+            if attr == "clear":
+                def _d_clear():
+                    obj.clear()
+                    return None
+                return _d_clear
+            if attr == "len":
+                return lambda: len(obj)
+
+        # 模块当字典用：键先查符号表（原生也是「键优先，方法在后」），
+        # 查不到再给字典方法。这样 json.keys() / json.get(k) 在两端都能跑。
+        if isinstance(obj, Module):
+            if attr in obj._store:
+                return obj._store[attr]
+            if attr == "keys":
+                return lambda: list(obj._store.keys())
+            if attr == "values":
+                return lambda: list(obj._store.values())
+            if attr == "items":
+                return lambda: [[k, v] for k, v in obj._store.items()]
+            if attr == "get":
+                return lambda k, d=None: obj._store.get(k, d)
+            if attr in ("has", "contains"):
+                return lambda k: k in obj._store
+            if attr == "set":
+                def _m_set(k, v):
+                    obj._store[k] = v
+                    return obj
+                return _m_set
+            if attr == "remove":
+                def _m_remove(k):
+                    obj._store.pop(k, None)
+                    return None
+                return _m_remove
+            if attr == "len":
+                return lambda: len(obj._store)
+
+        # 列表方法：C 后端的 method_id 那张表里有 19 个，解释器以前一个都没有，
+        # 于是 arr.get(i) 在原生能跑、退回解释器就报 E1006。这里按 C 的语义逐个补齐：
+        # 原地改的返回 nil，出界一律给 nil 而不是抛错（跟 C 一致）。
+        if isinstance(obj, list):
+            if attr == "append":
+                def _l_append(v):
+                    obj.append(v)
+                    return None
+                return _l_append
+            if attr == "pop":
+                def _l_pop(i=None):
+                    if len(obj) == 0:
+                        return None
+                    if i is None:
+                        return obj.pop()
+                    k = int(i)
+                    if k < 0:
+                        k += len(obj)
+                    if k < 0 or k >= len(obj):
+                        return None
+                    return obj.pop(k)
+                return _l_pop
+            if attr == "len":
+                return lambda: len(obj)
+            if attr == "reverse":
+                def _l_reverse():
+                    obj.reverse()
+                    return None
+                return _l_reverse
+            if attr == "clear":
+                def _l_clear():
+                    del obj[:]
+                    return None
+                return _l_clear
+            if attr == "extend":
+                def _l_extend(other):
+                    if isinstance(other, list):
+                        obj.extend(other)
+                    return None
+                return _l_extend
+            if attr == "insert":
+                def _l_insert(i, v):
+                    k = int(i)
+                    if k < 0:
+                        k = 0
+                    if k > len(obj):
+                        k = len(obj)
+                    obj.insert(k, v)
+                    return None
+                return _l_insert
+            if attr == "index":
+                def _l_index(v):
+                    try:
+                        return obj.index(v)
+                    except ValueError:
+                        return -1
+                return _l_index
+            if attr == "get":
+                def _l_get(i):
+                    k = int(i)
+                    if k < 0:
+                        k += len(obj)
+                    if k < 0 or k >= len(obj):
+                        return None
+                    return obj[k]
+                return _l_get
+            if attr == "set":
+                def _l_set(i, v):
+                    k = int(i)
+                    if k < 0:
+                        k += len(obj)
+                    if 0 <= k < len(obj):
+                        obj[k] = v
+                    return None
+                return _l_set
+            if attr == "sum":
+                def _l_sum():
+                    s = 0
+                    for v in obj:
+                        if isinstance(v, bool):
+                            continue
+                        if isinstance(v, (int, float)):
+                            s = s + v
+                    return s
+                return _l_sum
+            if attr == "sort":
+                def _l_sort():
+                    obj.sort()
+                    return obj
+                return _l_sort
+            if attr == "copy":
+                return lambda: list(obj)
+            if attr == "count":
+                return lambda v: obj.count(v)
+            if attr == "first":
+                return lambda: obj[0] if obj else None
+            if attr == "last":
+                return lambda: obj[-1] if obj else None
+            if attr == "slice":
+                def _l_slice(a, b=None):
+                    n = len(obj)
+                    lo = int(a)
+                    hi = n if b is None else int(b)
+                    if lo < 0:
+                        lo += n
+                    if hi < 0:
+                        hi += n
+                    lo = max(0, lo)
+                    hi = min(n, hi)
+                    return list(obj[lo:hi])
+                return _l_slice
+            if attr == "remove":
+                def _l_remove(v):
+                    try:
+                        obj.remove(v)
+                        return True
+                    except ValueError:
+                        return False
+                return _l_remove
+            if attr == "contains":
+                return lambda v: v in obj
+
+        # 字符串方法：C 后端的 method_id 表里有 28 个，解释器这边以前全靠 Python 自带方法，
+        # 两者细节不一样（例如同样的 .replace("", "x")：C 返回原串，Python 会给每个缝里插 x）。
+        # 这里按 C 的语义重写，不直接转发 Python 方法。
+        if isinstance(obj, str):
+            if attr in ("upper", "lower"):
+                up = attr == "upper"
+
+                def _s_case(up=up):
+                    out = []
+                    for ch in obj:
+                        o = ord(ch)
+                        if up and 97 <= o <= 122:
+                            out.append(chr(o - 32))
+                        elif (not up) and 65 <= o <= 90:
+                            out.append(chr(o + 32))
+                        else:
+                            out.append(ch)
+                    return "".join(out)
+                return _s_case
+            if attr in ("strip", "lstrip", "rstrip"):
+                mode = attr
+
+                def _s_strip(mode=mode):
+                    if mode == "lstrip":
+                        return obj.lstrip(" \t\r\n")
+                    if mode == "rstrip":
+                        return obj.rstrip(" \t\r\n")
+                    return obj.strip(" \t\r\n")
+                return _s_strip
+            if attr == "find":
+                return lambda sub: obj.find(sub)
+            if attr == "rfind":
+                # C 那边空子串给 -1，Python 给 len；按 C 走，保持一致
+                return lambda sub: -1 if sub == "" else obj.rfind(sub)
+            if attr == "replace":
+                # 空 from 返回原串：C 是这么定的，Python 会往每个缝里插 replace 串
+                return lambda old, new: obj if old == "" else obj.replace(old, new)
+            if attr == "startswith":
+                return lambda p: obj.startswith(p)
+            if attr == "endswith":
+                return lambda p: obj.endswith(p)
+            if attr == "contains":
+                return lambda p: p in obj
+            if attr == "split":
+                def _s_split(sep=""):
+                    if sep == "":
+                        return obj.split()
+                    return obj.split(sep)
+                return _s_split
+            if attr == "join":
+                def _s_join(lst):
+                    if not isinstance(lst, list):
+                        return ""
+                    parts = []
+                    for v in lst:
+                        parts.append(v if isinstance(v, str) else ("nil" if v is None else str(v)))
+                    return obj.join(parts)
+                return _s_join
+            if attr == "get":
+                def _s_get(i):
+                    k = int(i)
+                    try:
+                        return obj[k]
+                    except IndexError:
+                        return ""
+                return _s_get
+            if attr == "cp_at":
+                def _s_cp_at(i):
+                    k = int(i)
+                    if k < 0 or k >= len(obj):
+                        return 0
+                    return ord(obj[k])
+                return _s_cp_at
+            if attr in ("zfill", "ljust", "rjust", "center"):
+                mode = attr
+
+                def _s_pad(w, pad=" ", mode=mode):
+                    width = int(w)
+                    fill = pad if isinstance(pad, str) and pad != "" else " "
+                    total = width - len(obj)
+                    if total <= 0:
+                        return obj
+                    if mode == "zfill":
+                        return "0" * total + obj
+                    if mode == "ljust":
+                        return obj + fill * total
+                    if mode == "rjust":
+                        return fill * total + obj
+                    left = total // 2
+                    return fill * left + obj + fill * (total - left)
+                return _s_pad
+            if attr in ("isdigit", "isalpha", "isalnum", "isspace"):
+                kind = {"isdigit": 0, "isalpha": 1, "isalnum": 2, "isspace": 3}[attr]
+
+                def _s_is_kind(kind=kind):
+                    if obj == "":
+                        return False
+                    for ch in obj:
+                        o = ord(ch)
+                        if o >= 128:
+                            if kind == 3:
+                                return False
+                            continue
+                        if kind == 0:
+                            ok = 48 <= o <= 57
+                        elif kind == 1:
+                            ok = (97 <= o <= 122) or (65 <= o <= 90)
+                        elif kind == 2:
+                            ok = (97 <= o <= 122) or (65 <= o <= 90) or (48 <= o <= 57)
+                        else:
+                            ok = o in (32, 9, 10, 13)
+                        if not ok:
+                            return False
+                    return True
+                return _s_is_kind
+            if attr == "count":
+                return lambda sub: 0 if sub == "" else obj.count(sub)
+            if attr == "capitalize":
+                def _s_cap():
+                    low = "".join(chr(ord(c) + 32) if 65 <= ord(c) <= 90 else c for c in obj)
+                    if low == "":
+                        return low
+                    h = ord(low[0])
+                    head = chr(h - 32) if 97 <= h <= 122 else low[0]
+                    return head + low[1:]
+                return _s_cap
+            if attr == "slice":
+                def _s_slice(a, b=None):
+                    n = len(obj)
+                    lo = int(a)
+                    hi = n if b is None else int(b)
+                    if lo < 0:
+                        lo += n
+                    if hi < 0:
+                        hi += n
+                    lo = max(0, lo)
+                    hi = min(n, hi)
+                    return obj[lo:hi]
+                return _s_slice
+            if attr == "repeat":
+                def _s_repeat(k):
+                    n = int(k)
+                    return "" if n <= 0 else obj * n
+                return _s_repeat
 
         # Python 对象 / 模块
         if isinstance(obj, Module) and attr in obj._private:
@@ -1044,8 +1386,8 @@ class Interpreter:
         try:
             return getattr(obj, attr)
         except AttributeError:
-            # 5.17.1：报错必须说清"在哪个类型的值上找哪个名字"，
-            # 只说"对象无属性"等于什么都没说。提示按对象类型给，别乱开药方。
+            # 报错要说清是"在什么类型的值上找哪个名字"，只说"对象无属性"等于没说。
+            # 提示按对象类型给，别乱开药方。
             if isinstance(obj, dict):
                 tip = f"字典取键用 [\"{attr}\"]，不是 .{attr}"
             elif isinstance(obj, ImporException) or "msg" in getattr(
@@ -1086,7 +1428,7 @@ class Interpreter:
         return self.visit(n.true_expr) if self.visit(n.cond) else self.visit(n.false_expr)
 
     def visit_Pipe(self, n):
-        # v2.9 管道：x |> f(1) == f(x, 1)；x |> f == f(x)
+        # 管道：x |> f(1) 就是 f(x, 1)，x |> f 就是 f(x)
         rhs = n.right
         if isinstance(rhs, Call):
             new_call = Call(rhs.callee, [n.left] + list(rhs.args), rhs.lineno)
@@ -1103,17 +1445,17 @@ class Interpreter:
 
     def visit_BinOp(self, n):
         op = n.op
-        # 4.4：`and` / `or` 补上短路求值。此前 parser 已把 `&&`/`||` 归一成 `and`/`or`
-        # （见 parser.and_expr / or_expr），但树遍历路径没有对应分支，直接报
-        # “未知运算符 and/or”；IR 参考求值器的对拍把它暴露出来（tests/test_ir.py）。
-        # 短路语义必须在这里做，不能先求右值：`x != 0 and 1 / x > 1` 靠的就是这个顺序。
+        # and / or 必须在这里短路。parser 早就把 && / || 归一成它们了，
+        # 但树遍历这条路以前没这个分支，直接报"未知运算符 and/or"，
+        # 是 IR 参考求值器对拍的时候炸出来的（tests/test_ir.py）。
+        # 顺序不能反：`x != 0 and 1 / x > 1` 全靠先看左边。
         if op in ("and", "or"):
             left = self.visit(n.left)
             if op == "and":
                 return self.visit(n.right) if left else left
             return left if left else self.visit(n.right)
-        # v2.9 性能：双数字字面量快速路径，跳过两次 visit 查表
-        # v4.1：这条路径同样要过 int64 闸门，否则 `print(MAX + 1)` 会绕过溢出检查。
+        # 两边都是数字字面量就直接算，省掉两次 visit 查表
+        # 这条路径也得过 int64 闸门，不然 print(MAX + 1) 就绕过了溢出检查。
         l, r = n.left, n.right
         if type(l) is Num and type(r) is Num:
             a, b = l.val, r.val
@@ -1144,13 +1486,44 @@ class Interpreter:
                     return a == b
                 if op == "!=":
                     return a != b
+                # 位运算：只对整数成立。VM 与自举 C 后端一直支持 & | ^ << >>，
+                # Python 前端此前直接落到"未知运算符"，同一行代码两边一跑就分叉。
+                if op in ("&", "|", "^", "<<", ">>") and type(a) is int and type(b) is int:
+                    if op == "&":
+                        return a & b
+                    if op == "|":
+                        return a | b
+                    if op == "^":
+                        return a ^ b
+                    if op == "<<":
+                        return a << b
+                    return a >> b
             except Exception as e:
                 raise wrap_py_error(e, n.lineno, n.col, self.filename)
             raise ImporException("OpError", f"未知运算符 {op}", n.lineno, col=n.col)
         l = self.visit(n.left)
         r = self.visit(n.right)
-        # v6.1 性能：整数热路径，跳过通用类型分派
-        # v4.1：int64 对齐模式只多一次属性读取与两次比较，关闭时等价于原热路径。
+        # bool 是独立类型，不是 int 的 0/1。下面三条跟 C 后端逐条对齐：
+        #   相等：跨类型一律不等（true == 1 给 False），不报错 —— 相等对任何两个值都能给答案。
+        #   比大小：真假域没有"谁更大"，bool 与 bool 也不比，报 E1099。
+        #   算术：不把真假悄悄算成数字，报 E1002（int(true) 是明写的转换，走另一条路）。
+        if type(l) is bool or type(r) is bool:
+            both_bool = type(l) is bool and type(r) is bool
+            if op in ("==", "!="):
+                eq = (l == r) if both_bool else False
+                return eq if op == "==" else (not eq)
+            if op in ("<", ">", "<=", ">="):
+                raise ImporException(
+                    "RuntimeError",
+                    f"类型不可比较：{typename(l)} 与 {typename(r)}",
+                    n.lineno, col=n.col)
+            if op in ("+", "-", "*", "/", "%"):
+                raise ImporException(
+                    "TypeError",
+                    f"算术运算不接受 bool 操作数（左边 {typename(l)}，右边 {typename(r)}）",
+                    n.lineno, col=n.col)
+        # 整数热路径，不走通用类型分派
+        # --int64 打开时只多一次属性读和两次比较；关着就和原来的热路径一样。
         _i64 = self.int64_mode
         if type(l) is int and type(r) is int:
             if op == "+":
@@ -1184,9 +1557,20 @@ class Interpreter:
                 return l == r
             if op == "!=":
                 return l != r
+            # 位运算（整数热路径；与 C 后端/VM 的整数位运算对齐）
+            if op == "&":
+                return l & r
+            if op == "|":
+                return l | r
+            if op == "^":
+                return l ^ r
+            if op == "<<":
+                return l << r
+            if op == ">>":
+                return l >> r
         try:
             if op == "+":
-                # v3.3：字符串与数字不能隐式拼接（与 C 后端语义一致）
+                # 字符串和数字不隐式拼接，C 后端也是这么拒的
                 if isinstance(l, str) != isinstance(r, str):
                     raise ImporException(
                         "TypeError",
@@ -1228,10 +1612,15 @@ class Interpreter:
             if n.op in ("not", "!"):
                 return not c
             if n.op == "-":
-                # v4.1：-LLONG_MIN 在 C 侧报错，解释器 --int64 模式下同样拦截。
+                # -LLONG_MIN 在 C 那边报错，--int64 模式这里也拦
                 return self._i64(-c, n) if self.int64_mode else -c
             if n.op == "+":
                 return c
+            if n.op == "~":
+                # 按位取反：只对整数；~5 == -6（与 C/VM 一致）
+                if type(c) is not int:
+                    raise ImporException("TypeError", "按位取反 ~ 需要整数操作数", n.lineno, col=n.col)
+                return ~c
         except Exception as e:
             raise wrap_py_error(e, n.lineno, n.col, self.filename)
         raise ImporException("OpError", f"未知单目运算符 {n.op}", n.lineno, col=n.col)
@@ -1240,7 +1629,7 @@ class Interpreter:
     def visit_Assign(self, n):
         v = self.visit(n.expr)
         if n.scope == 'const':
-            # v2.17 const 只读常量：重复声明报错
+            # const 只能声明一次，重复声明报错
             if self.cur_env.has(n.name):
                 raise ImporException("ConstError",
                                      f"常量 {n.name} 重复声明（const 只能声明一次）",
@@ -1256,7 +1645,7 @@ class Interpreter:
         elif n.scope == 'nonlocal':
             self.cur_env.set_nonlocal(n.name, v)
         elif n.scope == 'update':
-            # v2.10：set 就近更新——沿作用域链更新已存在绑定；无则写入当前环境
+            # set 就近更新：沿作用域链找到已有的就改，找不到才写当前环境
             self.cur_env.update_nearest(n.name, v, n.lineno, n.col)
         else:
             self.cur_env.set_local(n.name, v)
@@ -1296,7 +1685,7 @@ class Interpreter:
 
     # ---------- 语句 ----------
     def visit_ExprStmt(self, n):
-        # v2.9 裸表达式语句：求值并丢弃结果（函数末行由 _call_closure 拦截为隐式返回）
+        # 裸表达式：算完就扔。函数最后一行的值由 _call_closure 截住当返回值。
         return self.visit(n.expr)
 
     def visit_Print(self, n):
@@ -1403,8 +1792,8 @@ class Interpreter:
         return n._fast_plan
 
     def visit_While(self, n):
-        # 4.1：稳定模式必须禁用「快速循环计划」，否则一整段 while 在一个 Python 帧里
-        # 跑完几十万条 Impor 语句，计量器完全看不到（有闸门但闸门失效）。
+        # 稳定模式必须关掉"快速循环计划"：不然一整段 while 在一个 Python 帧里跑完
+        # 几十万条语句，计量器根本看不到，闸门等于失效。
         plan = self._fast_while(n) if (not self.debug_mode and self.stab is None) else None
         if plan is not None:
             store = self.cur_env.store
@@ -1451,12 +1840,14 @@ class Interpreter:
 
     def visit_Lambda(self, n):
         body = [ExprStmt(n.expr, getattr(n, "lineno", 0), getattr(n, "col", 0))]
-        clo = Closure(n.params, body, self.cur_env, interp=self, name="<lambda>")
+        clo = Closure(n.params, body, self.cur_env, interp=self, name="<lambda>",
+                      defaults=getattr(n, "param_defaults", None))
         clo.is_async = False
         return clo
 
     def visit_Def(self, n):
-        clo = Closure(n.params, n.body, self.cur_env, interp=self, name=n.name)
+        clo = Closure(n.params, n.body, self.cur_env, interp=self, name=n.name,
+                      defaults=getattr(n, "param_defaults", None))
         clo.is_async = bool(getattr(n, "is_async", False))
         clo.is_generator = bool(getattr(n, "has_yield", False))
         self.cur_env.set_local(n.name, clo)
@@ -1498,6 +1889,15 @@ class Interpreter:
             self._cur_cls = f.bound_cls
         for p, a in zip(f.params, args):
             le.store[p] = a
+        # 缺的尾部实参用形参默认值补，跟原生那一侧同一个口径：只在调用点求值，
+        # 求值时 le 已经建好，后面的默认值可以引用前面的形参。
+        if len(args) < len(f.params) and f.defaults:
+            ds = f.defaults
+            if len(ds) != len(f.params):
+                ds = (ds + [None] * len(f.params))[:len(f.params)]
+            for i in range(len(args), len(f.params)):
+                d = ds[i]
+                le.store[f.params[i]] = self.visit(d) if d is not None else None
         for k, v in (kwargs or {}).items():
             le.store[str(k)] = v
         frame = Frame(f.name or "<匿名函数>", le, getattr(n, "lineno", 0), f.is_method)
@@ -1537,12 +1937,18 @@ class Interpreter:
         f = self.visit(n.callee)
         args = [self.visit(a) for a in n.args]
 
+        if isinstance(f, ImporClass):
+            # 类名直接当构造器：原生那条 L_CALL 早就有 `B(...) ≡ new B(...)`，
+            # 解释器这边以前只有 new 能用，同一个脚本换个后端就报「不可调用」。
+            return self._new_instance(f, args, n)
+
         if isinstance(f, Closure):
-            if len(args) != len(f.params):
+            need, total = f.arity_span()
+            if not (need <= len(args) <= total):
                 raise ImporException("CallError",
-                                     f"函数需要 {len(f.params)} 个参数，给了 {len(args)} 个", n.lineno, col=n.col)
-            # 3.2.1：async 调用返回已完成 Task（单线程即时执行）；await 解包，
-            # run_tasks 顺序收集。这样解释器与 C 后端（同步语义）状态一致。
+                                     f"函数需要 {total} 个参数，给了 {len(args)} 个", n.lineno, col=n.col)
+            # async 调用直接返回一个已完成的 Task（单线程即时执行），await 解包，
+            # run_tasks 按顺序收。这样解释器和 C 后端（同步语义）的状态是一致的。
             if getattr(f, "is_async", False):
                 task = Task(f, args)
                 task.run()
@@ -1573,6 +1979,9 @@ class Interpreter:
             raise
         if not isinstance(cls, ImporClass):
             raise ImporException("TypeError", f"{n.cls_name} 不是类", n.lineno, col=n.col)
+        return self._new_instance(cls, [self.visit(a) for a in n.args], n)
+
+    def _new_instance(self, cls, args, n):
         inst = ImporInstance(cls)
         self.memory.alloc("instance", 128)
         # 类字段沿继承链累积（基类优先）
@@ -1602,13 +2011,21 @@ class Interpreter:
             le.set_local("self", inst)
             self.cur_env = le
             self._cur_self, self._cur_cls = inst, init_cls
-            if len(args) != len(init.params):
+            _need, _total = init.arity_span()
+            if not (_need <= len(args) <= _total):
                 self.cur_env = old_env
                 self._cur_self, self._cur_cls = old_self, old_cls
                 raise ImporException("CallError",
-                                     f"构造函数需要 {len(init.params)} 个参数，给了 {len(args)} 个", n.lineno, col=n.col)
+                                     f"构造函数需要 {_total} 个参数，给了 {len(args)} 个", n.lineno, col=n.col)
             for p, a in zip(init.params, args):
                 le.set_local(p, a)
+            if len(args) < len(init.params) and init.defaults:
+                _ds = init.defaults
+                if len(_ds) != len(init.params):
+                    _ds = (_ds + [None] * len(init.params))[:len(init.params)]
+                for i in range(len(args), len(init.params)):
+                    d = _ds[i]
+                    le.set_local(init.params[i], self.visit(d) if d is not None else None)
             try:
                 for s in init.body:
                     self._exec_stmt(s)
@@ -1638,6 +2055,11 @@ class Interpreter:
     def visit_IndexGet(self, n):
         c = self.visit(n.container)
         i = self.visit(n.idx)
+        if isinstance(c, Module):
+            # 原生模块是 dict，m["名字"] 就是取键；取不到跟字典一样 E1004，不给 nil。
+            if i in c._store:
+                return c._store[i]
+            raise ImporException("KeyError", f"字典里没有键：{i!r}", n.lineno, col=n.col)
         try:
             return c[i]
         except Exception as e:
@@ -1657,6 +2079,9 @@ class Interpreter:
         c = self.visit(n.container)
         i = self.visit(n.idx)
         v = self.visit(n.val)
+        if isinstance(c, Module):
+            c._store[i] = v
+            return v
         try:
             c[i] = v
         except Exception as e:
@@ -1700,6 +2125,26 @@ class Interpreter:
                 return same, False
         return None
 
+    # std. 前缀下没有 .impor 文件、但确实存在的内建命名空间。
+    # 与原生 VM 的 bi_ns[] 是同一份名单：这三者的成员就是内建函数本身，
+    # 没有可加载的源码。名单之外的名字一律当拼错处理 —— 原生 VM 以前
+    # 「凡是 std. 就发一张空表」，import std.zzz 静默成功，错字被吞掉。
+    _BUILTIN_NAMESPACES = ("math", "str", "os")
+
+    def _builtin_namespace(self, logical, lineno=0):
+        """std.math / std.str / std.os：用内建表当模块命名空间。"""
+        parts = logical.split(".")
+        if len(parts) != 2 or parts[0] != "std" or parts[1] not in self._BUILTIN_NAMESPACES:
+            return None
+        from .builtin_manifest import ALL_BUILTINS
+        store = {}
+        for name in ALL_BUILTINS:
+            if name in self.global_env.store:
+                store[name] = self.global_env.store[name]
+        mod = Module(store=store, name=logical, file_path="", is_package=False)
+        self.module_cache[logical] = mod
+        return mod
+
     def _resolve_logical_name(self, mod_name, rel_level, lineno):
         """把（可能相对）的导入目标解析为完整逻辑名。"""
         if rel_level == 0:
@@ -1722,7 +2167,7 @@ class Interpreter:
             src = f.read()
         body = strip_header(src)
         ast_mod = Parser(tokenize(body)).program()
-        # 3.2.1：跨文件访问控制——模块顶层 private/protected 只在本模块内可见。
+        # 跨文件访问控制：模块顶层的 private/protected 只在本模块里可见。
         private_names, protected_names = set(), set()
         for st in getattr(ast_mod, "stmts", []) or []:
             vis = getattr(st, "visibility", "")
@@ -1733,9 +2178,9 @@ class Interpreter:
                 protected_names.add(nm)
         mod._private = private_names
         mod._protected = protected_names
-        # v2.12：模块执行用独立 store（保留全部内部符号），对外可见性
-        # 由 mod._store 单独控制——私有辅助函数可被模块内导出函数调用，
-        # 外部只能看到 export 的符号（无 export 时维持旧行为全量导出）
+        # 模块执行用独立的 store，内部符号全留着；对外能看到哪些，由 mod._store 单独控制。
+        # 这样私有辅助函数能被模块内的导出函数调用，外面只看到 export 的名字
+        # （没有 export 的时候维持旧行为，全量导出）。
         env = Env(outer=self.global_env, store={})
         self._export_stack.append(set())
         old_cur = self.cur_env
@@ -1750,7 +2195,7 @@ class Interpreter:
             self._cur_package = None
         try:
             self.cur_env = env
-            # v2.12：模块内部运行时错误定位到模块文件（不再误渲染到主程序行）
+            # 模块里的运行时错误要定位到模块文件，别渲染成主程序的行号
             self.filename = full_path
             self.run(ast_mod)
             exports = self._export_stack[-1]
@@ -1787,6 +2232,9 @@ class Interpreter:
 
         found = self._find_user_module_path(logical)
         if found is None:
+            bi = self._builtin_namespace(logical, lineno)
+            if bi is not None:
+                return bi
             raise ImporException("ModuleNotFound", f"模块 {logical} 未找到", lineno)
         full_path, is_pkg = found
 
@@ -1912,10 +2360,23 @@ class Interpreter:
                 md = self._load_module(name, 0, n.lineno)
                 self.cur_env.set_local(parts[0],
                                        self.module_cache.get(parts[0], md))
+                # 末段名也绑一份。import std.json 之后写 json.dumps(...) 是仓库里
+                # 占多数的写法（106 处对 23 处），原生 VM 也只认这个名字；
+                # 以前这里只绑 std，同一句代码在解释器上得写 std.json.dumps，
+                # 换到 imp.exe 又得改成 json.dumps，源码在两个后端之间搬不动。
+                if parts[-1] != parts[0]:
+                    self.cur_env.set_local(parts[-1], md)
                 return md
             md = self._load_module(name, 0, n.lineno)
             self.cur_env.set_local(target, md)
             return md
+        bi = self._builtin_namespace(name, n.lineno)
+        if bi is not None:
+            self.cur_env.set_local(target, bi)
+            parts = name.split(".")
+            if len(parts) > 1 and parts[-1] != parts[0]:
+                self.cur_env.set_local(parts[-1], bi)
+            return bi
         try:
             mod = importlib.import_module(name)
         except ImportError:
@@ -1954,8 +2415,8 @@ class Interpreter:
                         f"{orig} 是模块 {target_mod.__name__} 的 private 符号，不能跨文件导入",
                         n.lineno, col=n.col)
                 if orig not in target_mod._store:
-                    # v2.12：from . import x / from .. import x 等纯相对导入——
-                    # 包 store 尚无该名时回退加载包内子模块（Python 语义）
+                    # from . import x / from .. import x 这类纯相对导入：
+                    # 包的 store 里还没有这个名字时，回退去加载包内子模块（跟 Python 一样）
                     try:
                         sub_name = self._resolve_logical_name(
                             orig, n.rel_level, n.lineno)
@@ -2057,7 +2518,7 @@ class Interpreter:
                     raise wrap_py_error(e, n.lineno, n.col, self.filename)
 
     def visit_Defer(self, n):
-        # v3.7.8：defer 是“作用域注册”，不是立即执行；退出函数/模块时 LIFO 执行。
+        # defer 是"登记"不是"立刻执行"：函数或模块退出时按 LIFO 跑。
         if not self._defer_frames:
             raise ImporException("DeferError", "defer 不在函数或模块作用域内",
                                  n.lineno, col=n.col)
@@ -2099,8 +2560,8 @@ class Interpreter:
                     self._exec_stmt(s)
 
     def visit_ClassDef(self, n):
-        # 6.0：namespace 不是类，是一个"命名的袋子"：块里定义的名字都挂到它下面，
-        # 外面用 `数学.pi` 取。实现上直接复用 Module（本来就是名字袋）。
+        # namespace 不是类，是个"命名的袋子"：块里定义的名字都挂它下面，
+        # 外面用 `数学.pi` 这样取。实现上直接拿 Module 顶上，它本来就是名字袋。
         if getattr(n, "is_namespace", False):
             ns_env = Env(outer=self.cur_env)
             old_env = self.cur_env
@@ -2120,7 +2581,8 @@ class Interpreter:
         for stmt in n.body:
             if isinstance(stmt, Def):
                 methods[stmt.name] = Closure(stmt.params, stmt.body, self.cur_env,
-                                             interp=self, name=stmt.name)
+                                             interp=self, name=stmt.name,
+                                             defaults=getattr(stmt, "param_defaults", None))
                 methods[stmt.name].is_generator = bool(getattr(stmt, "has_yield", False))
                 if getattr(stmt, "visibility", "") == "private":
                     private.add(stmt.name)
@@ -2144,7 +2606,7 @@ class Interpreter:
                 raise ImporException("TypeError", f"{n.base_name} 不是类", n.lineno, col=n.col)
         cls_obj = ImporClass(n.cls_name, bc, methods, class_fields, private, protected)
 
-        # v6.0：implements 真校验——接口里声明的方法必须在类（含基类）中存在
+        # implements 要真校验：接口里声明的方法，在类（含基类）里必须找得到
         def _has_method(c, name):
             while c is not None:
                 if name in c.methods:
@@ -2188,7 +2650,7 @@ class Interpreter:
 
     def visit_AssertNode(self, n):
         # assert 表达式：条件为假抛 AssertionError（可被 try/catch 捕获）
-        # v4.2：记录已执行断言数，供 impor test 输出每文件断言统计
+        # 记下跑了多少条 assert，impor test 输出每文件统计要用
         self.assert_count += 1
         val = self.visit(n.cond)
         if not val:
@@ -2250,8 +2712,8 @@ def strip_header(src, strict=False, warn=False):
     if strict:
         raise ImporException("FormatError", f"缺少头部标记 {HEADER_MARK}")
     if warn and os.environ.get("IMPOR_HEADER_HINT", "").strip() in ("1", "true", "yes", "on"):
-        # v4.1：头部标记自 v2.3.1 起就只是可选版本标记；默认不再对每个新文件打提示，
-        # 需要旧行为时置 IMPOR_HEADER_HINT=1。版本标记的新家是 impor.toml。
+        # 头部标记从 2.3.1 起就只是个可选的版本标记，默认不再对每个新文件打提示，
+        # 想要旧行为把 IMPOR_HEADER_HINT 设成 1。版本标记现在放 impor.toml。
         import sys as _sys
         print('Impor 提示: 未找到可选的头部标记 important<<DAY<<english("English"):'
               '（不影响运行；已不再推荐写进源码，版本信息请放 impor.toml）', file=_sys.stderr)

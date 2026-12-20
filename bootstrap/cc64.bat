@@ -71,11 +71,14 @@ if errorlevel 1 (
 exit /b 0
 
 :fallback
-rem ---- v5.17.3: bundled 64-bit tcc (x86_64-win32-tcc.exe) before 32-bit tcc --
-rem The tcc bundle already ships a real x86_64 backend. Using it keeps the
-rem whole chain 64-bit (no 2 GB address space cap) even on machines with no
-rem MinGW installed -- that is the common case on Windows.
-set "TCC64=%~dp0..\impor\tcc\win32\x86_64-win32-tcc.exe"
+rem ---- 2026-12-19: switch to the real win64 tcc driver -------------------
+rem Old path win32\x86_64-win32-tcc.exe has x86_64 in its name, but the binary
+rem is 32-bit PE (0x014C): the driver itself only had a 2 GB address space and
+rem intermittently died with "wingdi.h:1527: error: memory full (malloc)" while
+rem compiling ~1 MB sources, which made the conformance gate flaky.
+rem win64\tcc.exe is a true 0x8664 driver. Measured: byte-identical imporc.exe
+rem (0C4EFDEB...C4848DA5), 0.23 s for a 1 MB source, no malloc failures.
+set "TCC64=%~dp0..\impor\tcc\win64\tcc.exe"
 if exist "%TCC64%" (
     rem -Wl,-stack,67108864 : 64 MB reserve. Imporc recurses deeply over a
     rem 110 KB source; tcc's 1 MB default blows it with 0xC00000FD.

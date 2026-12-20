@@ -1,0 +1,69 @@
+// tests/httpdbin_bytes/server.impor —— 二进制正文出站探针（imp.exe 直接跑）
+//
+// 验的是 std/httpdbin.impor 的 hb.buf_resp(status, addr, n, ctype)：
+// 从内存缓冲直接发原始字节，不经字符串、不经 cstr，因此不会被 NUL 截断。
+//
+// 为什么要这个探针：httpdbin 的普通 body 通道是「字符串 + send(cstr)」，
+// 遇到第一个 0x00 就结束（HTTP 头里的 Content-Length 却按完整长度写），
+// 客户端拿到半截。包源发 zip 之所以没炸，是因为它走的是 file_resp（读盘 send_file_all），
+// 绕过了字符串；但服务端要动态吐图片/PDF/即时打包的 zip 时，没有文件可读，
+// 就必须有这条内存通道。这个探针就是它的可复现证据。
+//
+// 端口 18234 由 run.ps1 拉起后请求，不连外网。
+
+import std.httpd as hd
+import std.httpdbin as hb
+import std.mem as mem
+
+var BIG = 262144          // 256 KB
+var TINY = 40
+var BUF = mem.alloc(BIG + 8)
+
+// 0,1,2,…,255,0,1,… 循环填满：头三个字节就是 NUL，任何 cstr 通道都会当场断在 3 字节
+def fill() {
+    var i = 0
+    var v = 0
+    while i < BIG {
+        mem.put8(BUF + i, v)
+        set v = v + 1
+        if v >= 256 {
+            set v = 0
+        }
+        set i = i + 1
+    }
+    return BIG
+}
+
+def big(req) {
+    return hb.buf_resp(200, BUF, BIG, "application/octet-stream")
+}
+
+def tiny(req) {
+    return hb.buf_resp(200, BUF, TINY, "application/octet-stream")
+}
+
+def health(req) {
+    return hd.json_resp(200, { "ok": true, "big": BIG, "tiny": TINY })
+}
+
+def admin_stop(req) {
+    hb.stop()
+    return hd.json_resp(200, { "ok": true })
+}
+
+def main() {
+    fill()
+    var r = hd.router()
+    hd.route(r, "GET", "/bin/big", big)
+    hd.route(r, "GET", "/bin/tiny", tiny)
+    hd.route(r, "GET", "/healthz", health)
+    hd.route(r, "POST", "/admin/stop", admin_stop)
+    hb.configure({ "max_conns": 4, "cap": 65536, "dumpdir": "tests/httpdbin_bytes/_live",
+        "idle_ms": 5000, "sleep_ms": 1 })
+    hb.middleware({ "cors": false, "limit_rps": 600, "logfile": "", "stopfile": "" })
+    print("bin probe up")
+    hb.serve(18234, r)
+    print("bin probe down")
+}
+
+main()

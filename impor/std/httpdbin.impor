@@ -571,6 +571,15 @@ export def file_resp(status, path, ctype) {
     return { "status": status, "headers": { "Content-Type": ctype }, "body": "", "file": path }
 }
 
+// 从内存缓冲直接发原始字节：图片、PDF、动态生成的 zip 都走这里。
+// 为什么必须单独开一个出口：body 走字符串、send 走 cstr，遇第一个 NUL 就断，
+// 二进制必然被截。原语是 mem.alloc + mem.put_bytes 准备内存，nb.send_buf 按长度发。
+// addr 用字符串传，避免 64 位地址在 JSON 数字（double）里丢精度。
+export def buf_resp(status, addr, n, ctype) {
+    return { "status": status, "headers": { "Content-Type": ctype }, "body": "",
+        "buf": { "addr": to_str(addr), "len": n } }
+}
+
 def _dispatch(r, req) {
     var path = to_str(req["path"])
     var want = to_str(req["method"])
@@ -638,6 +647,20 @@ def _write(fd, req, resp) {
     var body = to_str(json.get(resp, "body", ""))
     var body_len = by.len_of(by.from_text(body))
     var fpath = to_str(json.get(resp, "file", ""))
+    var baddr = 0
+    var blen = 0
+    var blobv = json.get(resp, "buf", nil)
+    if blobv != nil {
+        set baddr = int(to_str(json.get(blobv, "addr", "0")))
+        set blen = int(json.get(blobv, "len", 0))
+        if baddr > 0 and blen > 0 {
+            set fpath = ""
+            set body = ""
+            set body_len = blen
+        } else {
+            set baddr = 0
+        }
+    }
     if len(fpath) > 0 {
         var fs = nb.file_size(fpath)
         if fs >= 0 {
@@ -675,8 +698,12 @@ def _write(fd, req, resp) {
         if len(fpath) > 0 {
             nb.send_file_all(fd, fpath)
         } else {
-            if len(body) > 0 {
-                _send_text_all(fd, body)
+            if baddr > 0 and blen > 0 {
+                nb.send_buf(fd, baddr, blen)
+            } else {
+                if len(body) > 0 {
+                    _send_text_all(fd, body)
+                }
             }
         }
     }

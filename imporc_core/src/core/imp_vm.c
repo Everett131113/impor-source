@@ -15,9 +15,14 @@
 #include <ctype.h>
 #include <math.h>
 
+#if defined(_WIN32)
+#include <windows.h>   /* TlsAlloc / TlsGetValue：工作线程的 ImpVm 指针 */
+#endif
+
 #include "imp_obj.h"
 #include "imp_cjson.h"
 #include "imp_cregex.h"
+#include "imp_thread.h"   /* 并发原语（thread / mutex / cond / atomic） */
 
 /* imp_ctime.c：高精度计时 */
 long long imp_now_us(void);
@@ -39,13 +44,65 @@ typedef struct {
     ImpV    *base;      /* 局部槽位起点（= 形参第 0 个） */
 } Frame;
 
-static ImpV       *g_stack = NULL;
-static Frame      *g_frames = NULL;
 static ImpV        g_globals = 0;
-static ImpVmStats  g_stats;
-static char        g_err[1024];   /* 六段式错误要装「原因+为什么+修复+文档」四段，256 字节不够 */
-static int          g_err_reported = 0;  /* 这条错已经打印过：同一条错只印一次 */
-static int         g_line = 0;    /* 当前指令所在行：给下标的越界/缺键/缺属性报错定位 */
+
+/* 异常处理器栈：每进一个 try 记一条（帧号、catch 起点、局部基址、栈深）。
+ * 抛出时从这里回退——跨帧也是这么退的，所以函数里的 raise 能被调用方的 catch 接住 */
+typedef struct {
+    uint32_t fi;
+    uint32_t ip;
+    ImpV    *base;
+    ImpV    *sp;
+} TryFrame;
+
+/* 2026-12-19：把 VM 的执行状态（栈 / 帧 / 错误 / 异常帧 / 退出码）收进一个 ImpVm。
+ * 目的与 GC 那次相同：真并行需要「每线程一份执行状态」，现在只有一个静态实例
+ * g_vm，行为与重构前等价（不改逻辑，只改数据的名字）。
+ * 共享数据（g_globals 脚本全局、g_bi 内建值、g_mods 模块表）和进程配置
+ * （钩子 / 限额 / 目录 / 预算）留在外面 —— 那些本来就该跨线程共享。 */
+typedef struct {
+    ImpV       *stack;
+    Frame      *frames;
+    ImpVmStats  stats;
+    char        err[1024];   /* 六段式错误要装「原因+为什么+修复+文档」四段，256 字节不够 */
+    int         err_reported;/* 这条错已经打印过：同一条错只印一次 */
+    /* 2026-12-19：错误的结构化副本。宿主（imp_embed）不能靠正则去抠 err[]
+     * 里的中文，那等于把文案当协议——文案一改，宿主静默失效。 */
+    char        err_code[8];
+    int         err_line;
+    char        err_exc[24];
+    char        err_why[288];
+    char        err_fix[288];
+    int         line;        /* 当前指令所在行：给下标的越界/缺键/缺属性报错定位 */
+    ImpV        default_init;/* __init__ 默认实现；注册为 GC 根：imp_gc_add_root(&g_vm.default_init) */
+    TryFrame    try_[128];   /* 异常处理器栈（原 g_vm.try_） */
+    int         ntry;
+    ImpV       *sp_top;      /* 重入支持：内置函数回头调 VM 函数时的栈顶 */
+    Frame      *frame_top;
+    int         exit_flag;
+    int         exit_code;
+} ImpVm;
+
+static ImpVm g_main_vm;   /* 主线程的执行状态；工作线程经 TLS 拿自己的 */
+
+#if defined(_WIN32)
+static DWORD g_tls_impvm = TLS_OUT_OF_INDEXES;
+static ImpVm *vm_self(void)
+{
+    ImpVm *p;
+    if (g_tls_impvm == TLS_OUT_OF_INDEXES) return &g_main_vm;
+    p = (ImpVm *)TlsGetValue(g_tls_impvm);
+    return p ? p : &g_main_vm;
+}
+#else
+static ImpVm *vm_self(void) { return &g_main_vm; }
+#endif
+
+/* 2026-12-19：g_vm 不再是变量，而是「当前线程的 ImpVm」。
+ * 主线程 TlsGetValue 未设置 → 回退 g_main_vm；工作线程在 spawn 时把
+ * 自己的 ImpVm 指针塞进 TLS。宏化的代价是每次访问一次 TlsGetValue（实测 2.77 ns），
+ * 换来实现零改动的每线程状态 —— 全文件 160 多处 g_vm.xxx 一个字都不用改。 */
+#define g_vm (*vm_self())
 
 /* ---------------- 5.18 嵌入钩子 ----------------
  * 四个静态量，默认全关。不注册时主循环只多一条 `if (g_watch)`，
@@ -73,7 +130,12 @@ static char            g_mod_dir[400] = "";
  * 与「普通字典缺键」（E1004）分开报 —— 两者都是「键不存在」，
  * 但对用户来说是两种完全不同的错误，码不能混。 */
 #define IMP_MAX_MODS 64
-static void *g_mods[IMP_MAX_MODS];
+/* 存 ImpV 而不是 void*：每张模块表都要当 GC 根注册（见 mod_register）。
+ * 以前这里是 void*，模块表除了自己没人引用 —— 主程序只把模块挂在某个全局名上，
+ * 一旦那个名字被重新赋值或临时值出栈，整张模块表就成垃圾：GC 收掉之后
+ * 模块函数里任何一次「读自己的全局」都是野指针，表现为进程段错误 0xC0000005
+ * （httpdbin 的 serve 里 __fds/__mw 全在模块表上，第一次 gc() 之后必崩）。 */
+static ImpV  g_mods[IMP_MAX_MODS];
 static int   g_nmods = 0;
 
 static int is_module_dict(ImpV v)
@@ -82,7 +144,7 @@ static int is_module_dict(ImpV v)
     void *p;
     if (!imp_v_is_ptr(v)) return 0;
     p = imp_v_as_ptr(v);
-    for (i = 0; i < g_nmods; i++) if (g_mods[i] == p) return 1;
+    for (i = 0; i < g_nmods; i++) if (imp_v_as_ptr(g_mods[i]) == p) return 1;
     return 0;
 }
 
@@ -90,7 +152,11 @@ static void mod_register(ImpV v)
 {
     if (!imp_v_is_ptr(v)) return;
     if (g_nmods >= IMP_MAX_MODS) return;
-    g_mods[g_nmods++] = imp_v_as_ptr(v);
+    g_mods[g_nmods] = v;
+    /* 模块表是长生命周期对象：语义上等同「进程级全局」，必须显式保根。
+     * 返回 0 只代表根槽位满了（会打印诊断），并不代表模块不能用。 */
+    imp_gc_add_root(&g_mods[g_nmods]);
+    g_nmods++;
 }
 static volatile int    g_break    = 0;    /* 0 正常 / 1 预算用尽 / 2 宿主急停 */
 static volatile int    g_watch    = 0;    /* 0 = 主循环不做任何嵌入检查 */
@@ -165,8 +231,8 @@ void imp_vm_clear_break(void)
 /* 错误出口：注册了钩子就交给宿主，否则保持原来的 stderr/stdout 打印。 */
 static void report_err(const char *msg)
 {
-    if (g_err_reported) return;            /* 内层 vm_execute 印过的错，外层收尾别再复读 */
-    g_err_reported = 1;
+    if (g_vm.err_reported) return;            /* 内层 vm_execute 印过的错，外层收尾别再复读 */
+    g_vm.err_reported = 1;
     if (g_err_hook) { g_err_hook(msg, g_err_ud); return; }
     printf("[VM 错误] %s\n", msg);
 }
@@ -230,6 +296,16 @@ enum { BI_PRINT = 0, BI_LEN, BI_STR, BI_INT, BI_FLOAT, BI_ABS, BI_TYPE, BI_RANGE
     BI_FFI_OPEN,         /* ffi_open(path)：加载库，返回路径当句柄（与自举侧一致） */
     BI_FFI_FREE,         /* ffi_free(addr)：释放一块受控缓冲区 */
     BI_FFI_RESET,        /* ffi_reset()：释放全部，返回释放块数 */
+    /* ---- 并发原语（2026-12-19）：thread / mutex / cond / atomic ---- */
+    BI_THREAD_SPAWN, BI_THREAD_JOIN, BI_THREAD_ALIVE, BI_THREAD_ID,
+    BI_MUTEX_NEW, BI_MUTEX_LOCK, BI_MUTEX_UNLOCK, BI_MUTEX_TRYLOCK,
+    BI_COND_NEW, BI_COND_WAIT, BI_COND_WAIT_MS, BI_COND_NOTIFY, BI_COND_NOTIFY_ALL,
+    BI_ATOMIC_NEW, BI_ATOMIC_LOAD, BI_ATOMIC_STORE, BI_ATOMIC_ADD, BI_ATOMIC_SUB,
+    BI_ATOMIC_EXCHANGE, BI_ATOMIC_CAS,
+    /* ---- 内建面补齐（2026-12-19）：Python 后端已有、VM 缺失的同名内建 ----
+     * 选的都是纯值语义、不依赖图形/进程环境的那批：文件、数组、时间、数学。
+     * 名字与语义都照 builtins.py，两后端同一份业务脚本能直接搬。 */
+    BI_DIV, BI_REMAP, BI_ANGLE, BI_ZIP, BI_WAIT, BI_READLN, BI_WRITELN,
     BI_COUNT };
 
 static const char *g_bi_names[BI_COUNT] = {
@@ -255,7 +331,13 @@ static const char *g_bi_names[BI_COUNT] = {
     "ffi_alloc", "ffi_alloc_str", "ffi_buffer_size", "ffi_read_i64", "ffi_write_i64",
     "ffi_read_f64", "ffi_write_f64", "ffi_read_str", "ffi_write_str", "ffi_read_str_at",
     "ffi_buffers", "ffi_call", "mem_get8", "mem_put8",
-    "ffi_open", "ffi_free", "ffi_reset"
+    "ffi_open", "ffi_free", "ffi_reset",
+    "thread_spawn", "thread_join", "thread_alive", "thread_id",
+    "mutex_new", "mutex_lock", "mutex_unlock", "mutex_trylock",
+    "cond_new", "cond_wait", "cond_wait_ms", "cond_notify", "cond_notify_all",
+    "atomic_new", "atomic_load", "atomic_store", "atomic_add", "atomic_sub",
+    "atomic_exchange", "atomic_cas",
+    "div", "remap", "angle", "zip", "wait", "readln", "writeln"
 };
 
 static ImpV g_bi[BI_COUNT];
@@ -318,28 +400,54 @@ static uint32_t rd32(const uint8_t *p)
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-const char *imp_vm_last_error(void) { return g_err; }
-void imp_vm_clear_error(void) { g_err[0] = 0; g_err_reported = 0; }
+const char *imp_vm_last_error(void) { return g_vm.err; }
+void imp_vm_clear_error(void) { g_vm.err[0] = 0; g_vm.err_reported = 0; g_vm.err_code[0] = 0; }
+const char *imp_vm_error_code(void) { return g_vm.err_code; }
+int         imp_vm_error_line(void) { return g_vm.err_line; }
+const char *imp_vm_error_exc(void)  { return g_vm.err_exc; }
+const char *imp_vm_error_why(void)  { return g_vm.err_why; }
+const char *imp_vm_error_fix(void)  { return g_vm.err_fix; }
+
+/* 跨线程错误注入（imp_thread.c 的 join 用）。
+ * 子线程自己 vm_error 时已经 report_err 打印过一次，这里把 err_reported 置 1，
+ * 主线程的 vm_error 收尾就不会把同一条错再印一遍。 */
+void imp_vm_set_error(const char *msg)
+{
+    if (!msg || !msg[0]) return;
+    g_vm.err[0] = 0;
+    g_vm.err_code[0] = 0;   /* 注入的是纯文本，没有码可说 —— 别让上一条的码冒充这条 */
+    snprintf(g_vm.err, sizeof(g_vm.err), "%s", msg);
+    g_vm.err_reported = 1;
+}
+
+/* 把扫根区间重新指回当前线程的栈。
+ * 背景：g_heap.range_lo/hi 是进程级的一份，描述「哪个栈要扫」。
+ * 工作线程跑完 VM 后如果不让出，主线程下一次 GC 就会去扫 worker 的栈；
+ * 而 worker 的栈随后就被 free 了 —— 扫已释放内存 = 野指针读。 */
+void imp_vm_refresh_range(void)
+{
+    if (!g_vm.stack) return;
+    imp_gc_set_range(g_vm.stack, g_vm.sp_top ? g_vm.sp_top : g_vm.stack);
+}
 /* 宿主/CLI 想知道这条错是不是已经打过了，免得收尾再刷一遍同样的四段 */
-int imp_vm_error_reported(void) { return g_err_reported; }
+int imp_vm_error_reported(void) { return g_vm.err_reported; }
 
 /* ---------------- exit(n)：脚本级退出 ----------------
  * 自举侧 exit(n) 是进程级 rt_exit：C 后端产物本来就独占一个进程，没问题。
  * VM 经常被宿主嵌进去跑，直接 exit(3) 会连宿主一起带走，所以这里只置标志，
  * 主循环在下一个指令边界干净收束，退出码由 imp_vm_exit_code() 报给调用方。
  */
-static int g_exit_flag = 0;
-static int g_exit_code = 0;
-int imp_vm_exited(void)    { return g_exit_flag; }
-int imp_vm_exit_code(void) { return g_exit_code; }
+/* exit_flag / exit_code 由 static ImpVm g_vm 零初始化（0 = 未退出）。 */
+int imp_vm_exited(void)    { return g_vm.exit_flag; }
+int imp_vm_exit_code(void) { return g_vm.exit_code; }
 
 static void set_err(const char *fmt, ...)
 {
     va_list ap;
-    if (g_err[0]) return;              /* 只留第一个错，后面的多半是它的连锁反应 */
-    g_err_reported = 0;
+    if (g_vm.err[0]) return;              /* 只留第一个错，后面的多半是它的连锁反应 */
+    g_vm.err_reported = 0;
     va_start(ap, fmt);
-    vsnprintf(g_err, sizeof(g_err), fmt, ap);
+    vsnprintf(g_vm.err, sizeof(g_vm.err), fmt, ap);
     va_end(ap);
 }
 
@@ -351,17 +459,23 @@ static void set_rt_error(int line, const char *exc, const char *code,
 {
     char what[240];
     va_list ap;
-    if (g_err[0]) return;
-    g_err_reported = 0;
+    if (g_vm.err[0]) return;
+    g_vm.err_reported = 0;
     va_start(ap, fmt);
     vsnprintf(what, sizeof(what), fmt, ap);
     va_end(ap);
-    snprintf(g_err, sizeof(g_err),
+    snprintf(g_vm.err, sizeof(g_vm.err),
              "运行错误: 第%d行: %s: %s [%s]\n"
              "  为什么： %s\n"
              "  修复： %s\n"
              "  文档： docs/errors.md#%s",
              line, exc, what, code, why, fix, code);
+    /* 同一套字段再存一份结构化的：文本给人看，结构给宿主 / 给编辑器 */
+    snprintf(g_vm.err_code, sizeof(g_vm.err_code), "%s", code ? code : "");
+    g_vm.err_line = line;
+    snprintf(g_vm.err_exc, sizeof(g_vm.err_exc), "%s", exc ? exc : "");
+    snprintf(g_vm.err_why, sizeof(g_vm.err_why), "%s", why ? why : "");
+    snprintf(g_vm.err_fix, sizeof(g_vm.err_fix), "%s", fix ? fix : "");
 }
 
 ImpV imp_vm_globals(void) { return g_globals; }
@@ -370,7 +484,7 @@ ImpV imp_vm_globals(void) { return g_globals; }
  * set_rt_error 自己只留第一个错，所以这里不用额外去重。 */
 static void vm_alloc_overflow(size_t want)
 {
-    set_rt_error(g_line, "AllocLimit", "E1024",
+    set_rt_error(g_vm.line, "AllocLimit", "E1024",
         "单次分配超过上限：一次就要了比允许值更多的内存。",
         "分块构建，或把 --max-alloc 调大。",
         "单次分配 %lld 字节，超过上限 %lld",
@@ -433,7 +547,7 @@ int imp_vm_set_global(const char *name, size_t len, ImpV v)
     return imp_dict_obj_set(g_globals, name, len, v);
 }
 
-void imp_vm_stats(ImpVmStats *out) { if (out) *out = g_stats; }
+void imp_vm_stats(ImpVmStats *out) { if (out) *out = g_vm.stats; }
 
 /* ---------------- 值 → 字符串 ---------------- */
 
@@ -878,16 +992,53 @@ static ImpV vm_add(ImpV a, ImpV b)
     return imp_v_add(a, b);
 }
 
-static int vm_eq(ImpV a, ImpV b)
+/* 深比较的深度上限：容器可以自己装自己（a 里塞了 a），没有上限就是栈溢出。
+ * 超过上限一律判"不等"——这是能写进文档的确定行为，不是随机的崩溃。 */
+#define VM_EQ_MAX_DEPTH 32
+
+static int vm_eq_d(ImpV a, ImpV b, int depth)
 {
     if (a == b) return 1;
     if (imp_v_is_number(a) && imp_v_is_number(b)) return imp_v_cmp(a, b) == 0;
-    if (imp_v_is_ptr(a) && imp_v_is_ptr(b)) {
-        ImpObj *oa = imp_obj_of(imp_v_as_ptr(a));
-        ImpObj *ob = imp_obj_of(imp_v_as_ptr(b));
-        if (oa->type == IMP_OT_STR && ob->type == IMP_OT_STR) return imp_str_equal(a, b);
+    if (!imp_v_is_ptr(a) || !imp_v_is_ptr(b)) return 0;
+    {
+        int ta = imp_obj_type(a);
+        int tb = imp_obj_type(b);
+        if (ta != tb) return 0;
+        if (ta == IMP_OT_STR) return imp_str_equal(a, b);
+        if (depth >= VM_EQ_MAX_DEPTH) return 0;
+        if (ta == IMP_OT_LIST) {
+            size_t i;
+            size_t n = imp_list_obj_len(a);
+            if (imp_list_obj_len(b) != n) return 0;
+            for (i = 0; i < n; i++) {
+                if (!vm_eq_d(imp_list_obj_get(a, i), imp_list_obj_get(b, i), depth + 1)) return 0;
+            }
+            return 1;
+        }
+        if (ta == IMP_OT_DICT) {
+            size_t cur = 0;
+            const char *k = NULL;
+            size_t klen = 0;
+            ImpV v;
+            if (imp_dict_obj_len(b) != imp_dict_obj_len(a)) return 0;
+            while (imp_dict_obj_key_at(a, &cur, &k, &klen, &v)) {
+                ImpV w;
+                if (!imp_dict_obj_get(b, k, klen, &w)) return 0;
+                if (!vm_eq_d(v, w, depth + 1)) return 0;
+            }
+            return 1;
+        }
     }
     return 0;
+}
+
+/* 相等就是"值相等"：同内容的两张表、两个列表算相等。
+ * 之前这里只比字符串和数字，列表字典落到 return 0，于是 [1,2] == [1,2] 是 False，
+ * 而解释器那边给 True —— 同一份源码两个后端两个答案，这比慢更严重。 */
+static int vm_eq(ImpV a, ImpV b)
+{
+    return vm_eq_d(a, b, 0);
 }
 
 /* ---------------- 被检查的算术 ----------------
@@ -960,7 +1111,7 @@ static void vm_fail_zero(int line, const char *opname, const char *what)
 /* 递归/调用栈超限：契约要求两侧同一个码，而且上限必须是同一个数字 */
 static void vm_fail_recursion(int depth)
 {
-    set_rt_error(g_line, "RecursionError", "E1011",
+    set_rt_error(g_vm.line, "RecursionError", "E1011",
                  "调用层数超过了 VM 的帧上限；再往上没有栈空间可用了，继续跑只会踩坏内存。",
                  "给递归加上终止条件，或把递归改成显式循环 + 自己维护的栈。",
                  "调用栈过深（%d 层，上限 %d）", depth, (int)VM_MAX_FRAMES);
@@ -1222,9 +1373,9 @@ static int vm_cmp(ImpV a, ImpV b, int *ok)
     *ok = 0;
     /* 不可比不是 false：`1 < "a"` 在参考实现里是 RuntimeError [E1099]，
      * 以前这里给 false，等于把类型错误当成「确实不成立」，判定逻辑会照着假结论走。 */
-    set_rt_error(g_line, "RuntimeError", "E1099",
-                 "Impor 只定义了数字之间、字符串之间的比较；跨类型比大小时没有任何合理答案。",
-                 "先把两边转成同一类型再比较，例如 str(a) < str(b) 或 int(a) < b。",
+    set_rt_error(g_vm.line, "RuntimeError", "E1099",
+                 "Impor 只定义了数字之间、字符串之间的比较。bool 是独立类型，不是数字，所以 bool 与 bool、bool 与数字都没有大小可言。",
+                 "先把两边转成同一类型再比较，例如 int(a) < int(b) 或 str(a) < str(b)；真假之间要分先后，用 int(x) 显式转。",
                  "类型不可比较：%s 与 %s", vm_type_name(a), vm_type_name(b));
     return 0;
 }
@@ -1238,7 +1389,7 @@ static ImpV vm_subscr(ImpV obj, ImpV key)
             size_t n = imp_list_obj_len(obj);
             if (i < 0) i += (long)n;
             if (i < 0 || (size_t)i >= n) {
-                set_rt_error(g_line, "IndexError", "E1003",
+                set_rt_error(g_vm.line, "IndexError", "E1003",
                              "下标落在列表范围之外；Impor 不会用 nil 或 0 顶替一个不存在的元素，那样错误会一路传到结果里。",
                              "取值前先用 len() 检查下标，或改用 for x in 列表 遍历。",
                              "列表下标越界：%ld（长度 %u）", i, (unsigned)n);
@@ -1251,7 +1402,7 @@ static ImpV vm_subscr(ImpV obj, ImpV key)
             size_t n = imp_str_len_cp(obj);
             if (i < 0) i += (long)n;
             if (i < 0 || (size_t)i >= n) {
-                set_rt_error(g_line, "IndexError", "E1003",
+                set_rt_error(g_vm.line, "IndexError", "E1003",
                              "下标落在字符串长度之外（按码位计，一个汉字算一个）。",
                              "先用 len(s) 检查下标，或改用 for c in s 遍历。",
                              "字符串下标越界：%ld（长度 %u）", i, (unsigned)n);
@@ -1267,7 +1418,7 @@ static ImpV vm_subscr(ImpV obj, ImpV key)
              * 编译成「import 模块 + 从表里取键」，共用 OP_SUBSCR，
              * 这里按「这张表是不是模块命名空间」把 E1010 / E1004 分开。 */
             if (is_module_dict(obj)) {
-                set_rt_error(g_line, "ImportError", "E1010",
+                set_rt_error(g_vm.line, "ImportError", "E1010",
                              "from 导入的名字必须在这个模块的导出名单（或顶层 def/var）里；"
                              "Impor 不会给一个不存在的名字塞 nil。",
                              "检查名字拼写，或改成该模块真正导出的名字。",
@@ -1276,7 +1427,7 @@ static ImpV vm_subscr(ImpV obj, ImpV key)
             }
             /* d[k] 与 d.get(k) 必须分开：前者是「我确信有」，取不到就是 bug；
              * 以前这里给 nil，于是拼错的键名会安静地变成一个 nil 值。 */
-            set_rt_error(g_line, "KeyError", "E1004",
+            set_rt_error(g_vm.line, "KeyError", "E1004",
                          "字典里没有这个键。d[k] 的语义是「我确信它存在」，不存在就是程序的问题，不能悄悄给 nil。",
                          "不确定键是否存在时用 d.get(k, 默认值) 或先 if k in d 判断。",
                          "字典里没有键：'%s'", imp_v_is_ptr(key) ? imp_str_data(key) : "?");
@@ -1322,7 +1473,7 @@ static ImpV vm_slice(ImpV obj, ImpV startv, ImpV endv, ImpV stepv)
     ImpObj *o;
     long long n, step, from, to, i;
     if (!imp_v_is_ptr(obj)) {
-        set_rt_error(g_line, "TypeError", "E1002",
+        set_rt_error(g_vm.line, "TypeError", "E1002",
                      "切片只能用在字符串和列表上；其他类型没有「一段区间」这个概念。",
                      "先确认操作数是字符串或列表，需要取子串用 strcut(s, a, b)。",
                      "切片需要字符串或列表，实际是 %s", vm_type_name(obj));
@@ -1330,14 +1481,14 @@ static ImpV vm_slice(ImpV obj, ImpV startv, ImpV endv, ImpV stepv)
     }
     o = imp_obj_of(imp_v_as_ptr(obj));
     if (o->type == IMP_OT_DICT) {
-        set_rt_error(g_line, "TypeError", "E1002",
+        set_rt_error(g_vm.line, "TypeError", "E1002",
                      "字典没有顺序，切出来的「一段」没有定义。",
                      "想按条件挑键用推导式，想拿前 n 个键先 list(d) 再切。",
                      "字典不支持切片");
         return imp_v_nil();
     }
     if (o->type != IMP_OT_STR && o->type != IMP_OT_LIST) {
-        set_rt_error(g_line, "TypeError", "E1002",
+        set_rt_error(g_vm.line, "TypeError", "E1002",
                      "切片只能用在字符串和列表上。",
                      "先确认操作数是字符串或列表。",
                      "切片需要字符串或列表，实际是 %s", vm_type_name(obj));
@@ -1345,7 +1496,7 @@ static ImpV vm_slice(ImpV obj, ImpV startv, ImpV endv, ImpV stepv)
     }
     step = vm_slice_step(stepv);
     if (step == 0) {
-        set_rt_error(g_line, "ValueError", "E1005",
+        set_rt_error(g_vm.line, "ValueError", "E1005",
                      "步长为 0 时切片既不会前进也不会后退，结果是无穷循环，语言层直接拒绝。",
                      "步长写 1 或 -1；只想倒序用 s[::-1]。",
                      "切片步长不能为 0");
@@ -1417,7 +1568,7 @@ static int vm_store_subscr(ImpV obj, ImpV key, ImpV val)
             size_t n = imp_list_obj_len(obj);
             if (i < 0) i += (long)n;
             if (i < 0 || (size_t)i >= n) {
-                set_rt_error(g_line, "IndexError", "E1003",
+                set_rt_error(g_vm.line, "IndexError", "E1003",
                              "赋值目标的下标落在列表范围之外；Impor 不会自动扩容，写进去也没人读得到。",
                              "用 append() 追加，或先用 len() 确认下标在范围内。",
                              "列表赋值下标越界：%ld（长度 %u）", i, (unsigned)n);
@@ -1763,6 +1914,14 @@ static ImpV str_pad(ImpV s, long width, ImpV pad, long left, long right)
     size_t pos = 0, i;
     ImpV r;
     if (plen == 0) return s;
+    /* zfill/ljust/rjust 会把「宽度 - 现有长度」直接当填充个数传进来，宽度比原串短时
+     * 这个差是负数。以前这里不拦，负 long 转成 size_t 就成了天文数字，乘 plen 再加 n
+     * 溢出成一个很小的 malloc，随后 memcpy 把堆写穿（实测 "123456".zfill(3) 直接崩进程）。
+     * 差为负就等于不用填，返回原串。 */
+    if (left < 0) left = 0;
+    if (right < 0) right = 0;
+    if (left == 0 && right == 0) return s;
+    if ((size_t)(left + right) > (SIZE_MAX - n - 1) / plen) return s;
     buf = (char *)malloc((size_t)(left + right) * plen + n + 1);
     if (!buf) return s;
     for (i = 0; i < (size_t)left; i++) { memcpy(buf + pos, pd, plen); pos += plen; }
@@ -1781,7 +1940,13 @@ static long str_rfind_cp(ImpV s, ImpV sub)
     size_t i;
     if (bn == 0 || bn > sn) return -1;
     for (i = sn - bn + 1; i-- > 0;) {
-        if (memcmp(sd + i, bd, bn) == 0) return (long)i;   /* 字节下标，ASCII 下等同码位 */
+        if (memcmp(sd + i, bd, bn) == 0) {
+            /* 跟 str_find_cp 一样换成码位下标：以前直接返回字节偏移，
+               中文串上的 rfind 和 find 给的不是同一个坐标系。 */
+            size_t k, cp = 0;
+            for (k = 0; k < i; k++) if (((unsigned char)sd[k] & 0xC0) != 0x80) cp++;
+            return (long)cp;
+        }
     }
     return -1;
 }
@@ -2024,6 +2189,10 @@ static ImpV method_call(int m, ImpV *a, int argc)
     case M_S_RFIND: return imp_v_int((int32_t)str_rfind_cp(self, x1));
     case M_S_GET: {
         long i = imp_v_is_int(x1) ? (long)imp_v_as_int(x1) : 0;
+        /* 负下标要先回绕再取一位：以前直接把 i 和 i+1 交给 slice，
+           i=-1 时上界成了 0，切片空掉，"abc".get(-1) 给出空串，和 slice(-1) 自相矛盾。 */
+        if (i < 0) i += (long)imp_str_len_cp(self);
+        if (i < 0) return imp_str_new("", 0);
         return imp_str_slice_cp(self, i, i + 1);
     }
     case M_S_ZFILL: {
@@ -2138,7 +2307,15 @@ static ImpV method_call(int m, ImpV *a, int argc)
             ImpV kv = imp_str_new(k, klen);
             if (m == M_D_KEYS) imp_list_obj_push(out, kv);
             else if (m == M_D_VALUES) imp_list_obj_push(out, (ImpV)(uint64_t)val);
-            else imp_list_obj_push(out, imp_list_obj_new(0) ? imp_v_nil() : imp_v_nil());
+            else {
+                /* items()：以前这一支是三目表达式两边都写 imp_v_nil()，
+                 * 于是 {"a":1,"b":2}.items() 恒等于 [nil, nil] —— 长度对、内容全空。
+                 * 现在给 [键, 值] 两元素表，和解释器同一形态。 */
+                ImpV pair = imp_list_obj_new(2);
+                imp_list_obj_push(pair, kv);
+                imp_list_obj_push(pair, (ImpV)(uint64_t)val);
+                imp_list_obj_push(out, pair);
+            }
         }
         return out;
     }
@@ -2184,7 +2361,7 @@ static ImpV method_call(int m, ImpV *a, int argc)
 
 static ImpV call_builtin(int bi, ImpV *args, int argc)
 {
-    g_stats.builtin_calls++;
+    g_vm.stats.builtin_calls++;
     /* 内置函数体里会成批 new 对象（find_all 一次就能造几万个），这些对象只由 C 局部变量
      * 持有、不在 VM 值栈上。整个过程必须禁止自动回收，否则它们会被当成垃圾收掉：
      * 之后 push 进去的就是已释放内存，表现为列表长度神奇地少一大截。 */
@@ -2199,15 +2376,15 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
             if (imp_v_is_int(a)) code = imp_v_as_int(a);
             else if (imp_v_is_double(a)) code = (long long)imp_v_as_double(a);
             else {
-                set_rt_error(g_line, "ValueError", "E1005",
+                set_rt_error(g_vm.line, "ValueError", "E1005",
                     "exit() 的退出码必须是整数，别的类型说不清是几号退出。",
                     "传 0-255 的整数，例如 exit(0) / exit(3)。",
                     "exit() 的退出码不是整数");
                 return imp_v_nil();
             }
         }
-        g_exit_code = (int)(code & 0xFF);
-        g_exit_flag = 1;
+        g_vm.exit_code = (int)(code & 0xFF);
+        g_vm.exit_flag = 1;
         return imp_v_nil();
     }
     case BI_FFI_ALLOC: {
@@ -2554,7 +2731,7 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
         ImpV a;
         int t2;
         if (argc < 1) {
-            set_rt_error(g_line, "TypeError", "E1005",
+            set_rt_error(g_vm.line, "TypeError", "E1005",
                 "copy() 需要一个实参。", "写成 copy(x)。", "copy() 少了参数");
             return imp_v_nil();
         }
@@ -2607,7 +2784,7 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
                 g_out_used += (long long)ob.len;
                 if (g_out_limit > 0 && g_out_used > g_out_limit) {
                     free(ob.p);
-                    set_rt_error(g_line, "OutputLimit", "E1023",
+                    set_rt_error(g_vm.line, "OutputLimit", "E1023",
                         "输出量超过上限：脚本在刷屏，宿主会被拖死。",
                         "先确认是否有不该在循环里的 print；或把输出预算调大。",
                         "输出 %lld 字节，超过上限 %lld", g_out_used, g_out_limit);
@@ -2623,7 +2800,7 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
             for (i = 0; i < argc; i++) _chunk += (long long)imp_str_bytes(to_str(args[i])) + (i ? 1 : 0);
             g_out_used += _chunk;
             if (g_out_limit > 0 && g_out_used > g_out_limit) {
-                set_rt_error(g_line, "OutputLimit", "E1023",
+                set_rt_error(g_vm.line, "OutputLimit", "E1023",
                     "输出量超过上限：脚本在刷屏，日志/终端会被拖死。",
                     "先确认是否有不该在循环里的 print；或把 --max-out 调大。",
                     "输出 %lld 字节，超过上限 %lld", g_out_used, g_out_limit);
@@ -2646,7 +2823,7 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
             ImpV lab = (argc > 2 && !imp_v_is_nil(args[2])) ? to_str(args[2]) : imp_str_new("expect", 6);
             ImpV ws  = to_str(want);
             ImpV as_ = to_str(actual);
-            set_rt_error(g_line, "AssertionError", "E1007",
+            set_rt_error(g_vm.line, "AssertionError", "E1007",
                          "断言的实际值与期望值不相等：这是测试当场判定的失败，不是运行环境的问题。",
                          "从实际值往回追一步：先确认被测函数的入参，再看它是在哪一步开始偏的。",
                          "%s：期望 %s，实际 %s", imp_str_data(lab), imp_str_data(ws), imp_str_data(as_));
@@ -2690,14 +2867,14 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
         if (imp_v_is_number(v)) return v;
         /* 5.19：契约 E1005——非数字字符串是 ValueError，不再静默给 0。 */
         if (!imp_v_is_ptr(v)) {
-            set_rt_error(g_line, "ValueError", "E1005",
+            set_rt_error(g_vm.line, "ValueError", "E1005",
                 "只有数字和数字字符串能转成数字；nil/bool/容器都没有数值含义。",
                 "先用 to_str() 看清值，再单独处理空值分支。",
                 "只能把数字或数字字符串转成数字");
             return imp_v_nil();
         }
         if (imp_obj_type(v) != IMP_OT_STR) {
-            set_rt_error(g_line, "ValueError", "E1005",
+            set_rt_error(g_vm.line, "ValueError", "E1005",
                 "只有数字和数字字符串能转成数字。",
                 "先用 to_str() 看清值，再单独处理容器分支。",
                 "只能把数字或数字字符串转成数字");
@@ -2707,7 +2884,7 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
         if (!s) s = "";
         while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r') s++;
         if (!*s) {
-            set_rt_error(g_line, "ValueError", "E1005",
+            set_rt_error(g_vm.line, "ValueError", "E1005",
                 "空字符串里没有任何数字字符。",
                 "在转换前判空，或给一个默认值（num(s) if len(s) > 0 else 0）。",
                 "空字符串里没有数字");
@@ -2716,7 +2893,7 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
         dnum = strtod(s, &endp);
         while (endp && (*endp == ' ' || *endp == '\t' || *endp == '\n' || *endp == '\r')) endp++;
         if (!endp || endp == s || *endp) {
-            set_rt_error(g_line, "ValueError", "E1005",
+            set_rt_error(g_vm.line, "ValueError", "E1005",
                 "这个字符串不是合法数字：num/to_num 不做部分解析，也不猜。",
                 "检查字符串内容（多余字母、单位、千分位逗号都会失败）。",
                 "字符串不是合法数字（num/to_num）：`%s`", s);
@@ -2964,13 +3141,23 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
         nl = imp_str_bytes(args[0]);
         err[0] = 0;
         {
-            /* 搜索根：脚本自己所在的目录放最前面，其次是仓库里的 lib。
+            /* 搜索根：脚本自己所在的目录放最前面，然后是 impor/std/。
              * 候选名三个：原样 / 点换斜杠 / 去掉 std/ 前缀——
-             * std.math 与 std/math 都要能落到 lib/std/math.impor。
+             * std.math 与 std/math 都要能落到 impor/std/math.impor。
              * 以前只试原样，import std.math 会报 E1015「找不到模块」，
-             * 而文件就在 lib/std/ 下：报错在撒谎，探针和用户都会被带跑。 */
-            static const char *dirs[] = { "", "lib/std/", "impor/std/", "lib/", "impor/",
-                                       "../lib/std/", "../impor/std/", "../lib/", "../impor/" };
+             * 而文件就在 impor/std/ 下：报错在撒谎，探针和用户都会被带跑。
+             *
+             * 顺序铁律：impor/std/ 必须排在 lib/std/ 前面。
+             * 解释器（impor/clink.py 的 Linker.find）对 std.* 只认 impor/std/，
+             * 而这里以前把 lib/std/ 排第一 —— 仓库里这两份同名文件内容完全不同
+             * （json.impor：impor/std 1482 字节导出 parse/try_parse/get/merge 九个，
+             * lib/std 8101 字节是 Parser 类版，没有 try_parse）。结果是同一句
+             * import std.json as json 在 imp.exe 里拿到旧库、在解释器里拿到新库，
+             * 应用层（apps/impor_registry/server.impor 的 json.try_parse）
+             * 在 VM 上直接 E1006「dict 没有属性 try_parse」。lib/std/ 只作兜底，
+             * 让只在旧库里存在的模块仍可 import，但不再抢占共同路径。 */
+            static const char *dirs[] = { "", "impor/std/", "lib/std/", "impor/", "lib/",
+                                       "../impor/std/", "../lib/std/", "../impor/", "../lib/" };
             static const char *exts[] = { "", ".impor" };
             char cands[3][220];
             int ncan = 0, ci, di, ei;
@@ -3054,10 +3241,22 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
             }
         }
         if (!src) {
-            /* std/ 是保留命名空间：没有磁盘文件就当内建模块（空表，前缀由编译器削掉、
-             * 函数走内置派发）。自举后端一直是这个口径，VM 以前硬报 E1015，
-             * 同一句 import std.math 两边一个过一个不过 —— 现在对齐。 */
-            if (std_ns_ok || (nl >= 4 && strncmp(nm, "std/", 4) == 0)) {
+            /* std/ 是保留命名空间：没有磁盘文件时，只有 math / str / os 这三个是真内建
+             * （它们的成员就是内建函数本身，表里没有什么可加载的东西）。其余名字一律
+             * 当拼错处理 —— 以前是「凡是 std. 开头就给一张空表」，于是
+             * import std.zzz_nonexistent 静默成功，拿到一张塞满全部内建名的假模块，
+             * 直到你访问 .parse 才报错。错字在 import 那一行就该被拦住。 */
+            const char *tail = nm;
+            size_t tlen = nl, q;
+            int builtin_ns = 0;
+            static const char *bi_ns[] = { "math", "str", "os" };
+            for (q = 0; q < nl; q++) {
+                if (nm[q] == '/' || nm[q] == '.') { tail = nm + q + 1; tlen = nl - q - 1; }
+            }
+            for (q = 0; q < sizeof(bi_ns) / sizeof(bi_ns[0]); q++) {
+                if (strlen(bi_ns[q]) == tlen && memcmp(bi_ns[q], tail, tlen) == 0) { builtin_ns = 1; break; }
+            }
+            if (builtin_ns && (std_ns_ok || (nl >= 4 && strncmp(nm, "std/", 4) == 0))) {
                 ImpV marker = imp_v_nil();
                 mod = new_module_dict();
                 /* 留个记号：以后谁访问这张空表的成员，报错就能说出模块名，
@@ -3074,9 +3273,11 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
                 mod_register(mod);
                 return mod;
             }
-            set_rt_error(g_line, "ModuleNotFound", "E1015",
-            "import 的文件在所有搜索根里都不存在；模块名拼错或文件没放对位置。",
-            "检查模块名拼写，并确认 xxx.impor 在脚本目录、impor\\ 或 lib\\ 里。",
+            set_rt_error(g_vm.line, "ModuleNotFound", "E1015",
+            "import 的文件在所有搜索根里都不存在；模块名拼错或文件没放对位置。"
+            "std. 前缀不会凭空造出模块 —— 只有 math / str / os 是内建命名空间，其余都得有 .impor 文件。",
+            "检查模块名拼写，并确认 xxx.impor 在脚本目录、impor\\ 或 lib\\ 里；"
+            "需要的模块装在包目录时，先 impor pkg install。",
             "找不到模块 %.*s", (int)nl, nm); return imp_v_nil();
         }
         mf = imp_compile(src, len, err, sizeof(err));
@@ -3109,11 +3310,40 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
         }
         g_globals = saved;
         bind_module_funcs(mod, mod);
-        if (g_err[0]) {
+        if (g_vm.err[0]) {
             /* 模块主体跑挂了：把原始错误原样抛出去。
                以前这里不看错误就返回半张空表 —— import 看起来成功，后面每个名字
                都变成 E1010「模块里没有 xxx」，真原因被埋掉（std/*.impor 全线踩过）。 */
             return imp_v_nil();
+        }
+        /* 顶层包名也挂一份。import std.json 之后 std.json.dumps(...) 在解释器上
+         * 一直可用（它绑的是第一段），VM 以前只绑最后一段 json，于是同一份源码
+         * 换个后端就要改写法：一个 E1008，一个正常。两个名字都留，谁都不用改代码。 */
+        {
+            const char *sl = NULL, *q2;
+            for (q2 = nm; q2 < nm + nl; q2++) {
+                if (*q2 == '/' || *q2 == '.') { sl = q2; break; }
+            }
+            if (sl && sl > nm && sl + 1 < nm + nl) {
+                const char *rest = sl + 1;
+                size_t plen = (size_t)(sl - nm);
+                size_t rlen = (size_t)(nm + nl - rest);
+                int nested = 0;
+                size_t t;
+                for (t = 0; t < rlen; t++) {
+                    if (rest[t] == '/' || rest[t] == '.') { nested = 1; break; }
+                }
+                /* 只处理 a/b 这种两段名；更深的路径交给各自模块自己 import */
+                if (!nested) {
+                    ImpV pkg = imp_v_nil();
+                    if (!imp_dict_obj_get(g_globals, nm, plen, &pkg) ||
+                        !imp_v_is_ptr(pkg) || imp_obj_type(pkg) != IMP_OT_DICT) {
+                        pkg = new_module_dict();
+                        imp_dict_obj_set(g_globals, nm, plen, pkg);
+                    }
+                    imp_dict_obj_set(pkg, rest, rlen, mod);
+                }
+            }
         }
         return mod;
     }
@@ -3135,7 +3365,7 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
             ImpV r;
             r = vm_execute(uf, &item, 1);         /* 递归解释器跑这个函数 */
             /* 回调里 exit(n)：递归那层已经收束了，这一层不能再往下跑 */
-            if (g_exit_flag) return out;
+            if (g_vm.exit_flag) return out;
             if (bi == BI_MAP) imp_list_obj_push(out, r);
             else if (imp_v_truthy(r)) imp_list_obj_push(out, item);
         }
@@ -3150,7 +3380,7 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
             if (!s) s = "";
             while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r') s++;
             if (!*s) {
-                set_rt_error(g_line, "ValueError", "E1005",
+                set_rt_error(g_vm.line, "ValueError", "E1005",
                     "空字符串里没有任何数字字符。",
                     "在转换前判空，或给一个默认值。",
                     "空字符串里没有数字");
@@ -3161,7 +3391,7 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
             endp = (char *)s;
             if (*endp == '+' || *endp == '-') endp++;
             if (!isdigit((unsigned char)*endp)) {
-                set_rt_error(g_line, "ValueError", "E1005",
+                set_rt_error(g_vm.line, "ValueError", "E1005",
                     "int() 只接受十进制整数写法；小数、科学计数法和单位都会失败。",
                     "要取整先用 to_num() 再 int()，或去掉单位后缀。",
                     "字符串不是合法整数（int）：`%s`", s);
@@ -3170,7 +3400,7 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
             while (isdigit((unsigned char)*endp)) endp++;
             while (*endp == ' ' || *endp == '\t' || *endp == '\n' || *endp == '\r') endp++;
             if (*endp) {
-                set_rt_error(g_line, "ValueError", "E1005",
+                set_rt_error(g_vm.line, "ValueError", "E1005",
                     "int() 只接受十进制整数写法；小数、科学计数法和单位都会失败。",
                     "要取整先用 to_num() 再 int()，或去掉单位后缀。",
                     "字符串不是合法整数（int）：`%s`", s);
@@ -3202,8 +3432,25 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
     case BI_TYPE: return imp_str_new_cstr(argc ? imp_obj_type_name(args[0]) : "nil");
     case BI_JSON_PARSE: {
         ImpV pv = argc ? args[0] : imp_v_nil();
-        if (!imp_v_is_ptr(pv) || imp_obj_type(pv) != IMP_OT_STR) return imp_v_nil();
-        return imp_cjson_parse(imp_str_data(pv), imp_str_bytes(pv));
+        if (!imp_v_is_ptr(pv) || imp_obj_type(pv) != IMP_OT_STR) {
+            set_rt_error(g_vm.line, "TypeError", "E1002",
+                "json_decode 需要一段 JSON 文本。",
+                "传字符串；其它类型先 to_str 再传，或检查上游是不是给了 nil。",
+                "json_decode 收到 %s", argc ? imp_obj_type_name(args[0]) : "nil");
+            return imp_v_nil();
+        }
+        {
+            ImpV r = imp_cjson_parse(imp_str_data(pv), imp_str_bytes(pv));
+            if (imp_cjson_last_error()) {
+                /* 以前这里静默返回 nil，Python 后端的 json.loads 却抛错 ——
+                 * 同一行代码在两端一个静默一个崩，属静默算错。 */
+                set_rt_error(g_vm.line, "ValueError", "E1005",
+                    "这段文本不是合法 JSON：括号、引号、逗号或转义有残缺。",
+                    "先用 is_json 类判断，或检查上游有没有截断/拼接坏数据。",
+                    "json_decode 解析失败");
+            }
+            return r;
+        }
     }
     case BI_JSON_DUMP: {
         ImpV pv = argc ? args[0] : imp_v_nil();
@@ -3274,13 +3521,133 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
         /* ASCII 标记在建串时就算好了：不需要扫全文 */
         return imp_v_bool((st->flags & IMP_STR_ASCII) ? 1 : 0);
     }
-    case BI_NOW_US: return imp_v_int((int32_t)imp_now_us());
-    case BI_NOW_MS: return imp_v_int((int32_t)imp_now_ms());
+    /* 计时器不该在跑一会儿之后变成负的：now_us 原本 int32，35 分钟就溢出；
+       now_ms 满 24.8 天回绕。两个都改成 64 位整数（now_s/wall_s 是 double，本来没事）。 */
+    case BI_NOW_US: return imp_int_from_i64((int64_t)imp_now_us());
+    case BI_NOW_MS: return imp_int_from_i64((int64_t)imp_now_ms());
     case BI_NOW_S:  return imp_v_double(imp_now_seconds());
     case BI_WALL_S: return imp_v_double(imp_wall_seconds());
     case BI_SLEEP_MS: {
         if (argc > 0 && imp_v_is_number(args[0])) imp_sleep_ms(imp_v_as_int(args[0]));
         return imp_v_nil();
+    }
+    /* ---- 内建面补齐（2026-12-19）：语义与 Python 后端 builtins.py 逐条对齐 ---- */
+    case BI_DIV: {
+        /* div(a, b)：整除且向下取整（-7 div 2 = -4），大整数走 imp_int_floordiv；
+           除零必须报 E1001，不许返回 nil 静默算错。 */
+        if (argc < 2 || !imp_v_is_number(args[0]) || !imp_v_is_number(args[1])) {
+            set_rt_error(g_vm.line, "TypeError", "E1002",
+                "div 需要两个数值参数。", "写成 div(a, b)。", "div() 参数不是数值");
+            return imp_v_nil();
+        }
+        if (imp_v_as_double(args[1]) == 0.0) {
+            set_rt_error(g_vm.line, "ZeroDivisionError", "E1001",
+                "div 的除数为 0。", "调用前先判断除数不为 0。", "div() 除零");
+            return imp_v_nil();
+        }
+        return imp_int_floordiv(args[0], args[1]);
+    }
+    case BI_REMAP: {
+        /* remap(v, in_min, in_max, out_min, out_max)：线性映射，量程为 0 时给 out_min */
+        double v, ina, inb, outa, outb;
+        if (argc < 5) {
+            set_rt_error(g_vm.line, "TypeError", "E1002",
+                "remap 需要 5 个参数。", "写成 remap(v, in_min, in_max, out_min, out_max)。", "remap() 参数不足");
+            return imp_v_nil();
+        }
+        v = imp_v_as_double(args[0]); ina = imp_v_as_double(args[1]); inb = imp_v_as_double(args[2]);
+        outa = imp_v_as_double(args[3]); outb = imp_v_as_double(args[4]);
+        if (inb == ina) return imp_v_double(outa);
+        return imp_v_double((v - ina) / (inb - ina) * (outb - outa) + outa);
+    }
+    case BI_ANGLE: {
+        /* angle(x1, y1, x2, y2)：两点连线角度（度），与 Python math.degrees(atan2) 一致 */
+        double x1, y1, x2, y2;
+        if (argc < 4) {
+            set_rt_error(g_vm.line, "TypeError", "E1002",
+                "angle 需要 4 个参数。", "写成 angle(x1, y1, x2, y2)。", "angle() 参数不足");
+            return imp_v_nil();
+        }
+        x1 = imp_v_as_double(args[0]); y1 = imp_v_as_double(args[1]);
+        x2 = imp_v_as_double(args[2]); y2 = imp_v_as_double(args[3]);
+        return imp_v_double(atan2(y2 - y1, x2 - x1) * 57.29577951308232087721);
+    }
+    case BI_ZIP: {
+        /* zip(a, b, ...)：按位置组合，长度取最短；每组是一个新数组 */
+        size_t min_len = (size_t)-1;
+        size_t j;
+        int i;
+        ImpV out;
+        if (argc < 1) return imp_list_obj_new(0);
+        for (i = 0; i < argc; i++) {
+            size_t n2;
+            if (!imp_v_is_ptr(args[i]) || imp_obj_type(args[i]) != IMP_OT_LIST) {
+                set_rt_error(g_vm.line, "TypeError", "E1002",
+                    "zip 的参数必须是数组。", "先把参数收成数组再 zip。", "zip() 拿到非数组");
+                return imp_v_nil();
+            }
+            n2 = imp_list_obj_len(args[i]);
+            if (n2 < min_len) min_len = n2;
+        }
+        if (min_len == (size_t)-1) min_len = 0;
+        out = imp_list_obj_new(min_len ? min_len : 1);
+        if (!imp_v_is_ptr(out)) { set_err("内存不足"); return imp_v_nil(); }
+        for (j = 0; j < min_len; j++) {
+            ImpV row = imp_list_obj_new((size_t)argc);
+            if (!imp_v_is_ptr(row)) { set_err("内存不足"); return imp_v_nil(); }
+            for (i = 0; i < argc; i++) imp_list_obj_push(row, imp_list_obj_get(args[i], j));
+            imp_list_obj_push(out, row);
+        }
+        return out;
+    }
+    case BI_WAIT: {
+        /* wait(sec)：秒级等待，等价 sleep(sec)；与 sleep_ms 共用同一实现 */
+        double sec;
+        if (argc < 1) return imp_v_nil();
+        sec = imp_v_as_double(args[0]);
+        if (sec > 0) imp_sleep_ms((int64_t)(sec * 1000.0 + 0.5));
+        return imp_v_nil();
+    }
+    case BI_READLN: {
+        /* readln(path)：读文件第一行（去掉行尾 \\r\\n）。
+           单行上限 4094 字节：超长行截断而不是崩，属既定边界。 */
+        ImpV pv = argc ? args[0] : imp_v_nil();
+        FILE *f;
+        char buf[4096];
+        size_t n = 0;
+        int ch;
+        if (!imp_v_is_ptr(pv) || imp_obj_type(pv) != IMP_OT_STR) {
+            set_rt_error(g_vm.line, "TypeError", "E1002",
+                "readln 需要文件路径字符串。", "写成 readln(\"文件路径\")。", "readln() 参数不是字符串");
+            return imp_v_nil();
+        }
+        f = open_utf8(imp_str_data(pv), "rb");
+        if (!f) {
+            set_rt_error(g_vm.line, "IOError", "E1099",
+                "readln 打不开文件。", "检查路径与权限。", "readln() 打开失败");
+            return imp_v_nil();
+        }
+        while (n + 1 < sizeof(buf) && (ch = fgetc(f)) != EOF && ch != '\n') buf[n++] = (char)ch;
+        fclose(f);
+        if (n > 0 && buf[n - 1] == '\r') n--;
+        return imp_str_new(buf, n);
+    }
+    case BI_WRITELN: {
+        /* writeln(path, text)：追加一行（文本 + \\n），与 Python 侧 append 语义一致 */
+        ImpV pv = argc ? args[0] : imp_v_nil();
+        ImpV cv = argc > 1 ? args[1] : imp_v_nil();
+        FILE *f;
+        int ok = 0;
+        if (!imp_v_is_ptr(pv) || imp_obj_type(pv) != IMP_OT_STR) return imp_v_bool(0);
+        f = open_utf8(imp_str_data(pv), "ab");
+        if (!f) return imp_v_bool(0);
+        {
+            ImpV sv = to_str(cv);
+            ok = fwrite(imp_str_data(sv), 1, imp_str_bytes(sv), f) == imp_str_bytes(sv);
+            if (ok) ok = fputc('\n', f) != EOF;
+        }
+        fclose(f);
+        return imp_v_bool(ok ? 1 : 0);
     }
     case BI_GC_PENDING: return imp_v_int(g_gc_pending_flag);
     case BI_GC_DISABLE: {
@@ -3293,7 +3660,17 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
         return imp_v_nil();
     }
     case BI_GC_COLLECT: {
-        /* 主动整堆回收：脚本里跑压力测试时用，顺便暴露悬空引用 */
+        /* 主动整堆回收：脚本里跑压力测试时用，顺便暴露悬空引用。
+         * 铁律：进来先把根区间上界改成「此刻的栈顶」，再收。
+         * 原因 —— 根区间（imp_gc_set_range）只在 vm_safepoint() 里更新，而 safepoint
+         * 只在 g_gc_pending_flag 为真时被调用；脚本直接调 gc() 时 pending 是 0，
+         * 于是 range_hi 还停在很久以前某次回收时的位置，比现在的 sp 低一大截。
+         * 栈上「range_hi 之上」的所有帧局部变量因此不被当作根 → 被判成垃圾 →
+         * 实测 deep(4) 里第 0 帧的 [1,2,3,4,5] 直接变成长度 0 的空表（E1003），
+         * httpdbin 的 serve 主循环每 250ms 调一次 gc()，于是整个服务在第一次
+         * 回收后段错误 0xC0000005 —— 看起来像网络层崩，实际是 GC 把栈扫漏了。
+         * g_vm.sp_top 由 OP_CALL 在调内建前写入（含 callee 的 sp），够高、不会漏。 */
+        imp_gc_set_range(g_vm.stack, g_vm.sp_top ? g_vm.sp_top : g_vm.stack);
         imp_gc_collect();
         return imp_v_nil();
     }
@@ -3343,6 +3720,27 @@ static ImpV call_builtin(int bi, ImpV *args, int argc)
         else { for (i = a; i > b; i += step) imp_list_obj_push(lst, imp_v_int(i)); }
         return lst;
     }
+    /* ---- 并发原语（2026-12-19）：语义与自举侧 c_runtime.c 一致 ---- */
+    case BI_THREAD_SPAWN: return imp_thread_spawn(argc > 0 ? args[0] : imp_v_nil());
+    case BI_THREAD_JOIN:  return imp_thread_join(argc > 0 ? args[0] : imp_v_nil());
+    case BI_THREAD_ALIVE: return imp_thread_alive(argc > 0 ? args[0] : imp_v_nil());
+    case BI_THREAD_ID:    return imp_thread_id();
+    case BI_MUTEX_NEW:     return imp_mutex_new();
+    case BI_MUTEX_LOCK:    return imp_mutex_lock(argc > 0 ? args[0] : imp_v_nil());
+    case BI_MUTEX_UNLOCK:  return imp_mutex_unlock(argc > 0 ? args[0] : imp_v_nil());
+    case BI_MUTEX_TRYLOCK: return imp_mutex_trylock(argc > 0 ? args[0] : imp_v_nil());
+    case BI_COND_NEW:        return imp_cond_new();
+    case BI_COND_WAIT:       return imp_cond_wait(argc > 0 ? args[0] : imp_v_nil(), argc > 1 ? args[1] : imp_v_nil());
+    case BI_COND_WAIT_MS:    return imp_cond_wait_ms(argc > 0 ? args[0] : imp_v_nil(), argc > 1 ? args[1] : imp_v_nil(), argc > 2 ? args[2] : imp_v_nil());
+    case BI_COND_NOTIFY:     return imp_cond_notify(argc > 0 ? args[0] : imp_v_nil());
+    case BI_COND_NOTIFY_ALL: return imp_cond_notify_all(argc > 0 ? args[0] : imp_v_nil());
+    case BI_ATOMIC_NEW:      return imp_atomic_new(argc > 0 ? args[0] : imp_v_int(0));
+    case BI_ATOMIC_LOAD:     return imp_atomic_load(argc > 0 ? args[0] : imp_v_int(0));
+    case BI_ATOMIC_STORE:    return imp_atomic_store(argc > 0 ? args[0] : imp_v_int(0), argc > 1 ? args[1] : imp_v_int(0));
+    case BI_ATOMIC_ADD:      return imp_atomic_add(argc > 0 ? args[0] : imp_v_int(0), argc > 1 ? args[1] : imp_v_int(0));
+    case BI_ATOMIC_SUB:      return imp_atomic_sub(argc > 0 ? args[0] : imp_v_int(0), argc > 1 ? args[1] : imp_v_int(0));
+    case BI_ATOMIC_EXCHANGE: return imp_atomic_exchange(argc > 0 ? args[0] : imp_v_int(0), argc > 1 ? args[1] : imp_v_int(0));
+    case BI_ATOMIC_CAS:      return imp_atomic_cas(argc > 0 ? args[0] : imp_v_int(0), argc > 1 ? args[1] : imp_v_int(0), argc > 2 ? args[2] : imp_v_int(0));
     default: return imp_v_nil();
     }
 }
@@ -3407,7 +3805,7 @@ static ImpFunc *find_method(ImpV obj, const char *name, size_t len, int from_par
 /* 默认 __init__：必须是字节码函数而不是内置函数。
  * 内置函数走 CALL 的另一条分支（弹掉 callee 与实参、只压回返回值），
  * 而 new 之后紧跟的 CALL 依赖「self 占第 0 槽、返回值落在 callee 位」这套帧约定 */
-static ImpV g_default_init;
+/* default_init 由 static ImpVm g_vm 零初始化（ImpV 0 不是指针，需要时 make_default_init 会建）。 */
 
 static void make_default_init(void)
 {
@@ -3417,44 +3815,51 @@ static void make_default_init(void)
     f->nlocals = 1;
     imp_emit(&f->chunk, OP_NIL, 0);
     imp_emit(&f->chunk, OP_RET, 0);
-    g_default_init = imp_func_value(f);
-    imp_gc_add_root(&g_default_init);
+    g_vm.default_init = imp_func_value(f);
+    imp_gc_add_root(&g_vm.default_init);
 }
 
 static void ensure_init(ImpV cls)
 {
     ImpV tmp;
     if (imp_class_lookup(cls, "__init__", 8, &tmp)) return;
-    if (!imp_v_is_ptr(g_default_init)) make_default_init();
-    imp_class_set_member(cls, "__init__", 8, g_default_init);
+    if (!imp_v_is_ptr(g_vm.default_init)) make_default_init();
+    imp_class_set_member(cls, "__init__", 8, g_vm.default_init);
 }
 
-/* 异常处理器栈：每进一个 try 记一条（帧号、catch 起点、局部基址、栈深）。
- * 抛出时从这里回退——跨帧也是这么退的，所以函数里的 raise 能被调用方的 catch 接住 */
-typedef struct {
-    uint32_t fi;
-    uint32_t ip;
-    ImpV    *base;
-    ImpV    *sp;
-} TryFrame;
+/* TryFrame 定义与 g_vm（含 try_ / ntry / sp_top / frame_top / default_init）
+ * 已在文件头定义，见「ImpVm」结构体。 */
 
-static TryFrame g_try[128];
-static int      g_ntry = 0;
+/* 参数个数闸门：只有尾部带默认值的形参可以缺，其余多给少给都算错。
+   L_CALL 那条路以前是缺的补 nil、多的直接丢，于是 f(1) 在原生里跑成 b=nil，
+   同一个脚本换到解释器后端就报 E1099 —— 一份源码两个答案。 */
+static int arity_ok(ImpFunc *f, int given, int self_off)
+{
+    int total = given + self_off;
+    int need = (int)f->arity - (int)f->ndefs;
+    if (need < 0) need = 0;
+    return total >= need && total <= (int)f->arity;
+}
 
-/* 重入支持：内置函数（map / filter）需要回头调 VM 函数，所以把「当前用到的栈顶」
- * 记在全局，让下一次 vm_execute 从那里接着往下开帧，而不是覆盖外层的栈 */
-static ImpV *g_sp_top = NULL;
-static Frame *g_frame_top = NULL;
+static void arity_error(ImpFunc *f, int given, int self_off)
+{
+    set_rt_error(g_vm.line, "RuntimeError", "E1099",
+                 "实参个数和形参表对不上。少给的形参不会自己变成 nil，多给的实参也不会被悄悄丢掉。",
+                 "按形参表补齐实参；确实可以省的尾部形参，给它默认值：def f(a, b = 0)。",
+                 "%s 需要 %d 个参数，实际 %d 个",
+                 f->name ? f->name : "<匿名函数>",
+                 (int)f->arity - self_off, given);
+}
 
 static ImpV vm_execute(ImpFunc *entry, ImpV *args, int argc)
 {
-    ImpV *sp = g_sp_top ? g_sp_top : g_stack;
-    Frame *fr = g_frames;
-    uint32_t fi = g_frame_top ? (uint32_t)(g_frame_top - g_frames) : 0;
+    ImpV *sp = g_vm.sp_top ? g_vm.sp_top : g_vm.stack;
+    Frame *fr = g_vm.frames;
+    uint32_t fi = g_vm.frame_top ? (uint32_t)(g_vm.frame_top - g_vm.frames) : 0;
     uint32_t fi_base = fi;
-    ImpV *saved_sp_top = g_sp_top;
-    Frame *saved_frame_top = g_frame_top;
-    int   saved_ntry = g_ntry;         /* 重入边界：异常不跨这条线跑到调用者手里 */
+    ImpV *saved_sp_top = g_vm.sp_top;
+    Frame *saved_frame_top = g_vm.frame_top;
+    int   saved_ntry = g_vm.ntry;         /* 重入边界：异常不跨这条线跑到调用者手里 */
     ImpV result = imp_v_nil();
     uint8_t op;
     const uint8_t *code;
@@ -3471,38 +3876,44 @@ static ImpV vm_execute(ImpFunc *entry, ImpV *args, int argc)
 #define PUSH(x)  (*sp++ = (x))
 #define POP()    (*--sp)
 #define TOP()    (sp[-1])
-#define NEED(n)  do { if ((size_t)(sp - g_stack) + (size_t)(n) >= VM_STACK_VALUES) { set_err("值栈溢出"); goto vm_error; } } while (0)
+#define NEED(n)  do { if ((size_t)(sp - g_vm.stack) + (size_t)(n) >= VM_STACK_VALUES) { set_err("值栈溢出"); goto vm_error; } } while (0)
 #ifdef USE_COMPUTED_GOTO
 #define DISPATCH() goto *tab[op]
 #else
 #define DISPATCH() goto dispatch
 #endif
 #define NEXT() do { \
+        /* exit(n) 一置位就要在**每一层**帧的指令边界收束，不能只在 OP_CALL 的
+         * 内建分支里 goto vm_done —— 那条只收掉当前帧，外层帧接着往下跑。
+         * 实测：bootstrap/imporc.impor 在 `check` 模式里 exit(0) 之后，外层继续
+         * 执行到 system("tcc ...")，于是 VM 报 NameError: system，check 明明
+         * 已经"检查通过"却以 exit=1 收场。 */ \
+        if (g_vm.exit_flag) goto vm_done; \
         if (g_gc_pending_flag) vm_safepoint(); \
         if (g_watch) { \
             if (g_break) { \
                 if (g_budget <= 0) \
-                    set_rt_error(g_line, "StepLimit", "E1020", \
+                    set_rt_error(g_vm.line, "StepLimit", "E1020", \
                         "执行步数用完了：通常是死循环或无界循环。", \
                         "检查 while/for 的终止条件；给循环加计数上限。", \
                         "执行步数超过上限"); \
                 else \
-                    set_rt_error(g_line, "RuntimeError", "E1099", \
+                    set_rt_error(g_vm.line, "RuntimeError", "E1099", \
                         "宿主主动中止了执行。", \
                         "这是嵌入方的决定，不是脚本错误。", \
                         "执行被中止（宿主请求）"); \
                 goto vm_error; } \
             if (g_budget > 0 && --g_budget <= 0) { g_break = 1; \
-                set_rt_error(g_line, "StepLimit", "E1020", \
+                set_rt_error(g_vm.line, "StepLimit", "E1020", \
                     "执行步数用完了：通常是死循环或无界循环。", \
                     "检查 while/for 的终止条件；给循环加计数上限。", \
                     "执行步数超过上限"); \
                 goto vm_error; } \
             ++g_tick; \
-            ++g_stats.instructions; /* 只在这一支里计：不开预算时主循环不多一次自增 */ \
+            ++g_vm.stats.instructions; /* 只在这一支里计：不开预算时主循环不多一次自增 */ \
             if (g_deadline_us && ((g_tick & 4095) == 0) && imp_now_us() >= g_deadline_us) { \
                 g_break = 1; \
-                set_rt_error(g_line, "TimeLimit", "E1021", \
+                set_rt_error(g_vm.line, "TimeLimit", "E1021", \
                     "墙钟时间用完了：脚本卡在等待或极慢的循环里。", \
                     "找出耗时那一段；把外部等待改成有超时的调用。", \
                     "运行时间超过上限"); \
@@ -3510,7 +3921,7 @@ static ImpV vm_execute(ImpFunc *entry, ImpV *args, int argc)
             if (g_alloc_limit && ((g_tick & 4095) == 0)) { \
                 long long _single = (long long)imp_alloc_max_single(); \
                 if (_single > g_alloc_limit) { \
-                    set_rt_error(g_line, "AllocLimit", "E1024", \
+                    set_rt_error(g_vm.line, "AllocLimit", "E1024", \
                         "单次分配超过上限：一次就要了比允许值更多的内存。", \
                         "分块构建，或把 --max-alloc 调大。", \
                         "单次分配 %lld 字节，超过上限 %lld", _single, g_alloc_limit); \
@@ -3518,7 +3929,7 @@ static ImpV vm_execute(ImpFunc *entry, ImpV *args, int argc)
             if (g_mem_limit && ((g_tick & 4095) == 0)) { \
                 ImpAllocStats _st; imp_alloc_stats(&_st); \
                 if ((long long)_st.live_bytes > g_mem_limit) { \
-                    set_rt_error(g_line, "MemoryLimit", "E1022", \
+                    set_rt_error(g_vm.line, "MemoryLimit", "E1022", \
                         "堆用量超过上限：疑似泄漏或一次攥住太多数据。", \
                         "检查是否有不断增长的列表/字典，或把 --max-mem 调大。", \
                         "堆内存在用 %lld 字节，超过上限 %lld", (long long)_st.live_bytes, g_mem_limit); \
@@ -3545,8 +3956,8 @@ static ImpV vm_execute(ImpFunc *entry, ImpV *args, int argc)
         ImpV b = POP();                                            \
         ImpV a = TOP();                                            \
         if (imp_v_is_bool(a) || imp_v_is_bool(b)) {                \
-            g_line = VM_LINE();                                    \
-            vm_bool_arith_error(a, b, g_line);                     \
+            g_vm.line = VM_LINE();                                    \
+            vm_bool_arith_error(a, b, g_vm.line);                     \
             goto vm_error;                                         \
         }                                                          \
         if (VM_IS_INT(a) && VM_IS_INT(b)) {                        \
@@ -3565,24 +3976,24 @@ static ImpV vm_execute(ImpFunc *entry, ImpV *args, int argc)
             TOP() = imp_v_bool(VM_IVAL(a) CMPOP VM_IVAL(b));       \
             NEXT();                                                \
         }                                                          \
-        g_line = VM_LINE();                                        \
+        g_vm.line = VM_LINE();                                        \
         TOP() = (expr);                                            \
-        if (g_err[0]) goto vm_error;   /* 不可比的类型在这里就断掉 */ \
+        if (g_vm.err[0]) goto vm_error;   /* 不可比的类型在这里就断掉 */ \
         NEXT();                                                    \
     } while (0)
 
-/* 被检查的算术：返回 nil 且 g_err 非空就是「这个计算不该有结果」，立刻停在这一行。
+/* 被检查的算术：返回 nil 且 g_vm.err 非空就是「这个计算不该有结果」，立刻停在这一行。
  * 不这么做的话，错误值会继续参与后续运算，最后给用户一个「跑完了但答案错」的结果。 */
 #define ARITH(expr) do {                                           \
         ImpV b = POP();                                            \
         ImpV a = TOP();                                            \
-        g_line = VM_LINE();                                        \
+        g_vm.line = VM_LINE();                                        \
         if (imp_v_is_bool(a) || imp_v_is_bool(b)) {                \
-            vm_bool_arith_error(a, b, g_line);                     \
+            vm_bool_arith_error(a, b, g_vm.line);                     \
             goto vm_error;                                         \
         }                                                          \
         TOP() = (expr);                                            \
-        if (g_err[0]) goto vm_error;                               \
+        if (g_vm.err[0]) goto vm_error;                               \
         NEXT();                                                    \
     } while (0)
 
@@ -3590,17 +4001,17 @@ static ImpV vm_execute(ImpFunc *entry, ImpV *args, int argc)
         ImpV b = POP();                                            \
         ImpV a = TOP();                                            \
         if (imp_v_is_bool(a) || imp_v_is_bool(b)) {                \
-            g_line = VM_LINE();                                    \
-            vm_bool_arith_error(a, b, g_line);                     \
+            g_vm.line = VM_LINE();                                    \
+            vm_bool_arith_error(a, b, g_vm.line);                     \
             goto vm_error;                                         \
         }                                                          \
         if (VM_IS_INT(a) && VM_IS_INT(b)) {                        \
             int64_t r = (int64_t)VM_IVAL(a) OP (int64_t)VM_IVAL(b);\
             if (VM_INT_FIT(r)) { TOP() = VM_MKINT((int32_t)r); NEXT(); } \
         }                                                          \
-        g_line = VM_LINE();                                        \
+        g_vm.line = VM_LINE();                                        \
         TOP() = (expr);                                            \
-        if (g_err[0]) goto vm_error;                               \
+        if (g_vm.err[0]) goto vm_error;                               \
         NEXT();                                                    \
     } while (0)
 
@@ -3608,14 +4019,14 @@ static ImpV vm_execute(ImpFunc *entry, ImpV *args, int argc)
 #define vm_safepoint() do { \
         /* 根区间上界就是当前 sp：sp 之上的格子是已经弹掉的死值，
          * 里面的老指针会指向上一轮的对象，扫到它们等于把垃圾重新标活。*/ \
-        imp_gc_set_range(g_stack, sp); imp_gc_run_pending(); } while (0)
+        imp_gc_set_range(g_vm.stack, sp); imp_gc_run_pending(); } while (0)
 
-    if (!g_stack || !g_frames || !entry) return imp_v_nil();
+    if (!g_vm.stack || !g_vm.frames || !entry) return imp_v_nil();
     imp_vm_clear_error();
     /* 运行期不直接回收，只在指令边界回收；入口函数本身不在值栈上，先当临时根压住 */
     imp_gc_defer(1);
     imp_gc_push_temp(imp_func_value(entry));
-    imp_gc_set_range(g_stack, g_stack);
+    imp_gc_set_range(g_vm.stack, g_vm.stack);
 
 #ifdef USE_COMPUTED_GOTO
     if (!inited) {
@@ -3683,7 +4094,7 @@ static ImpV vm_execute(ImpFunc *entry, ImpV *args, int argc)
             if (ci < fn->chunk.nconst) base[k] = fn->chunk.consts[ci];
         }
     }
-    if (fi > g_stats.max_depth) g_stats.max_depth = fi;
+    if (fi > g_vm.stats.max_depth) g_vm.stats.max_depth = fi;
     if (!code || fn->chunk.len == 0) { set_err("函数 %s 没有字节码", fn->name ? fn->name : "?"); goto vm_error; }
     op = code[ip++];
     DISPATCH();
@@ -3794,9 +4205,17 @@ L_CLOSURE: {
         nf->nupvals = ncaps;
         for (i = 0; i < ncaps; i++) {
             uint16_t srcslot = (uint16_t)(cb[i * 2] | (cb[i * 2 + 1] << 8));
-            if (srcslot < fn->nlocals) nf->upvals[i] = base[srcslot];
-            else {
-                uint16_t k = (uint16_t)(srcslot - fn->nlocals);
+            /* 捕获表 sq 的编码只有两种（见 imp_parse.c 的 capture_get）：
+             *   < 0x1000  → 父帧的物理局部槽，直接取 base[slot]
+             *   >= 0x1000 → 父帧自己的第 k 个捕获，0x1000 + k
+             * 5.19 之前这里把后一种当成「父帧的局部槽 = srcslot - nlocals」来解，
+             * 于是三层嵌套 def 里最内层抓到的 a 变成 nil —— 静默算错：
+             * outer(1) → mid(20) → inner(2) 算出 22 而不是 23，没有任何报错。
+             * 一层嵌套看不出问题（第二层只走 base[] 那条路），所以一直没被发现。 */
+            if (srcslot < 0x1000) {
+                nf->upvals[i] = (srcslot < fn->nlocals) ? base[srcslot] : imp_v_nil();
+            } else {
+                uint16_t k = (uint16_t)(srcslot - 0x1000);
                 nf->upvals[i] = (fn->upvals && k < fn->nupvals) ? fn->upvals[k] : imp_v_nil();
             }
         }
@@ -3826,8 +4245,8 @@ L_LOAD_GLOBAL: {
     if (!found) {
         /* 读未定义的名字给 nil，是「拼错了也照样跑」的根源：之后的比较、判断
          * 都会把 nil 当成"没有"继续走，错误点离真正的笔误可能隔几十行。 */
-        g_line = VM_LINE();
-        set_rt_error(g_line, "NameError", "E1008",
+        g_vm.line = VM_LINE();
+        set_rt_error(g_vm.line, "NameError", "E1008",
                      "这个名字在当前位置没有任何定义（不是全局、不是内建、不是模块成员）。",
                      "检查拼写，并确认赋值语句在读取之前已经执行过（顶层赋值要写在用它的代码上面）。",
                      "名字未定义：%s", imp_str_data(name));
@@ -3853,12 +4272,12 @@ L_POP:  sp--; NEXT();
 L_DUP:  { ImpV t = TOP(); PUSH(t); NEXT(); }   /* 不能写 PUSH(TOP())：tcc 会先自增 sp 再取值 */
 L_SWAP: { ImpV t = TOP(); TOP() = sp[-2]; sp[-2] = t; } NEXT();
 
-L_ADD: ARITH_FAST(+, vm_add_checked(a, b, g_line));
+L_ADD: ARITH_FAST(+, vm_add_checked(a, b, g_vm.line));
 L_SUB: BIN_FAST(-, imp_v_sub(a, b));
-L_MUL: ARITH_FAST(*, vm_mul_checked(a, b, g_line));
-L_DIV: ARITH(vm_div_checked(a, b, g_line));
-L_MOD: ARITH(vm_mod_checked(a, b, g_line));
-L_FLOORDIV: ARITH(vm_floordiv_checked(a, b, g_line));
+L_MUL: ARITH_FAST(*, vm_mul_checked(a, b, g_vm.line));
+L_DIV: ARITH(vm_div_checked(a, b, g_vm.line));
+L_MOD: ARITH(vm_mod_checked(a, b, g_vm.line));
+L_FLOORDIV: ARITH(vm_floordiv_checked(a, b, g_vm.line));
 L_POW: BIN(imp_v_pow(a, b));
 
 L_NEG: {
@@ -3877,8 +4296,8 @@ L_NOT: TOP() = imp_v_bool(!imp_v_truthy(TOP())); NEXT();
         ImpV b = POP();                                                    \
         ImpV a = TOP();                                                    \
         if (imp_int_is_any(a) && imp_int_is_any(b)) { TOP() = BIGOP(a, b); NEXT(); } \
-        g_line = VM_LINE();                                                \
-        set_rt_error(g_line, "TypeError", "E1002",                         \
+        g_vm.line = VM_LINE();                                                \
+        set_rt_error(g_vm.line, "TypeError", "E1002",                         \
             "位运算只对整数有定义；浮点、字符串、nil 没有可以按位对齐的比特。", \
             "先转成整数：int(x) & 255；要看 32 位位模式用 u32hex(int(x))。", \
             "位运算符 " NAME " 的操作数不是整数");                        \
@@ -3890,7 +4309,7 @@ L_BOR:  BITOP("|", imp_int_or);
 L_BXOR: BITOP("^", imp_int_xor);
 L_SHL:  BITOP("<<", imp_int_shl);
 L_SHR:  BITOP(">>", imp_int_shr);   /* 算术右移，保号 */
-L_BNOT: { ImpV a = TOP(); if (!imp_int_is_any(a)) { g_line = VM_LINE(); set_rt_error(g_line, "TypeError", "E1002", "按位取反只对整数有定义。", "先转成整数：~int(x)。", "~ 的操作数不是整数"); goto vm_error; } TOP() = imp_int_invert(a); NEXT(); }
+L_BNOT: { ImpV a = TOP(); if (!imp_int_is_any(a)) { g_vm.line = VM_LINE(); set_rt_error(g_vm.line, "TypeError", "E1002", "按位取反只对整数有定义。", "先转成整数：~int(x)。", "~ 的操作数不是整数"); goto vm_error; } TOP() = imp_int_invert(a); NEXT(); }
 
 L_EQ: BIN(a == b ? imp_v_bool(1) : imp_v_bool(vm_eq(a, b)));   /* 同一份比特必然相等：整数和同对象直接命中 */
 L_NE: BIN(a == b ? imp_v_bool(0) : imp_v_bool(!vm_eq(a, b)));
@@ -3933,14 +4352,14 @@ L_BUILD_LIST: {
     NEXT();
 }
 
-L_SUBSCR: { ImpV key = POP(); ImpV obj = TOP(); g_line = VM_LINE(); TOP() = vm_subscr(obj, key); if (g_err[0]) goto vm_error; NEXT(); }
+L_SUBSCR: { ImpV key = POP(); ImpV obj = TOP(); g_vm.line = VM_LINE(); TOP() = vm_subscr(obj, key); if (g_vm.err[0]) goto vm_error; NEXT(); }
 
 L_SLICE: {
     ImpV stepv = POP(), endv = POP(), startv = POP();
     ImpV obj = TOP();
-    g_line = VM_LINE();
+    g_vm.line = VM_LINE();
     TOP() = vm_slice(obj, startv, endv, stepv);
-    if (g_err[0]) goto vm_error;
+    if (g_vm.err[0]) goto vm_error;
     NEXT();
 }
 
@@ -3964,9 +4383,9 @@ L_ITERKEYS: {
 }
 L_STORE_SUBSCR: {
     ImpV val = POP(), key = POP(), obj = POP();
-    g_line = VM_LINE();
+    g_vm.line = VM_LINE();
     vm_store_subscr(obj, key, val);
-    if (g_err[0]) goto vm_error;
+    if (g_vm.err[0]) goto vm_error;
     NEXT();
 }
 
@@ -4032,7 +4451,7 @@ L_NEW: {
         /* struct 语义：类里没有真正的 __init__ 时，new Point(3, 4) 按字段声明顺序
          * 依次填进实例字段。有 __init__ 就完全交给它，这里一个字都不碰。 */
         ImpFunc *initf = find_method(cls, "__init__", 8, 0);
-        int real_init = !(initf && imp_v_is_ptr(g_default_init) && initf == imp_v_as_func(g_default_init));
+        int real_init = !(initf && imp_v_is_ptr(g_vm.default_init) && initf == imp_v_as_func(g_vm.default_init));
         if (!real_init && nargs > 0 && imp_v_is_ptr(defaults) && imp_obj_type(defaults) == IMP_OT_DICT) {
             ImpDictO *dd = (ImpDictO *)imp_v_as_ptr(defaults);
             ImpInstO *ii = (ImpInstO *)imp_v_as_ptr(inst);
@@ -4084,23 +4503,23 @@ L_GET_ATTR: {
     if (!found) {
         /* x.nope 给 nil 是「属性可以不存在」的错语义：拼错字段名以后，nil 会一路传到
          * 判定逻辑里当假值用，报错点离 bug 点可能隔几十行。 */
-        g_line = VM_LINE();
+        g_vm.line = VM_LINE();
         {
             const char *mn = 0;
             if (vm_missing_module_name(objv, &mn)) {
                 /* 空表不是模块，是「没找到文件」：把真原因摆在第一句。 */
-                set_rt_error(g_line, "ModuleNotFound", "E1015",
+                set_rt_error(g_vm.line, "ModuleNotFound", "E1015",
                              "这个模块只是占位空表：磁盘上找不到对应的 .impor 文件，所以它没有任何成员。",
                              "检查模块名拼写；模块文件要放在脚本目录、impor\\ 或 lib\\ 下。",
                              "模块 '%s' 没有文件，因此没有成员 '%s'", mn, imp_str_data(namev));
             } else {
-                set_rt_error(g_line, "AttributeError", "E1006",
+                set_rt_error(g_vm.line, "AttributeError", "E1006",
                              "访问了对象上不存在的属性或方法；Impor 不会为不存在的成员造一个 nil。",
                              "检查拼写，或在访问前用 if x has 属性 之类的判断（或先 print(type(x)) 看清对象）。",
                              "%s 没有属性 '%s'", vm_type_name(objv), imp_str_data(namev));
             }
         }
-        if (g_err[0]) goto vm_error;
+        if (g_vm.err[0]) goto vm_error;
     }
     NEXT();
 }
@@ -4130,7 +4549,7 @@ L_CALL_METHOD: {
     int from_parent = (op == OP_CALL_SUPER);
     ip += 4;
     cf = find_method(objv, imp_str_data(namev), imp_str_bytes(namev), from_parent);
-    if (g_stats_on) g_stats.calls++;
+    if (g_stats_on) g_vm.stats.calls++;
     if (!cf && imp_v_is_ptr(objv) && imp_obj_type(objv) == IMP_OT_DICT) {
         /* mod.名字(...)：模块字典不是实例，先按字典成员查。
          * 命中类：就地造一个实例，把「对象」那格换成实例，再按普通方法调用
@@ -4147,7 +4566,7 @@ L_CALL_METHOD: {
                 NEED((int)nargs + 20);
                 ob = sp - (int)nargs;
                 ob[-1] = mv;                   /* 类占住 obj 槽 */
-                g_sp_top = sp;
+                g_vm.sp_top = sp;
                 dd = collect_defaults(mv);
                 PUSH(dd);                      /* 默认表上栈 */
                 inst = imp_inst_obj_new(mv, dd);
@@ -4161,8 +4580,8 @@ L_CALL_METHOD: {
                         int j;
                         argv2[0] = inst;
                         for (j = 0; j < (int)nargs; j++) argv2[j + 1] = ob[j];
-                        g_sp_top = sp;
-                        g_frame_top = fr + fi + 1;
+                        g_vm.sp_top = sp;
+                        g_vm.frame_top = fr + fi + 1;
                         imp_vm_call_value(imp_func_value(icf), argv2, (int)nargs + 1);
                         free(argv2);
                     }
@@ -4185,16 +4604,16 @@ L_CALL_METHOD: {
             PUSH(r);
             NEXT();
         }
-        g_line = VM_LINE();
+        g_vm.line = VM_LINE();
         {
             const char *mn = 0;
             if (vm_missing_module_name(objv, &mn)) {
-                set_rt_error(g_line, "ModuleNotFound", "E1015",
+                set_rt_error(g_vm.line, "ModuleNotFound", "E1015",
                              "这个模块只是占位空表：磁盘上找不到对应的 .impor 文件，所以它没有任何方法。",
                              "检查模块名拼写；模块文件要放在脚本目录、impor\\ 或 lib\\ 下。",
                              "模块 '%s' 没有文件，因此没有方法 '%s'", mn, imp_str_data(namev));
             } else {
-                set_rt_error(g_line, "AttributeError", "E1006",
+                set_rt_error(g_vm.line, "AttributeError", "E1006",
                              "在这个对象上找不到所调用的方法；继续往下走只能拿 nil 当返回值糊过去。",
                              "检查方法名拼写，或查一下对象类型支持哪些方法（print(type(x))）。",
                              "%s 没有方法 '%s'", vm_type_name(objv), imp_str_data(namev));
@@ -4204,12 +4623,12 @@ L_CALL_METHOD: {
     }
     if (cf->bi >= 0) {
         ImpV r;
-        g_sp_top = sp;                       /* 重入起点：map/filter 回调从这里开帧 */
-        g_frame_top = fr + fi + 1;
+        g_vm.sp_top = sp;                       /* 重入起点：map/filter 回调从这里开帧 */
+        g_vm.frame_top = fr + fi + 1;
         r = call_builtin(cf->bi, sp - nargs, (int)nargs);
         sp -= (int)nargs + 1;
-        if (g_err[0]) goto vm_error;         /* expect() 这类"会判定"的内建会在这里报错 */
-        if (g_exit_flag) goto vm_done;       /* exit(n)：内建刚置的标志，立刻收束 */
+        if (g_vm.err[0]) goto vm_error;         /* expect() 这类"会判定"的内建会在这里报错 */
+        if (g_vm.exit_flag) goto vm_done;       /* exit(n)：内建刚置的标志，立刻收束 */
         PUSH(r);
         NEXT();
     }
@@ -4218,6 +4637,7 @@ L_CALL_METHOD: {
          * 直接把「对象」那一格换成函数，实参原地不动当普通调用跑 */
         ImpV *ob = sp - nargs;
         int j;
+        if (!arity_ok(cf, (int)nargs, 0)) { arity_error(cf, (int)nargs, 0); goto vm_error; }
         if (fi + 2 >= VM_MAX_FRAMES) { vm_fail_recursion((int)fi); goto vm_error; }
         ob[-1] = imp_func_value(cf);
         fr[fi].ip = ip;
@@ -4240,7 +4660,7 @@ L_CALL_METHOD: {
         fn = cf;
         code = cf->chunk.code;
         ip = 0;
-        if (fi > g_stats.max_depth) g_stats.max_depth = fi;
+        if (fi > g_vm.stats.max_depth) g_vm.stats.max_depth = fi;
         NEXT();
     }
     {   /* 栈 [对象, 实参...] → [方法函数, 对象(self), 实参...]。
@@ -4249,6 +4669,7 @@ L_CALL_METHOD: {
         ImpV *ob = sp - nargs;
         ImpV *nb;
         int j;
+        if (!arity_ok(cf, (int)nargs, 1)) { arity_error(cf, (int)nargs, 1); goto vm_error; }
         if (fi + 2 >= VM_MAX_FRAMES) { vm_fail_recursion((int)fi); goto vm_error; }
         NEED(16);
         memmove(ob + 1, ob, sizeof(ImpV) * nargs);
@@ -4278,7 +4699,7 @@ L_CALL_METHOD: {
         fn = cf;
         code = cf->chunk.code;
         ip = 0;
-        if (fi > g_stats.max_depth) g_stats.max_depth = fi;
+        if (fi > g_vm.stats.max_depth) g_vm.stats.max_depth = fi;
     }
     NEXT();
 }
@@ -4316,7 +4737,7 @@ L_WITH_ENTER: {
         fn = cf;
         code = cf->chunk.code;
         ip = 0;
-        if (fi > g_stats.max_depth) g_stats.max_depth = fi;
+        if (fi > g_vm.stats.max_depth) g_vm.stats.max_depth = fi;
     }
     NEXT();
 }
@@ -4354,7 +4775,7 @@ L_WITH_EXIT: {
         fn = cf;
         code = cf->chunk.code;
         ip = 0;
-        if (fi > g_stats.max_depth) g_stats.max_depth = fi;
+        if (fi > g_vm.stats.max_depth) g_vm.stats.max_depth = fi;
     }
     NEXT();
 }
@@ -4400,9 +4821,11 @@ L_LEN: TOP() = call_builtin(BI_LEN, &TOP(), 1); NEXT();
 L_BUILD_FUNC: PUSH(fn->chunk.consts[rd32(code + ip)]); ip += 4; NEXT();
 
 L_CALL: {
-    uint16_t nargs = rd16(code + ip);
+    uint16_t nargs;
     ImpV callee;
     ImpFunc *cf;
+    g_vm.line = VM_LINE();       /* 参数个数报错要指到调用那一行，读操作数之前先取 */
+    nargs = rd16(code + ip);
     ip += 2;
     callee = sp[-(int)nargs - 1];
     if (imp_v_is_ptr(callee) && imp_obj_type(callee) == IMP_OT_CLASS) {
@@ -4424,8 +4847,8 @@ L_CALL: {
             if (argv) {
                 argv[0] = inst;
                 if (nargs) memcpy(argv + 1, args, sizeof(ImpV) * (size_t)nargs);
-                g_sp_top = sp;
-                g_frame_top = fr + fi + 1;
+                g_vm.sp_top = sp;
+                g_vm.frame_top = fr + fi + 1;
                 imp_vm_call_value(imp_func_value(icf), argv, (int)nargs + 1);
                 free(argv);
             }
@@ -4435,7 +4858,7 @@ L_CALL: {
         NEXT();
     }
     cf = imp_v_as_func(callee);
-    if (g_stats_on) g_stats.calls++;
+    if (g_stats_on) g_vm.stats.calls++;
     if (!cf) {
         set_err("调用了不可调用的值（%s）", imp_obj_type_name(callee));
         sp -= (int)nargs + 1;
@@ -4444,16 +4867,18 @@ L_CALL: {
     }
     if (cf->bi >= 0) {
         ImpV r;
-        g_sp_top = sp;
-        g_frame_top = fr + fi + 1;
+        g_vm.sp_top = sp;
+        g_vm.frame_top = fr + fi + 1;
         r = call_builtin(cf->bi, sp - nargs, (int)nargs);
         sp -= (int)nargs + 1;
         PUSH(r);
-        /* 内建报错后当场停下，别把它当正常值继续算（try/catch 走 OP_THROW，不看 g_err，抢不走）。
+        /* 内建报错后当场停下，别把它当正常值继续算（try/catch 走 OP_THROW，不看 g_vm.err，抢不走）。
            另一条 CALL 路径早就有这道检查，这条一直没有 —— 走这条的调用点会把错误静默吞掉。 */
-        if (g_err[0]) goto vm_error;
+        if (g_vm.err[0]) goto vm_error;
     } else {
-        ImpV *nb = sp - nargs;      /* 形参原位当局部变量，一次拷贝都没有 */
+        ImpV *nb;
+        if (!arity_ok(cf, (int)nargs, 0)) { arity_error(cf, (int)nargs, 0); goto vm_error; }
+        nb = sp - nargs;            /* 形参原位当局部变量，一次拷贝都没有 */
         int j;
         if (fi + 2 >= VM_MAX_FRAMES) { vm_fail_recursion((int)fi); goto vm_error; }
         fr[fi].ip = ip;
@@ -4478,33 +4903,33 @@ L_CALL: {
         fn = cf;
         code = cf->chunk.code;
         ip = 0;
-        if (fi > g_stats.max_depth) g_stats.max_depth = fi;
+        if (fi > g_vm.stats.max_depth) g_vm.stats.max_depth = fi;
     }
     NEXT();
 }
 
 L_TRY: {
     uint32_t off = rd32(code + ip);
-    if (g_ntry < 128) {
-        g_try[g_ntry].fi = fi;
-        g_try[g_ntry].ip = (uint32_t)((int64_t)ip + 4 + (int32_t)off);
-        g_try[g_ntry].base = base;
-        g_try[g_ntry].sp = sp;
-        g_ntry++;
+    if (g_vm.ntry < 128) {
+        g_vm.try_[g_vm.ntry].fi = fi;
+        g_vm.try_[g_vm.ntry].ip = (uint32_t)((int64_t)ip + 4 + (int32_t)off);
+        g_vm.try_[g_vm.ntry].base = base;
+        g_vm.try_[g_vm.ntry].sp = sp;
+        g_vm.ntry++;
     }
     ip += 4;
     NEXT();
 }
 
-L_END_TRY: if (g_ntry > saved_ntry) g_ntry--; ip += 0; NEXT();
+L_END_TRY: if (g_vm.ntry > saved_ntry) g_vm.ntry--; ip += 0; NEXT();
 
 L_THROW: {
-    /* 抛出的行号：NEXT() 不刷新 g_line（每指令多一次加载就是全局降速），
+    /* 抛出的行号：NEXT() 不刷新 g_vm.line（每指令多一次加载就是全局降速），
      * 走到这里必须自己取一次，否则未捕获异常会报 第0行 */
-    g_line = VM_LINE();
+    g_vm.line = VM_LINE();
     ImpV exc = POP();
-    if (g_ntry > saved_ntry) {
-        TryFrame *tf = &g_try[--g_ntry];
+    if (g_vm.ntry > saved_ntry) {
+        TryFrame *tf = &g_vm.try_[--g_vm.ntry];
         fi = tf->fi;
         fn = fr[fi].fn;
         code = fn->chunk.code;
@@ -4541,12 +4966,12 @@ L_THROW: {
             has_msg = 1;
         }
         if (has_msg)
-            set_rt_error(g_line, ename, "E1099",
+            set_rt_error(g_vm.line, ename, "E1099",
                 "异常一路抛到了最外层，没有任何 catch 接住它。",
                 "在调用处加 try/catch，或把触发条件消掉（上面这行就是抛出点）。",
                 "%s", imp_str_data(to_str(msg)));
         else
-            set_rt_error(g_line, ename, "E1099",
+            set_rt_error(g_vm.line, ename, "E1099",
                 "异常一路抛到了最外层，没有任何 catch 接住它。",
                 "在调用处加 try/catch，或把触发条件消掉（上面这行就是抛出点）。",
                 "（没有消息）");
@@ -4596,20 +5021,40 @@ L_unknown:
     goto vm_error;
 
 vm_error:
-    report_err(g_err);
-    g_ntry = saved_ntry;
-    g_sp_top = saved_sp_top;
-    g_frame_top = saved_frame_top;
-    imp_gc_set_range(g_stack, saved_sp_top ? saved_sp_top : g_stack);
+    /* 运行期错误（除零、越界、类型错……）原先直接收尾，try 帧形同虚设：
+     * `try 10/0 catch e ...` 在 VM 上照崩，而 Python 后端能接住。
+     * 既然这里还有本帧内建立的 try 帧，就把已格式化的原因当异常值送进 catch，
+     * 继续执行；没有帧才按未捕获上报。 */
+    if (g_vm.ntry > saved_ntry) {
+        TryFrame *tf = &g_vm.try_[--g_vm.ntry];
+        size_t el = strlen(g_vm.err);
+        ImpV exc = imp_str_new(g_vm.err, el ? el : 1);
+        g_vm.err[0] = 0;
+        g_vm.err_reported = 1;
+        fi = tf->fi;
+        fn = fr[fi].fn;
+        code = fn->chunk.code;
+        base = tf->base;
+        sp = tf->sp;
+        ip = tf->ip;
+        PUSH(exc);
+        op = code[ip++];
+        DISPATCH();
+    }
+    report_err(g_vm.err);
+    g_vm.ntry = saved_ntry;
+    g_vm.sp_top = saved_sp_top;
+    g_vm.frame_top = saved_frame_top;
+    imp_gc_set_range(g_vm.stack, saved_sp_top ? saved_sp_top : g_vm.stack);
     imp_gc_defer(0);
     imp_gc_pop_temps(1);
     return imp_v_nil();
 
 vm_done:
-    g_ntry = saved_ntry;
-    g_sp_top = saved_sp_top;
-    g_frame_top = saved_frame_top;
-    imp_gc_set_range(g_stack, saved_sp_top ? saved_sp_top : g_stack);
+    g_vm.ntry = saved_ntry;
+    g_vm.sp_top = saved_sp_top;
+    g_vm.frame_top = saved_frame_top;
+    imp_gc_set_range(g_vm.stack, saved_sp_top ? saved_sp_top : g_vm.stack);
     imp_gc_defer(0);
     imp_gc_pop_temps(1);
     return result;
@@ -4627,8 +5072,8 @@ ImpV imp_vm_run(ImpFunc *fn)
 {
     /* 每次顶层运行都从「没退出」开始：同一个 VM 里连跑两段脚本，
      * 上一段的 exit(3) 不能把这一段也判成已退出 */
-    g_exit_flag = 0;
-    g_exit_code = 0;
+    g_vm.exit_flag = 0;
+    g_vm.exit_code = 0;
     return vm_execute(fn, NULL, 0);
 }
 
@@ -4637,7 +5082,7 @@ ImpV imp_vm_call_value(ImpV fnv, ImpV *args, int argc)
     ImpFunc *fan = imp_v_as_func(fnv);
     if (!fan) return imp_v_nil();
     if (fan->bi >= 0) return call_builtin(fan->bi, args, argc);
-    if (!g_stack) return imp_v_nil();
+    if (!g_vm.stack) return imp_v_nil();
     /* 从栈底重新起一次执行（C 侧调用不会和 VM 正在跑的帧重叠） */
     return vm_execute(fan, args, argc);
 }
@@ -4649,24 +5094,27 @@ ImpV imp_vm_call_value(ImpV fnv, ImpV *args, int argc)
 static void bi_pack_err_bridge(const char *exc, const char *code,
                                const char *why, const char *fix, const char *msg)
 {
-    if (g_err[0]) return;
-    g_err_reported = 0;
-    snprintf(g_err, sizeof(g_err),
+    if (g_vm.err[0]) return;
+    g_vm.err_reported = 0;
+    snprintf(g_vm.err, sizeof(g_vm.err),
              "运行错误: 第%d行: %s: %s [%s]\n"
              "  为什么： %s\n"
              "  修复： %s\n"
              "  文档： docs/errors.md#%s",
-             g_line, exc, msg, code, why, fix, code);
+             g_vm.line, exc, msg, code, why, fix, code);
 }
 
 void imp_vm_init(void)
 {
     int i;
-    if (g_stack) return;
-    g_stack = (ImpV *)malloc(sizeof(ImpV) * VM_STACK_VALUES);
-    g_frames = (Frame *)calloc(VM_MAX_FRAMES, sizeof(Frame));
-    memset(&g_stats, 0, sizeof(g_stats));
-    g_err[0] = 0;
+#if defined(_WIN32)
+    if (g_tls_impvm == TLS_OUT_OF_INDEXES) g_tls_impvm = TlsAlloc();
+#endif
+    if (g_vm.stack) return;
+    g_vm.stack = (ImpV *)malloc(sizeof(ImpV) * VM_STACK_VALUES);
+    g_vm.frames = (Frame *)calloc(VM_MAX_FRAMES, sizeof(Frame));
+    memset(&g_vm.stats, 0, sizeof(g_vm.stats));
+    g_vm.err[0] = 0;
     imp_func_register();
     g_globals = imp_dict_obj_new();
     imp_gc_add_root(&g_globals);
@@ -4716,10 +5164,52 @@ void imp_vm_shutdown(void)
     for (i = 0; i < BI_COUNT; i++) imp_gc_remove_root(&g_bi[i]);
     if (g_globals) imp_gc_remove_root(&g_globals);
     g_globals = 0;
-    free(g_stack);
-    g_stack = NULL;
-    free(g_frames);
-    g_frames = NULL;
+    free(g_vm.stack);
+    g_vm.stack = NULL;
+    free(g_vm.frames);
+    g_vm.frames = NULL;
+#if defined(_WIN32)
+    if (g_tls_impvm != TLS_OUT_OF_INDEXES) { TlsFree(g_tls_impvm); g_tls_impvm = TLS_OUT_OF_INDEXES; }
+#endif
+}
+
+/* ---------------- 线程支持：独立执行状态（2026-12-19） ----------------
+ * 每个工作线程一份，与主线程的 g_main_vm 完全隔离。
+ * 栈大小与主线程一致（1M 个 ImpV = 8 MB 虚拟地址，按需提交）。
+ * g_globals / g_bi / 内建表是共享的 —— 那是语言语义：线程之间靠 mutex 保护共享数据。 */
+void *imp_vm_thread_state_new(void)
+{
+    ImpVm *vm = (ImpVm *)calloc(1, sizeof(ImpVm));
+    if (!vm) return NULL;
+    vm->stack = (ImpV *)malloc(sizeof(ImpV) * VM_STACK_VALUES);
+    vm->frames = (Frame *)calloc(VM_MAX_FRAMES, sizeof(Frame));
+    if (!vm->stack || !vm->frames) {
+        free(vm->stack);
+        free(vm->frames);
+        free(vm);
+        return NULL;
+    }
+    vm->err[0] = 0;
+    return vm;
+}
+
+void imp_vm_thread_state_bind(void *state)
+{
+#if defined(_WIN32)
+    if (g_tls_impvm == TLS_OUT_OF_INDEXES) g_tls_impvm = TlsAlloc();
+    TlsSetValue(g_tls_impvm, state);
+#else
+    (void)state;
+#endif
+}
+
+void imp_vm_thread_state_free(void *state)
+{
+    ImpVm *vm = (ImpVm *)state;
+    if (!vm) return;
+    free(vm->stack);
+    free(vm->frames);
+    free(vm);
 }
 
 /* 给扩展包复用的 str / repr 口径：就是 print 用的那两个函数，

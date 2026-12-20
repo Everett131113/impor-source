@@ -90,7 +90,8 @@ DICT_BYTES = 24
 SLOT_KEY = 0
 SLOT_VAL = 8
 SLOT_STATE = 16
-SLOT_BYTES = 24
+SLOT_SEQ = 24
+SLOT_BYTES = 32
 STATE_EMPTY = 0
 STATE_USED = 1
 STATE_TOMB = 2
@@ -101,16 +102,33 @@ PAGE_READWRITE = 0x4
 MEM_RELEASE = 0x8000
 
 M_INDEX = "__heap_index"
+M_EXC_INDEX = "__heap_exc_index"
+M_NIL = "__heap_nil"
 M_OOM = "__heap_oom"
 M_STEP = "__heap_step"
 M_KEY = "__heap_key"
 M_MARKFULL = "__heap_markfull"
+M_MARKFULL = "__h_markfull"
+# 字典打印用的字面片段（rddata 里每个片段以 \0 结尾，长度单独传）
+M_DQ_L = "__h_dq_l"
+M_DQ_R = "__h_dq_r"
+M_DQ_C = "__h_dq_c"
+M_DQ_Q = "__h_dq_q"
+M_DQ_K = "__h_dq_k"
+
 HEAP_RDATA = {
     M_INDEX: "列表索引越界\n".encode("utf-8") + b"\0",
+    M_EXC_INDEX: "IndexError".encode("utf-8") + b"\0",
+    M_NIL: "nil".encode("utf-8") + b"\0",
     M_OOM: "内存不足（堆段已达上限）\n".encode("utf-8") + b"\0",
     M_STEP: "range 的步长不能为零\n".encode("utf-8") + b"\0",
     M_KEY: "字典键不存在\n".encode("utf-8") + b"\0",
     M_MARKFULL: "标记栈溢出（请增大 MARK_STACK_BYTES）\n".encode("utf-8") + b"\0",
+    M_DQ_L: b"{\0",
+    M_DQ_R: b"}\0",
+    M_DQ_C: b", \0",
+    M_DQ_Q: b"'\0",
+    M_DQ_K: b": \0",
 }
 
 
@@ -177,6 +195,10 @@ class HeapRt:
         self._list_set()
         self._list_store()
         self._list_append()
+        self._list_mget()
+        self._list_mset()
+        self._dyn_helpers()
+        self._in_helpers()
         self._list_len()
         self._range()
         self._iter_new()
@@ -185,10 +207,13 @@ class HeapRt:
         self._hash()
         self._dict_find_slot()
         self._dict_get()
+        self._dict_get_or()
         self._dict_contains()
         self._dict_store()
         self._dict_grow()
         self._dict_len()
+        self._dict_print()
+        self._copy_helpers()
 
     # ============================================================
     # 堆初始化：RCX = 启动栈底
@@ -1451,6 +1476,11 @@ class HeapRt:
         a.load_idx(RAX, RSI, R8, 1, 0)
         self._epilogue()
         a.label("__lg_bad")
+        # 有 handler 时抛 IndexError（可被 catch 接住），否则走原来的致命报错
+        a.lea_rip(RCX, M_EXC_INDEX)
+        a.mov_imm32(RDX, 10)
+        a.lea_rip(R8, M_INDEX)
+        a.call("__rt_raise_exc")
         a.lea_rip(RCX, M_INDEX)
         a.call("__rt_abort")
 
@@ -1485,8 +1515,378 @@ class HeapRt:
         a.store_idx(R8, RSI, R9, 1, 0)
         self._epilogue()
         a.label("__ls_bad")
+        a.lea_rip(RCX, M_EXC_INDEX)
+        a.mov_imm32(RDX, 10)
+        a.lea_rip(R8, M_INDEX)
+        a.call("__rt_raise_exc")
         a.lea_rip(RCX, M_INDEX)
         a.call("__rt_abort")
+
+    def _in_helpers(self):
+        """`in` 运算符的运行时支持：子串查找与列表包含。"""
+        a = self.a
+
+        # __rt_str_contains(RCX=haystack, RDX=needle) -> RAX=1/0
+        a.label("__rt_str_contains")
+        self._prologue()
+        a.store(RCX, RBP, L1)                   # hay
+        a.store(RDX, RBP, L2)                   # needle
+        a.call("__rt_strlen")                   # RCX 仍是 hay
+        a.store(RAX, RBP, L3)                   # hlen
+        a.load(RCX, RBP, L2)
+        a.call("__rt_strlen")
+        a.store(RAX, RBP, L4)                   # nlen
+        a.load(R11, RBP, L4)
+        a.test_rr(R11, R11)
+        a.jcc("je", "__sc_yes")                 # 空针恒包含
+        a.load(R11, RBP, L3)
+        a.load(R9, RBP, L4)
+        a.alu_rr("sub", R11, R9)                # hlen - nlen
+        a.jcc("js", "__sc_no")                  # 针比串长
+        a.store(R11, RBP, L5)                   # 最大起点
+        a.xor_rr(R8, R8)                        # i
+        a.label("__sc_i")
+        a.load(R11, RBP, L5)
+        a.alu_rr("cmp", R8, R11)
+        a.jcc("jg", "__sc_no")
+        a.xor_rr(R10, R10)                      # j
+        a.label("__sc_j")
+        a.load(R11, RBP, L4)
+        a.alu_rr("cmp", R10, R11)
+        a.jcc("jge", "__sc_yes")
+        a.load(RSI, RBP, L1)
+        a.load(RDI, RBP, L2)
+        a.mov_rr(R9, R8)
+        a.alu_rr("add", R9, R10)
+        a.load_byte_idx(RAX, RSI, R9, 1, 0)
+        a.load_byte_idx(RDX, RDI, R10, 1, 0)
+        a.alu_rr("cmp", RAX, RDX)
+        a.jcc("jne", "__sc_ni")
+        a.mov_imm32(R11, 1)
+        a.alu_rr("add", R10, R11)               # j++
+        a.jmp("__sc_j")
+        a.label("__sc_ni")
+        a.mov_imm32(R11, 1)
+        a.alu_rr("add", R8, R11)                # i++
+        a.jmp("__sc_i")
+        a.label("__sc_yes")
+        a.mov_imm32(RAX, 1)
+        self._epilogue()
+        a.label("__sc_no")
+        a.mov_imm32(RAX, 0)
+        self._epilogue()
+
+        # __rt_list_contains(RCX=list, RDX=值, R8=种类 0 整数 / 1 字符串) -> RAX=1/0
+        a.label("__rt_list_contains")
+        self._prologue()
+        a.store(RCX, RBP, L1)                   # list
+        a.store(RDX, RBP, L2)                   # val
+        a.store(R8, RBP, L3)                    # kind
+        a.load(R11, RCX, LIST_LEN)
+        a.store(R11, RBP, L4)                   # len
+        a.xor_rr(R10, R10)                      # i
+        a.store(R10, RBP, L5)
+        a.label("__lc_l")
+        a.load(R10, RBP, L5)
+        a.load(R11, RBP, L4)
+        a.alu_rr("cmp", R10, R11)
+        a.jcc("jge", "__lc_no")
+        a.load(RSI, RBP, L1)
+        a.load(RSI, RSI, LIST_ELEMS)
+        a.mov_rr(R9, R10)
+        a.shift_imm("shl", R9, 3)
+        a.load_idx(RAX, RSI, R9, 1, 0)
+        a.load(R11, RBP, L3)
+        a.alu_ri("cmp", R11, 2)
+        a.jcc("je", "__lc_any")
+        a.test_rr(R11, R11)
+        a.jcc("je", "__lc_int")
+        a.mov_rr(RCX, RAX)
+        a.load(RDX, RBP, L2)
+        a.call("__rt_str_eq")
+        a.test_rr(RAX, RAX)
+        a.jcc("jne", "__lc_yes")
+        a.jmp("__lc_next")
+        a.label("__lc_int")
+        a.load(R11, RBP, L2)
+        a.alu_rr("cmp", RAX, R11)
+        a.jcc("je", "__lc_yes")
+        a.jmp("__lc_next")
+        a.label("__lc_any")
+        a.mov_rr(RCX, RAX)
+        a.load(RDX, RBP, L2)
+        a.call("__rt_eq_any")
+        a.test_rr(RAX, RAX)
+        a.jcc("jne", "__lc_yes")
+        a.label("__lc_next")
+        a.load(R10, RBP, L5)
+        a.mov_imm32(R11, 1)
+        a.alu_rr("add", R10, R11)
+        a.store(R10, RBP, L5)
+        a.jmp("__lc_l")
+        a.label("__lc_yes")
+        a.mov_imm32(RAX, 1)
+        self._epilogue()
+        a.label("__lc_no")
+        a.mov_imm32(RAX, 0)
+        self._epilogue()
+
+    def _dyn_helpers(self):
+        """动态值判定：原生后端没有运行时类型标签，遇到静态未知的值（例如同一个
+        字段先存整数再存字符串）只能问 GC 块头。"""
+        a = self.a
+
+        # __rt_eq_any(RCX, RDX) -> RAX=1/0：两侧字符串按内容比、两侧列表逐个元素递归比、其余按整数比
+        a.label("__rt_eq_any")
+        self._prologue()
+        a.store(RCX, RBP, L1)
+        a.store(RDX, RBP, L2)
+        # 1) 双侧静态串
+        a.call("__rt_is_static_str")
+        a.test_rr(RAX, RAX)
+        a.jcc("je", "__eqa_blk")
+        a.load(RCX, RBP, L2)
+        a.call("__rt_is_static_str")
+        a.test_rr(RAX, RAX)
+        a.jcc("je", "__eqa_blk")
+        a.load(RCX, RBP, L1)
+        a.load(RDX, RBP, L2)
+        a.call("__rt_str_eq")
+        self._epilogue()
+        # 2) 双侧 GC 块：按 tag 分流
+        a.label("__eqa_blk")
+        a.load(RCX, RBP, L1)
+        a.call("__rt_find_block")
+        a.test_rr(RAX, RAX)
+        a.jcc("je", "__eqa_int")
+        a.mov_imm32(R9, 16)
+        a.alu_rr("add", RAX, R9)                # 用户区指针 = header + 16
+        a.store(RAX, RBP, L3)
+        a.load(RCX, RBP, L2)
+        a.call("__rt_find_block")
+        a.test_rr(RAX, RAX)
+        a.jcc("je", "__eqa_int")
+        a.mov_imm32(R9, 16)
+        a.alu_rr("add", RAX, R9)
+        a.store(RAX, RBP, L4)
+        a.load(R11, RBP, L3)
+        a.load(R11, R11, -8)
+        a.mov_imm32(R9, TAG_MASK)
+        a.alu_rr("and", R11, R9)
+        a.alu_ri("cmp", R11, TAG_STR)
+        a.jcc("jne", "__eqa_list_try")
+        a.load(R11, RBP, L4)
+        a.load(R11, R11, -8)
+        a.mov_imm32(R9, TAG_MASK)
+        a.alu_rr("and", R11, R9)
+        a.alu_ri("cmp", R11, TAG_STR)
+        a.jcc("jne", "__eqa_no")
+        a.load(RCX, RBP, L1)
+        a.load(RDX, RBP, L2)
+        a.call("__rt_str_eq")
+        self._epilogue()
+        # 列表对列表
+        a.label("__eqa_list_try")
+        a.load(R11, RBP, L3)
+        a.load(R11, R11, -8)
+        a.mov_imm32(R9, TAG_MASK)
+        a.alu_rr("and", R11, R9)
+        a.alu_ri("cmp", R11, TAG_LIST)
+        a.jcc("jne", "__eqa_int")
+        a.load(R11, RBP, L4)
+        a.load(R11, R11, -8)
+        a.mov_imm32(R9, TAG_MASK)
+        a.alu_rr("and", R11, R9)
+        a.alu_ri("cmp", R11, TAG_LIST)
+        a.jcc("jne", "__eqa_no")
+        a.load(R11, RBP, L3)
+        a.load(R11, R11, LIST_LEN)
+        a.load(R9, RBP, L4)
+        a.load(R9, R9, LIST_LEN)
+        a.alu_rr("cmp", R11, R9)
+        a.jcc("jne", "__eqa_no")
+        a.store(R11, RBP, L5)                   # len
+        a.mov_imm32(R10, 0)                     # i
+        a.store(R10, RBP, L6)
+        a.label("__eqa_l")
+        a.load(R10, RBP, L6)
+        a.load(R11, RBP, L5)
+        a.alu_rr("cmp", R10, R11)
+        a.jcc("jge", "__eqa_yes")
+        a.load(RSI, RBP, L3)
+        a.load(RSI, RSI, LIST_ELEMS)
+        a.mov_rr(R9, R10)
+        a.shift_imm("shl", R9, 3)
+        a.load_idx(RCX, RSI, R9, 1, 0)
+        a.load(RSI, RBP, L4)
+        a.load(RSI, RSI, LIST_ELEMS)
+        a.load_idx(RDX, RSI, R9, 1, 0)
+        a.call("__rt_eq_any")
+        a.test_rr(RAX, RAX)
+        a.jcc("je", "__eqa_no")
+        a.mov_imm32(R11, 1)
+        a.alu_rr("add", R10, R11)
+        a.store(R10, RBP, L6)
+        a.jmp("__eqa_l")
+        a.label("__eqa_int")
+        a.load(R11, RBP, L1)
+        a.load(R9, RBP, L2)
+        a.alu_rr("cmp", R11, R9)
+        a.jcc("jne", "__eqa_no")
+        a.label("__eqa_yes")
+        a.mov_imm32(RAX, 1)
+        self._epilogue()
+        a.label("__eqa_no")
+        a.mov_imm32(RAX, 0)
+        self._epilogue()
+
+        # __rt_is_static_str(RCX=值) -> RAX=1/0：落在 rdata 字符串池区间内即是静态串
+        a.label("__rt_is_static_str")
+        self._prologue()
+        a.store(RCX, RBP, L1)
+        a.lea_rip(R11, "__rstr_begin")
+        a.alu_rr("cmp", RCX, R11)
+        a.jcc("jbe", "__iss_no")
+        a.lea_rip(R11, "__rstr_end")
+        a.alu_rr("cmp", RCX, R11)
+        a.jcc("jae", "__iss_no")
+        a.mov_imm32(RAX, 1)
+        self._epilogue()
+        a.label("__iss_no")
+        a.mov_imm32(RAX, 0)
+        self._epilogue()
+
+        # __rt_dyn_isstr(RCX=值) -> RAX=1/0
+        a.label("__rt_dyn_isstr")
+        self._prologue()
+        a.store(RCX, RBP, L1)
+        a.call("__rt_find_block")
+        a.test_rr(RAX, RAX)
+        a.jcc("je", "__dyi_static")
+        a.load(R11, RAX, 8)
+        a.mov_imm32(R9, TAG_MASK)
+        a.alu_rr("and", R11, R9)
+        a.alu_ri("cmp", R11, TAG_STR)
+        a.jcc("jne", "__dyi_no")
+        a.mov_imm32(RAX, 1)
+        self._epilogue()
+        a.label("__dyi_static")
+        a.load(RCX, RBP, L1)
+        a.call("__rt_is_static_str")
+        self._epilogue()
+        a.label("__dyi_no")
+        a.mov_imm32(RAX, 0)
+        self._epilogue()
+
+        # __rt_dyn_tostr(RCX=值) -> RAX=托管字符串（字符串原样返回，其余按整数格式化）
+        a.label("__rt_dyn_tostr")
+        self._prologue()
+        a.store(RCX, RBP, L1)
+        a.call("__rt_find_block")
+        a.test_rr(RAX, RAX)
+        a.jcc("je", "__dyt_static")
+        a.load(R11, RAX, 8)
+        a.mov_imm32(R9, TAG_MASK)
+        a.alu_rr("and", R11, R9)
+        a.alu_ri("cmp", R11, TAG_STR)
+        a.jcc("jne", "__dyt_int")
+        a.load(RAX, RBP, L1)
+        self._epilogue()
+        a.label("__dyt_static")
+        a.load(RCX, RBP, L1)
+        a.call("__rt_is_static_str")
+        a.test_rr(RAX, RAX)
+        a.jcc("je", "__dyt_int")
+        a.load(RAX, RBP, L1)
+        self._epilogue()
+        a.label("__dyt_int")
+        a.load(RCX, RBP, L1)
+        a.call("__rt_tostr_int")
+        self._epilogue()
+
+        # __rt_dyn_print(RCX=值)：字符串直接写，其余按整数写，末位不加换行
+        a.label("__rt_dyn_print")
+        self._prologue()
+        a.store(RCX, RBP, L1)
+        a.call("__rt_find_block")
+        a.test_rr(RAX, RAX)
+        a.jcc("je", "__dyp_static")
+        a.load(R11, RAX, 8)
+        a.mov_imm32(R9, TAG_MASK)
+        a.alu_rr("and", R11, R9)
+        a.alu_ri("cmp", R11, TAG_STR)
+        a.jcc("jne", "__dyp_int")
+        a.load(RAX, RBP, L1)
+        a.jmp("__dyp_emit")
+        a.label("__dyp_static")
+        a.load(RCX, RBP, L1)
+        a.call("__rt_is_static_str")
+        a.test_rr(RAX, RAX)
+        a.jcc("je", "__dyp_int")
+        a.load(RAX, RBP, L1)
+        a.jmp("__dyp_emit")
+        a.label("__dyp_int")
+        a.load(RCX, RBP, L1)
+        a.call("__rt_tostr_int")
+        a.label("__dyp_emit")
+        a.store(RAX, RBP, L2)
+        a.mov_rr(RCX, RAX)
+        a.call("__rt_strlen")
+        a.mov_rr(RDX, RAX)
+        a.load(RCX, RBP, L2)
+        a.call("__rt_write")
+        self._epilogue()
+
+    def _list_mget(self):
+        # list.get(idx)：负索引从尾部数，越界返回 nil(0)。
+        a = self.a
+        a.label("__rt_list_mget")
+        self._prologue()
+        a.store(RCX, RBP, L1)                   # list
+        a.store(RDX, RBP, L2)                   # idx
+        a.load(R11, RCX, LIST_LEN)
+        a.load(R9, RBP, L2)
+        a.test_rr(R9, R9)
+        a.jcc("jns", "__lmg_norm")
+        a.alu_rr("add", R9, R11)                # idx += len
+        a.label("__lmg_norm")
+        a.alu_rr("cmp", R9, R11)
+        a.jcc("jae", "__lmg_bad")
+        a.test_rr(R9, R9)
+        a.jcc("js", "__lmg_bad")
+        a.load(RSI, RCX, LIST_ELEMS)
+        a.mov_rr(R8, R9)
+        a.shift_imm("shl", R8, 3)
+        a.load_idx(RAX, RSI, R8, 1, 0)
+        self._epilogue()
+        a.label("__lmg_bad")
+        a.mov_imm32(RAX, 0)
+        self._epilogue()
+
+    def _list_mset(self):
+        # list.set(idx, val)：负索引从尾部数，越界静默忽略。
+        a = self.a
+        a.label("__rt_list_mset")
+        self._prologue()
+        a.store(RCX, RBP, L1)                   # list
+        a.store(RDX, RBP, L2)                   # idx
+        a.store(R8, RBP, L3)                    # val
+        a.load(R11, RCX, LIST_LEN)
+        a.load(R9, RBP, L2)
+        a.test_rr(R9, R9)
+        a.jcc("jns", "__lms_norm")
+        a.alu_rr("add", R9, R11)                # idx += len
+        a.label("__lms_norm")
+        a.alu_rr("cmp", R9, R11)
+        a.jcc("jae", "__lms_done")
+        a.test_rr(R9, R9)
+        a.jcc("js", "__lms_done")
+        a.load(RSI, RCX, LIST_ELEMS)
+        a.shift_imm("shl", R9, 3)
+        a.load(R8, RBP, L3)
+        a.store_idx(R8, RSI, R9, 1, 0)
+        a.label("__lms_done")
+        self._epilogue()
 
     def _list_append(self):
         a = self.a
@@ -1653,7 +2053,7 @@ class HeapRt:
         a.mov_rr(RDI, RAX)                       # 清零 slots（cap*3 qword）
         a.xor_rr(RAX, RAX)
         a.load(RCX, RBP, L1)
-        a.mov_imm32(R11, 3)
+        a.mov_imm32(R11, 4)
         a.imul_rr(RCX, R11)
         a.rep_stosq()
         # 再分配 dict 块，返回后立即完整初始化（中间无 gc_alloc，不存在半构造）。
@@ -1867,6 +2267,21 @@ class HeapRt:
         a.mov_rr(RAX, R9)
         self._epilogue()
 
+    def _dict_get_or(self):
+        # RCX=dict, RDX=key, R8=缺省值 -> RAX=值（找不到给缺省值，不 abort）
+        a = self.a
+        a.label("__rt_dict_get_or")
+        self._prologue()
+        a.store(R8, RBP, L1)                     # 缺省值
+        a.call("__rt_dict_find_slot")
+        a.test_rr(R9, R9)
+        a.jcc("je", "__dgo_miss")
+        a.load(RAX, RAX, SLOT_VAL)
+        self._epilogue()
+        a.label("__dgo_miss")
+        a.load(RAX, RBP, L1)
+        self._epilogue()
+
     def _dict_store(self):
         # RCX=dict, RDX=key, R8=val
         a = self.a
@@ -1897,6 +2312,10 @@ class HeapRt:
         a.store(R11, RAX, SLOT_VAL)
         a.mov_imm32(R11, STATE_USED)
         a.store(R11, RAX, SLOT_STATE)
+        a.load(R10, RBP, L1)                     # 插入序号 = 当前 count
+        a.load(R11, R10, DICT_COUNT)
+        a.load(RAX, RBP, L4)
+        a.store(R11, RAX, SLOT_SEQ)
         a.load(R10, RBP, L1)                     # count++
         a.load(R11, R10, DICT_COUNT)
         a.alu_ri("add", R11, 1)
@@ -1931,7 +2350,7 @@ class HeapRt:
         a.mov_rr(RDI, RAX)                       # 清零 new slots
         a.xor_rr(RAX, RAX)
         a.load(RCX, RBP, L4)
-        a.mov_imm32(R11, 3)
+        a.mov_imm32(R11, 4)
         a.imul_rr(RCX, R11)
         a.rep_stosq()
         a.load(R10, RBP, L1)                     # dict 指向新表
@@ -1957,6 +2376,8 @@ class HeapRt:
         a.load(R8, R10, SLOT_KEY)
         a.load(R11, R10, SLOT_VAL)
         a.store(R11, RBP, L7)
+        a.load(R9, R10, SLOT_SEQ)
+        a.store(R9, RBP, L9)                    # 插入序号随块搬走
         a.store(R8, RBP, L8)                    # 保存 key（find_slot 会破坏 R8）
         a.load(RCX, RBP, L1)                     # 新表找空槽
         a.load(RDX, RBP, L8)
@@ -1967,6 +2388,8 @@ class HeapRt:
         a.store(R11, RAX, SLOT_VAL)
         a.mov_imm32(R10, STATE_USED)
         a.store(R10, RAX, SLOT_STATE)
+        a.load(R9, RBP, L9)
+        a.store(R9, RAX, SLOT_SEQ)
         a.label("__gw_next")
         a.load(R11, RBP, L6)
         a.alu_ri("add", R11, 1)
@@ -1981,4 +2404,207 @@ class HeapRt:
         a.label("__rt_dict_len")
         self._prologue()
         a.load(RAX, RCX, DICT_COUNT)
+        self._epilogue()
+
+    def _dict_print(self):
+        """RCX=dict -> 打印 {'k': v, ...}（按插入序，字符串键加单引号）。"""
+        a = self.a
+        a.label("__rt_dict_print")
+        self._prologue()
+        a.store(RCX, RBP, L1)                    # dict
+        a.load(R11, RCX, DICT_CAP)
+        a.store(R11, RBP, L2)                    # cap
+        a.load(R11, RCX, DICT_SLOTS)
+        a.store(R11, RBP, L3)                    # slots
+        a.mov_imm32(R11, 1)
+        a.store(R11, RBP, L5)                    # first=1
+        a.xor_rr(R11, R11)
+        a.store(R11, RBP, L4)                    # seq=0
+        a.lea_rip(RCX, M_DQ_L)
+        a.mov_imm32(RDX, 1)
+        a.call("__rt_write")
+        a.label("__dp_l")
+        a.load(R11, RBP, L1)                     # seq < count ?
+        a.load(R11, R11, DICT_COUNT)
+        a.load(R10, RBP, L4)
+        a.alu_rr("cmp", R10, R11)
+        a.jcc("jge", "__dp_end")
+        # 扫描槽找 seq 相符的那一项（插入序输出，O(n²) 但字典小）
+        a.xor_rr(R11, R11)
+        a.store(R11, RBP, L7)                    # j=0
+        a.label("__dp_scan")
+        a.load(R10, RBP, L7)
+        a.load(R11, RBP, L2)
+        a.alu_rr("cmp", R10, R11)
+        a.jcc("jge", "__dp_sd")
+        a.mov_rr(R9, R10)
+        a.shift_imm("shl", R9, 5)                # j*32
+        a.load(RSI, RBP, L3)
+        a.alu_rr("add", RSI, R9)
+        a.load(R11, RSI, SLOT_STATE)
+        a.alu_ri("cmp", R11, STATE_USED)
+        a.jcc("jne", "__dp_sk")
+        a.load(R11, RSI, SLOT_SEQ)
+        a.load(R9, RBP, L4)
+        a.alu_rr("cmp", R11, R9)
+        a.jcc("jne", "__dp_sk")
+        a.store(RSI, RBP, L6)                    # 命中槽
+        a.load(R11, RBP, L2)                     # 结束扫描
+        a.store(R11, RBP, L7)
+        a.jmp("__dp_sd")
+        a.label("__dp_sk")
+        a.load(R10, RBP, L7)
+        a.mov_imm32(R11, 1)
+        a.alu_rr("add", R10, R11)
+        a.store(R10, RBP, L7)
+        a.jmp("__dp_scan")
+        a.label("__dp_sd")
+        # 分隔符
+        a.load(R11, RBP, L5)
+        a.test_rr(R11, R11)
+        a.jcc("jne", "__dp_nosep")
+        a.lea_rip(RCX, M_DQ_C)
+        a.mov_imm32(RDX, 2)
+        a.call("__rt_write")
+        a.label("__dp_nosep")
+        a.xor_rr(R11, R11)
+        a.store(R11, RBP, L5)
+        # 键的左引号
+        a.lea_rip(RCX, M_DQ_Q)
+        a.mov_imm32(RDX, 1)
+        a.call("__rt_write")
+        # 键（字符串）
+        a.load(R11, RBP, L6)
+        a.load(RCX, R11, SLOT_KEY)
+        a.call("__rt_strlen")
+        a.mov_rr(RDX, RAX)
+        a.load(R11, RBP, L6)
+        a.load(RCX, R11, SLOT_KEY)
+        a.call("__rt_write")
+        # 键的右引号 + ": "
+        a.lea_rip(RCX, M_DQ_Q)
+        a.mov_imm32(RDX, 1)
+        a.call("__rt_write")
+        a.lea_rip(RCX, M_DQ_K)
+        a.mov_imm32(RDX, 2)
+        a.call("__rt_write")
+        # 值（动态：整数或字符串）
+        a.load(R11, RBP, L6)
+        a.load(RCX, R11, SLOT_VAL)
+        a.call("__rt_dyn_print")
+        a.load(R10, RBP, L4)
+        a.mov_imm32(R11, 1)
+        a.alu_rr("add", R10, R11)
+        a.store(R10, RBP, L4)
+        a.jmp("__dp_l")
+        a.label("__dp_end")
+        a.lea_rip(RCX, M_DQ_R)
+        a.mov_imm32(RDX, 1)
+        a.call("__rt_write")
+        self._epilogue()
+
+    def _copy_helpers(self):
+        """copy()：列表/字典做浅拷贝（字符串与标量原样返回）。"""
+        a = self.a
+
+        # __rt_list_copy(RCX=list) -> RAX=新列表（长度为原长，元素按值复制）
+        a.label("__rt_list_copy")
+        self._prologue()
+        a.store(RCX, RBP, L1)
+        a.load(R11, RCX, LIST_LEN)
+        a.store(R11, RBP, L2)                    # len
+        a.mov_rr(RCX, R11)
+        a.test_rr(RCX, RCX)
+        a.jcc("jne", "__lcp_alloc")
+        a.mov_imm32(RCX, 1)                      # 空列表也要有 elems 缓冲
+        a.label("__lcp_alloc")
+        a.call("__rt_list_new")
+        a.store(RAX, RBP, L3)                    # new
+        a.xor_rr(R10, R10)
+        a.store(R10, RBP, L4)                    # i
+        a.label("__lcp_l")
+        a.load(R10, RBP, L4)
+        a.load(R11, RBP, L2)
+        a.alu_rr("cmp", R10, R11)
+        a.jcc("jge", "__lcp_done")
+        a.load(RSI, RBP, L1)
+        a.load(RSI, RSI, LIST_ELEMS)
+        a.mov_rr(R9, R10)
+        a.shift_imm("shl", R9, 3)
+        a.load_idx(RAX, RSI, R9, 1, 0)
+        a.load(RSI, RBP, L3)
+        a.load(RSI, RSI, LIST_ELEMS)
+        a.store_idx(RAX, RSI, R9, 1, 0)
+        a.load(R10, RBP, L4)
+        a.mov_imm32(R11, 1)
+        a.alu_rr("add", R10, R11)
+        a.store(R10, RBP, L4)
+        a.jmp("__lcp_l")
+        a.label("__lcp_done")
+        a.load(RSI, RBP, L3)
+        a.load(R11, RBP, L2)
+        a.store(R11, RSI, LIST_LEN)
+        a.mov_rr(RAX, RSI)
+        self._epilogue()
+
+        # __rt_dict_copy(RCX=dict) -> RAX=新字典（按插入序重建）
+        a.label("__rt_dict_copy")
+        self._prologue()
+        a.store(RCX, RBP, L1)                    # 旧字典
+        a.load(R11, RCX, DICT_COUNT)
+        a.store(R11, RBP, L2)                    # count
+        a.load(R11, RCX, DICT_CAP)
+        a.store(R11, RBP, L3)                    # cap
+        a.load(R11, RCX, DICT_SLOTS)
+        a.store(R11, RBP, L4)                    # slots
+        a.mov_rr(RCX, R11)
+        a.mov_rr(RCX, RCX)                       # noop 保持形式统一
+        a.load(RCX, RBP, L3)
+        a.call("__rt_dict_new")
+        a.store(RAX, RBP, L5)                    # 新字典
+        a.xor_rr(R10, R10)
+        a.store(R10, RBP, L6)                    # seq=0
+        a.label("__dcp_l")
+        a.load(R10, RBP, L6)
+        a.load(R11, RBP, L2)
+        a.alu_rr("cmp", R10, R11)
+        a.jcc("jge", "__dcp_done")
+        # 扫描找 seq 相符的槽
+        a.xor_rr(R11, R11)
+        a.store(R11, RBP, L7)                    # j=0
+        a.label("__dcp_scan")
+        a.load(R10, RBP, L7)
+        a.load(R11, RBP, L3)
+        a.alu_rr("cmp", R10, R11)
+        a.jcc("jge", "__dcp_next")
+        a.mov_rr(R9, R10)
+        a.shift_imm("shl", R9, 5)
+        a.load(RSI, RBP, L4)
+        a.alu_rr("add", RSI, R9)
+        a.load(R11, RSI, SLOT_STATE)
+        a.alu_ri("cmp", R11, STATE_USED)
+        a.jcc("jne", "__dcp_sk")
+        a.load(R11, RSI, SLOT_SEQ)
+        a.load(R9, RBP, L6)
+        a.alu_rr("cmp", R11, R9)
+        a.jcc("jne", "__dcp_sk")
+        a.load(RCX, RBP, L5)
+        a.load(RDX, RSI, SLOT_KEY)
+        a.load(R8, RSI, SLOT_VAL)
+        a.call("__rt_dict_store")
+        a.jmp("__dcp_next")
+        a.label("__dcp_sk")
+        a.load(R10, RBP, L7)
+        a.mov_imm32(R11, 1)
+        a.alu_rr("add", R10, R11)
+        a.store(R10, RBP, L7)
+        a.jmp("__dcp_scan")
+        a.label("__dcp_next")
+        a.load(R10, RBP, L6)
+        a.mov_imm32(R11, 1)
+        a.alu_rr("add", R10, R11)
+        a.store(R10, RBP, L6)
+        a.jmp("__dcp_l")
+        a.label("__dcp_done")
+        a.load(RAX, RBP, L5)
         self._epilogue()

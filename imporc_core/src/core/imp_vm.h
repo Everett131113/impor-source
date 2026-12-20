@@ -50,6 +50,15 @@ const char *imp_vm_last_error(void);
 void imp_vm_clear_error(void);
 int  imp_vm_error_reported(void);   /* 这条错是否已经打印过（CLI/宿主收尾据此不重复刷） */
 
+/* 同一条错的结构化字段（2026-12-19）。文本版靠中文分段，宿主一旦用正则去抠
+ * 「为什么 / 修复」，文案改一个字宿主就静默失效——所以给结构，不给猜。
+ * 只有 set_rt_error（带码的六段式）会填；跨线程注入的纯文本错不填，码为空串。 */
+const char *imp_vm_error_code(void);
+int         imp_vm_error_line(void);
+const char *imp_vm_error_exc(void);
+const char *imp_vm_error_why(void);
+const char *imp_vm_error_fix(void);
+
 /* ---------------- 5.18 嵌入钩子 ----------------
  * 全部默认关闭；不注册时行为与原 CLI 逐字节一致。
  * 目的：让同一个 VM 能被宿主嵌进去 —— 输出不写 stdout、错误不 printf、
@@ -95,6 +104,25 @@ void imp_vm_set_args(int argc, char **argv);
 
 /* 把任意值转成字符串（复用 VM 内部那套 repr，不再写第二份） */
 ImpV imp_vm_value_to_str(ImpV v);
+
+/* 由宿主/运行时注入一条错误（不走 VM 的 set_err，因为它是 static）。
+ * 用于「子线程出错 → join 时抛回调用方」这类跨线程传播：
+ * 写入当前线程的 g_vm.err，并把 err_reported 置 1 避免同一条错被打印两次。
+ * 返回后 VM 的下一条 CALL 检查会看到 err 非空并走 vm_error。 */
+void imp_vm_set_error(const char *msg);
+
+/* 把 GC 的扫根区间重新指向「当前线程」的栈。
+ * 线程安全必需：worker 退出时必须把区间让出来（置空），否则主线程下一次
+ * GC 会去扫已 free 的 worker 栈。join 拿到控制权后调这个恢复。 */
+void imp_vm_refresh_range(void);
+
+/* ---------------- 线程支持（2026-12-19） ----------------
+ * 每个工作线程需要一份独立的执行状态（栈 / 帧 / 错误 / 异常帧）。
+ * 三个函数都是不透明指针：内部结构在 imp_vm.c 里，外壳只负责
+ * 建 / 绑到当前线程 / 释放。 */
+void *imp_vm_thread_state_new(void);
+void  imp_vm_thread_state_bind(void *state);
+void  imp_vm_thread_state_free(void *state);
 
 #ifdef __cplusplus
 }

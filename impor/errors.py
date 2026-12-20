@@ -1,24 +1,27 @@
 # -*- coding: utf-8 -*-
 """
-Impor (I++) 自定义异常体系（v2.10）。
+Impor (I++) 的异常定义。
 
-- ImporSyntaxError：词法 / 语法错误。携带 filename / lineno / col / hint（修复建议），
-  绝不向用户抛出 Python 原生 SyntaxError。
-- ImporRuntimeError：运行时错误统一基类（解释器层所有包装后的异常）。
-- 定位字段统一：filename（源文件名）、lineno（1 起行号）、col（1 起列号）。
+词法和语法错误统一成 ImporSyntaxError，带文件名、行号、列号，外加一条 hint
+说明该怎么改。继承 SyntaxError 是为了让老的 except SyntaxError、
+assertRaises(SyntaxError) 继续有效。
 
-CLI 渲染规则：语法/运行错误输出「文件:行:列 + 源码行 + 波浪线 + 修复建议」，
-Python 内部堆栈只在本异常之外（未知内部 bug）且设 IMPOR_DEBUG=1 时展示。
+运行时错误统一成 ImporRuntimeError。解释器把 Python 底层异常包成它再往外抛，
+位置取脚本的 lineno/col，不漏 Python 堆栈。
+
+用户自己 raise 的异常不在这里，走 ImporException 家族。
+
+CLI 显示错误时给 文件:行:列、出错那行源码、波浪线和修复建议。
+内部堆栈只在 IMPOR_DEBUG=1 且确实撞上没预料到的 bug 时才打。
 """
 
 
 class ImporSyntaxError(SyntaxError):
-    """Impor 语法错误（lexer / parser 层）。
+    """词法 / 语法错误。
 
-    继承 SyntaxError：旧的 `except SyntaxError` 捕获与 assertRaises(SyntaxError)
-    测试保持兼容；新增字段携带精确位置与修复建议。
-    hint：修复建议文本（如"可能漏写关键字"、"检查括号是否闭合"、"检查缩进"）；
-    source_line：出错源码行文本（由 CLI 渲染时填充，便于波浪线对齐）。
+    继承 SyntaxError 是为了兼容老写法，多出来的字段负责定位和修复建议。
+    hint 是一句给人看的话，例如"字符串缺少结束引号"。
+    source_line 由 CLI 填，用来把波浪线对齐到出错的位置。
     """
 
     def __init__(self, message, lineno=0, col=0, filename=None, hint=None,
@@ -41,11 +44,9 @@ class ImporSyntaxError(SyntaxError):
 
 
 class ImporRuntimeError(Exception):
-    """Impor 运行时错误基类。
+    """运行时错误的基类。
 
-    解释器把 Python 底层异常包装成 ImporRuntimeError 子类/实例后向外抛出，
-    携带脚本源码位置（lineno/col），隐藏 Python 内部堆栈。
-    用户自定义异常（raise）与既有 ImporException 家族继续沿用 ImporException。
+    解释器把底层 Python 异常包成它（或它的子类）再抛，位置用脚本的 lineno/col。
     """
 
     def __init__(self, name, msg, lineno=0, col=0, filename=None, cause=None):
@@ -61,7 +62,7 @@ class ImporRuntimeError(Exception):
         return f"{self.name}: {self.msg}"
 
 
-# 常用修复建议（按语法场景提示，面向新手）
+# 给新手看的一句话修复建议，按语法场景分类
 HINTS = {
     "expect": "检查是否缺少该语法成分（漏写关键字、括号或逗号未闭合）",
     "expr_missing": "该处需要一个值或表达式，检查是否漏写变量/字面量",
@@ -73,8 +74,7 @@ HINTS = {
     "lvalue": "赋值左侧必须是变量、下标或属性（不支持该左值赋值）",
 }
 
-# English hints: the default face of the language. Keep them short and
-# actionable — they are shown on the first error a new user ever sees.
+# 英文版，语言默认显示这一面；这是新用户第一个错误会看到的话，所以写短、可照做
 HINTS_EN = {
     "expect": "A required part of the syntax is missing (keyword, bracket, or comma).",
     "expr_missing": "A value or expression is required here; check for a missing variable or literal.",
@@ -88,7 +88,7 @@ HINTS_EN = {
 
 
 def hint_for(kind):
-    """返回修复建议文本；未知 kind 返回 None。"""
+    """按场景取一条修复建议；没有这个场景就给 None。"""
     from . import lang
     table = HINTS_EN if lang.is_en() else HINTS
     return table.get(kind)

@@ -39,7 +39,7 @@ hd.serve(r, CFG["port"])
 跑：
 
 ```powershell
-cd "C:\Users\41482\Desktop\总Impor文件\ImporWorkAI\Impor 5.2.0"
+cd "C:\Users\41482\Desktop\Impor_Master_Files\ImporWorkAI\Impor 5.2.0"
 python Impor.py run apps\impor_httpbin\server.impor
 ```
 

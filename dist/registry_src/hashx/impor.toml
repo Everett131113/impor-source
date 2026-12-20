@@ -1,0 +1,8 @@
+[project]
+name = "hashx"
+version = "0.1.0"
+description = "非加密哈希：FNV-1a、DJB2、分片桶号，用于缓存键与分流"
+tags = ["hash", "cache", "shard"]
+entry = "hashx.impor"
+
+[dependencies]

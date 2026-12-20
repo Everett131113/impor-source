@@ -18,12 +18,12 @@ from .x64asm import Asm, REG
 from .pe64 import link_exe, TEXT_RVA
 from .dtoa_rt import DtoaRt, RDATA_STRINGS
 from .atod_rt import AtodRt
-from .builtin_rt import BuiltinRt, BUILTIN_RDATA, M_DIV_ZERO
-from .heap_rt import (HeapRt, HEAP_RDATA, G_SYM, G_SIZE, G_LINE,
+from .builtin_rt import BuiltinRt, BUILTIN_RDATA, M_DIV_ZERO, M_UNCAUGHT_EXC
+from .heap_rt import (HeapRt, HEAP_RDATA, G_SYM, G_SIZE, G_LINE, M_NIL, TAG_RAW,
                       ITER_LIST, ITER_IDX, LIST_LEN, LIST_ELEMS,
                       G_LOS, G_LOS_COUNT, G_LOS_SLOTS, G_TOTAL,
                       MEM_COMMIT_RESERVE, PAGE_READWRITE, MEM_RELEASE,
-                      TAG_STR, L1, L2, L3, L4, L5, L6)
+                      TAG_STR, L1, L2, L3, L4, L5, L6, L7)
 from .interpreter import ImporException, parse_source, strip_header
 from .ir import IRError, Lit, Instr, IRFunction
 
@@ -32,14 +32,28 @@ NATIVE_BUILTINS = frozenset(
     {"len", "int", "str", "ord", "chr", "div", "range", "cstr_to_str",
      # 5.10.0：自举工具链系统内建（文件/进程/参数）
      "exit", "args", "to_num", "to_str", "strcut", "exedir", "fileexists",
-     "filemv", "fileread", "filewrite", "filewritebytes", "system", "str_eq"})
+     "filemv", "fileread", "filewrite", "filewritebytes", "system", "str_eq",
+     "type", "type_of", "max", "min", "copy", "map", "filter",
+     "__module__", "ffi_open", "ffi_call"})
 
 # 诊断导出（infer_types 内部描述，仅供调试脚本读取）
 _INFER_DBG = {}
 # 原生后端在标量之外额外支持的容器/堆指令（运行时见 heap_rt）
 NATIVE_CONTAINER_OPS = frozenset({
-    "LIST", "DICT", "INDEX", "SETINDEX", "CALLMETHOD", "ITER", "ITER_NEXT"})
-NATIVE_SUPPORTED_OPS = optc.SUPPORTED_OPS | NATIVE_CONTAINER_OPS
+    "LIST", "DICT", "INDEX", "SETINDEX", "CALLMETHOD", "ITER", "ITER_NEXT",
+    "TOSTR", "CONCAT"})
+NATIVE_SUPPORTED_OPS = optc.SUPPORTED_OPS | NATIVE_CONTAINER_OPS | {
+    "NEW", "GETATTR", "SETATTR", "SUPERCALL",
+    "TRY_BEGIN", "TRY_END", "CATCH_BEGIN", "ERR_MATCH", "CATCH_END",
+    "TRY_CLOSE", "RAISE", "WITH_ENTER", "WITH_FINISH",
+    "MKCLOSURE", "CAPGET", "CALLVAL"}
+# 异常处理：静态 handler 栈。
+# 每条记录 4 个 qword（rsp、rbp、catch 地址、finally 地址）+ 6 个保留寄存器快照
+# + 4 个空闲位 = 80 字节。保留寄存器也必须记：跨帧展开时被调函数的收尾（pop 保留
+# 寄存器）会被跳过，不还原的话 try 所在帧的分配寄存器里全是内层函数的值。
+EXC_REC = 80
+EXC_MAX = 48
+EXC_STACK_BYTES = EXC_REC * EXC_MAX
 # 每个内建字符串结果缓冲的固定字节数
 STRBUF_SIZE = 32
 # 5.8.0：常量 ffi_call 的参数量如需暂存区（8 个 8 字节槽）与单个宽字符缓冲字节数
@@ -91,13 +105,14 @@ REAL_REGS = [REG["rbx"], REG["r12"], REG["r13"],
 T_RAX, T_RCX, T_RDX, T_R8, T_R9, T_R10, T_R11 = (
     REG["rax"], REG["rcx"], REG["rdx"], REG["r8"],
     REG["r9"], REG["r10"], REG["r11"])
+T_RBX = REG["rbx"]
 
 # 6 个保留寄存器在 prologue 的 push 顺序（与 REAL_REGS 对应）
 PUSH_REGS = list(REAL_REGS)
 PUSH_BYTES = 8 * len(PUSH_REGS)          # 48
 
 # SSE2 scratch XMM（调用约定易失，浮点运算临时用）
-XMM0, XMM1 = 0, 1
+XMM0, XMM1, XMM2 = 0, 1, 2
 XMM5 = 5  # 调用约定中不承载参数的易失 xmm，用作浮点栈参数临时
 
 # 类型字符串
@@ -138,6 +153,15 @@ def _bin_type(op, tx, ty):
         return T_BOOL
     if op == "+" and tx == T_STR and ty == T_STR:
         return T_STR
+    # list + list = 拼接（结果仍是 list）。
+    if op == "+" and tx == T_LIST and ty == T_LIST:
+        return T_LIST
+    if op == "*" and ((tx == T_LIST and ty in (T_INT, T_UNKNOWN))
+                      or (ty == T_LIST and tx in (T_INT, T_UNKNOWN))):
+        return T_LIST
+    if op == "*" and ((tx == T_STR and ty in (T_INT, T_UNKNOWN))
+                      or (ty == T_STR and tx in (T_INT, T_UNKNOWN))):
+        return T_STR
     if op == "/":
         return T_FLOAT
     if op in ("//", "%"):
@@ -164,9 +188,10 @@ def _builtin_ret_type(name):
     if name in ("len", "int", "ord", "div", "system", "to_num"):
         return T_INT
     if name in ("str", "chr", "cstr_to_str", "exedir", "fileread", "to_str",
-                "strcut"):
+                "strcut", "type"):
         return T_STR
-    if name == "range":
+    if name in ("range", "map", "filter"):
+        # map/filter 一律返回列表（元素类型未知，打印走运行期动态分支）
         return T_LIST
     if name in ("fileexists",):
         return T_BOOL
@@ -232,6 +257,72 @@ def _site_arg_type(x, env):
     return T_UNKNOWN
 
 
+def _map_helper(name, mode):
+    """为 map/filter 生成一个纯 IR 辅助函数（含 f 的闭包调用）。
+
+    之前的做法是手写汇编运行时例程，但闭包调用要跨层换环境，寄存器/帧槽
+    容易互相踩；改成生成 IR 后，闭包调用直接复用已验证过的 CALLVAL 路径。
+    """
+    body = []
+
+    def I(op, *args):
+        # RETURN 不能标成 synthetic：合成 RETURN 会被当成“函数没有真实返回值”，
+        # 调用结果定型为 nil，进而 print(map(...)) 打不出列表。
+        body.append(Instr(op, args, 0, synthetic=(op != "RETURN")))
+
+    I("CALL", "t_copy", "copy", "xs")
+    if mode == "map":
+        I("STORE", "out", "local", "t_copy")
+    else:
+        I("LIST", "t_empty")
+        I("STORE", "out", "local", "t_empty")
+    I("CONST", "t_zero", Lit(0))
+    I("STORE", "i", "local", "t_zero")
+    I("CALL", "t_len", "len", "xs")
+    I("STORE", "n", "local", "t_len")
+    I("LABEL", "loop")
+    I("LOAD", "t_i", "i")
+    I("LOAD", "t_n", "n")
+    I("BINOP", "t_lt", "<", "t_i", "t_n")
+    I("JUMP_IF_FALSE", "t_lt", "end")
+    I("LOAD", "t_i2", "i")
+    I("INDEX", "t_x", "xs", "t_i2")
+    I("CALLVAL", "t_r", "f", "t_x")
+    if mode == "map":
+        I("LOAD", "t_i3", "i")
+        I("SETINDEX", "out", "t_i3", "t_r")
+    else:
+        I("JUMP_IF_FALSE", "t_r", "keep_end")
+        I("CALLMETHOD", "t_ap", "out", Lit("append"), "t_x")
+        I("LABEL", "keep_end")
+    I("LOAD", "t_i4", "i")
+    I("BINOP", "t_inc", "+", "t_i4", Lit(1))
+    I("STORE", "i", "update", "t_inc")
+    I("JUMP", "loop")
+    I("LABEL", "end")
+    I("RETURN", "out")
+    return IRFunction(name, ["f", "xs"], body, 0)
+
+
+def rewrite_map_filter(module):
+    """把 `map(f, xs)` / `filter(f, xs)` 改写成调用生成的 IR 辅助函数。"""
+    used = {}
+    for fn in [module.main] + list(module.funcs):
+        for idx, ins in enumerate(fn.body):
+            if ins.op != "CALL" or len(ins.args) != 4:
+                continue
+            mode = ins.args[1]
+            if mode not in ("map", "filter"):
+                continue
+            if mode not in used:
+                hname = "__n64_%s" % mode
+                module.funcs.append(_map_helper(hname, mode))
+                used[mode] = hname
+            fn.body[idx] = Instr(
+                "CALL", (ins.args[0], used[mode], ins.args[2], ins.args[3]),
+                ins.lineno, synthetic=getattr(ins, "synthetic", False))
+
+
 def monomorphize(module):
     """按调用点实参类型为每个用户函数生成特化副本（泛型擦除的静态化）。
 
@@ -274,7 +365,10 @@ def monomorphize(module):
                 [Instr(i.op, i.args, i.lineno,
                        synthetic=getattr(i, "synthetic", False))
                  for i in src.body],
-                src.lineno, is_main=False, is_method=src.is_method)
+                src.lineno, is_main=False, is_method=src.is_method,
+                param_types=list(getattr(src, "param_types", []) or []),
+                ret_type=getattr(src, "ret_type", "") or "",
+                ndefaults=getattr(src, "ndefaults", 0) or 0)
             module.funcs.append(clone)
 
         for fn, idx, callee, sig in call_sites:
@@ -295,6 +389,10 @@ def monomorphize(module):
         for ins in fn.body:
             if ins.op == "CALL":
                 referenced.add(ins.args[1])
+            elif (ins.op == "MKCLOSURE" and isinstance(ins.args[1], Lit)
+                    and isinstance(ins.args[1].value, str)):
+                # 函数值（闭包）目标只在 MKCLOSURE 里出现，也属于被引用
+                referenced.add(ins.args[1].value)
     module.funcs = [
         fn for fn in module.funcs
         if fn.name in referenced or fn.name not in originals]
@@ -337,6 +435,10 @@ def infer_types(module, ffi_ret=None):
         if (_ins.op == "STORE" and len(_ins.args) >= 2 and _ins.args[1] == "local"
                 and isinstance(_ins.args[0], str)):
             mod_global_names.add(_ins.args[0])
+        elif (_ins.op == "CATCH_BEGIN" and len(_ins.args) >= 2
+                and _ins.args[1] != "__err"):
+            # catch 绑定的异常变量也住在 main 帧里，按模块全局处理
+            mod_global_names.add(_ins.args[1])
     # 每个函数自身的局部名集合（参数 + 函数内 STORE local 目标），用于遮蔽
     # 同名模块全局：函数内局部变量即使与全局同名，类型也须从本函数 env 取，
     # 而不是被强制取 main 帧（否则局部 list 类型丢失，返回类型退化为 unknown）。
@@ -353,7 +455,8 @@ def infer_types(module, ffi_ret=None):
                 _names.add(_ins.args[0])
         local_names[_fn.name] = _names
     cur_local = [set()]
-    # lower 会在每个函数末尾无条件补一条合成的 RETURN None（不可达兜底），
+    # 模块里的类名（含 clink 改名后的 `__m_mod_Cls`）：这些名字当函数调用就是构造
+    class_names = {c.name for c in (getattr(module, "classes", None) or [])}    # lower 会在每个函数末尾无条件补一条合成的 RETURN None（不可达兜底），
     # 记录其下标，推断返回类型时跳过，避免污染真实返回类型。
     synth_ret = set()
     for fn in order:
@@ -369,6 +472,13 @@ def infer_types(module, ffi_ret=None):
             if last.op == "RETURN" and not isinstance(last.args[0], str) \
                     and last.args[0].value is None:
                 synth_ret.add((fn.name, len(body) - 1))
+    # 只有合成兜底 RETURN、没有真实返回值的函数：调用结果一律定型为 nil
+    no_value_fns = set()
+    for fn in order:
+        reals = [i for i, ins in enumerate(fn.body)
+                 if ins.op == "RETURN" and (fn.name, i) not in synth_ret]
+        if not reals:
+            no_value_fns.add(fn.name)
 
     def operand_type(x, env):
         if isinstance(x, str):
@@ -535,12 +645,31 @@ def infer_types(module, ffi_ret=None):
                     if a[1] == "not":
                         t = T_BOOL
                     new = (a[0], t)
+                elif op == "CATCH_BEGIN":
+                    # catch 绑定的异常值按字符串（消息）参与类型推断
+                    new = (a[1], T_STR)
+                elif op == "ERR_MATCH":
+                    new = (a[0], T_BOOL)
+                elif op == "CAPGET":
+                    new = (a[0], T_UNKNOWN)
+                elif op == "MKCLOSURE":
+                    new = (a[0], T_UNKNOWN)
+                    if merge_desc(fn.name, a[0], T_UNKNOWN, T_UNKNOWN):
+                        pass
+                elif op == "CALLVAL":
+                    new = (a[0], T_UNKNOWN)
+                elif op == "WITH_ENTER":
+                    # 进入后的绑定值与对象同类（无 __enter__ 时就是对象本身）
+                    new = (a[0], operand_type(a[1], env))
                 elif op == "CALL":
                     callee = a[1]
                     if ffi_ret and id(ins) in ffi_ret:
                         new = (a[0], ffi_ret[id(ins)])
                     elif callee in NATIVE_BUILTINS:
                         new = (a[0], _builtin_ret_type(callee))
+                        if callee == "copy":
+                            # copy 的返回类型跟着实参走（列表→列表、字典→字典）
+                            new = (a[0], operand_type(a[2], env))
                         if callee == "range":
                             # range 返回整数列表，登记其元素类型为 int
                             if merge_desc(fn.name, a[0], T_INT, T_UNKNOWN):
@@ -551,7 +680,9 @@ def infer_types(module, ffi_ret=None):
                                 changed = True
                     else:
                         new = (a[0], ret.get(callee, T_UNKNOWN))
-                        # 用户函数返回 list：把其返回元素描述传播给接收变量
+                        if callee in class_names:
+                            # 类当函数调用（`Cls(1, 2)` 构造）：实例，类型交给类追踪
+                            new = (a[0], T_UNKNOWN)                        # 用户函数返回 list：把其返回元素描述传播给接收变量
                         if callee in ret_desc:
                             if merge_desc(fn.name, a[0],
                                           *ret_desc[callee]):
@@ -719,6 +850,11 @@ def infer_types(module, ffi_ret=None):
                     if mt != old:
                         env[nm] = mt
                         changed = True
+                if op == "RETURN" and (fn.name, idx) in synth_ret:
+                    # 只有编译器补的隐式返回：函数没有真实返回值 → 定型为 nil
+                    if ret[fn.name] == T_UNKNOWN and fn.name in no_value_fns:
+                        ret[fn.name] = T_NONE
+                        changed = True
                 if op == "RETURN" and (fn.name, idx) not in synth_ret:
                     ty = operand_type(a[0], env)
                     mt = _merge(ret[fn.name], ty)
@@ -825,9 +961,16 @@ class NativeEmitter:
         self.pool = StringPool()
         self.fpool = FloatPool()
         inline_enum_constants(module)
+        rewrite_map_filter(module)
         monomorphize(module)
+        # 类系统：字段表、方法表、合成的"字段初始化"函数，都要在类型推断前挂进 module.funcs
+        self.class_info = {}    # 类名 -> {"fields": [...], "methods": {名: 发射名}, "base": 基类名}
+        self.fn_class = {}      # 方法发射名 -> 类名
+        self.method_retcls = {}  # 方法发射名 -> 返回的类名（能静态确定时）
+        self._register_classes(module)
         self.envs, self.ret = infer_types(module, _scan_ffi_ret(module))
         self.order = [module.main] + list(module.funcs)
+        self.objcls = {}        # 函数名 -> {SSA 名 -> 类名}
         self.fnset = {fn.name for fn in self.order}
         # 每个函数编译期分配结果
         self.info = {}
@@ -856,17 +999,278 @@ class NativeEmitter:
             if (_ins.op == "STORE" and len(_ins.args) >= 2 and _ins.args[1] == "local"
                     and isinstance(_ins.args[0], str)):
                 self.mod_global_names.add(_ins.args[0])
+            elif (_ins.op == "CATCH_BEGIN" and len(_ins.args) >= 2
+                    and _ins.args[1] != "__err"):
+                self.mod_global_names.add(_ins.args[1])
         self.global_slot = {name: k for k, name in enumerate(sorted(self.mod_global_names))}
         # 模块全局变量的类型：取 main 帧推断结果，供所有函数查询
         main_env = self.envs[module.main.name]
         self.global_type = {name: main_env.get(name, T_UNKNOWN)
                            for name in self.mod_global_names}
+    # ---------- 类系统：字段表 / 方法表 ----------
+    def _register_classes(self, module):
+        """把 IRClass 摊成可直接发射的形状：
+
+        - 字段按"基类字段在前、本类字段按类体出现顺序"编号，实例就是元素为此数
+          的列表（借 GC 的 list 遍历，不需要新增 tag 和标记逻辑）；
+        - 方法名统一改写成 `类$方法`，避免与全局函数撞名，也避免两个类同名方法互抢；
+        - 类体的 `set self.x = ...` 合成一个 `类$fields(self)` 函数，NEW 时先跑它。
+        """
+        for cls in module.classes:
+            base = self.class_info.get(cls.base) if cls.base else None
+            fields = list(base["fields"]) if base else []
+            for ins in cls.field_body:
+                if ins.op == "SETATTR" and len(ins.args) >= 2 \
+                        and isinstance(ins.args[1], Lit):
+                    name = ins.args[1].value
+                    if name not in fields:
+                        fields.append(name)
+            methods = dict(base["methods"]) if base else {}
+            for m in cls.methods:
+                methods[m.name] = "%s$%s" % (cls.name, m.name)
+                # 方法体里 `set self.x = ...` 首次出现的属性也算字段（动态建域），
+                # 位置按首次出现顺序追加，保证同一个类里 GETATTR/SETATTR 口径一致。
+                self_param = m.params[0] if m.params else None
+                for ins in m.body:
+                    if ins.op in ("SETATTR", "GETATTR") and len(ins.args) >= 2 \
+                            and isinstance(ins.args[1], Lit) \
+                            and ins.args[0] == self_param:
+                        name = ins.args[1].value
+                        if name not in fields:
+                            fields.append(name)
+            self.class_info[cls.name] = {
+                "fields": fields, "methods": methods, "base": cls.base}
+
+        for cls in module.classes:
+            for m in cls.methods:
+                emit_name = self.class_info[cls.name]["methods"][m.name]
+                if emit_name != m.name:
+                    clone = IRFunction(emit_name, m.params, m.body, m.lineno,
+                                       is_main=False, is_method=True)
+                    module.funcs.append(clone)
+                    self.fn_class[emit_name] = cls.name
+            # 字段初始化函数（类体里除方法以外的 SETATTR 段）
+            init_name = "%s$fields" % cls.name
+            params = ["self"]
+            body = list(cls.field_body)
+            if body:
+                module.funcs.append(IRFunction(init_name, params, body,
+                                               cls.lineno, is_method=True))
+                self.fn_class[init_name] = cls.name
+
+    def _analyze_objcls(self):
+        """每个函数里 SSA 名对应的类名（只认静态能定死的：NEW 直达、MOVE/LOAD/STORE
+        传递、以及返回 `new X()` 的方法调用）。属性访问与实例方法调用都靠它。"""
+        for fn in self.order:
+            m = {}
+            if fn.is_method and fn.name in self.fn_class and fn.params:
+                m[fn.params[0]] = self.fn_class[fn.name]
+            # 形参上的类标注：`def describe(r: Rect)` 里 r 直接定为该类实例。
+            # 模块链接会把类改名成 `__m_mod_Cls`，所以按“原名/后缀”两种匹配。
+            for pname, an in zip(fn.params, getattr(fn, "param_types", []) or []):
+                if not an:
+                    continue
+                hit = self._resolve_class_name(an)
+                if hit:
+                    m[pname] = hit
+            for ins in fn.body:
+                op, aa = ins.op, ins.args
+                if op == "NEW" and isinstance(aa[1], Lit):
+                    m[aa[0]] = aa[1].value
+                elif op in ("MOVE", "LOAD") and len(aa) >= 2:
+                    cls = m.get(aa[1])
+                    if cls:
+                        m[aa[0]] = cls
+                elif op == "STORE" and len(aa) >= 3:
+                    cls = m.get(aa[2])
+                    if cls:
+                        m[aa[0]] = cls
+                elif op == "CALLMETHOD" and len(aa) >= 3 \
+                        and isinstance(aa[2], Lit):
+                    objcls = m.get(aa[1])
+                    if objcls:
+                        target = self._method_label(objcls, aa[2].value)
+                        cls = self.method_retcls.get(target)
+                        if cls:
+                            m[aa[0]] = cls
+                elif op == "CALL" and len(aa) >= 2 and aa[1] in self.class_info:
+                    # 类当函数调用（模块里的类）：结果就是该类实例
+                    m[aa[0]] = aa[1]
+                elif op == "WITH_ENTER" and len(aa) >= 2:                    # with 绑定名沿用被管理对象的类（__enter__ 返回新对象时
+                    # 由 method_retcls 覆盖，这里只兜底“没有 __enter__”的情形）
+                    cls = m.get(aa[1])
+                    if cls and aa[0] not in m:
+                        target = self._method_label(cls, "__enter__")
+                        rcls = self.method_retcls.get(target) if target else None
+                        if rcls:
+                            m[aa[0]] = rcls
+                        elif target is None:
+                            m[aa[0]] = cls
+            self.objcls[fn.name] = m
+
+    def _analyze_method_rets(self):
+        """方法返回值能静态定死是某个类时记下来（所有 RETURN 都返回同一个 `new X()`）。"""
+        for fn in self.order:
+            if fn.name not in self.fn_class:
+                continue
+            defs = {}
+            for ins in fn.body:
+                if ins.args and isinstance(ins.args[0], str):
+                    defs.setdefault(ins.args[0], ins)
+            found = set()
+            ok = True
+            for ins in fn.body:
+                if ins.op != "RETURN" or not ins.args:
+                    continue
+                x = ins.args[0]
+                if isinstance(x, Lit) and x.value is None:
+                    continue          # 合成的兜底 return None 不算返回值
+                d = defs.get(x) if isinstance(x, str) else None
+                if d is not None and d.op == "NEW" and isinstance(d.args[1], Lit):
+                    found.add(d.args[1].value)
+                else:
+                    ok = False
+                    break
+            if ok and len(found) == 1:
+                self.method_retcls[fn.name] = found.pop()
+
+    def _field_type_of(self, cls, attr):
+        """沿基类链查字段静态类型。"""
+        seen = 0
+        cur = cls
+        while cur and seen < 32:
+            t = self.field_type.get(cur, {}).get(attr)
+            if t:
+                return t
+            info = self.class_info.get(cur)
+            cur = info["base"] if info else None
+            seen += 1
+        return None
+
+    def _analyze_member_types(self):
+        """成员类型回填：方法返回值、字段值、属性读取、方法调用结果。
+
+        原生后端没有运行时类型标签，`print` 走哪条分支全靠静态类型，
+        所以这些位置必须把类型钉死，否则字符串会被当整数打成指针。
+        """
+        # 1) 方法返回类型：看 RETURN 的操作数在该方法 env 里的类型
+        self.method_rettype = {}
+        for fn in self.order:
+            if fn.name not in self.fn_class:
+                continue
+            env = self.envs.get(fn.name, {})
+            rt = None
+            for ins in fn.body:
+                if ins.op != "RETURN" or not ins.args:
+                    continue
+                x = ins.args[0]
+                if isinstance(x, Lit):
+                    if x.value is None:
+                        continue
+                    t = _lit_type(x.value)
+                else:
+                    t = env.get(x, T_UNKNOWN)
+                if t == T_UNKNOWN:
+                    rt = T_UNKNOWN
+                    break
+                if rt is None:
+                    rt = t
+                elif rt != t:
+                    rt = T_UNKNOWN
+                    break
+            if rt and rt != T_UNKNOWN:
+                self.method_rettype[fn.name] = rt
+
+        # 2) 字段类型：类体默认值与方法里 set self.x = ... 的已知类型
+        self.field_type = {}
+        for fn in self.order:
+            for ins in fn.body:
+                if ins.op != "SETATTR" or len(ins.args) < 3 \
+                        or not isinstance(ins.args[1], Lit):
+                    continue
+                cls = self._class_of(ins.args[0], fn.name)
+                if not cls:
+                    continue
+                t = self._operand_type(ins.args[2], fn.name)
+                if t != T_UNKNOWN:
+                    self.field_type.setdefault(cls, {})[ins.args[1].value] = t
+
+        # 3) 把 GETATTR / CALLMETHOD / SUPERCALL 的结果类型写回调用方的 env
+        for fn in self.order:
+            env = self.envs.setdefault(fn.name, {})
+            for ins in fn.body:
+                if ins.op == "GETATTR" and len(ins.args) >= 3 \
+                        and isinstance(ins.args[2], Lit):
+                    cls = self._class_of(ins.args[1], fn.name)
+                    t = self._field_type_of(cls, ins.args[2].value) if cls else None
+                    if t and t != T_UNKNOWN:
+                        env[ins.args[0]] = t
+                elif ins.op == "CALLMETHOD" and len(ins.args) >= 3 \
+                        and isinstance(ins.args[2], Lit):
+                    cls = self._class_of(ins.args[1], fn.name)
+                    label = self._method_label(cls, ins.args[2].value) if cls else None
+                    t = self.method_rettype.get(label) if label else None
+                    if t and t != T_UNKNOWN:
+                        env[ins.args[0]] = t
+                elif ins.op == "SUPERCALL" and len(ins.args) >= 3 \
+                        and isinstance(ins.args[1], Lit) and isinstance(ins.args[2], Lit):
+                    info = self.class_info.get(ins.args[1].value)
+                    label = self._method_label(info["base"], ins.args[2].value) if info else None
+                    t = self.method_rettype.get(label) if label else None
+                    if t and t != T_UNKNOWN:
+                        env[ins.args[0]] = t
+
+    def _method_label(self, cls, method):
+        """沿基类链找方法发射名；找不到返回 None。"""
+        seen = 0
+        cur = cls
+        while cur and seen < 32:
+            info = self.class_info.get(cur)
+            if not info:
+                return None
+            if method in info["methods"]:
+                return info["methods"][method]
+            cur = info["base"]
+            seen += 1
+        return None
+
+    def _resolve_class_name(self, name):
+        """把源码里的类名解析成实际注册的类名（考虑模块前缀改名）。"""
+        if name in self.class_info:
+            return name
+        for cand in self.class_info:
+            if cand.endswith("_" + name):
+                return cand
+        return None
+
+    def _class_of(self, operand, fname):
+        if isinstance(operand, str):
+            return self.objcls.get(fname, {}).get(operand)
+        return None
+
+    def _field_index(self, cls, attr):
+        seen = 0
+        cur = cls
+        while cur and seen < 32:
+            info = self.class_info.get(cur)
+            if not info:
+                return None
+            if attr in info["fields"]:
+                return info["fields"].index(attr)
+            cur = info["base"]
+            seen += 1
+        return None
 
     # ---------- 对外 ----------
     def build(self):
         self._collect_ffi()
         self._precheck()
         self._alloc_all()
+        # 列表元素种类的静态判定要用到 _alloc_all 建立的局部名集合
+        self._analyze_list_kinds()
+        self._analyze_method_rets()
+        self._analyze_objcls()
+        self._analyze_member_types()
         self._emit_runtime()
         for fn in self.order:
             self._emit_function(fn)
@@ -900,7 +1304,17 @@ class NativeEmitter:
                 "__snap2_mem": b"\0" * 65536, "__snap2_seg": b"\0" * 8,
                 "__reuse": b"\0" * 16384, "__reuse_n": b"\0" * 8,
                 "__volsave": b"\0" * 64,
-                "__swcheck": b"\0" * 4096}
+                "__swcheck": b"\0" * 4096,
+                # 异常处理：handler 深度、记录栈、当前异常的类型/消息（指针 + 长度）
+                "__exc_depth": b"\0" * 8,
+                "__exc_stack": b"\0" * EXC_STACK_BYTES,
+                # 当前闭包环境指针（CALLVAL 前后保存/恢复，CAPGET 从它取捕获值）
+                "__env_cur": b"\0" * 8,
+                "__call_nargs": b"\0" * 8,
+                "__mod_cnt": b"\0" * 8,
+                "__mod_tab": b"\0" * (32 * 32),
+                "__exc_ty": b"\0" * 8, "__exc_tylen": b"\0" * 8,
+                "__exc_msg": b"\0" * 8, "__exc_msglen": b"\0" * 8}
         if self.target == "linux":
             from .elf64 import link_elf
             return link_elf(self.asm, rdata, data, "__start")
@@ -913,7 +1327,8 @@ class NativeEmitter:
             "GetCommandLineW", "CreateFileW", "ReadFile", "GetFileSizeEx",
             "CloseHandle", "CreateProcessW", "WaitForSingleObject",
             "GetExitCodeProcess", "WideCharToMultiByte",
-            "GetCurrentDirectoryW", "GetLastError"],
+            "GetCurrentDirectoryW", "GetLastError",
+            "LoadLibraryA", "GetProcAddress"],
             "shell32.dll": ["CommandLineToArgvW"]}
         # 5.8.0：把常量 ffi_call 烘焙出来的 DLL 并入导入表（保持基础集合）
         for dll, funcs in self.ffi_imports.items():
@@ -967,6 +1382,8 @@ class NativeEmitter:
                 if ins.op != "CALL" or ins.args[1] != "ffi_call":
                     continue
                 desc = self._parse_ffi(ins, defs)
+                if desc is None:
+                    continue
                 desc["wj"] = nstr
                 nstr += desc["nstr"]
                 # 返回字符串且参数已改调 W 版：返回值是 LPWSTR，要自己转回 UTF-8
@@ -1003,7 +1420,8 @@ class NativeEmitter:
         if (lib is _FFI_UNKNOWN or fname is _FFI_UNKNOWN or aops is None
                 or ret is _FFI_UNKNOWN or types is _FFI_UNKNOWN
                 or not isinstance(types, (list, tuple))):
-            raise ImporException("BackendError", bad_msg, ln)
+            # 编译期定不下来：交给运行时的 __rt_ffi_call（库名/函数名都在运行期取）
+            return None
         dll = os.path.basename(str(lib)).lower()
         if not dll.endswith(".dll"):
             dll += ".dll"
@@ -1159,6 +1577,48 @@ class NativeEmitter:
         self._store_to(dst, T_RAX, fn.name)
 
     # ---------- 边界检查 ----------
+    def _analyze_list_kinds(self):
+        """静态判断列表的元素种类：'i' 整数、's' 字符串、None 未知。
+
+        只服务于 print(list)：原生后端没有运行时类型标记，元素怎么打印必须
+        靠静态类型。拿不准时要继续报 E1099，而不是猜一个打印出来。
+        """
+        self.list_kind = {}
+        for fn in self.order:
+            tmp, var = {}, {}
+
+            def kind_of(x):
+                if isinstance(x, str):
+                    return tmp.get(x, var.get(x))
+                return None
+
+            for ins in fn.body:
+                a = ins.args
+                op = ins.op
+                if op == "LIST":
+                    ks = {self._operand_type(e, fn.name) for e in a[1:]}
+                    ks.discard(T_UNKNOWN)
+                    if not ks or ks == {T_INT}:
+                        k = "i"
+                    elif ks == {T_STR}:
+                        k = "s"
+                    else:
+                        k = None
+                    tmp[a[0]] = k
+                elif op == "BINOP" and len(a) == 4 and a[1] == "*":
+                    tmp[a[0]] = kind_of(a[2]) or kind_of(a[3])
+                elif op == "MOVE" and len(a) == 2:
+                    tmp[a[0]] = kind_of(a[1])
+                elif op == "CALL" and len(a) >= 3 and a[1] == "copy":
+                    tmp[a[0]] = kind_of(a[2])
+                elif op == "LOAD" and len(a) == 2:
+                    tmp[a[0]] = var.get(a[1])
+                elif op == "STORE" and len(a) == 3:
+                    var[a[0]] = kind_of(a[2])
+                else:
+                    continue
+                self.list_kind[(fn.name, a[0])] = tmp.get(a[0], var.get(a[0]))
+
     def _precheck(self):
         for fn in self.order:
             for ins in fn.body:
@@ -1169,6 +1629,7 @@ class NativeEmitter:
                         % (ins.op, fn.name, ins.lineno), ins.lineno)
                 if (ins.op == "CALL" and ins.args[1] not in self.fnset
                         and ins.args[1] not in NATIVE_BUILTINS
+                        and ins.args[1] not in self.class_info
                         and id(ins) not in self.ffi_desc):
                     raise ImporException(
                         "BackendError",
@@ -1221,6 +1682,8 @@ class NativeEmitter:
                     desc = self.ffi_desc.get(id(ins))
                     nargs = len(desc["args"]) if desc else (len(ins.args) - 2)
                     max_stack = max(max_stack, nargs - 4)
+                elif ins.op == "CALLVAL":
+                    max_stack = max(max_stack, len(ins.args) - 3 - 4)
             self.call_area[fn.name] = _align16(32 + 8 * max(0, max_stack))
             # 内建字符串结果缓冲：每个 str/to_str/chr 调用点独立一个，避免结果互相覆盖
             sb = 0
@@ -1449,15 +1912,205 @@ class NativeEmitter:
         self._rt_strlen()
         self._rt_int_to_str()
         self._rt_concat()
+        self._rt_repeat()
+        self._rt_list_repeat()
+        self._rt_list_concat()
+        self._rt_tostr_helpers()
+        self._rt_print_list()
         DtoaRt(self.asm).emit()
         AtodRt(self.asm).emit()
         BuiltinRt(self.asm, self.target).emit()
         HeapRt(self.asm, self.target, len(self.global_slot)).emit()
         self._emit_divzero_trap()
+        self._emit_exc_runtime()
+        self._rt_modules()
+        self._rt_ffi()
+
+    def _emit_exc_runtime(self):
+        """异常运行时：__rt_raise / __rt_unwind / __rt_exc_match / __rt_exc_msg。"""
+        a = self.asm
+        # __rt_raise RCX=类型名指针 RDX=类型名长度 R8=消息指针（NUL 结尾）
+        a.label("__rt_raise")
+        a.push(self.rbp)
+        a.mov_rr(self.rbp, REG["rsp"])
+        a.sub_rsp(32)
+        a.store(REG["rcx"], self.rbp, -8)
+        a.store(REG["rdx"], self.rbp, -16)
+        a.store(REG["r8"], self.rbp, -24)
+        self._exc_debug("[R]")
+        a.load(REG["r8"], self.rbp, -24)
+        a.mov_rr(REG["rcx"], REG["r8"])
+        a.call("__rt_strlen")
+        a.mov_rr(T_R9, REG["rax"])              # 消息长度
+        a.load(REG["rcx"], self.rbp, -8)
+        a.load(REG["rdx"], self.rbp, -16)
+        a.load(REG["r8"], self.rbp, -24)
+        a.lea_rip(T_R11, "__exc_ty")
+        a.store(REG["rcx"], T_R11, 0)
+        a.lea_rip(T_R11, "__exc_tylen")
+        a.store(REG["rdx"], T_R11, 0)
+        a.lea_rip(T_R11, "__exc_msg")
+        a.store(REG["r8"], T_R11, 0)
+        a.lea_rip(T_R11, "__exc_msglen")
+        a.store(T_R9, T_R11, 0)
+        # 落到统一展开
+        a.label("__rt_unwind")
+        self._exc_debug("[U]")
+        a.lea_rip(T_R11, "__exc_depth")
+        a.load(REG["rax"], T_R11, 0)
+        a.label("__rt_unwind_loop")
+        a.test_rr(REG["rax"], REG["rax"])
+        a.jcc("je", "__rt_uncaught")
+        a.alu_ri("sub", REG["rax"], 1)
+        a.store(REG["rax"], T_R11, 0)
+        # 记录地址 = __exc_stack + depth*EXC_REC
+        a.mov_imm32(T_RCX, EXC_REC)
+        a.imul_rr(REG["rax"], T_RCX)
+        a.lea_rip(T_R10, "__exc_stack")
+        a.alu_rr("add", T_R10, REG["rax"])
+        a.load(T_R9, T_R10, 16)                 # catch 地址
+        a.test_rr(T_R9, T_R9)
+        a.jcc("je", "__rt_unwind_next")         # 无 catch：继续往外抛
+        for i, r in enumerate(REAL_REGS):       # 还原保留寄存器快照
+            a.load(r, T_R10, 32 + 8 * i)
+        a.load(REG["rsp"], T_R10, 0)
+        a.load(self.rbp, T_R10, 8)
+        a.jmp_rr(T_R9)
+        a.label("__rt_unwind_next")
+        a.lea_rip(T_R11, "__exc_depth")
+        a.load(REG["rax"], T_R11, 0)
+        a.jmp("__rt_unwind_loop")
+        a.label("__rt_uncaught")
+        a.lea_rip(REG["rcx"], M_UNCAUGHT_EXC)
+        a.call("__rt_abort")
+
+        # __rt_raise_exc RCX=类型名指针 RDX=类型名长度 R8=消息指针：
+        # 有活跃 handler 时按异常抛出，否则原样返回（调用方继续走致命报错）。
+        a.label("__rt_raise_exc")
+        a.lea_rip(T_R11, "__exc_depth")
+        a.load(REG["rax"], T_R11, 0)
+        a.test_rr(REG["rax"], REG["rax"])
+        skip_l = self._exc_uniq("__rt_no_handler")
+        a.jcc("je", skip_l)
+        a.jmp("__rt_raise")
+        a.label(skip_l)
+        a.ret()
+
+        # __rt_exc_match RCX=类型名指针 RDX=类型名长度 → RAX 1/0
+        a.label("__rt_exc_match")
+        a.push(self.rbp)
+        a.mov_rr(self.rbp, REG["rsp"])
+        a.sub_rsp(32)
+        a.store(REG["rcx"], self.rbp, -8)
+        a.store(REG["rdx"], self.rbp, -16)
+        a.lea_rip(T_R11, "__exc_tylen")
+        a.load(T_R10, T_R11, 0)
+        a.alu_rr("cmp", T_R10, REG["rdx"])
+        a.jcc("jne", "__rt_exc_match_no")
+        a.lea_rip(T_R11, "__exc_ty")
+        a.load(T_R11, T_R11, 0)                 # 当前异常类型名
+        a.load(T_R9, self.rbp, -8)              # 常量类型名
+        a.load(T_R8, self.rbp, -16)             # 常量长度
+        a.mov_imm32(T_R10, 0)
+        a.label("__rt_exc_match_loop")
+        a.mov_rr(T_RAX, T_R10)
+        a.alu_rr("sub", T_RAX, T_R8)
+        a.jcc("je", "__rt_exc_match_yes")
+        a.load_byte_idx(T_RAX, T_R9, T_R10, 1, 0)
+        a.load_byte_idx(T_RCX, T_R11, T_R10, 1, 0)
+        a.alu_rr("sub", T_RAX, T_RCX)
+        a.jcc("jne", "__rt_exc_match_no")
+        a.alu_ri("add", T_R10, 1)
+        a.jmp("__rt_exc_match_loop")
+        a.label("__rt_exc_match_yes")
+        a.mov_imm32(T_RAX, 1)
+        a.raw(b"\xC9")                          # leave
+        a.ret()
+        a.label("__rt_exc_match_no")
+        a.mov_imm32(T_RAX, 0)
+        a.raw(b"\xC9")
+        a.ret()
+
+        # __rt_exc_name_str → RAX = 新建 str（复制在飞异常的类型名）
+        a.label("__rt_exc_name_str")
+        a.push(self.rbp)
+        a.mov_rr(self.rbp, REG["rsp"])
+        a.sub_rsp(48)
+        a.lea_rip(T_R11, "__exc_ty")
+        a.load(REG["rcx"], T_R11, 0)
+        a.store(REG["rcx"], self.rbp, -8)       # src
+        a.lea_rip(T_R11, "__exc_tylen")
+        a.load(REG["rcx"], T_R11, 0)
+        a.store(REG["rcx"], self.rbp, -16)      # len
+        a.mov_imm32(T_RDX, TAG_STR)
+        a.call("__rt_gc_alloc")
+        a.store(REG["rax"], self.rbp, -24)      # dst
+        a.load(REG["rsi"], self.rbp, -8)
+        a.load(REG["rdi"], self.rbp, -24)
+        a.load(REG["rcx"], self.rbp, -16)
+        a.rep_movsb()
+        a.load(REG["rdi"], self.rbp, -24)
+        a.load(T_R9, self.rbp, -16)
+        a.xor_rr(T_R8, T_R8)
+        a.store_byte_idx(T_R8, REG["rdi"], T_R9, 1, 0)
+        a.load(REG["rax"], self.rbp, -24)
+        a.raw(b"\xC9")
+        a.ret()
+
+        # __rt_with_finish RCX=对象 RDX=异常标志 R8=收尾函数地址 R9=1 表示 __exit__
+        # 调收尾函数；异常在飞行中且收尾返回真就吞掉，否则重抛（depth 已在外层）。
+        a.label("__rt_with_finish")
+        a.push(self.rbp)
+        a.mov_rr(self.rbp, REG["rsp"])
+        a.sub_rsp(64)
+        a.store(REG["rcx"], self.rbp, -8)       # obj
+        a.store(REG["rdx"], self.rbp, -16)      # excf
+        a.store(REG["r8"], self.rbp, -24)       # fn
+        a.store(REG["r9"], self.rbp, -32)       # wants_t
+        t_nil = self._exc_uniq("__wf_t_nil")
+        t_have = self._exc_uniq("__wf_t_have")
+        w_done = self._exc_uniq("__wf_done_r")
+        a.xor_rr(REG["rdx"], REG["rdx"])        # t 默认 nil
+        a.load(T_R10, self.rbp, -16)
+        a.test_rr(T_R10, T_R10)
+        a.jcc("je", t_nil)
+        a.load(T_R10, self.rbp, -32)
+        a.test_rr(T_R10, T_R10)
+        a.jcc("je", t_nil)
+        a.call("__rt_exc_name_str")
+        a.mov_rr(REG["rdx"], REG["rax"])
+        a.jmp(t_have)
+        a.label(t_nil)
+        # 没有异常时 t 就是 nil：给堆串 "nil"，动态打印/格式化都按 nil 走
+        a.lea_rip(REG["rcx"], M_NIL)
+        a.call("__rt_str_new")
+        a.mov_rr(REG["rdx"], REG["rax"])
+        a.label(t_have)
+        a.load(REG["rcx"], self.rbp, -8)        # self
+        a.xor_rr(REG["r8"], REG["r8"])
+        a.xor_rr(REG["r9"], REG["r9"])
+        a.load(T_R11, self.rbp, -24)
+        a.call_rr(T_R11)
+        a.store(REG["rax"], self.rbp, -40)      # 收尾返回值
+        a.load(T_R10, self.rbp, -16)
+        a.test_rr(T_R10, T_R10)
+        a.jcc("je", w_done)
+        a.load(REG["rax"], self.rbp, -40)
+        a.test_rr(REG["rax"], REG["rax"])
+        a.jcc("jne", w_done)                    # 真值 → 吞掉异常
+        a.call("__rt_unwind")
+        a.label(w_done)
+        a.raw(b"\xC9")
+        a.ret()
 
     def _emit_divzero_trap(self):
         a = self.asm
         a.label("__rt_divzero_trap")
+        # 有 handler 时抛 DivisionByZero，否则维持原来的致命报错
+        a.lea_rip(T_RCX, self.pool.get("DivisionByZero"))
+        a.mov_imm32(T_RDX, len("DivisionByZero"))
+        a.lea_rip(T_R8, M_DIV_ZERO)
+        a.call("__rt_raise_exc")
         a.lea_rip(T_RCX, M_DIV_ZERO)
         a.call("__rt_abort")
 
@@ -1602,6 +2255,286 @@ class NativeEmitter:
         a.raw(b"\xC9")
         a.ret()
 
+    def _rt_repeat(self):
+        # RCX=str RDX=n：str × int 重复，结果在 GC 堆上。
+        # 与 c_runtime 的 rt_str_repeat 同一口径：n <= 0 或空串 → ""。
+        # 以前没有这条，`"ab" * 3` 会掉到整数乘法上，把指针当整数乘，静默给错数。
+        a = self.asm
+        a.label("__rt_repeat")
+        a.push(self.rbp)
+        a.mov_rr(self.rbp, REG["rsp"])
+        a.push(REG["rsi"])
+        a.push(REG["rdi"])
+        a.sub_rsp(80)
+        a.store(REG["rcx"], self.rbp, L1)          # str
+        a.store(REG["rdx"], self.rbp, L2)          # n
+        a.alu_ri("cmp", REG["rdx"], 0)
+        a.jcc("jle", "__rt_rep_empty")
+        a.call("__rt_strlen")                      # RCX 仍是 str → RAX = len
+        a.test_rr(REG["rax"], REG["rax"])
+        a.jcc("je", "__rt_rep_empty")
+        a.store(REG["rax"], self.rbp, L3)          # len
+        a.load(REG["r11"], self.rbp, L2)
+        a.imul_rr(REG["rax"], REG["r11"])
+        a.store(REG["rax"], self.rbp, L4)          # total = len * n
+        a.mov_rr(REG["rcx"], REG["rax"])
+        a.mov_imm32(REG["rdx"], TAG_STR)
+        a.call("__rt_gc_alloc")                    # RAX = 新用户区（内部已含 NUL 位）
+        a.store(REG["rax"], self.rbp, L6)          # newstr
+        a.store(REG["rax"], self.rbp, L5)          # cur 写指针
+        a.xor_rr(REG["r10"], REG["r10"])
+        a.store(REG["r10"], self.rbp, L7)          # k = 0
+        a.label("__rt_rep_loop")
+        a.load(REG["r10"], self.rbp, L7)
+        a.load(REG["r11"], self.rbp, L2)
+        a.alu_rr("cmp", REG["r10"], REG["r11"])
+        a.jcc("jge", "__rt_rep_done")
+        a.load(REG["rsi"], self.rbp, L1)
+        a.load(REG["rdi"], self.rbp, L5)
+        a.load(REG["rcx"], self.rbp, L3)
+        a.rep_movsb()                              # rdi 前进 len 字节
+        a.store(REG["rdi"], self.rbp, L5)
+        a.load(REG["r10"], self.rbp, L7)
+        a.alu_ri("add", REG["r10"], 1)
+        a.store(REG["r10"], self.rbp, L7)
+        a.jmp("__rt_rep_loop")
+        a.label("__rt_rep_done")
+        a.load(REG["rdi"], self.rbp, L6)
+        a.load(REG["r9"], self.rbp, L4)
+        a.xor_rr(REG["r8"], REG["r8"])
+        a.store_byte_idx(REG["r8"], REG["rdi"], REG["r9"], 1, 0)
+        a.load(REG["rax"], self.rbp, L6)
+        a.jmp("__rt_rep_out")
+        a.label("__rt_rep_empty")
+        a.mov_imm32(REG["rcx"], 1)
+        a.mov_imm32(REG["rdx"], TAG_STR)
+        a.call("__rt_gc_alloc")
+        a.xor_rr(REG["r10"], REG["r10"])
+        a.store_byte(REG["r10"], REG["rax"], 0)    # "" 的 NUL
+        a.label("__rt_rep_out")
+        a.add_rsp(80)
+        a.pop(REG["rdi"])
+        a.pop(REG["rsi"])
+        a.raw(b"\xC9")
+        a.ret()
+
+    def _rt_print_list(self):
+        # RCX=list RDX=kind（0=整数元素，1=字符串元素）：打印 "[a, b]"。
+        a = self.asm
+        a.label("__rt_print_list")
+        a.push(self.rbp)
+        a.mov_rr(self.rbp, REG["rsp"])
+        a.push(REG["rsi"])
+        a.push(REG["rdi"])
+        a.sub_rsp(128)
+        a.store(REG["rcx"], self.rbp, L1)          # list
+        a.store(REG["rdx"], self.rbp, L2)          # kind
+        a.lea_rip(REG["rcx"], self.pool.get("["))
+        a.mov_imm32(REG["rdx"], 1)
+        a.call("__rt_write")
+        a.load(REG["r9"], self.rbp, L1)
+        a.load(REG["r11"], REG["r9"], LIST_LEN)
+        a.store(REG["r11"], self.rbp, L4)          # len
+        a.xor_rr(REG["r10"], REG["r10"])
+        a.store(REG["r10"], self.rbp, L3)          # i = 0
+        a.label("__rt_pl_loop")
+        a.load(REG["r10"], self.rbp, L3)
+        a.load(REG["r11"], self.rbp, L4)
+        a.alu_rr("cmp", REG["r10"], REG["r11"])
+        a.jcc("jge", "__rt_pl_done")
+        a.test_rr(REG["r10"], REG["r10"])
+        a.jcc("je", "__rt_pl_nosep")
+        a.lea_rip(REG["rcx"], self.pool.get(", "))
+        a.mov_imm32(REG["rdx"], 2)
+        a.call("__rt_write")
+        a.label("__rt_pl_nosep")
+        a.load(REG["r9"], self.rbp, L1)
+        a.load(REG["rsi"], REG["r9"], LIST_ELEMS)
+        a.load(REG["r10"], self.rbp, L3)
+        a.shift_imm("shl", REG["r10"], 3)
+        a.load_idx(REG["rax"], REG["rsi"], REG["r10"], 1, 0)
+        a.store(REG["rax"], self.rbp, L5)          # 元素值
+        a.load(REG["rdx"], self.rbp, L2)
+        a.alu_ri("cmp", REG["rdx"], 1)
+        a.jcc("je", "__rt_pl_str")
+        a.test_rr(REG["rdx"], REG["rdx"])
+        a.jcc("jne", "__rt_pl_dyn")
+        a.load(REG["rcx"], self.rbp, L5)
+        a.lea_mem(REG["rdx"], self.rbp, -104)      # 数字缓冲（32 字节）
+        a.call("__rt_int_to_str")
+        a.lea_mem(REG["rcx"], self.rbp, -104)
+        a.mov_rr(REG["rdx"], REG["rax"])
+        a.call("__rt_write")
+        a.jmp("__rt_pl_next")
+        a.label("__rt_pl_dyn")
+        # kind=2：元素类型运行期才定，走 dyn_tostr 再按字符串长度写出
+        a.load(REG["rcx"], self.rbp, L5)
+        a.call("__rt_dyn_tostr")
+        a.store(REG["rax"], self.rbp, -112)        # 临时串（strlen 会破坏易失寄存器）
+        a.mov_rr(REG["rcx"], REG["rax"])
+        a.call("__rt_strlen")
+        a.mov_rr(REG["rdx"], REG["rax"])
+        a.load(REG["rcx"], self.rbp, -112)
+        a.call("__rt_write")
+        a.jmp("__rt_pl_next")
+        a.label("__rt_pl_str")
+        a.load(REG["rcx"], self.rbp, L5)
+        a.call("__rt_strlen")
+        a.mov_rr(REG["rdx"], REG["rax"])
+        a.load(REG["rcx"], self.rbp, L5)
+        a.call("__rt_write")
+        a.label("__rt_pl_next")
+        a.load(REG["r10"], self.rbp, L3)
+        a.alu_ri("add", REG["r10"], 1)
+        a.store(REG["r10"], self.rbp, L3)
+        a.jmp("__rt_pl_loop")
+        a.label("__rt_pl_done")
+        a.lea_rip(REG["rcx"], self.pool.get("]"))
+        a.mov_imm32(REG["rdx"], 1)
+        a.call("__rt_write")
+        a.add_rsp(128)
+        a.pop(REG["rdi"])
+        a.pop(REG["rsi"])
+        a.raw(b"\xC9")
+        a.ret()
+
+    def _rt_tostr_helpers(self):
+        # 字符串插值用：把整数/浮点直接格式化到 GC 堆上，不占函数帧缓冲。
+        # RCX=值（浮点传 bit 模式） → RAX=托管字符串。
+        a = self.asm
+        a.label("__rt_tostr_int")
+        a.push(self.rbp)
+        a.mov_rr(self.rbp, REG["rsp"])
+        a.sub_rsp(48)
+        a.store(REG["rcx"], self.rbp, L1)
+        a.mov_imm32(REG["rcx"], 32)
+        a.mov_imm32(REG["rdx"], TAG_STR)
+        a.call("__rt_gc_alloc")                    # RAX = 32 字节用户区
+        a.store(REG["rax"], self.rbp, L2)
+        a.load(REG["rcx"], self.rbp, L1)
+        a.mov_rr(REG["rdx"], REG["rax"])
+        a.call("__rt_int_to_str")                  # 写数字，RAX=长度
+        a.load(REG["rax"], self.rbp, L2)
+        a.add_rsp(48)
+        a.raw(b"\xC9")
+        a.ret()
+
+        a.label("__rt_tostr_float")
+        a.push(self.rbp)
+        a.mov_rr(self.rbp, REG["rsp"])
+        a.sub_rsp(48)
+        a.store(REG["rcx"], self.rbp, L1)
+        a.mov_imm32(REG["rcx"], 64)
+        a.mov_imm32(REG["rdx"], TAG_STR)
+        a.call("__rt_gc_alloc")
+        a.store(REG["rax"], self.rbp, L2)
+        a.load(REG["rcx"], self.rbp, L1)
+        a.mov_rr(REG["rdx"], REG["rax"])
+        a.call("__rt_dtoa")
+        a.load(REG["rax"], self.rbp, L2)
+        a.add_rsp(48)
+        a.raw(b"\xC9")
+        a.ret()
+
+    def _rt_list_concat(self):
+        # RCX=a RDX=b：列表拼接，结果在新列表里（元素按值复制）。
+        a = self.asm
+        a.label("__rt_list_concat")
+        a.push(self.rbp)
+        a.mov_rr(self.rbp, REG["rsp"])
+        a.push(REG["rsi"])
+        a.push(REG["rdi"])
+        a.sub_rsp(80)
+        a.store(REG["rcx"], self.rbp, L1)          # a
+        a.store(REG["rdx"], self.rbp, L2)          # b
+        a.load(REG["r11"], REG["rcx"], LIST_LEN)
+        a.store(REG["r11"], self.rbp, L3)          # alen
+        a.load(REG["r9"], REG["rdx"], LIST_LEN)
+        a.store(REG["r9"], self.rbp, L4)           # blen
+        a.alu_rr("add", REG["r11"], REG["r9"])
+        a.store(REG["r11"], self.rbp, L5)          # total
+        a.mov_rr(REG["rcx"], REG["r11"])
+        a.call("__rt_list_new")
+        a.store(REG["rax"], self.rbp, L6)          # 新列表
+        a.load(REG["rdi"], REG["rax"], LIST_ELEMS)  # 目标 elems
+        # 拷 a
+        a.load(REG["r9"], self.rbp, L1)
+        a.load(REG["rsi"], REG["r9"], LIST_ELEMS)
+        a.load(REG["rcx"], self.rbp, L3)
+        a.shift_imm("shl", REG["rcx"], 3)
+        a.rep_movsb()
+        # 拷 b（rdi 已被 rep_movsb 推到位）
+        a.load(REG["r9"], self.rbp, L2)
+        a.load(REG["rsi"], REG["r9"], LIST_ELEMS)
+        a.load(REG["rcx"], self.rbp, L4)
+        a.shift_imm("shl", REG["rcx"], 3)
+        a.rep_movsb()
+        a.load(REG["rax"], self.rbp, L6)
+        a.add_rsp(80)
+        a.pop(REG["rdi"])
+        a.pop(REG["rsi"])
+        a.raw(b"\xC9")
+        a.ret()
+
+    def _rt_list_repeat(self):
+        # RCX=list RDX=n：列表重复。与 c_runtime 的 rt_arr_repeat 同口径：
+        # n <= 0 或空表 → []；元素按值复制（每项 8 字节，指针也照搬）。
+        # 以前没有这条，`[1,2] * 2` 会掉到整数乘法上静默给 0。
+        a = self.asm
+        a.label("__rt_list_repeat")
+        a.push(self.rbp)
+        a.mov_rr(self.rbp, REG["rsp"])
+        a.push(REG["rsi"])
+        a.push(REG["rdi"])
+        a.sub_rsp(80)
+        a.store(REG["rcx"], self.rbp, L1)          # list
+        a.store(REG["rdx"], self.rbp, L2)          # n
+        a.load(REG["r11"], REG["rcx"], LIST_LEN)
+        a.store(REG["r11"], self.rbp, L3)          # len
+        a.alu_ri("cmp", REG["rdx"], 0)
+        a.jcc("jle", "__rt_lrep_empty")
+        a.test_rr(REG["r11"], REG["r11"])
+        a.jcc("je", "__rt_lrep_empty")
+        a.mov_rr(REG["rax"], REG["r11"])
+        a.load(REG["r10"], self.rbp, L2)
+        a.imul_rr(REG["rax"], REG["r10"])
+        a.store(REG["rax"], self.rbp, L4)          # total = len * n
+        a.mov_rr(REG["rcx"], REG["rax"])
+        a.call("__rt_list_new")                    # RAX = 新列表（LEN=CAP=total）
+        a.store(REG["rax"], self.rbp, L6)          # newlist
+        a.load(REG["r9"], REG["rax"], LIST_ELEMS)
+        a.store(REG["r9"], self.rbp, L5)           # cur 写指针
+        a.xor_rr(REG["r10"], REG["r10"])
+        a.store(REG["r10"], self.rbp, L7)          # k = 0
+        a.label("__rt_lrep_loop")
+        a.load(REG["r10"], self.rbp, L7)
+        a.load(REG["r11"], self.rbp, L2)
+        a.alu_rr("cmp", REG["r10"], REG["r11"])
+        a.jcc("jge", "__rt_lrep_done")
+        a.load(REG["r9"], self.rbp, L1)
+        a.load(REG["rsi"], REG["r9"], LIST_ELEMS)  # 源 elems
+        a.load(REG["rdi"], self.rbp, L5)
+        a.load(REG["rcx"], self.rbp, L3)
+        a.shift_imm("shl", REG["rcx"], 3)          # len * 8 字节
+        a.rep_movsb()
+        a.store(REG["rdi"], self.rbp, L5)
+        a.load(REG["r10"], self.rbp, L7)
+        a.alu_ri("add", REG["r10"], 1)
+        a.store(REG["r10"], self.rbp, L7)
+        a.jmp("__rt_lrep_loop")
+        a.label("__rt_lrep_done")
+        a.load(REG["rax"], self.rbp, L6)
+        a.jmp("__rt_lrep_out")
+        a.label("__rt_lrep_empty")
+        a.xor_rr(REG["rcx"], REG["rcx"])
+        a.call("__rt_list_new")
+        a.label("__rt_lrep_out")
+        a.add_rsp(80)
+        a.pop(REG["rdi"])
+        a.pop(REG["rsi"])
+        a.raw(b"\xC9")
+        a.ret()
+
     # ---------- 函数 ----------
     def _fn_label(self, name):
         return "__fn_" + name
@@ -1644,6 +2577,36 @@ class NativeEmitter:
                 a.load(REG["r10"], self.rbp, 16 + 8 * i)
                 self._store_to(p, REG["r10"], fn.name)
 
+        # 闭包调用：实参不足时用闭包对象里的默认值补槽
+        nd = int(getattr(fn, "ndefaults", 0) or 0)
+        if nd and not fn.is_method:
+            npar = len(fn.params)
+            skip_all = "__df_%s_0" % fn.name
+            a.lea_rip(T_R10, "__call_nargs")
+            a.load(T_R11, T_R10, 0)
+            a.test_rr(T_R11, T_R11)
+            a.jcc("je", skip_all)
+            for j in range(npar - nd, npar):
+                p = fn.params[j]
+                if p not in alloc:
+                    continue
+                if self.envs[fn.name].get(p) == T_FLOAT:
+                    continue          # 浮点默认值暂不走这条（未见用例）
+                skip = "__df_%s_%d" % (fn.name, j + 1)
+                a.lea_rip(T_R10, "__call_nargs")
+                a.load(T_R11, T_R10, 0)
+                a.alu_ri("sub", T_R11, 1)      # R11 = 实参个数
+                a.alu_ri("cmp", T_R11, j)
+                a.jcc("jg", skip)              # 实参个数 > j → 这一位已经给了
+                a.lea_rip(T_R10, "__env_cur")
+                a.load(T_R10, T_R10, 0)
+                # 默认值排在捕获值前面：第 j 个形参的默认值在 nd 块里的第
+                # (j - (npar - nd)) 个
+                a.load(T_R11, T_R10,
+                       self.CLOSURE_HDR + 8 * (j - (npar - nd)))
+                self._store_to(p, T_R11, fn.name)
+                a.label(skip)
+            a.label(skip_all)
         last_line = 0
         for ins in fn.body:
             if id(ins) in self.ffi_skip:
@@ -1712,6 +2675,8 @@ class NativeEmitter:
                     a.mov_rr(T_R10, T_RAX)
                 elif aa[1] == "-":
                     a.neg(T_R10)
+                elif aa[1] == "~":
+                    a.not_rr(T_R10)
                 self._store_to(aa[0], T_R10, fname)
         elif op == "JUMP":
             a.jmp("__lb_%s_%s" % (fname, aa[0]))
@@ -1746,6 +2711,690 @@ class NativeEmitter:
             self._emit_iter(ins, fname)
         elif op == "ITER_NEXT":
             self._emit_iter_next(ins, fname)
+        elif op == "TOSTR":
+            self._emit_tostr(ins, fn)
+        elif op == "CONCAT":
+            self._emit_concat(ins, fn)
+        elif op == "NEW":
+            self._emit_new(ins, fn)
+        elif op == "GETATTR":
+            self._emit_attrget(ins, fn)
+        elif op == "SETATTR":
+            self._emit_attrset(ins, fn)
+        elif op == "SUPERCALL":
+            self._emit_supercall(ins, fn)
+        elif op == "TRY_BEGIN":
+            self._emit_try_begin(ins, fname)
+        elif op == "TRY_END":
+            self._emit_try_end(ins, fname)
+        elif op == "CATCH_BEGIN":
+            self._emit_catch_begin(ins, fname)
+        elif op == "ERR_MATCH":
+            self._emit_err_match(ins, fname)
+        elif op == "CATCH_END":
+            pass
+        elif op == "TRY_CLOSE":
+            self._emit_try_close(ins, fname)
+        elif op == "RAISE":
+            self._emit_raise(ins, fn)
+        elif op == "MKCLOSURE":
+            self._emit_mkclosure(ins, fname)
+        elif op == "CAPGET":
+            self._emit_capget(ins, fn)
+        elif op == "CALLVAL":
+            self._emit_callval(ins, fname)
+        elif op == "WITH_ENTER":
+            self._emit_with_enter(ins, fname)
+        elif op == "WITH_FINISH":
+            self._emit_with_finish(ins, fname)
+
+    # ---------- 函数值（闭包） ----------
+    # 闭包对象用户区布局：+0 函数地址  +8 形参个数  +16 默认值个数
+    #                     +24 捕获值...   末尾 默认值...
+    CLOSURE_HDR = 24
+
+    def _emit_mkclosure(self, ins, fname):
+        a = self.asm
+        aa = ins.args
+        dst = aa[0]
+        fname_lit = aa[1]
+        if not (isinstance(fname_lit, Lit) and isinstance(fname_lit.value, str)):
+            raise ImporException("BackendError",
+                                 "闭包目标名字必须是常量（第 %s 行）" % ins.lineno,
+                                 ins.lineno)
+        target = self._fn_label(fname_lit.value)
+        nparams = aa[2].value if isinstance(aa[2], Lit) else 0
+        ndef = aa[3].value if isinstance(aa[3], Lit) else 0
+        rest = list(aa[4:])
+        # 参数顺序：默认值在前、捕获值在后（与 CAPGET / 补默认值的偏移一致）
+        defs = rest[:ndef]
+        caps = rest[ndef:]
+        size = self.CLOSURE_HDR + 8 * (len(caps) + len(defs))
+        a.mov_imm32(T_RCX, size)
+        a.mov_imm32(T_RDX, TAG_RAW)
+        a.call("__rt_gc_alloc")                 # RAX = 用户区
+        a.mov_rr(T_R10, T_RAX)                  # R10 作闭包基址
+        a.lea_label(T_R11, target)
+        a.store(T_R11, T_R10, 0)
+        a.mov_imm32(T_R11, nparams)
+        a.store(T_R11, T_R10, 8)
+        a.mov_imm32(T_R11, ndef)
+        a.store(T_R11, T_R10, 16)
+        for i, v in enumerate(defs + caps):
+            self._load_operand(v, T_R11, fname)
+            a.store(T_R11, T_R10, self.CLOSURE_HDR + 8 * i)
+        self._store_to(dst, T_R10, fname)
+
+    def _emit_capget(self, ins, fn):
+        """CAPGET dst, k：从 __env_cur 指向的闭包里取第 k 个捕获值。
+
+        环境布局：+24 起先是尾部默认值（ndefaults 个），再是捕获值。
+        """
+        a = self.asm
+        dst, k = ins.args[0], ins.args[1]
+        if isinstance(k, Lit):
+            k = k.value
+        nd = int(getattr(fn, "ndefaults", 0) or 0)
+        a.lea_rip(T_R10, "__env_cur")
+        a.load(T_R10, T_R10, 0)
+        a.load(T_R11, T_R10, self.CLOSURE_HDR + 8 * (nd + k))
+        self._store_to(dst, T_R11, fn.name)
+
+    def _emit_callval(self, ins, fname):
+        """CALLVAL dst, f, args...：闭包对象里的函数地址间接调用。
+
+        闭包环境走全局 __env_cur：调用前保存旧值、换成新闭包，返回后再还原，
+        这样被调方（含顶层函数当值用）都不需要多一个隐藏形参。
+        """
+        a = self.asm
+        aa = ins.args
+        dst, fobj = aa[0], aa[1]
+        argvals = aa[2:]
+        nstack = max(0, len(argvals) - 4)
+        # shadow32 + 栈参数 + env 槽 + nargs 槽，16 对齐
+        extra = _align16(56 + 8 * nstack)
+        env_off = 32 + 8 * nstack
+        narg_off = env_off + 8
+        a.sub_rsp(extra)
+        # 保存旧环境
+        a.lea_rip(T_R10, "__env_cur")
+        a.load(T_R11, T_R10, 0)
+        a.store(T_R11, REG["rsp"], env_off)
+        # 保存旧 __call_nargs，写成本次实参个数+1（被调方据此补默认值）
+        a.lea_rip(T_R11, "__call_nargs")
+        a.load(REG["r9"], T_R11, 0)
+        a.store(REG["r9"], REG["rsp"], narg_off)
+        a.mov_imm32(REG["r9"], len(argvals) + 1)
+        a.store(REG["r9"], T_R11, 0)
+        # 新环境 = 闭包
+        self._load_operand(fobj, T_R11, fname)
+        a.store(T_R11, T_R10, 0)
+        arg_regs = [REG["rcx"], REG["rdx"], REG["r8"], REG["r9"]]
+        for i, x in enumerate(argvals):
+            if self._operand_type(x, fname) == T_FLOAT:
+                if i < 4:
+                    self._load_float_operand(x, i, fname)
+                else:
+                    self._load_float_operand(x, XMM5, fname)
+                    a.movq_rr_xmm(T_R10, XMM5)
+                    a.store(T_R10, REG["rsp"], 32 + 8 * (i - 4))
+            else:
+                self._load_operand(x, T_R10, fname)
+                if i < 4:
+                    a.mov_rr(arg_regs[i], T_R10)
+                else:
+                    a.store(T_R10, REG["rsp"], 32 + 8 * (i - 4))
+        # 实参摆好后取函数地址，避免装载过程覆盖参数寄存器
+        a.lea_rip(T_R10, "__env_cur")
+        a.load(T_R10, T_R10, 0)
+        a.load(T_R11, T_R10, 0)
+        a.call_rr(T_R11)
+        # 还原环境与 __call_nargs
+        a.lea_rip(T_R10, "__env_cur")
+        a.load(T_R11, REG["rsp"], env_off)
+        a.store(T_R11, T_R10, 0)
+        a.lea_rip(T_R10, "__call_nargs")
+        a.load(T_R11, REG["rsp"], narg_off)
+        a.store(T_R11, T_R10, 0)
+        a.add_rsp(extra)
+        self._store_to(dst, T_RAX, fname)
+
+    def _rt_ffi(self):
+        """运行时 FFI：__rt_ffi_call(RCX=DLL 句柄, RDX=函数名 cstr, R8=实参列表)。
+
+        只做整数/字符串两种口径：静态串与托管串本体都是 NUL 结尾的 cstr，
+        所以参数值原样传；返回值按 32 位有符号数符号扩展。
+        """
+        a = self.asm
+        a.label("__rt_ffi_call")
+        a.push(self.rbp)
+        a.mov_rr(self.rbp, REG["rsp"])
+        a.sub_rsp(96)
+        a.store(REG["rcx"], self.rbp, -8)    # 句柄
+        a.store(REG["rdx"], self.rbp, -16)   # 名字
+        a.store(REG["r8"], self.rbp, -24)    # 实参列表
+        a.load(T_RCX, self.rbp, -8)
+        a.load(T_RDX, self.rbp, -16)
+        a.call_rip("GetProcAddress")
+        a.test_rr(T_RAX, T_RAX)
+        a.jcc("jne", "__ffi_ok")
+        a.lea_rip(T_RCX, self.pool.get("ffi: 找不到函数"))
+        a.call("__rt_abort")
+        a.label("__ffi_ok")
+        a.store(T_RAX, self.rbp, -32)        # 函数地址
+        # 前 4 个实参（缺省 0）
+        for i, off in ((0, -40), (1, -48), (2, -56), (3, -64)):
+            a.load(T_RCX, self.rbp, -24)
+            a.mov_imm32(T_RDX, i)
+            a.call("__rt_list_mget")
+            a.store(T_RAX, self.rbp, off)
+        a.load(T_RCX, self.rbp, -40)
+        a.load(T_RDX, self.rbp, -48)
+        a.load(T_R8, self.rbp, -56)
+        a.load(T_R9, self.rbp, -64)
+        a.load(T_RAX, self.rbp, -32)
+        a.call_rr(T_RAX)
+        a.shift_imm("shl", T_RAX, 32)        # int32 返回值符号扩展
+        a.shift_imm("sar", T_RAX, 32)
+        a.mov_rr(REG["rsp"], self.rbp)
+        a.pop(self.rbp)
+        a.ret()
+
+    def _rt_modules(self):
+        """模块对象运行时。
+
+        模块 = 带 "__modname__" 键的字典（键值是模块名静态串），所以模块
+        对象的成员读写全部复用字典助手；同名模块在建表时按名字常量地址去重，
+        保证 `m == m` 之类的身份比较成立。
+        """
+        a = self.asm
+        key = self.pool.get("__modname__")
+        left = self.pool.get("<Impor 模块 ")
+        right = self.pool.get(">")
+
+        # __rt_mod_marker(RCX=值) -> RAX=1/0：是不是模块对象
+        a.label("__rt_mod_marker")
+        a.push(self.rbp)
+        a.mov_rr(self.rbp, REG["rsp"])
+        a.sub_rsp(48)
+        a.test_rr(REG["rcx"], REG["rcx"])
+        a.jcc("je", "__mm_no")
+        a.mov_imm32(T_R11, 0x10000)          # 小于它的值不是堆指针
+        a.alu_rr("cmp", REG["rcx"], T_R11)
+        a.jcc("jl", "__mm_no")     # 有符号比较：-1 之类负值也算非指针
+        a.load(T_R11, REG["rcx"], -8)        # 块头 tag
+        a.alu_ri("cmp", T_R11, 3)            # TAG_DICT
+        a.jcc("jne", "__mm_no")
+        a.lea_rip(T_RDX, key)
+        a.xor_rr(T_R8, T_R8)
+        a.call("__rt_dict_get_or")
+        a.test_rr(T_RAX, T_RAX)
+        a.jcc("je", "__mm_no")
+        a.mov_imm32(T_RAX, 1)
+        a.jmp("__mm_out")
+        a.label("__mm_no")
+        a.xor_rr(T_RAX, T_RAX)
+        a.label("__mm_out")
+        a.mov_rr(REG["rsp"], self.rbp)
+        a.pop(self.rbp)
+        a.ret()
+
+        # __rt_module_new(RCX=模块名静态串, R8=成员字典) -> RAX=模块对象
+        a.label("__rt_module_new")
+        a.push(self.rbp)
+        a.mov_rr(self.rbp, REG["rsp"])
+        a.sub_rsp(96)
+        a.store(REG["rcx"], self.rbp, -8)    # 名字
+        a.store(REG["r8"], self.rbp, -16)    # 字典
+        a.lea_rip(T_R9, "__mod_tab")
+        a.lea_rip(T_R11, "__mod_cnt")
+        a.load(T_R11, T_R11, 0)
+        a.xor_rr(T_RDX, T_RDX)               # i
+        a.label("__mn_scan")
+        a.alu_rr("cmp", T_RDX, T_R11)
+        a.jcc("jge", "__mn_miss")
+        a.mov_rr(T_RAX, T_RDX)
+        a.shift_imm("shl", T_RAX, 5)         # i*32
+        a.alu_rr("add", T_RAX, T_R9)
+        a.load(T_RCX, T_RAX, 0)
+        a.load(T_R8, self.rbp, -8)
+        a.alu_rr("cmp", T_RCX, T_R8)
+        a.jcc("je", "__mn_hit")
+        a.alu_ri("add", T_RDX, 1)
+        a.jmp("__mn_scan")
+        a.label("__mn_hit")
+        a.load(T_RAX, T_RAX, 16)
+        a.jmp("__mn_out")
+        a.label("__mn_miss")
+        # 打上模块标记
+        a.load(T_RCX, self.rbp, -16)
+        a.lea_rip(T_RDX, key)
+        a.load(T_R8, self.rbp, -8)
+        a.call("__rt_dict_store")
+        # 记进缓存表（r9 / r11 是易失寄存器，call 之后要重新装）
+        a.lea_rip(T_R9, "__mod_tab")
+        a.lea_rip(T_R11, "__mod_cnt")
+        a.load(T_R11, T_R11, 0)
+        a.mov_rr(T_RAX, T_R11)
+        a.shift_imm("shl", T_RAX, 5)
+        a.alu_rr("add", T_RAX, T_R9)
+        a.load(T_R8, self.rbp, -8)
+        a.store(T_R8, T_RAX, 0)
+        a.load(T_R8, self.rbp, -16)
+        a.store(T_R8, T_RAX, 16)
+        a.alu_ri("add", T_R11, 1)
+        a.lea_rip(T_R10, "__mod_cnt")
+        a.store(T_R11, T_R10, 0)
+        a.load(T_RAX, self.rbp, -16)
+        a.label("__mn_out")
+        a.mov_rr(REG["rsp"], self.rbp)
+        a.pop(self.rbp)
+        a.ret()
+
+        # __rt_mod_print(RCX=模块)：<Impor 模块 NAME>
+        a.label("__rt_mod_print")
+        a.push(self.rbp)
+        a.mov_rr(self.rbp, REG["rsp"])
+        a.sub_rsp(48)
+        a.store(REG["rcx"], self.rbp, -8)
+        a.lea_rip(T_RCX, left)
+        a.mov_imm32(T_RDX, len("<Impor 模块 ".encode("utf-8")))
+        a.call("__rt_write")
+        a.load(T_RCX, self.rbp, -8)
+        a.lea_rip(T_RDX, key)
+        a.xor_rr(T_R8, T_R8)
+        a.call("__rt_dict_get_or")
+        a.store(T_RAX, self.rbp, -16)
+        a.mov_rr(T_RCX, T_RAX)
+        a.call("__rt_strlen")
+        a.mov_rr(T_RDX, T_RAX)
+        a.load(T_RCX, self.rbp, -16)
+        a.call("__rt_write")
+        a.lea_rip(T_RCX, right)
+        a.mov_imm32(T_RDX, 1)
+        a.call("__rt_write")
+        a.mov_rr(REG["rsp"], self.rbp)
+        a.pop(self.rbp)
+        a.ret()
+
+        # __rt_mod_call(RCX=模块, RDX=成员名, R9=&实参缓冲, [rsp+32]=实参个数)
+        a.label("__rt_mod_call")
+        a.push(self.rbp)
+        a.mov_rr(self.rbp, REG["rsp"])
+        a.sub_rsp(176)
+        a.store(REG["rcx"], self.rbp, -40)   # 模块
+        a.store(REG["rdx"], self.rbp, -48)   # 成员名
+        a.store(REG["r9"], self.rbp, -56)    # 实参缓冲
+        a.load(T_RAX, self.rbp, 48)          # 第 5 个实参：个数
+        a.store(T_RAX, self.rbp, -64)
+        a.load(T_RCX, self.rbp, -40)
+        a.load(T_RDX, self.rbp, -48)
+        a.xor_rr(T_R8, T_R8)
+        a.call("__rt_dict_get_or")
+        a.test_rr(T_RAX, T_RAX)
+        a.jcc("je", "__mc_bad")
+        a.store(T_RAX, self.rbp, -72)        # 闭包
+        # 换环境
+        a.lea_rip(T_R10, "__env_cur")
+        a.load(T_R11, T_R10, 0)
+        a.store(T_R11, self.rbp, -80)
+        a.store(T_RAX, T_R10, 0)
+        # 实参个数
+        a.lea_rip(T_R11, "__call_nargs")
+        a.load(T_R10, T_R11, 0)
+        a.store(T_R10, self.rbp, -88)
+        a.load(T_RAX, self.rbp, -64)
+        a.alu_ri("add", T_RAX, 1)
+        a.store(T_RAX, T_R11, 0)
+        # 前 4 个实参进寄存器
+        a.load(T_R9, self.rbp, -56)
+        a.load(T_RCX, T_R9, 0)
+        a.load(T_RDX, T_R9, 8)
+        a.load(T_R8, T_R9, 16)
+        a.load(T_R9, T_R9, 24)
+        a.load(T_RAX, self.rbp, -72)
+        a.load(T_R11, T_RAX, 0)
+        a.call_rr(T_R11)
+        # 还原
+        a.lea_rip(T_R10, "__env_cur")
+        a.load(T_R11, self.rbp, -80)
+        a.store(T_R11, T_R10, 0)
+        a.lea_rip(T_R10, "__call_nargs")
+        a.load(T_R11, self.rbp, -88)
+        a.store(T_R11, T_R10, 0)
+        a.mov_rr(REG["rsp"], self.rbp)
+        a.pop(self.rbp)
+        a.ret()
+        a.label("__mc_bad")
+        a.lea_rip(T_RCX, self.pool.get("key"))
+        a.call("__rt_abort")
+
+    def _emit_with_enter(self, ins, fname):
+        """WITH_ENTER dst, obj：有 __enter__ 就调它，否则绑定对象本身。"""
+        a = self.asm
+        dst, obj = ins.args[0], ins.args[1]
+        cls = self._class_of(obj, fname)
+        lbl = self._method_label(cls, "__enter__") if cls else None
+        if lbl is None:
+            self._load_operand(obj, T_RAX, fname)
+            self._store_to(dst, T_RAX, fname)
+            return
+        self._emit_direct_call(lbl, [obj], fname)
+        self._store_to(dst, T_RAX, fname)
+
+    def _emit_with_finish(self, ins, fname):
+        """WITH_FINISH obj, excf：调 __exit__ 或 close，并按返回值决定吞/重抛。"""
+        a = self.asm
+        obj, excf = ins.args[0], ins.args[1]
+        cls = self._class_of(obj, fname)
+        exit_lbl = self._method_label(cls, "__exit__") if cls else None
+        wants_t = 0
+        if exit_lbl is not None:
+            wants_t = 1
+        else:
+            exit_lbl = self._method_label(cls, "close") if cls else None
+        done = self._exc_uniq("__wf_done")
+        if exit_lbl is None:
+            # 没有收尾方法：异常在飞行中就原样重抛
+            self._load_operand(excf, T_RAX, fname)
+            a.test_rr(T_RAX, T_RAX)
+            a.jcc("je", done)
+            a.call("__rt_unwind")
+            a.label(done)
+            return
+        self._load_operand(excf, T_RDX, fname)
+        self._load_operand(obj, T_RCX, fname)
+        a.lea_label(T_R8, self._fn_label(exit_lbl))
+        a.mov_imm32(T_R9, wants_t)
+        a.call("__rt_with_finish")
+        a.label(done)
+
+
+    # ---------- 异常：handler 栈 + 手工展开 ----------
+    def _exc_uniq(self, prefix):
+        """异常相关局部标签的唯一名字。"""
+        self._exc_seq = getattr(self, "_exc_seq", 0) + 1
+        return "%s_%d" % (prefix, self._exc_seq)
+
+    def _exc_debug(self, text):
+        """IMPOR_EXC_DEBUG=1 时在异常路径上打标记，便于定位崩溃点。"""
+        if not os.environ.get("IMPOR_EXC_DEBUG"):
+            return
+        a = self.asm
+        a.lea_rip(T_RCX, self.pool.get(text))
+        a.mov_imm32(T_RDX, len(text.encode("utf-8")))
+        a.call("__rt_write")
+
+    def _exc_rec_addr(self, depth_in_rax):
+        """RAX=depth → R10=记录地址（__exc_stack + depth*EXC_REC）。"""
+        a = self.asm
+        a.mov_imm32(T_RCX, EXC_REC)
+        a.imul_rr(T_RAX, T_RCX)
+        a.lea_rip(T_R10, "__exc_stack")
+        a.alu_rr("add", T_R10, T_RAX)
+
+    def _emit_try_begin(self, ins, fname):
+        a = self.asm
+        tag, catch_lit, fin_lit, rh = ins.args[:4]
+        catch_name = catch_lit.value if isinstance(catch_lit, Lit) else None
+        fin_name = fin_lit.value if isinstance(fin_lit, Lit) else None
+        a.lea_rip(T_R11, "__exc_depth")
+        a.load(T_RAX, T_R11, 0)
+        self._exc_rec_addr(REG["rax"])
+        a.mov_rr(T_RCX, REG["rsp"])
+        a.store(T_RCX, T_R10, 0)              # 进入 try 时的 rsp
+        a.store(self.rbp, T_R10, 8)           # 进入 try 时的 rbp
+        if catch_name:
+            a.lea_label(T_RCX, "__lb_%s_%s" % (fname, catch_name))
+        else:
+            a.mov_imm32(T_RCX, 0)
+        a.store(T_RCX, T_R10, 16)             # catch 落点（0 = 只带 finally）
+        if fin_name:
+            a.lea_label(T_RCX, "__lb_%s_%s" % (fname, fin_name))
+        else:
+            a.mov_imm32(T_RCX, 0)
+        a.store(T_RCX, T_R10, 24)             # finally 落点
+        for i, r in enumerate(REAL_REGS):     # 保留寄存器快照（跨帧展开时还原）
+            a.store(r, T_R10, 32 + 8 * i)
+        a.lea_rip(T_R11, "__exc_depth")
+        a.load(T_RAX, T_R11, 0)
+        a.alu_ri("add", T_RAX, 1)
+        a.store(T_RAX, T_R11, 0)
+
+    def _emit_try_end(self, ins, fname):
+        a = self.asm
+        a.lea_rip(T_R11, "__exc_depth")
+        a.load(T_RAX, T_R11, 0)
+        a.alu_ri("sub", T_RAX, 1)
+        a.store(T_RAX, T_R11, 0)
+        self._exc_rec_addr(REG["rax"])
+        a.load(T_RCX, T_R10, 24)              # 正常出口：跳到 finally 标签
+        skip = self._exc_uniq("__exc_try_end_skip")
+        a.test_rr(T_RCX, T_RCX)
+        a.jcc("je", skip)
+        a.jmp_rr(T_RCX)
+        a.label(skip)
+
+    def _emit_catch_begin(self, ins, fname):
+        a = self.asm
+        errvar = ins.args[1]
+        self._exc_debug("[C]")
+        a.lea_rip(T_R11, "__exc_msg")
+        a.load(T_R10, T_R11, 0)
+        self._store_to(errvar, T_R10, fname)
+
+    def _emit_err_match(self, ins, fname):
+        a = self.asm
+        dst, ty_lit = ins.args[0], ins.args[1]
+        name = ty_lit.value if isinstance(ty_lit, Lit) else str(ty_lit)
+        a.lea_rip(T_RCX, self.pool.get(name))
+        a.mov_imm32(T_RDX, len(name.encode("utf-8")))
+        a.call("__rt_exc_match")
+        self._store_to(dst, REG["rax"], fname)
+
+    def _emit_try_close(self, ins, fname):
+        a = self.asm
+        rh = ins.args[1]
+        skip = self._exc_uniq("__exc_close_skip")
+        self._load_operand(rh, T_R10, fname)
+        a.test_rr(T_R10, T_R10)
+        a.jcc("je", skip)
+        a.call("__rt_unwind")
+        a.label(skip)
+
+    def _emit_raise(self, ins, fn):
+        a = self.asm
+        ty, msg = ins.args[0], ins.args[1]
+        name = ty.value if isinstance(ty, Lit) else str(ty)
+        a.lea_rip(T_RCX, self.pool.get(name))
+        a.mov_imm32(T_RDX, len(name.encode("utf-8")))
+        self._load_operand(msg, T_R8, fn.name)
+        a.call("__rt_raise")
+
+    # ---------- 对象：NEW / 属性读写 / super ----------
+    def _emit_new(self, ins, fn):
+        a = self.asm
+        aa = ins.args
+        dst, cls_lit = aa[0], aa[1]
+        cls = cls_lit.value if isinstance(cls_lit, Lit) else None
+        info = self.class_info.get(cls) if cls else None
+        if info is None:
+            raise ImporException(
+                "BackendError",
+                "原生后端不认识的类 %s（第 %s 行）；请改用 `impor run`"
+                % (cls, ins.lineno), ins.lineno)
+        nfields = len(info["fields"])
+        # 实例就是一个"长度 = 字段数"的列表：字段值住在 elems 里，
+        # GC 的 list 遍历天然会把字段里的对象标活，不需要新增 tag。
+        a.mov_imm32(T_RCX, max(nfields, 1))
+        a.call("__rt_list_new")
+        self._store_to(dst, T_RAX, fn.name)
+        # 字段默认值（类体的 set self.x = ...）：先基类再本类，保证继承字段有值
+        chain = []
+        cur, seen = cls, 0
+        while cur and seen < 32:
+            chain.append(cur)
+            info2 = self.class_info.get(cur)
+            cur = info2["base"] if info2 else None
+            seen += 1
+        for name in reversed(chain):
+            init_name = "%s$fields" % name
+            if init_name in self.fnset:
+                self._load_operand(dst, T_RCX, fn.name)
+                a.call(self._fn_label(init_name))
+        args = list(aa[2:])
+        if not args:
+            return
+        ctor = self._method_label(cls, "__init__")
+        if ctor:
+            self._emit_direct_call(ctor, [dst] + args, fn.name)
+            return
+        # struct 式构造：实参按字段顺序落值
+        for i, x in enumerate(args):
+            if i >= nfields:
+                break
+            self._load_operand(x, T_R8, fn.name)
+            self._load_operand(dst, T_R10, fn.name)
+            a.load(REG["rsi"], T_R10, LIST_ELEMS)
+            a.mov_imm32(T_R9, 8 * i)
+            a.store_idx(T_R8, REG["rsi"], T_R9, 1, 0)
+
+    def _emit_direct_call(self, callee_label, argvals, fname):
+        """按 Win64 约定（RCX/RDX/R8/R9 + 栈）调用一个已知函数名/标签。"""
+        a = self.asm
+        arg_regs = [REG["rcx"], REG["rdx"], REG["r8"], REG["r9"]]
+        for i, x in enumerate(argvals):
+            is_fp = self._operand_type(x, fname) == T_FLOAT
+            if is_fp:
+                if i < 4:
+                    self._load_float_operand(x, i, fname)
+                else:
+                    self._load_float_operand(x, XMM5, fname)
+                    a.movq_rr_xmm(T_R10, XMM5)
+                    a.store(T_R10, REG["rsp"], 32 + 8 * (i - 4))
+            else:
+                self._load_operand(x, REG["r10"], fname)
+                if i < 4:
+                    a.mov_rr(arg_regs[i], REG["r10"])
+                else:
+                    a.store(REG["r10"], REG["rsp"], 32 + 8 * (i - 4))
+        if callee_label.startswith("__fn_"):
+            a.call(callee_label)
+        else:
+            a.call(self._fn_label(callee_label))
+
+    def _emit_attrget(self, ins, fn):
+        a = self.asm
+        dst, obj, attr_lit = ins.args
+        cls = self._class_of(obj, fn.name)
+        idx = self._field_index(cls, attr_lit.value) if cls else None
+        if idx is None and attr_lit.value == "msg" \
+                and self._operand_type(obj, fn.name) in (T_STR, T_UNKNOWN):
+            # 异常值在原生后端就是消息字符串，e.msg 直接取它本身
+            self._load_operand(obj, T_R10, fn.name)
+            self._store_to(dst, T_R10, fn.name)
+            return
+        if idx is None:
+            # 模块对象（以及普通字典）的成员：运行期按键取
+            self._load_operand(obj, T_RCX, fn.name)
+            a.lea_rip(T_RDX, self.pool.get(attr_lit.value))
+            a.xor_rr(T_R8, T_R8)
+            a.call("__rt_dict_get_or")
+            self._store_to(dst, T_RAX, fn.name)
+            return
+        self._load_operand(obj, T_R10, fn.name)
+        a.load(REG["rsi"], T_R10, LIST_ELEMS)
+        a.mov_imm32(T_R9, 8 * idx)
+        a.load_idx(T_RAX, REG["rsi"], T_R9, 1, 0)
+        self._store_to(dst, T_RAX, fn.name)
+
+    def _emit_attrset(self, ins, fn):
+        a = self.asm
+        obj, attr_lit, val = ins.args
+        cls = self._class_of(obj, fn.name)
+        idx = self._field_index(cls, attr_lit.value) if cls else None
+        if idx is None:
+            raise ImporException(
+                "BackendError",
+                "原生后端无法静态确定 %s.%s 的字段位置（第 %s 行）；请改用 `impor run`"
+                % (cls or "?", attr_lit.value, ins.lineno), ins.lineno)
+        self._load_operand(val, T_R8, fn.name)
+        self._load_operand(obj, T_R10, fn.name)
+        a.load(REG["rsi"], T_R10, LIST_ELEMS)
+        a.mov_imm32(T_R9, 8 * idx)
+        a.store_idx(T_R8, REG["rsi"], T_R9, 1, 0)
+
+    def _emit_supercall(self, ins, fn):
+        aa = ins.args
+        dst, cur_cls_lit, method_lit = aa[0], aa[1], aa[2]
+        cur = cur_cls_lit.value if isinstance(cur_cls_lit, Lit) else None
+        info = self.class_info.get(cur) if cur else None
+        label = self._method_label(info["base"], method_lit.value) if info else None
+        if label is None:
+            raise ImporException(
+                "BackendError",
+                "原生后端找不到 super().%s()（第 %s 行）；请改用 `impor run`"
+                % (method_lit.value, ins.lineno), ins.lineno)
+        self_op = fn.params[0] if fn.params else None
+        self._emit_direct_call(label, [self_op] + list(aa[3:]), fn.name)
+        self._store_to(dst, T_RAX, fn.name)
+
+    # ---------- 字符串插值 ----------
+    def _emit_tostr(self, ins, fn):
+        a = self.asm
+        dst, x = ins.args[0], ins.args[1]
+        xt = self._operand_type(x, fn.name)
+        if xt == T_STR:
+            self._load_operand(x, T_R10, fn.name)
+            self._store_to(dst, T_R10, fn.name)
+        elif xt == T_BOOL:
+            n = self._b_n
+            self._b_n += 1
+            self._load_operand(x, T_R10, fn.name)
+            a.test_rr(T_R10, T_R10)
+            a.jcc("je", "__ts_f_%d" % n)
+            a.lea_rip(T_RAX, self.pool.get("True"))
+            a.jmp("__ts_m_%d" % n)
+            a.label("__ts_f_%d" % n)
+            a.lea_rip(T_RAX, self.pool.get("False"))
+            a.label("__ts_m_%d" % n)
+            self._store_to(dst, T_RAX, fn.name)
+        elif xt == T_FLOAT:
+            self._load_float_operand(x, XMM0, fn.name)
+            a.movq_rr_xmm(T_RCX, XMM0)
+            a.call("__rt_tostr_float")
+            self._store_to(dst, T_RAX, fn.name)
+        else:
+            # 静态类型不明：运行时看它是不是托管字符串，再决定格式化方式
+            if xt == T_UNKNOWN:
+                self._load_operand(x, T_RCX, fn.name)
+                a.call("__rt_dyn_tostr")
+                self._store_to(dst, T_RAX, fn.name)
+                self.envs[fn.name][dst] = T_STR
+                return
+            self._load_operand(x, T_RCX, fn.name)
+            a.call("__rt_tostr_int")
+            self._store_to(dst, T_RAX, fn.name)
+        self.envs[fn.name][dst] = T_STR
+
+    def _emit_concat(self, ins, fn):
+        a = self.asm
+        dst, parts = ins.args[0], list(ins.args[1:])
+        parts = [p for p in parts
+                 if not (isinstance(p, Lit) and p.value == "")]
+        if not parts:
+            a.lea_rip(T_RAX, self.pool.get(""))
+            self._store_to(dst, T_RAX, fn.name)
+            self.envs[fn.name][dst] = T_STR
+            return
+        self._load_operand(parts[0], T_RCX, fn.name)
+        for p in parts[1:]:
+            self._store_to(dst, T_RCX, fn.name)     # 中间结果先落槽，避免被 load 覆盖
+            self._load_operand(p, T_RDX, fn.name)
+            a.call("__rt_concat")
+            a.mov_rr(T_RCX, T_RAX)
+        self._store_to(dst, T_RCX, fn.name)
+        self.envs[fn.name][dst] = T_STR
 
     # ---------- 容器指令 ----------
     def _emit_list(self, ins, fname):
@@ -1812,16 +3461,76 @@ class NativeEmitter:
         dst, obj, method_lit, margs = (
             ins.args[0], ins.args[1], ins.args[2], ins.args[3:])
         method = method_lit.value
+        cls = self._class_of(obj, fname)
+        if cls:
+            label = self._method_label(cls, method)
+            if label is None:
+                raise ImporException(
+                    "BackendError",
+                    "原生后端在类 %s 上找不到方法 %s（第 %s 行）；请改用 `impor run`"
+                    % (cls, method, ins.lineno), ins.lineno)
+            self._emit_direct_call(label, [obj] + list(margs), fname)
+            self._store_to(dst, T_RAX, fname)
+            return
         if method == "append":
             self._load_operand(obj, T_RCX, fname)
             self._load_operand(margs[0], T_RDX, fname)
             a.call("__rt_list_append")
             self._store_to(dst, T_RAX, fname)
-        else:
-            raise ImporException(
-                "BackendError",
-                "原生后端暂不支持列表方法 %s（第 %s 行）；请改用 `impor run`"
-                % (method, ins.lineno), ins.lineno)
+            return
+        if method == "get":
+            if self._operand_type(obj, fname) == T_DICT:
+                self._load_operand(obj, T_RCX, fname)
+                self._load_operand(margs[0], T_RDX, fname)
+                if len(margs) > 1:
+                    self._load_operand(margs[1], T_R8, fname)
+                else:
+                    a.xor_rr(T_R8, T_R8)          # 未命中给 nil(0)
+                a.call("__rt_dict_get_or")
+                self._store_to(dst, T_RAX, fname)
+                return
+            self._load_operand(obj, T_RCX, fname)
+            self._load_operand(margs[0], T_RDX, fname)
+            a.call("__rt_list_mget")
+            self._store_to(dst, T_RAX, fname)
+            return
+        if method == "has" and self._operand_type(obj, fname) == T_DICT:
+            self._load_operand(obj, T_RCX, fname)
+            self._load_operand(margs[0], T_RDX, fname)
+            a.call("__rt_dict_contains")
+            self._store_to(dst, T_RAX, fname)
+            self.envs[fname][dst] = T_BOOL
+            return
+        if method == "set":
+            self._load_operand(obj, T_RCX, fname)
+            self._load_operand(margs[0], T_RDX, fname)
+            self._load_operand(margs[1], T_R8, fname)
+            a.call("__rt_list_mset")
+            a.xor_rr(T_RAX, T_RAX)
+            self._store_to(dst, T_RAX, fname)
+            return
+        if self._operand_type(obj, fname) in (T_DICT, T_UNKNOWN):
+            # 模块成员调用：取成员（闭包）后按闭包约定间接调用
+            nargs = len(margs)
+            bufsz = 8 * max(4, nargs)
+            frac = _align16(40 + bufsz)
+            a.sub_rsp(frac)
+            for i, x in enumerate(margs):
+                self._load_operand(x, T_R10, fname)
+                a.store(T_R10, REG["rsp"], 40 + 8 * i)
+            a.mov_imm32(T_R10, nargs)
+            a.store(T_R10, REG["rsp"], 32)
+            self._load_operand(obj, T_RCX, fname)
+            a.lea_rip(T_RDX, self.pool.get(method))
+            a.lea_mem(T_R9, REG["rsp"], 40)
+            a.call("__rt_mod_call")
+            a.add_rsp(frac)
+            self._store_to(dst, T_RAX, fname)
+            return
+        raise ImporException(
+            "BackendError",
+            "原生后端暂不支持列表方法 %s（第 %s 行）；请改用 `impor run`"
+            % (method, ins.lineno), ins.lineno)
 
     def _emit_iter(self, ins, fname):
         a = self.asm
@@ -1855,6 +3564,46 @@ class NativeEmitter:
         tl = self._operand_type(aa[2], fn.name)
         tr = self._operand_type(aa[3], fn.name)
         any_float = tl == T_FLOAT or tr == T_FLOAT
+        # `in` / `not in`：列表按元素比较、字典查键、字符串查子串
+        if op in ("in", "not in"):
+            negate = op == "not in"
+            if tr == T_DICT:
+                self._load_operand(aa[3], T_RCX, fn.name)
+                self._load_operand(aa[2], T_RDX, fn.name)
+                a.call("__rt_dict_contains")
+            elif tr == T_STR or (tr == T_UNKNOWN and tl == T_STR):
+                self._load_operand(aa[3], T_RCX, fn.name)
+                self._load_operand(aa[2], T_RDX, fn.name)
+                a.call("__rt_str_contains")
+            elif tr == T_LIST or tl in (T_INT, T_STR, T_UNKNOWN):
+                kind = self.list_kind.get((fn.name, aa[3]))
+                if kind == "s":
+                    k = 1
+                elif kind == "i":
+                    k = 0
+                elif tl == T_STR:
+                    k = 1
+                elif tl in (T_INT, T_FLOAT):
+                    k = 0
+                else:
+                    k = 2                 # 元素种类未知/是列表：交给 __rt_eq_any
+                self._load_operand(aa[3], T_RCX, fn.name)
+                self._load_operand(aa[2], T_RDX, fn.name)
+                a.mov_imm32(T_R8, k)
+                a.call("__rt_list_contains")
+            else:
+                raise ImporException(
+                    "BackendError",
+                    "原生后端暂不支持对 %s 做 `in` 判断（第 %s 行）；请改用 `impor run`"
+                    % ("该类型", ins.lineno), ins.lineno)
+            if negate:
+                a.xor_rr(T_R11, T_R11)
+                a.alu_rr("cmp", T_RAX, T_R11)
+                a.setcc("je", T_RAX)
+                a.movzx8(T_RAX, T_RAX)
+            self._store_to(dst, T_RAX, fn.name)
+            self.envs[fn.name][dst] = T_BOOL
+            return
         # 运行时字符串拼接（str+str）：结果由 __rt_concat 在 GC 堆上分配。
         # 异构 dict 取出的值静态类型为 unknown，但运行时实际是 str：已知一侧
         # 确定为 str 时，另一侧 str/unknown 都按字符串拼接（str 不会与 int 相加）。
@@ -1863,6 +3612,47 @@ class NativeEmitter:
             self._load_operand(aa[2], T_RCX, fn.name)
             self._load_operand(aa[3], T_RDX, fn.name)
             a.call("__rt_concat")
+            self._store_to(dst, T_RAX, fn.name)
+            return
+        # list + list = 拼接：新列表在 GC 堆上，元素按值复制。
+        if op == "+" and tl == T_LIST and tr == T_LIST:
+            self._load_operand(aa[2], T_RCX, fn.name)
+            self._load_operand(aa[3], T_RDX, fn.name)
+            a.call("__rt_list_concat")
+            self._store_to(dst, T_RAX, fn.name)
+            return
+        # list × int = 重复：由 __rt_list_repeat 分配新列表并逐项复制。
+        if op == "*" and ((tl == T_LIST and tr in (T_INT, T_UNKNOWN))
+                          or (tr == T_LIST and tl in (T_INT, T_UNKNOWN))):
+            if tl == T_LIST:
+                self._load_operand(aa[2], T_RCX, fn.name)
+                self._load_operand(aa[3], T_RDX, fn.name)
+            else:
+                self._load_operand(aa[3], T_RCX, fn.name)
+                self._load_operand(aa[2], T_RDX, fn.name)
+            a.call("__rt_list_repeat")
+            self._store_to(dst, T_RAX, fn.name)
+            return
+        # str × int = 重复：由 __rt_repeat 在 GC 堆上分配。必须排在浮点/整数乘法之前，
+        # 否则字符串指针会被当整数参与 imul（历史上 8 个用例就是这样静默算错的）。
+        if op == "*" and ((tl == T_STR and tr in (T_INT, T_UNKNOWN))
+                          or (tr == T_STR and tl in (T_INT, T_UNKNOWN))):
+            if tl == T_STR:
+                self._load_operand(aa[2], T_RCX, fn.name)
+                self._load_operand(aa[3], T_RDX, fn.name)
+            else:
+                self._load_operand(aa[3], T_RCX, fn.name)
+                self._load_operand(aa[2], T_RDX, fn.name)
+            a.call("__rt_repeat")
+            self._store_to(dst, T_RAX, fn.name)
+            return
+        # bool 是独立类型（用户 2026-12-17 定的口径）：true == 1 必须是 False，
+        # 不能落到整数比较上把 true 当 1。
+        if op in ("==", "!=") and ((tl == T_BOOL and tr == T_INT)
+                                   or (tl == T_INT and tr == T_BOOL)):
+            a.xor_rr(T_RAX, T_RAX)
+            if op == "!=":
+                a.mov_imm32(T_RAX, 1)
             self._store_to(dst, T_RAX, fn.name)
             return
         # 浮点算术。"/" 恒为浮点除法（int 操作数经 cvtsi2sd 转换），
@@ -1877,6 +3667,14 @@ class NativeEmitter:
             elif op == "*":
                 a.mulsd(XMM0, XMM1)
             else:
+                # 除数为零（0 或 0.0）要抛 DivisionByZero，不能静默算出 inf/NaN
+                a.xorpd(XMM2, XMM2)
+                a.comisd(XMM1, XMM2)
+                nz = "__nodiv0_%d" % self._b_n
+                self._b_n += 1
+                a.jcc("jne", nz)
+                a.call("__rt_divzero_trap")
+                a.label(nz)
                 a.divsd(XMM0, XMM1)
             self._store_float(dst, XMM0, fn.name)
             return
@@ -1960,6 +3758,12 @@ class NativeEmitter:
             a.alu_rr("cmp", T_R10, T_R11)
             a.setcc(_CMP_CC[op], T_RAX)
             a.mov_rr(T_R10, T_RAX)
+        elif op in ("&", "|", "^"):
+            a.alu_rr({"&": "and", "|": "or", "^": "xor"}[op], T_R10, T_R11)
+        elif op in ("<<", ">>"):
+            # 移位：CL 存移位量（x86 只取低 6 位，与 64 位口径一致）
+            a.mov_rr(T_RCX, T_R11)
+            a.shift_cl("shl" if op == "<<" else "sar", T_R10)
         self._store_to(dst, T_R10, fn.name)
 
     def _emit_call(self, ins, fn):
@@ -1968,6 +3772,12 @@ class NativeEmitter:
         dst, callee = aa[0], aa[1]
         if callee in NATIVE_BUILTINS:
             self._emit_builtin_call(ins, fn)
+            return
+        if callee in self.class_info:
+            # 模块里的类被 clink 改名成 `__m_mod_Class` 之后，`Cls(3, 4)` 这种
+            # “把类当函数调用”的构造写法会以 CALL 形态出现：等价于 new + __init__。
+            self._emit_new(Instr("NEW", (dst, Lit(callee)) + tuple(aa[2:]),
+                                 ins.lineno), fn)
             return
         argvals = aa[2:]
         arg_regs = [REG["rcx"], REG["rdx"], REG["r8"], REG["r9"]]
@@ -2004,6 +3814,9 @@ class NativeEmitter:
         if callee == "to_str":
             # to_str 语义等同 str，归一化后复用函数末尾完整的 str 发射（全类型）
             callee = "str"
+        if callee == "type_of":
+            # type_of 是 type 的别名（同一套静态折叠 / 模块运行期分辨）
+            callee = "type"
         if callee == "exit":
             # exit(code)：加载退出码到 RCX，调 ExitProcess 结束进程，不返回。
             code_op = aa[2] if len(aa) > 2 else Lit(0)
@@ -2016,6 +3829,37 @@ class NativeEmitter:
             self._load_operand(aa[2], T_RCX, fn.name)
             a.call("__rt_int_str")
             self._store_to(dst, T_RAX, fn.name)
+            return
+        if callee == "ffi_open":
+            # ffi_open("x.dll")：LoadLibraryA，失败直接中止
+            n = self._b_n
+            self._b_n += 1
+            self._load_operand(aa[2], T_RCX, fn.name)
+            a.call_rip("LoadLibraryA")
+            a.test_rr(T_RAX, T_RAX)
+            a.jcc("jne", "__fo_ok_%d" % n)
+            a.lea_rip(T_RCX, self.pool.get("ffi: 打不开动态库"))
+            a.call("__rt_abort")
+            a.label("__fo_ok_%d" % n)
+            self._store_to(dst, T_RAX, fn.name)
+            self.envs[fn.name][dst] = T_INT
+            return
+        if callee == "ffi_call":
+            # 运行期解析的 ffi_call：句柄 + 函数名 + 实参列表
+            self._load_operand(aa[2], T_RCX, fn.name)
+            self._load_operand(aa[3], T_RDX, fn.name)
+            self._load_operand(aa[4], T_R8, fn.name)
+            a.call("__rt_ffi_call")
+            self._store_to(dst, T_RAX, fn.name)
+            self.envs[fn.name][dst] = T_INT
+            return
+        if callee == "__module__":
+            # __module__(名字常量, 成员字典)：建/取模块对象（同名复用）
+            self._load_operand(aa[2], T_RCX, fn.name)
+            self._load_operand(aa[3], T_R8, fn.name)
+            a.call("__rt_module_new")
+            self._store_to(dst, T_RAX, fn.name)
+            self.envs[fn.name][dst] = T_DICT
             return
         if callee == "str_eq":
             # str_eq(a, b)：RCX=a RDX=b，逐字节比较，RAX=0/1
@@ -2512,6 +4356,24 @@ class NativeEmitter:
             a.add_rsp(frame)
             self._store_to(dst, T_RAX, fn.name)
             return
+        if callee in ("max", "min"):
+            # 两参数整数版：比较后取值（相等时取左边，与解释器一致）。
+            if len(aa) != 4:
+                raise ImporException(
+                    "BackendError",
+                    "原生后端的 %s() 目前只支持两个参数（第 %s 行）；请改用 `impor run`"
+                    % (callee, ins.lineno), ins.lineno)
+            self._load_operand(aa[2], T_R10, fn.name)
+            self._load_operand(aa[3], T_R11, fn.name)
+            cc = "jge" if callee == "max" else "jle"
+            n = self._b_n
+            self._b_n += 1
+            a.alu_rr("cmp", T_R10, T_R11)
+            a.jcc(cc, "__mm_keep_%d" % n)
+            a.mov_rr(T_R10, T_R11)
+            a.label("__mm_keep_%d" % n)
+            self._store_to(dst, T_R10, fn.name)
+            return
         if callee == "div":
             # 双参数整数 floor 除法：RCX=a, RDX=b → RAX=商
             self._load_operand(aa[2], T_RCX, fn.name)
@@ -2548,6 +4410,39 @@ class NativeEmitter:
             k = self.strbuf_map[(fn.name, idx)]
             return self._strbuf_disp(k, fn)
 
+        if callee == "type":
+            if xt in (T_DICT, T_UNKNOWN):
+                # 字典可能是模块对象（带 __modname__ 标记），运行期分辨
+                n = self._b_n
+                self._b_n += 1
+                self._load_operand(x, T_RCX, fn.name)
+                a.call("__rt_mod_marker")
+                a.test_rr(T_RAX, T_RAX)
+                a.jcc("je", "__ty_plain_%d" % n)
+                a.lea_rip(T_RAX, self.pool.get("module"))
+                a.jmp("__ty_out_%d" % n)
+                a.label("__ty_plain_%d" % n)
+                if xt == T_DICT:
+                    a.lea_rip(T_RAX, self.pool.get("dict"))
+                else:
+                    a.lea_rip(T_RAX, self.pool.get("nil"))
+                a.label("__ty_out_%d" % n)
+                self._store_to(dst, T_RAX, fn.name)
+                return
+            # 原生后端没有运行时类型标记，但这一层的静态类型是可信的：
+            # 直接折叠成字符串常量。拿不准就报错，不猜。
+            tname = {T_INT: "int", T_FLOAT: "float", T_STR: "str",
+                     T_BOOL: "bool", T_LIST: "list", T_DICT: "dict",
+                     T_NONE: "nil"}.get(xt)
+            if tname is None:
+                raise ImporException(
+                    "BackendError",
+                    "原生后端的 type() 需要编译期已知类型（第 %s 行）；请改用 `impor run`"
+                    % ins.lineno, ins.lineno)
+            a.lea_rip(T_RAX, self.pool.get(tname))
+            self._store_to(dst, T_RAX, fn.name)
+            return
+
         if callee == "len":
             self._load_operand(x, T_RCX, fn.name)
             if xt == T_LIST:
@@ -2557,6 +4452,20 @@ class NativeEmitter:
             else:
                 a.call("__rt_u8len")
             self._store_to(dst, T_RAX, fn.name)
+            return
+
+        if callee == "copy":
+            self._load_operand(x, T_RCX, fn.name)
+            if xt == T_LIST:
+                a.call("__rt_list_copy")
+            elif xt == T_DICT:
+                a.call("__rt_dict_copy")
+            else:
+                a.mov_rr(T_RAX, T_RCX)          # 字符串/标量原样返回
+            self._store_to(dst, T_RAX, fn.name)
+            self.envs[fn.name][dst] = xt
+            if dst in self.mod_global_names:
+                self.global_type[dst] = xt
             return
 
         if callee == "ord":
@@ -2615,6 +4524,13 @@ class NativeEmitter:
             self._store_to(dst, T_R10, fn.name)
         else:
             d = buf_disp()
+            if xt == T_UNKNOWN:
+                # 静态类型不明：运行时判断是不是托管字符串
+                self._load_operand(x, T_RCX, fn.name)
+                a.call("__rt_dyn_tostr")
+                self._store_to(dst, T_RAX, fn.name)
+                self.envs[fn.name][dst] = T_STR
+                return
             if xt == T_FLOAT:
                 self._load_float_operand(x, XMM0, fn.name)
                 a.movq_rr_xmm(T_RCX, XMM0)
@@ -2637,22 +4553,54 @@ class NativeEmitter:
         for i, x in enumerate(args):
             ty = self._operand_type(x, fn.name)
             if ty == T_LIST:
-                raise ImporException(
-                    "BackendError",
-                    "原生后端暂不支持直接打印整个列表（第 %s 行）；请改用 `impor run`"
-                    % ins.lineno, ins.lineno)
-            if ty in (T_INT, T_UNKNOWN):
+                k = self.list_kind.get((fn.name, x))
+                # 元素类型未知（如 map/filter 的结果）走运行期动态分支（kind=2）
+                kind_code = 2 if k is None else (0 if k == "i" else 1)
+                self._load_operand(x, REG["rcx"], fn.name)
+                a.mov_imm32(REG["rdx"], kind_code)
+                a.call("__rt_print_list")
+            if ty == T_DICT:
+                # 模块对象打印成 <Impor 模块 NAME>
+                n = self._b_n
+                self._b_n += 1
+                self._load_operand(x, REG["rcx"], fn.name)
+                a.call("__rt_mod_marker")
+                a.test_rr(T_RAX, T_RAX)
+                a.jcc("je", "__pd_plain_%d" % n)
+                self._load_operand(x, REG["rcx"], fn.name)
+                a.call("__rt_mod_print")
+                a.jmp("__pd_out_%d" % n)
+                a.label("__pd_plain_%d" % n)
+                self._load_operand(x, REG["rcx"], fn.name)
+                a.call("__rt_dict_print")
+                a.label("__pd_out_%d" % n)
+            if ty == T_INT:
                 self._load_operand(x, REG["rcx"], fn.name)
                 a.lea_mem(REG["rdx"], self.rbp, self._intbuf_disp(fn))
                 a.call("__rt_int_to_str")
                 a.lea_mem(REG["rcx"], self.rbp, self._intbuf_disp(fn))
                 a.mov_rr(REG["rdx"], REG["rax"])
                 a.call("__rt_write")
+            elif ty == T_UNKNOWN:
+                # 静态类型不明（例如同一个字段先整数后字符串）：交给运行时看块头
+                n = self._b_n
+                self._b_n += 1
+                self._load_operand(x, REG["rcx"], fn.name)
+                a.call("__rt_mod_marker")
+                a.test_rr(T_RAX, T_RAX)
+                a.jcc("je", "__pu_plain_%d" % n)
+                self._load_operand(x, REG["rcx"], fn.name)
+                a.call("__rt_mod_print")
+                a.jmp("__pu_out_%d" % n)
+                a.label("__pu_plain_%d" % n)
+                self._load_operand(x, REG["rcx"], fn.name)
+                a.call("__rt_dyn_print")
+                a.label("__pu_out_%d" % n)
             elif ty == T_BOOL:
                 self._emit_print_bool(x, fn)
             elif ty == T_NONE:
-                a.lea_rip(REG["rcx"], self.pool.get("None"))
-                a.mov_imm32(REG["rdx"], 4)
+                a.lea_rip(REG["rcx"], self.pool.get("nil"))
+                a.mov_imm32(REG["rdx"], 3)
                 a.call("__rt_write")
             elif ty == T_STR:
                 self._load_operand(x, REG["rcx"], fn.name)

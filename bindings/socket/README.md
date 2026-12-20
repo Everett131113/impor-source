@@ -23,7 +23,7 @@
 
 ```bat
 set PATH=C:\Program Files (x86)\Dev-Cpp\MinGW64\bin;%PATH%
-cd /d "C:\Users\41482\Desktop\总Impor文件\ImporWorkAI\Impor 5.2.0\bindings\socket"
+cd /d "C:\Users\41482\Desktop\Impor_Master_Files\ImporWorkAI\Impor 5.2.0\bindings\socket"
 build.bat
 ```
 

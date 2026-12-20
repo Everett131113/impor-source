@@ -6,7 +6,7 @@
 ## 这一版解决什么
 
 3.6.12 在仓库路径（全 ASCII 目录）跑默认 suite 是 566 tests OK，但换到用户桌面安装路径
-`C:\Users\41482\Desktop\总Impor文件\Impor(I++) 3.6.12\` 后，有 3 条默认 suite 用例稳定失败。
+`C:\Users\41482\Desktop\Impor_Master_Files\Impor(I++) 3.6.12\` 后，有 3 条默认 suite 用例稳定失败。
 根因不是测试环境特殊，而是装到任何含空格、括号或中文的目录都会触发的真实 bug：
 
 1. **子进程命令没有完整引用路径。** 空格和括号把 `cmd` 命令行拆断，模块构建直接找不到文件。
@@ -30,7 +30,7 @@
 ## 验证结果
 
 - 仓库路径默认 suite：`Ran 566 tests in 140.922s / OK`。
-- 桌面路径 `C:\Users\41482\Desktop\总Impor文件\Impor(I++) 3.6.13\`：
+- 桌面路径 `C:\Users\41482\Desktop\Impor_Master_Files\Impor(I++) 3.6.13\`：
   - 目标 3 条：`Ran 3 tests in 3.300s / OK`。
   - 完整默认 suite：`Ran 566 tests in 123.649s / OK`。
 - 目标用例：
@@ -48,6 +48,6 @@
 
 - `Impor-3.6.13-Windows-x64.zip`
 - `vscode-impor-3.6.13.vsix`
-- 桌面目录：`C:\Users\41482\Desktop\总Impor文件\Impor(I++) 3.6.13`
+- 桌面目录：`C:\Users\41482\Desktop\Impor_Master_Files\Impor(I++) 3.6.13`
 
 哈希、条目数与大小见仓库根 `_build3613.json`。

@@ -12,7 +12,10 @@ __pycache__/
 build/
 # 32 位基线产物（build.ps1 -Arch 32）：本机对照用，不入库
 build32/
-dist/
+# dist/ 下只有构建产物（registry 里的 zip 与 index.json 都能用 pkg publish 重建），
+# 但包源码是资产，必须入库：clone 下来要能重新发布出同一个索引。
+dist/*
+!dist/registry_src/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/

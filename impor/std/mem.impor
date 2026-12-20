@@ -13,12 +13,16 @@ var K32 = "C:/Windows/System32/kernel32.dll"
 var MSV = "C:/Windows/System32/msvcrt.dll"
 
 // 申请内存：MEM_COMMIT|MEM_RESERVE = 0x3000，PAGE_READWRITE = 4
+// 返回类型必须是 "ptr" 不是 "int"：VirtualAlloc 回的是 64 位地址，
+// 写成 "int" 时 ffi 只取返回值低 32 位（64 位构建下实测 421396480 = 0x191F0000），
+// 之后 memset/memmove 拿这个截断地址写内存就是访问冲突 0xC0000005，
+// 进程直接段错误、连一行输出都留不下。参数传地址同理一律写 "ptr"。
 export def alloc(n) {
     var size = int(n)
     if size < 4096 {
         set size = 4096
     }
-    return ffi_call(K32, "VirtualAlloc",[0, size, 12288, 4], "int",["int", "int", "int", "int"])
+    return ffi_call(K32, "VirtualAlloc",[0, size, 12288, 4], "ptr",["addr", "int", "int", "int"])
 }
 
 // 释放 alloc 申请的页：VirtualFree + MEM_RELEASE(0x8000)，dwSize 必须为 0。addr=0 直接返回。
@@ -27,7 +31,7 @@ export def free(addr) {
     if a == 0 {
         return - 1
     }
-    return ffi_call(K32, "VirtualFree",[a, 0, 32768], "int",["int", "int", "int"])
+    return ffi_call(K32, "VirtualFree",[a, 0, 32768], "bool",["addr", "addr", "int"])
 }
 
 // 读页内某地址的原始字节（0..255）；配合 get8 可按字节扫描接收缓冲（二进制分帧用）
@@ -37,13 +41,13 @@ export def get8(addr) {
 
 // 把 src 起 n 字节搬到 dst（重叠也安全）；返回 dst，供链式。槽位保留剩余报文时用
 export def move(dst, src, n) {
-    ffi_call(MSV, "memmove",[int(dst), int(src), int(n)], "int",["int", "int", "int"])
+    ffi_call(MSV, "memmove",[int(dst), int(src), int(n)], "ptr",["addr", "addr", "int"])
     return int(dst)
 }
 
 // 写一个字节（0..255），返回地址本身，便于链式
 export def put8(addr, b) {
-    ffi_call(MSV, "memset",[int(addr), int(b) % 256, 1], "int",["int", "int", "int"])
+    ffi_call(MSV, "memset",[int(addr), int(b) % 256, 1], "ptr",["addr", "int", "addr"])
     return int(addr)
 }
 
@@ -52,7 +56,7 @@ export def put_bytes(addr, nums) {
     var a = int(addr)
     var i = 0
     while i < len(nums) {
-        ffi_call(MSV, "memset",[a + i, int(nums[i]) % 256, 1], "int",["int", "int", "int"])
+        ffi_call(MSV, "memset",[a + i, int(nums[i]) % 256, 1], "ptr",["addr", "int", "addr"])
         set i = i + 1
     }
     return a
@@ -60,7 +64,7 @@ export def put_bytes(addr, nums) {
 
 // 把一块内存清零（memset 一次搞定，不必逐字节）
 export def zero(addr, n) {
-    ffi_call(MSV, "memset",[int(addr), 0, int(n)], "int",["int", "int", "int"])
+    ffi_call(MSV, "memset",[int(addr), 0, int(n)], "ptr",["addr", "int", "addr"])
     return int(addr)
 }
 
@@ -112,21 +116,21 @@ def by_to_ints(s) {
 
 // UTF-8 路径 -> UTF-16（CreateFileW 只收宽字符）
 def _wpath(wbuf, path) {
-    return ffi_call(K32, "MultiByteToWideChar",[65001, 0, to_str(path),- 1, int(wbuf), 1024], "int",["int", "int", "cstr", "int", "int", "int"])
+    return ffi_call(K32, "MultiByteToWideChar",[65001, 0, to_str(path),- 1, int(wbuf), 1024], "int",["int", "addr", "cstr", "int", "addr", "int"])
 }
 
 // 把内存里的原始字节写成文件（GENERIC_WRITE + CREATE_ALWAYS + FILE_ATTRIBUTE_NORMAL）
 export def save_buf(path, addr, n) {
     var wb = alloc(2048)
     _wpath(wb, path)
-    var h = ffi_call(K32, "CreateFileW",[wb, 1073741824, 0, 0, 2, 128, 0], "int",["int", "int", "int", "int", "int", "int", "int"])
+    var h = ffi_call(K32, "CreateFileW",[wb, 1073741824, 0, 0, 2, 128, 0], "ptr",["addr", "int", "addr", "addr", "int", "int", "addr"])
     if h < 0 {
         free(wb)
         return - 1
     }
     var got = alloc(8)
-    ffi_call(K32, "WriteFile",[h, int(addr), int(n), got, 0], "int",["int", "int", "int", "int", "int"])
-    ffi_call(K32, "CloseHandle",[h], "int",["int"])
+    ffi_call(K32, "WriteFile",[h, int(addr), int(n), got, 0], "bool",["addr", "addr", "int", "addr", "addr"])
+    ffi_call(K32, "CloseHandle",[h], "bool",["addr"])
     free(got)
     free(wb)
     return int(n)

@@ -1,15 +1,13 @@
 # -*- coding: utf-8 -*-
-"""统一诊断系统（v3.6）：四段式「哪里 / 是什么 / 为什么 / 修复」+ 彩色 + 上下文片段。
+"""诊断渲染：哪里、是什么、为什么、怎么改，四段一起给，带彩色和上下文片段。
 
-设计目标（语言宪法第 3 条）：
-  - 不输出晦涩内部代号，直接说清「哪里出错、是什么问题、为什么不合法、怎么改」；
-  - 支持彩色（自动识别终端；IMPOR_COLOR / NO_COLOR 可强制开关）；
-  - 带上下文代码片段与波浪线，定位到行与列。
+这是语言宪法第 3 条落地的样子：不甩内部代号，直接说清位置和改法。
+彩色会自动认终端，IMPOR_COLOR / NO_COLOR 能强行开关。
 
-对外接口：
-    render_diagnostic(...)  四段式诊断（CLI / REPL / LSP / 编辑器共用）
-    explain(subject, msg)   返回 (为什么, 修复建议)，未命中规则时给通用兜底
-    render_error(...)       旧接口（v2.8 起的「行:列 + 源码行 + 波浪线」），保持兼容
+对外三个口子：
+    render_diagnostic(...)  四段式诊断，CLI / REPL / LSP / 编辑器共用
+    explain(subject, msg)   给 (为什么, 修复建议)，没命中规则就落到通用兜底
+    render_error(...)       旧接口，保持兼容
 """
 
 import os
@@ -104,10 +102,10 @@ _POS_RE_EN = re.compile(r"line\s+(\d+)(?:,\s*col\s+(\d+))?:\s*(.*)", re.S)
 
 
 def parse_position(message):
-    """从 parser 抛出的 SyntaxError 消息中提取 (行号, 列号, 剩余消息)。
+    """从 parser 抛出的语法错误消息里拆出 (行号, 列号, 剩下的消息)。
 
-    消息形如：第3行 列7: 期望 ID，得到 '='  /  line 3, col 7: expected ID, got '='
-    无法解析时返回 (None, None, message)。
+    消息长这样：第3行 列7: 期望 ID，得到 '='   或者   line 3, col 7: expected ID, got '='
+    拆不出来就原样返回 (None, None, message)。
     """
     raw = (message or "").strip()
     m = _POS_RE.match(raw) or _POS_RE_EN.match(raw)
@@ -120,7 +118,7 @@ def parse_position(message):
 _GENERIC_WHY = "Impor 执行到这一步时遇到了未预期的情况。"
 _GENERIC_FIX = "检查该行的输入与状态；若怀疑是编译器内部问题，设 IMPOR_DEBUG=1 查看完整调试栈。"
 
-# v4.2：跨后端统一错误码（解释器 / C 后端 / imporc 同一套）
+# 错误码跨后端统一：解释器、C 后端、imporc 报的是同一个号
 ERROR_CODES = {
     "ZeroDivisionError": "E1001",
     "TypeError": "E1002",
@@ -138,7 +136,7 @@ ERROR_CODES = {
     "OverflowError": "E1012",
     "MemoryError": "E1013",
     "ContractError": "E1014",
-    # 4.1 稳定性内核（资源闸门）：全部是「预算耗尽」，不是语法或类型问题
+    # 资源闸门这几条都是"预算用完了"，跟语法和类型无关
     "StepLimit": "E1020",
     "TimeLimit": "E1021",
     "MemoryLimit": "E1022",
@@ -147,8 +145,8 @@ ERROR_CODES = {
     "RuntimeError": "E1099",
 }
 
-# 语法/编译期错误码：与运行错误分开编号，永不复用。
-# 语法错误在进入运行前就被挡住，因此不需要 subject（异常名）也能附码。
+# 语法/编译期错误码，编号跟运行错误分开，永不复用。
+# 这类错在开跑之前就被挡住，所以不需要异常名也能附码。
 SYNTAX_CODES = {
     "E2001": "未实现的关键字",
     "E2002": "无法解析的记号 / 期望其他记号",
@@ -172,7 +170,7 @@ _SYNTAX_CODE_RULES = [
     (r"期望 .*得到|期望 ?[A-Z_]+|期望 ID|期望 (数字|字符串|标识符)", "E2002"),
 ]
 
-# v4.3：`impor explain` 的标题与最小示例（错误码 → 人话）
+# impor explain 用的标题和最小示例：错误码 → 人话
 ERROR_TITLES = {
     "E1001": ("ZeroDivisionError", "除数为 0", "var x = 10 / 0"),
     "E1002": ("TypeError", "类型不匹配", 'var x = 1 + "a"'),
@@ -316,6 +314,14 @@ def syntax_code(message):
 
 # (正则, 为什么, 修复)；按顺序匹配第一条命中的规则
 _RULES = [
+    (r"类型不可比较|不可比较：",
+     "Impor 只定义了数字之间、字符串之间的比较。bool 是独立类型，不是数字，"
+     "所以 bool 与 bool、bool 与数字都排不出先后；比大小没有答案，就不许编一个出来。",
+     "要分真假先后，先 int(x) 显式转换；要比不同类型，先统一类型（str(a) < str(b)）。"),
+    (r"算术运算不接受 bool 操作数",
+     "bool 不是 0/1 的别名。Impor 不把 true 悄悄算成 1，否则 true + 1 得到 2 这种结果"
+     "会一路传进业务数据，而且没人看得出是哪一步变味的。",
+     "要数值就写 int(true)（明写的转换，看得见）；要判断就用 and / or / not。"),
     (r"StepLimit|步数达到上限|执行步数",
      "稳定模式按「语句条数」给预算，`while true` / 条件永不收敛的循环会先耗尽预算。"
      "这一层不判断程序对不对，只保证「有限预算内必停」，不会把终端永久占住。",
@@ -440,7 +446,7 @@ _RULES = [
     (r"C 编译错误|tcc|C 后端",
      "C 后端没能接受生成的 C 代码，通常是某个 Impor 语法还没有对应的 C 生成规则。",
      "先用 impor run 得到解释器级诊断；确认没有超出 C 后端支持的语法子集。"),
-    # 3.2.2：Quick Fix 扩面——补齐常见解析 / 类型 / 访问错误
+    # Quick Fix 扩面：常见的解析、类型、访问错误都补上
     (r"缺少 return|没有返回|must return|返回值缺失",
      "函数声明了返回类型或调用方需要结果，但执行路径没有 return，得到的是 null。",
      "在函数末尾补 return 表达式；有分支的函数要保证每条分支都返回，或在末尾给默认返回值。"),
@@ -466,6 +472,14 @@ _RULES = [
 
 
 _RULES_EN = [
+    (r"类型不可比较|不可比较：|not comparable",
+     "Impor defines ordering only between numbers and between strings. bool is a type of its own, not a number, "
+     "so bool vs bool and bool vs number have no ordering at all. No answer exists, so none is invented.",
+     "Convert explicitly first: int(a) < int(b) to order truth values, or str(a) < str(b) for mixed types."),
+    (r"算术运算不接受 bool 操作数|does not accept bool operands",
+     "bool is not an alias for 0/1. Impor refuses to turn true into 1 behind your back, because `true + 1` "
+     "silently becoming 2 travels into real data and nobody can point at the step where it went wrong.",
+     "Write int(true) when you mean the number; use and / or / not when you mean logic."),
     (r"StepLimit|步数达到上限|执行步数",
      "Stable mode budgets statements, so `while true` or any loop whose condition never converges runs out of budget. "
      "This layer does not judge correctness; it guarantees a finite run instead of hanging the terminal.",
@@ -714,7 +728,7 @@ def render_diagnostic(kind, message, line=0, col=0, source_lines=None,
                       filename=None, subject=None, hint=None,
                       why=None, fix=None, color=None, context=1,
                       code=None):
-    """四段式诊断渲染。
+    """渲染四段式诊断。
 
         <kind>: 第N行 列M: <message>            ← 哪里 + 是什么
           2 │ 上文
@@ -724,14 +738,14 @@ def render_diagnostic(kind, message, line=0, col=0, source_lines=None,
           为什么：...
           修复：...
 
-    hint 传入时作为「修复」的首选（语法层已有的精准建议优先于通用建议）。
+    传了 hint 就用它顶替"修复"：语法层已经写好的精准建议，比通用规则更有用。
     """
     on = color_enabled(color) if not isinstance(color, bool) else color
     en = _en()
     raw = str(message or "")
     text = messages.tr(raw) if en else raw
-    # English mode never shows a half-Chinese sentence: if the phrase table does
-    # not cover this message yet, the code + Why/Fix below still explain it.
+    # 英文模式不显示半句中文：这条消息还没进词表就先留空，
+    # 下面的错误码和 Why / Fix 照样能把话说清。
     if en and messages.has_cjk(text):
         text = ""
     if why is None or fix is None:

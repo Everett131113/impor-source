@@ -12,7 +12,7 @@ import std.ui as ui
 import std.json as json
 import std.ipc as ipc
 
-var root = "C:\\Users\\41482\\Desktop\\总Impor文件\\ImporWorkAI\\Impor 5.2.0"
+var root = "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\ImporWorkAI\\Impor 5.2.0"
 var host = root + "\\bindings\\webview2\\impor_webview_host.exe"
 var wdir = root + "\\bindings\\webview2"
 var bus = "impor_ui_demo"

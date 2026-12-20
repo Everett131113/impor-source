@@ -88,6 +88,10 @@ def make_builtins(interp):
             raise wrap_py_error(e)
 
     def builtin_len(obj):
+        """len(x)：字符串按码点、容器按元素；模块按导出符号数（原生那边模块就是 dict）。"""
+        from .interpreter import Module as _Module
+        if isinstance(obj, _Module):
+            return len(obj._store)
         try:
             return len(obj)
         except Exception as e:
@@ -134,6 +138,8 @@ def make_builtins(interp):
             return 0
 
     def builtin_to_str(v):
+        if v is None:
+            return "nil"
         return str(v)
 
     def builtin_int(v):
@@ -356,8 +362,35 @@ def make_builtins(interp):
         return out
 
     def builtin_arrsort(arr, reverse=False):
-        """arrsort(arr[, reverse])：排序后的新数组，不改原数组。"""
-        return sorted(arr, reverse=bool(reverse))
+        """arrsort(arr[, reverse])：**原地**排序，返回 none；要新数组用 sorted(arr)。
+
+        口径以两个原生后端为准：自举侧把 arrsort 派发到 rt_arrsort_inplace、
+        VM 的 pk_arrsort 都是原地改、返回 none。这里曾返回 sorted() 副本，
+        导致同一行 `arrsort(a)` 在 Python 上静默不改 a —— 三边不一致，已改回原地。
+        """
+        arr.sort(reverse=bool(reverse))
+        return None
+
+    def builtin_sorted(seq, reverse=False):
+        """sorted(seq[, reverse])：数组排序后的新数组；字典按 key 排序。
+
+        与自举后端 c_runtime.c 的 rt_std_extra("sorted") 和 VM 的 sorted 同名同义：
+        字典传进来就取 keys 排，数组原样排，其它类型报 TypeError（不静默返回空）。
+        """
+        if isinstance(seq, dict):
+            items = list(seq.keys())
+        elif isinstance(seq, (list, tuple)):
+            items = list(seq)
+        else:
+            raise ImporException("TypeError", "sorted 需要数组或字典，拿到 %s" % type(seq).__name__, 0)
+        try:
+            return sorted(items, reverse=bool(reverse))
+        except TypeError:
+            raise ImporException("TypeError", "sorted 的元素之间不能比较（类型不一致）", 0)
+
+    def builtin_sorted_desc(seq):
+        """sorted_desc(seq)：降序版本。"""
+        return builtin_sorted(seq, True)
 
     def builtin_arrcount(arr, val):
         """arrcount(arr, v)：等于 v 的元素个数。"""
@@ -377,6 +410,389 @@ def make_builtins(interp):
     def builtin_ceil(x):
         """ceil(x)：向上取整。"""
         return math.ceil(x)
+
+    # ---------- 数学与 getenv：原生 g_bi_names 里一直有这一批，解释器缺了半套 ----------
+    # 以前同一句 sqrt(x) 在 imp.exe 上跑得好好的，加 --no-native 就「名字未定义」；
+    # import std.math 在原生能拿到 sqrt，在解释器连模块都建不起来。名字和返回值都照原生走：
+    # 一律给 float（原生这几个 BI_* 走 double），getenv 取不到给 nil 而不是空串。
+    def builtin_sqrt(x): return math.sqrt(x)
+    def builtin_sin(x): return math.sin(x)
+    def builtin_cos(x): return math.cos(x)
+    def builtin_tan(x): return math.tan(x)
+    def builtin_asin(x): return math.asin(x)
+    def builtin_acos(x): return math.acos(x)
+    def builtin_atan(x): return math.atan(x)
+    def builtin_atan2(y, x): return math.atan2(y, x)
+    def builtin_exp(x): return math.exp(x)
+    def builtin_log(x): return math.log(x)
+    def builtin_log2(x): return math.log2(x)
+    def builtin_log10(x): return math.log10(x)
+    def builtin_pow(x, y): return math.pow(x, y)
+    def builtin_hypot(x, y): return math.hypot(x, y)
+
+    def builtin_getenv(name):
+        """getenv(name)：环境变量；没设过返回 nil。"""
+        v = os.environ.get(str(name))
+        return v if v is not None else None
+
+    # ---------- 原生 g_bi_names 里有、解释器一直没有的其余名字 ----------
+    # 每个都照 imp_vm.c 的对应 case 抄语义，不按 Python 习惯另发明一套。
+    # 判定标准只有一条：同一句脚本换后端，输出要逐字相同。
+
+    def _int_or_none(v):
+        """位运算的入参归一化：bool 当 0/1，float 截断，其余给 nil（原生 imp_int_* 也这样）。"""
+        if isinstance(v, bool):
+            return 1 if v else 0
+        if isinstance(v, int):
+            return v
+        if isinstance(v, float):
+            return int(v)
+        return None
+
+    def builtin_band(a=0, b=0):
+        """band(a, b)：按位与（任意精度，负数按补码）。"""
+        x, y = _int_or_none(a), _int_or_none(b)
+        return None if x is None or y is None else x & y
+
+    def builtin_bor(a=0, b=0):
+        """bor(a, b)：按位或。"""
+        x, y = _int_or_none(a), _int_or_none(b)
+        return None if x is None or y is None else x | y
+
+    def builtin_bxor(a=0, b=0):
+        """bxor(a, b)：按位异或。"""
+        x, y = _int_or_none(a), _int_or_none(b)
+        return None if x is None or y is None else x ^ y
+
+    def builtin_bnot(a=0):
+        """bnot(x)：按位取反，等于 -x-1。"""
+        x = _int_or_none(a)
+        return None if x is None else ~x
+
+    def builtin_shl(a=0, b=0):
+        """shl(a, n)：左移；n 为负自动转成右移；a 不是整数就原样返回（原生 imp_int_shl 的退路）。"""
+        x, y = _int_or_none(a), _int_or_none(b)
+        if x is None:
+            return a
+        if y is None:
+            return None
+        if y < 0:
+            return x >> (-y)
+        if y > 1 << 20:
+            return None          # 原生也有上限，超过给 nil，不许吃光内存
+        return x << y
+
+    def builtin_shr(a=0, b=0):
+        """shr(a, n)：算术右移（负数向下取整）；n 为负自动转成左移；a 不是整数原样返回。"""
+        x, y = _int_or_none(a), _int_or_none(b)
+        if x is None:
+            return a
+        if y is None:
+            return None
+        if y < 0:
+            return x << (-y)
+        return x >> y
+
+    def builtin_u32hex(v=0):
+        """u32hex(v)：按 32 位无符号看，给 8 位小写十六进制。"""
+        x = _int_or_none(v)
+        if x is None:
+            return "00000000"
+        return "%08x" % (x & 0xFFFFFFFF)
+
+    def _dwidth_cp(cp):
+        """单个码点的终端列宽：东亚宽字 2 列、组合字符 0 列、其余 1 列。
+        区间表照抄 imp_vm.c 的 dwidth_cp，表格/进度条对齐全靠它。"""
+        if cp == 0 or cp < 32:
+            return 0
+        if cp < 0x1100:
+            return 1
+        if cp <= 0x115F:
+            return 2
+        if 0x2E80 <= cp <= 0x303E:
+            return 2
+        if 0x3041 <= cp <= 0x33FF:
+            return 2
+        if 0x3400 <= cp <= 0x4DBF:
+            return 2
+        if 0x4E00 <= cp <= 0x9FFF:
+            return 2
+        if 0xA000 <= cp <= 0xA4CF:
+            return 2
+        if 0xAC00 <= cp <= 0xD7A3:
+            return 2
+        if 0xF900 <= cp <= 0xFAFF:
+            return 2
+        if 0xFE30 <= cp <= 0xFE6F:
+            return 2
+        if 0xFF00 <= cp <= 0xFF60:
+            return 2
+        if 0xFFE0 <= cp <= 0xFFE6:
+            return 2
+        if 0x1F300 <= cp <= 0x1F64F:
+            return 2
+        if 0x1F900 <= cp <= 0x1F9FF:
+            return 2
+        if 0x20000 <= cp <= 0x3FFFD:
+            return 2
+        if 0x0300 <= cp <= 0x036F:
+            return 0
+        if 0x200B <= cp <= 0x200F:
+            return 0
+        return 1
+
+    def builtin_dwidth(s):
+        """dwidth(s)：字符串在终端里占几列（中文 2 列），不是 len。"""
+        if not isinstance(s, str):
+            return 0
+        return sum(_dwidth_cp(ord(ch)) for ch in s)
+
+    def builtin_dpad(s, want=0):
+        """dpad(s, w)：用空格把 s 补到 w 列宽；已经够宽就原样返回。"""
+        if not isinstance(s, str):
+            s = ""
+        try:
+            want = int(want)
+        except Exception:
+            want = 0
+        fill = want - builtin_dwidth(s)
+        return s + " " * fill if fill > 0 else s
+
+    # ---- 文件：原生六个名字（read_file/write_file/append_file/file_exists/file_size/remove_file）
+    # 与 Python 侧六个老名字（fileread/filewrite/...）语义不同，不能简单别名：
+    # 原生读写是**字节口径**、失败返回 nil/false/-1，Python 侧抛 IOError 或把目录算 0 字节。
+    def _read_bytes(path):
+        try:
+            with open(str(path), "rb") as f:
+                return f.read()
+        except Exception:
+            return None
+
+    def builtin_read_file(path):
+        """read_file(path)：按字节读整个文件，读不到给 nil（原生口径，不抛错）。"""
+        raw = _read_bytes(path)
+        if raw is None:
+            return None
+        return raw.decode("utf-8", "surrogateescape")
+
+    def _write_bytes(path, data, mode):
+        try:
+            if isinstance(data, str):
+                raw = data.encode("utf-8", "surrogateescape")
+            else:
+                raw = builtin_to_str(data).encode("utf-8", "surrogateescape")
+            with open(str(path), mode) as f:
+                f.write(raw)
+            return True
+        except Exception:
+            return False
+
+    def builtin_write_file(path, content=""):
+        """write_file(path, content)：覆盖写入，成功 true / 失败 false。"""
+        return _write_bytes(path, content, "wb")
+
+    def builtin_append_file(path, content=""):
+        """append_file(path, content)：追加写入，成功 true / 失败 false。"""
+        return _write_bytes(path, content, "ab")
+
+    def builtin_file_exists(path):
+        """file_exists(path)：能打开成文件才为 true（目录给 false，跟 fopen 一致）。"""
+        try:
+            return os.path.isfile(str(path))
+        except Exception:
+            return False
+
+    def builtin_file_size(path):
+        """file_size(path)：字节数；拿不到给 -1（以前的 filesize 给 0，读不到和空文件分不开）。"""
+        try:
+            return os.path.getsize(str(path)) if os.path.isfile(str(path)) else -1
+        except Exception:
+            return -1
+
+    def builtin_remove_file(path):
+        """remove_file(path)：删文件，成功 true / 失败 false。"""
+        try:
+            os.remove(str(path))
+            return True
+        except Exception:
+            return False
+
+    # ---- 数值转换 ----
+    def builtin_float(x=0):
+        """float(x)：字符串按 strtod 取前缀（"12abc" 给 12.0，非法给 0.0），其余按数值转。"""
+        if isinstance(x, str):
+            m = re.match(r"\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?", x)
+            return float(m.group(0)) if m else 0.0
+        if isinstance(x, bool):
+            return 1.0 if x else 0.0
+        try:
+            return float(x)
+        except Exception:
+            return 0.0
+
+    def _strict_number(v, who):
+        """num/to_float 的严格口径：只吃数字和合法数字字符串，其余 E1005，不猜、不部分解析。"""
+        if isinstance(v, bool):
+            raise ImporException("ValueError", "%s 不接受 bool；要 0/1 就写 int(x)" % who, 0)
+        if isinstance(v, (int, float)):
+            return v
+        if not isinstance(v, str):
+            raise ImporException("ValueError", "%s 只能吃数字或数字字符串" % who, 0)
+        text = v.strip(" \t\r\n")
+        if not text:
+            raise ImporException("ValueError", "%s 的入参是空字符串，里面没有数字" % who, 0)
+        m = re.match(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?", text)
+        if not m or m.group(0) != text:
+            raise ImporException("ValueError",
+                                 "%s 不是合法数字（不做部分解析）：%r" % (who, v), 0)
+        if "." in text or "e" in text or "E" in text:
+            return float(text)
+        return int(text)
+
+    def builtin_num(v):
+        """num(v)：数字原样、字符串按十进制解析，其余报 E1005。"""
+        return _strict_number(v, "num")
+
+    def builtin_to_float(v):
+        """to_float(v)：名字叫 float，可原生 BI_TO_NUM/BI_NUM/BI_TO_FLOAT 共用一个 case——
+        整数串给整数、带小数点才给 float。照原样，不按名字猜。"""
+        return _strict_number(v, "to_float")
+
+    # ---- 字节视图 ----
+    def builtin_strbyte(s, i=0):
+        """strbyte(s, i)：第 i 个码位的首字节（0..255），越界给 0。"""
+        if not isinstance(s, str):
+            return 0
+        try:
+            i = int(i)
+        except Exception:
+            return 0
+        if i < 0 or i >= len(s):
+            return 0
+        return s[i].encode("utf-8", "surrogateescape")[0]
+
+    def builtin_strbytes(s):
+        """strbytes(s)：整串的 UTF-8 字节，按顺序给成整数列表。"""
+        if not isinstance(s, str):
+            return []
+        return list(s.encode("utf-8", "surrogateescape"))
+
+    # ---- 时间：now_* 是单调时钟（程序内部计时），wall_s 是 Unix 纪元秒 ----
+    def builtin_now_us():
+        """now_us()：单调微秒数。"""
+        return time.perf_counter_ns() // 1000
+
+    def builtin_now_ms():
+        """now_ms()：单调毫秒数。"""
+        return time.perf_counter_ns() // 1000000
+
+    def builtin_now_s():
+        """now_s()：单调秒数（float）。"""
+        return time.perf_counter_ns() / 1e9
+
+    def builtin_wall_s():
+        """wall_s()：挂钟秒数（Unix 纪元，float），给日志打时间戳用。"""
+        return float(int(time.time()))
+
+    def builtin_sleep_ms(ms=0):
+        """sleep_ms(n)：睡 n 毫秒（原生是自旋，这里让出 CPU）。"""
+        try:
+            ms = int(ms)
+        except Exception:
+            return None
+        if ms > 0:
+            time.sleep(ms / 1000.0)
+        return None
+
+    # ---- 浅拷贝 ----
+    def builtin_copy(a=None):
+        """copy(x)：容器换一层新的（元素仍是原引用）；str/数字/bool/nil 原样返回。"""
+        if isinstance(a, list):
+            return list(a)
+        if isinstance(a, dict):
+            return dict(a)
+        if isinstance(a, (set, frozenset)):
+            return set(a)
+        return a
+
+    # ---- GC：解释器跑在 Python 的 GC 上，这几个名字只做可观测的映射 ----
+    def builtin_gc_collect():
+        import gc as _pygc
+        _pygc.collect()
+        return None
+
+    def builtin_gc_live_objects():
+        import gc as _pygc
+        return len(_pygc.get_objects())
+
+    def builtin_gc_live_bytes():
+        return 0
+
+    def builtin_gc_check():
+        return True
+
+    def builtin_gc_disable():
+        import gc as _pygc
+        _pygc.disable()
+        return None
+
+    def builtin_gc_enable():
+        import gc as _pygc
+        _pygc.enable()
+        return None
+
+    def builtin_gc_pending():
+        return 0
+
+    def builtin_mem_put8(addr, v=0):
+        """mem_put8(addr, v)：往原生地址写 1 字节，返回该地址。"""
+        try:
+            p = int(addr)
+        except Exception:
+            raise ImporException("FFIError", "mem_put8 的地址必须是整数", 0)
+        if p == 0:
+            raise ImporException("FFIError", "mem_put8 的地址是 0：空指针不能写", 0)
+        ctypes.c_ubyte.from_address(p).value = int(v) & 0xFF
+        return p
+
+    def builtin_ffi_free(token):
+        """ffi_free(token)：释放 ffi_alloc 的缓冲区，返回 token（已释放的给 0）。"""
+        try:
+            key = int(token)
+        except Exception:
+            return 0
+        return key if _ffi_buffers.pop(key, None) is not None else 0
+
+    def builtin_ffi_reset():
+        """ffi_reset()：一次释放全部受控缓冲区，返回释放个数。"""
+        n = len(_ffi_buffers)
+        _ffi_buffers.clear()
+        return n
+
+    def builtin_host_call(name, arg=""):
+        """host_call(name[, arg])：调宿主注册的钩子；纯 CLI 里没有宿主，返回 nil。"""
+        hook = globals().get("host_call_hook") or getattr(interp, "host_call_hook", None)
+        if hook is None:
+            return None
+        try:
+            return hook(str(name), "" if arg is None else str(arg))
+        except Exception:
+            return None
+
+    # ---- 语言内部的四个名字：字面量构造与 import 的真实入口 ----
+    def builtin_dunder_dict(*_a):
+        return {}
+
+    def builtin_dunder_list(*_a):
+        return []
+
+    def builtin_dunder_init(*_a):
+        return None
+
+    def builtin_dunder_import(name):
+        """__import__(name)：与 import 语句同一条加载路径。"""
+        return interp._load_module(str(name), 0, 0)
+
 
     # ---------- 5.2 新增：逻辑 / 函数式 / 组合 ----------
     def builtin_any(arr):
@@ -752,29 +1168,70 @@ def make_builtins(interp):
         except Exception as e:
             raise ImporException("ValueError", f"JSON 解析失败：{e}", 0)
 
-    def builtin_regex_match(text, pattern):
-        """regex_match(s, pat)：整串匹配返回 bool。"""
+    def builtin_regex_match(pattern, text):
+        """regex_match(pat, s)：整串匹配返回 bool。参数顺序与 C 后端一致：模式在前。"""
         try:
             import re
             return re.fullmatch(pattern, text) is not None
         except Exception as e:
             raise ImporException("ValueError", f"正则无效：{e}", 0)
 
-    def builtin_regex_find(text, pattern):
-        """regex_find(s, pat)：返回全部匹配子串数组。"""
+    def builtin_regex_find(pattern, text):
+        """regex_find(pat, s)：第一处匹配的起始下标，没有返回 -1（与 C 后端同型）。"""
         try:
             import re
-            return [m.group(0) for m in re.finditer(pattern, text)]
+            m = re.search(pattern, text)
+            return m.start() if m else -1
         except Exception as e:
             raise ImporException("ValueError", f"正则无效：{e}", 0)
 
-    def builtin_regex_replace(text, pattern, repl):
-        """regex_replace(s, pat, repl)：替换全部匹配。"""
+    def builtin_regex_find_all(pattern, text, limit=0):
+        """regex_find_all(pat, s[, limit])：全部匹配子串。"""
         try:
             import re
-            return re.sub(pattern, repl, text)
+            out = [m.group(0) for m in re.finditer(pattern, text)]
+            if limit and limit > 0:
+                out = out[:limit]
+            return out
         except Exception as e:
             raise ImporException("ValueError", f"正则无效：{e}", 0)
+
+    def builtin_regex_spans(pattern, text, limit=0):
+        """regex_spans(pat, s[, limit])：全部匹配的 [起点, 终点] 区间。"""
+        try:
+            import re
+            out = []
+            for m in re.finditer(pattern, text):
+                out.append([m.start(), m.end()])
+                if limit and limit > 0 and len(out) >= limit:
+                    break
+            return out
+        except Exception as e:
+            raise ImporException("ValueError", f"正则无效：{e}", 0)
+
+    def builtin_regex_split(pattern, text, limit=0):
+        """regex_split(pat, s[, limit])：按匹配切分。"""
+        try:
+            import re
+            out = re.split(pattern, text, maxsplit=(limit - 1) if limit and limit > 0 else 0)
+            return out
+        except Exception as e:
+            raise ImporException("ValueError", f"正则无效：{e}", 0)
+
+    def builtin_regex_replace(pattern, text, repl, limit=0):
+        """regex_replace(pat, s, rep[, limit])：替换，limit 限定次数。参数顺序与 C 后端一致。"""
+        try:
+            import re
+            return re.sub(pattern, repl, text, count=limit if limit and limit > 0 else 0)
+        except Exception as e:
+            raise ImporException("ValueError", f"正则无效：{e}", 0)
+
+    def builtin_str_is_ascii(s):
+        """str_is_ascii(s)：整串是否全是 ASCII。"""
+        try:
+            return all(ord(ch) < 128 for ch in str(s))
+        except Exception:
+            return False
 
     def builtin_run_tasks(tasks):
         """run_tasks([t1, t2])：按顺序运行协程任务，返回结果数组。"""
@@ -1081,8 +1538,32 @@ def make_builtins(interp):
         "strsplit": builtin_strsplit, "strcount": builtin_strcount,
         "strstart": builtin_strstart, "strend": builtin_strend,
         "arrinsert": builtin_arrinsert, "arrremove": builtin_arrremove,
-        "arrsort": builtin_arrsort, "arrcount": builtin_arrcount,
+        "arrsort": builtin_arrsort, "arrcount": builtin_arrcount, "sorted": builtin_sorted, "sorted_desc": builtin_sorted_desc,
         "round": builtin_round, "floor": builtin_floor, "ceil": builtin_ceil,
+        "sqrt": builtin_sqrt, "sin": builtin_sin, "cos": builtin_cos, "tan": builtin_tan,
+        "asin": builtin_asin, "acos": builtin_acos, "atan": builtin_atan, "atan2": builtin_atan2,
+        "exp": builtin_exp, "log": builtin_log, "log2": builtin_log2, "log10": builtin_log10,
+        "pow": builtin_pow, "hypot": builtin_hypot, "getenv": builtin_getenv,
+        # 原生 g_bi_names 里有、解释器一直缺的其余名字
+        "band": builtin_band, "bor": builtin_bor, "bxor": builtin_bxor, "bnot": builtin_bnot,
+        "shl": builtin_shl, "shr": builtin_shr, "u32hex": builtin_u32hex,
+        "dwidth": builtin_dwidth, "dpad": builtin_dpad,
+        "read_file": builtin_read_file, "write_file": builtin_write_file,
+        "append_file": builtin_append_file, "file_exists": builtin_file_exists,
+        "file_size": builtin_file_size, "remove_file": builtin_remove_file,
+        "float": builtin_float, "num": builtin_num, "to_float": builtin_to_float,
+        "strbyte": builtin_strbyte, "strbytes": builtin_strbytes,
+        "now_us": builtin_now_us, "now_ms": builtin_now_ms, "now_s": builtin_now_s,
+        "wall_s": builtin_wall_s, "sleep_ms": builtin_sleep_ms,
+        "copy": builtin_copy,
+        "gc_collect": builtin_gc_collect, "gc_live_objects": builtin_gc_live_objects,
+        "gc_live_bytes": builtin_gc_live_bytes, "gc_check": builtin_gc_check,
+        "gc_disable": builtin_gc_disable, "gc_enable": builtin_gc_enable,
+        "gc_pending": builtin_gc_pending,
+        "mem_put8": builtin_mem_put8, "ffi_free": builtin_ffi_free, "ffi_reset": builtin_ffi_reset,
+        "host_call": builtin_host_call,
+        "__dict__": builtin_dunder_dict, "__list__": builtin_dunder_list,
+        "__init__": builtin_dunder_init, "__import__": builtin_dunder_import,
         "any": builtin_any, "all": builtin_all,
         "map": builtin_map, "filter": builtin_filter,
         "zip": builtin_zip, "enumerate": builtin_enumerate,
@@ -1108,7 +1589,12 @@ def make_builtins(interp):
         "mem": builtin_mem, "memstats": builtin_memstats,
         "gc": builtin_gc, "autogc": builtin_autogc,
         "json_encode": builtin_json_encode, "json_decode": builtin_json_decode,
+        # C 后端一直有 json_parse / json_dump 这两个名字，解释器这边只有 json_encode/decode，
+        # 于是同一份脚本在原生能跑、退回解释器就 NameError。两套名字指向同一实现。
+        "json_parse": builtin_json_decode, "json_dump": builtin_json_encode,
         "regex_match": builtin_regex_match, "regex_find": builtin_regex_find,
+        "regex_find_all": builtin_regex_find_all, "regex_spans": builtin_regex_spans,
+        "regex_split": builtin_regex_split, "str_is_ascii": builtin_str_is_ascii,
         "regex_replace": builtin_regex_replace,
         "strfind": builtin_strfind,
         "strlines": builtin_strlines,
@@ -1329,7 +1815,11 @@ BUILTIN_DOCS = {
     "autogc": "autogc([阈值])：查询或设置自动回收阈值（0 关闭自动回收）。",
     "json_encode": "json_encode(v)：序列化为 JSON 字符串（中文不转义）。",
     "json_decode": "json_decode(s)：解析 JSON 字符串为数组/字典/值。",
-    "regex_match": "regex_match(s, pat)：整串匹配返回真/假。",
-    "regex_find": "regex_find(s, pat)：返回全部匹配子串数组。",
-    "regex_replace": "regex_replace(s, pat, repl)：替换全部匹配。",
+    "regex_match": "regex_match(pat, s)：整串匹配返回真/假。",
+    "regex_find": "regex_find(pat, s)：第一处匹配的起始下标，没有返回 -1。",
+    "regex_find_all": "regex_find_all(pat, s[, limit])：所有匹配子串。",
+    "regex_spans": "regex_spans(pat, s[, limit])：所有匹配的 [起点, 终点]。",
+    "regex_split": "regex_split(pat, s[, limit])：按匹配切分。",
+    "str_is_ascii": "str_is_ascii(s)：整串全是 ASCII 返回真。",
+    "regex_replace": "regex_replace(pat, s, rep[, limit])：替换，limit 限定次数。",
 }

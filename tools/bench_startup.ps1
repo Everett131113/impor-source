@@ -7,7 +7,7 @@
 # 口径：从 Start-Process 发出，到「出现一个有标题的顶层窗口」为止（毫秒）。
 #       窗口句柄归属可能是启动器本身，也可能是它拉起的 pythonw/impor 子进程，两者都算。
 param(
-    [string]$Exe = "C:\Users\41482\Desktop\总Impor文件\ImporWorkAI\Impor 5.16.0\Impor编辑器.exe",
+    [string]$Exe = "C:\Users\41482\Desktop\Impor_Master_Files\ImporWorkAI\Impor 5.16.0\Impor编辑器.exe",
     [string]$Arguments = "",
     [string]$WorkDir = "",
     [int]$Runs = 3,

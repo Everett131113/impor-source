@@ -1,2 +1,2 @@
 rc=nonzero
-must=编译失败
+must=变长参数必须放在参数表最后

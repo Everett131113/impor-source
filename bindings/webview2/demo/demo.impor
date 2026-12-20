@@ -18,8 +18,8 @@
 
 import std.ipc as ipc
 
-var host = "C:\\Users\\41482\\Desktop\\总Impor文件\\ImporWorkAI\\Impor 5.2.0\\bindings\\webview2\\impor_webview_host.exe"
-var wdir = "C:\\Users\\41482\\Desktop\\总Impor文件\\ImporWorkAI\\Impor 5.2.0\\bindings\\webview2"
+var host = "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\ImporWorkAI\\Impor 5.2.0\\bindings\\webview2\\impor_webview_host.exe"
+var wdir = "C:\\Users\\41482\\Desktop\\Impor_Master_Files\\ImporWorkAI\\Impor 5.2.0\\bindings\\webview2"
 var bus  = "impor_webview_demo"
 
 print("=== Impor x WebView2（命名管道版）===")

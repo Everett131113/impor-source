@@ -112,6 +112,10 @@ def _fold(op, a, b):
                 return _NONE      # 让运行时的 E1012 照常报，不静默折叠成大数
         return r
     if op in CMP:
+        # bool 是独立类型：1 == true 在 Impor 里是 False，不能拿 Python 的
+        # `1 == True` 去折叠（那会得出 True，与所有后端不一致）。
+        if isinstance(a, bool) != isinstance(b, bool):
+            return _NONE
         try:
             return {">": a > b, "<": a < b, ">=": a >= b, "<=": a <= b,
                     "==": a == b, "!=": a != b}[op]
@@ -333,10 +337,9 @@ def _algebra_identity(ins):
         return _ir.Instr("MOVE", (dst, l), ins.lineno)
     if op == "*" and _is_int(l, 1):
         return _ir.Instr("MOVE", (dst, r), ins.lineno)
-    if op == "*" and _is_int(r, 0):
-        return _ir.Instr("CONST", (dst, _ir.Lit(0)), ins.lineno)
-    if op == "*" and _is_int(l, 0):
-        return _ir.Instr("CONST", (dst, _ir.Lit(0)), ins.lineno)
+    # 这里**故意没有** `x * 0 → 0`：这一层没有类型信息，而字符串重复的 0 次
+    # 结果是空串（`"x" * 0 == ""`），折成整数 0 会让 print 打出 "0"、
+    # 让 len() 直接崩。少一条乘法指令不值得换这种静默错误。
     return None
 
 

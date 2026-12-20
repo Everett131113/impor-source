@@ -21,7 +21,7 @@ import sys
 # 第三方 / 自动生成目录，整体不计入自研
 VENDOR_DIRS = {"tcc", "dist", "_pyz_src", "node_modules", ".git", "__pycache__",
                "build", "_run_tmp", "_backup_语言修复_20261213"}
-SKIP_DIR_PREFIX = ("_backup", "_archive", "_归档", "_旧", "_proicon")
+SKIP_DIR_PREFIX = ("_backup", "_archive", "_Archive", "_旧", "_proicon")
 
 LANGS = {
     ".c": "C", ".h": "C", ".py": "Python", ".impor": "Impor",

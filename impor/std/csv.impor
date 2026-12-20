@@ -1,51 +1,171 @@
-// std/csv.impor — 极简 CSV（逗号分隔，无引号转义）
-// 使用：import std.csv as csv  →  csv.parse("a,b\n1,2")
-// 边界：只处理 "字段里不含逗号" 的常见场景；带引号/转义的真 CSV 请用 json。
-
-def parse_line(line) {
-    return line.split(",")
-}
+// std/csv.impor — CSV 读写（RFC 4180）
+// 旧实现按逗号切行、按逗号拼字段，引号、字段内逗号、字段内换行全部不认。
+// 那种坏法最阴：读进来的每个字段都"有值"，只是值错了，表照样能跑完。
+// 现在按 RFC 4180 走：双引号包住的字段可以包含逗号、换行，"" 表示一个引号。
+// 导出名保持旧的一套（parse / parse_line / join_row / stringify / column），
+// 另外补 quotes（是否需要加引号）和 is_blank 两个辅助，调用方不用自己判。
 
 def parse(text) {
     var rows = []
-    for ln in strlines(text) {
-        var t = ln.strip()
-        if len(t) > 0 {
-            rows = arrappend(rows, parse_line(t))
+    var row = []
+    var field = ""
+    var in_q = false
+    var started = false
+    var i = 0
+    var n = len(text)
+    while i < n {
+        var c = text[i]
+        if in_q {
+            if c == "\"" {
+                if i + 1 < n and text[i + 1] == "\"" {
+                    field += "\""
+                    i += 2
+                    continue
+                }
+                in_q = false
+                i += 1
+                continue
+            }
+            field += c
+            i += 1
+            continue
         }
+        if c == "\"" and len(field) == 0 {
+            in_q = true
+            started = true
+            i += 1
+            continue
+        }
+        if c == "," {
+            row = arrappend(row, field)
+            field = ""
+            started = true
+            i += 1
+            continue
+        }
+        if c == "\r" or c == "\n" {
+            row = arrappend(row, field)
+            field = ""
+            // 整行什么都没有就跳过：文末换行、中间空行都不该变成一条空记录
+            if started or len(row) > 1 or len(row[0]) > 0 {
+                rows = arrappend(rows, row)
+            }
+            row = []
+            started = false
+            if c == "\r" and i + 1 < n and text[i + 1] == "\n" {
+                i += 2
+            } else {
+                i += 1
+            }
+            continue
+        }
+        field += c
+        started = true
+        i += 1
+    }
+    if started or len(field) > 0 or len(row) > 0 {
+        row = arrappend(row, field)
+        rows = arrappend(rows, row)
     }
     return rows
 }
 
+def parse_line(line) {
+    var rs = parse(line)
+    if len(rs) == 0 {
+        return []
+    }
+    return rs[0]
+}
+
+def needs_quote(s) {
+    var i = 0
+    while i < len(s) {
+        var c = s[i]
+        if c == "," or c == "\"" or c == "\n" or c == "\r" {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+
+def quote_field(s) {
+    if not needs_quote(s) {
+        return s
+    }
+    var out = "\""
+    var i = 0
+    while i < len(s) {
+        var c = s[i]
+        if c == "\"" {
+            out += "\"\""
+        } else {
+            out += c
+        }
+        i += 1
+    }
+    return out + "\""
+}
+
 def join_row(row) {
-    return strjoin(row, ",")
+    var out = ""
+    var i = 0
+    while i < len(row) {
+        if i > 0 {
+            out += ","
+        }
+        out += quote_field(to_str(row[i]))
+        i += 1
+    }
+    return out
 }
 
 def stringify(rows) {
     var out = ""
-    var first = true
-    for row in rows {
-        if not first {
+    var i = 0
+    while i < len(rows) {
+        if i > 0 {
             out += "\n"
         }
-        out += join_row(row)
-        first = false
+        out += join_row(rows[i])
+        i += 1
     }
     return out
 }
 
 def column(rows, index) {
     var out = []
-    for row in rows {
-        if index < len(row) {
-            out = arrappend(out, row[index])
+    var i = 0
+    while i < len(rows) {
+        var r = rows[i]
+        if index < len(r) {
+            out = arrappend(out, r[index])
         }
+        i += 1
     }
     return out
 }
 
-export parse_line
+def is_blank(arr) {
+    if len(arr) == 0 {
+        return true
+    }
+    var i = 0
+    while i < len(arr) {
+        if len(arr[i]) > 0 {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
 export parse
+export parse_line
 export join_row
 export stringify
 export column
+export needs_quote
+export quote_field
+export is_blank

@@ -18,7 +18,7 @@ impor.exe（Impor 自写，源码 launcher/impor_cli.impor）
 
 ## 1. 之前到底依赖在哪（审计）
 
-审计范围：`关于Impor\Impor 5.17.0` 整个目录。
+审计范围：`About_Impor\Impor 5.17.0` 整个目录。
 
 | 入口 / 资产 | 之前的情况 | 现在 |
 |---|---|---|

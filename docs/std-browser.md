@@ -45,7 +45,7 @@ br.dispatch(c, {"#btn": on_click, "#counter": on_change}, 900)   # 按 sel 分�
 ## 3. 实例：`apps/impor_browser_dom`
 
 ```powershell
-cd "C:\Users\41482\Desktop\总Impor文件\ImporWorkAI\Impor 5.2.0"
+cd "C:\Users\41482\Desktop\Impor_Master_Files\ImporWorkAI\Impor 5.2.0"
 Get-Process impor_webview_host -ErrorAction SilentlyContinue | Stop-Process -Force
 python Impor.py run apps\impor_browser_dom\read_dom.impor
 ```

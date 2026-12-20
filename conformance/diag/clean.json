@@ -1,0 +1,458 @@
+[
+  {
+    "name": "101_var_and_print",
+    "src": "var a = 1\nprint(a)\n",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "102_arith",
+    "src": "print(1 + 2 * 3 - 4 / 2)\n",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "103_string_ops",
+    "src": "var s = \"abc\"\nprint(s + \"def\")\n",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "104_list",
+    "src": "var a = [1, 2, 3]\nprint(a[0])\n",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "105_dict",
+    "src": "var d = {\"a\": 1}\nprint(d[\"a\"])\n",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "106_def_return",
+    "src": "def add(a, b):\n    return a + b\nprint(add(1, 2))\n",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "107_if_else",
+    "src": "if true:\n    print(1)\nelse:\n    print(2)\n",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "108_while_break",
+    "src": "var i = 0\nwhile i < 3:\n    i = i + 1\n    break\n",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "109_for_loop",
+    "src": "for x in [1, 2]:\n    print(x)\n",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "110_class_extends",
+    "src": "class A\n    def f()\n        return 1\nclass B(A)\n    def g()\n        return 2\n",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "111_comment_only",
+    "src": "# 只有注释\n",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "112_blank_lines",
+    "src": "\n\nvar a = 1\n\n\nprint(a)\n\n",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "113_unicode_name",
+    "src": "var 中文 = 1\nprint(中文)\n",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "114_default_params",
+    "src": "def f(a, b = 2):\n    return a + b\nprint(f(1))\n",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "115_nested_block",
+    "src": "if true:\n    if true:\n        print(1)\n",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "116_trailing_spaces",
+    "src": "var a = 1   \nprint(a)   \n",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "117_crlf",
+    "src": "var a = 1\r\nprint(a)\r\n",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "118_no_trailing_newline",
+    "src": "var a = 1\nprint(a)",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "119_deep_but_under_limit",
+    "src": "var i = 0\nwhile i < 1 { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { i = 1 } } } } } } } } } } }\n",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "120_char_strings",
+    "src": "var s = \"\"\nprint(\"ok\")\n",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "121_return_bare",
+    "src": "def f():\n    return\nprint(f())\n",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "122_var_no_init",
+    "src": "var a\nprint(a)\n",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "123_set_literal",
+    "src": "var d = {1}\nprint(d)\n",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "124_try_catch_bare",
+    "src": "try\n    print(1)\ncatch\n    print(2)\n",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "125_match_ok",
+    "src": "match 1\n    case 1:\n        print(1)\n    default:\n        print(2)\n",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "126_enum_ok",
+    "src": "enum E { A, B = 5 }\nprint(E.A)\n",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "127_lambda",
+    "src": "var f = lambda x: x + 1\nprint(f(1))\n",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "128_super_ok",
+    "src": "class A\n    def f()\n        return 1\nclass B(A)\n    def f()\n        return super.f()\n",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "129_brace_style",
+    "src": "if true { print(1) }\n",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "130_semicolons",
+    "src": "var a = 1; var b = 2; print(a + b)\n",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "131_break_in_nested_loop",
+    "src": "for x in [1]:\n    while true:\n        break\n",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "132_continue_ok",
+    "src": "var i = 0\nwhile i < 3:\n    i = i + 1\n    continue\n",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "133_multiline_call",
+    "src": "print(\n    1\n)\n",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "134_string_with_brace",
+    "src": "var s = \"{not a block}\"\nprint(s)\n",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "135_comment_after_code",
+    "src": "var a = 1  # 行尾注释\nprint(a)  # 又一条\n",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "136_block_comment",
+    "src": "/* 多行\n   注释 */\nvar a = 1\n",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "137_enum_indent_block",
+    "src": "enum E\n    A\n",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "138_else_single_stmt",
+    "src": "if true { print(1) }\nelse print(2)\n",
+    "expect": {
+      "clean": true,
+      "code": "",
+      "line": 0,
+      "count": 0,
+      "must": [],
+      "mustnot": []
+    }
+  }
+]

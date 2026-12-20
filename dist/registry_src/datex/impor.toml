@@ -1,0 +1,8 @@
+[project]
+name = "datex"
+version = "0.1.0"
+description = "日期工具：闰年、月天数、年内序日、相隔天数、ISO 格式化"
+tags = ["date", "calendar", "time"]
+entry = "datex.impor"
+
+[dependencies]

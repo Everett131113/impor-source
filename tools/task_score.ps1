@@ -41,6 +41,9 @@ function Get-Reason($text) {
     if ($text -match '名字未定义：([^\s（(]+)') { return "名字未定义：" + $Matches[1] }
     if ($text -match '未知的模块：?([^\s，。]+)') { return "未知模块：" + $Matches[1] }
     if ($text -match '未实现[^。\n]{0,30}') { return $Matches[0] }
+    # 2026-12-19 起 imp.exe 默认一次报全，首行变成「编译错误（共 N 条）：」，
+    # 真正的第一处原因在下一段的「1) 第X行: … [Exxxx]」里，所以先认新格式。
+    if ($text -match '(?m)^1\)\s*(第\d+行[^\n]{0,80})') { return "编译错误：" + $Matches[1].Trim() }
     if ($text -match '编译错误[：:]\s*([^\n]{0,60})') { return "编译错误：" + $Matches[1].Trim() }
     if ($text -match '运行错误:\s*第\d+行:\s*([^\n]{0,60})') { return $Matches[1].Trim() }
     $first = ($text -split "`n" | Where-Object { $_.Trim() } | Select-Object -First 1)

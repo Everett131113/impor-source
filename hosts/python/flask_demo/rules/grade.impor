@@ -1,0 +1,15 @@
+# 工单分级：宿主（Flask）把这段「AI 生成、不能信」的判定逻辑交给 Impor 跑。
+# 规则改动只动这个文件，宿主 app.py 一行不用改。
+
+def grade(amount_text: str) -> str
+    var amount = to_num(amount_text)
+    if amount >= 1000
+        return "P1"
+    if amount >= 100
+        return "P2"
+    return "P3"
+
+# 故意写坏的规则：用来演示错误契约（宿主拿到的是字段，不是一坨栈）
+def boom() -> int
+    var z = 0
+    return 10 / z

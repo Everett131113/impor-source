@@ -1,0 +1,8 @@
+[project]
+name = "retryx"
+version = "0.1.0"
+description = "失败兜底：把可能抛错的一段逻辑包成带默认值的调用，支持多次重试"
+tags = ["retry", "error", "resilience"]
+entry = "retryx.impor"
+
+[dependencies]

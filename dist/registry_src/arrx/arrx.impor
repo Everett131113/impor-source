@@ -1,0 +1,55 @@
+# arrx 0.1.0 — 数组工具
+
+def chunk(arr, n)
+    expect(n >= 1, true, "chunk 的分块大小必须 >= 1")
+    var out = []
+    var cur = []
+    for v in arr
+        arrappend(cur, v)
+        if len(cur) == n
+            arrappend(out, cur)
+            set cur = []
+    if len(cur) > 0
+        arrappend(out, cur)
+    return out
+
+def flatten(arr)
+    var out = []
+    for v in arr
+        if type(v) == "list"
+            for w in v
+                arrappend(out, w)
+        else
+            arrappend(out, v)
+    return out
+
+def unique(arr)
+    var out = []
+    for v in arr
+        var seen = false
+        for w in out
+            if w == v
+                set seen = true
+        if seen == false
+            arrappend(out, v)
+    return out
+
+def compact(arr)
+    var out = []
+    for v in arr
+        if v == nil
+            continue
+        var s = str(v)
+        if len(trim(s)) > 0
+            arrappend(out, v)
+    return out
+
+def first(arr, dflt)
+    if len(arr) == 0
+        return dflt
+    return arr[0]
+
+def last(arr, dflt)
+    if len(arr) == 0
+        return dflt
+    return arr[len(arr) - 1]

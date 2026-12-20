@@ -139,7 +139,7 @@ print(f())
 
 ### 源码位置
 
-改动就在 `C:\Users\41482\Desktop\总Impor文件\关于Impor\Impor 5.17.0`，也就是桌面「Impor 编辑器」快捷方式指向的目录。不需要再从别处复制。
+改动就在 `C:\Users\41482\Desktop\Impor_Master_Files\About_Impor\Impor 5.17.0`，也就是桌面「Impor 编辑器」快捷方式指向的目录。不需要再从别处复制。
 
 顺带确认：`C:\Users\41482\AppData\Local\Programs\Impor\runtime` 是一个 **Junction**，指向同一个目录，所以 `impor.cmd`（墨言快捷方式的入口）路径层面天然共享这份源码。
 
@@ -173,7 +173,7 @@ py -3.11 -m PyInstaller --noconfirm ImporPortable.spec
 
 ### 未同步 / 未验证
 
-- **`总Impor文件\ImporWorkAI\Impor 5.17.0`** 是另一份独立副本，`impor\parser.py` 74961 字节、不含 `_peek_continuation`，仍是旧代码。本次没动它，需要的话单独同步。
+- **`Impor_Master_Files\ImporWorkAI\Impor 5.17.0`** 是另一份独立副本，`impor\parser.py` 74961 字节、不含 `_peek_continuation`，仍是旧代码。本次没动它，需要的话单独同步。
 - **`Impor.exe`**（132 KB，编辑器入口）不含 PyInstaller 标记，命令行下 `--version` 无输出，判断是 GUI 启动器。编辑器内部执行代码时用的是哪份实现，命令行测不出来——请在编辑器里跑一次「`}` 换行 `else`」确认。
 - `build\`（54.7 MB）与 `dist\`（58.7 MB）是 PyInstaller 中间产物，确认打包无误后可以删掉释放约 113 MB。
 

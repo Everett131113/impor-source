@@ -48,7 +48,10 @@ Write-Host ("已生成 {0}（{1:N0} 字节）" -f $dll, $len) -ForegroundColor G
 # 导出符号自检：没有导出就等于没用
 $bytes = [IO.File]::ReadAllBytes((Resolve-Path $dll))
 $txt = [Text.Encoding]::ASCII.GetString($bytes)
-foreach ($sym in @('impor_inproc_new', 'impor_inproc_load_src', 'impor_inproc_call', 'impor_inproc_error', 'impor_inproc_set_budget_ms', 'impor_inproc_set_host_fn')) {
+foreach ($sym in @('impor_inproc_new', 'impor_inproc_load_src', 'impor_inproc_call', 'impor_inproc_error',
+                   'impor_inproc_set_budget_ms', 'impor_inproc_set_host_fn',
+                   'impor_inproc_diag_json', 'impor_inproc_diag_text',
+                   'impor_inproc_error_code', 'impor_inproc_error_json')) {
     if (-not $txt.Contains($sym)) { throw "DLL 里没有 $sym —— 导出失败" }
 }
-Write-Host '导出符号自检通过（6 个关键符号都在）' -ForegroundColor Green
+Write-Host '导出符号自检通过（10 个关键符号都在）' -ForegroundColor Green

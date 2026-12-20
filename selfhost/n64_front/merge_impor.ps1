@@ -1,6 +1,6 @@
 # merge_impor.ps1 - 把六件套拼接成 merged_all.impor（替代 remake_merged.py，不依赖 CPython）
 # 用法: pwsh -File merge_impor.ps1
-$ROOT = "C:\Users\41482\Desktop\总Impor文件\ImporWorkAI\Impor 5.16.0"
+$ROOT = "C:\Users\41482\Desktop\Impor_Master_Files\ImporWorkAI\Impor 5.16.0"
 $HERE = Join-Path $ROOT "selfhost\n64_front"
 $N64C = Join-Path $ROOT "selfhost\n64c"
 

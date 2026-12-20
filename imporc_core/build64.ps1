@@ -17,9 +17,21 @@ param(
     [string]$Zig = ''
 )
 
-$fwd = @('-Arch', '64', '-Compiler', $Compiler)
-if ($NoTest) { $fwd += '-NoTest' }
-if ($Zig)    { $fwd += @('-Zig', $Zig) }
+# 2026-12-19：修参数转发。原来写的是
+#   $fwd = @('-Arch', '64', '-Compiler', $Compiler)
+#   & build.ps1 @fwd
+# 数组 splat 是**按位置**传值，不解析 -Name 对，于是 build.ps1 的 $Arch 收到字符串
+# "-Arch"、$Compiler 收到字符串 "-Compiler"，ValidateSet 直接把它拦下来：
+#   Cannot validate argument on parameter 'Compiler'.
+#   The argument "-Compiler" does not belong to the set "tcc, zig".
+# 用哈希表 splat 才对：键是参数名，值才是值。
+
+$fwd = @{
+    Arch     = 64
+    Compiler = $Compiler
+    NoTest   = [bool]$NoTest
+}
+if ($Zig) { $fwd['Zig'] = $Zig }
 
 Write-Host '[提示] build64.ps1 已并入 build.ps1，本脚本转发到 build.ps1 -Arch 64' -ForegroundColor Yellow
 & (Join-Path $PSScriptRoot 'build.ps1') @fwd

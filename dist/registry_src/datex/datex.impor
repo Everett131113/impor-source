@@ -1,0 +1,41 @@
+# datex 0.1.0 — 日期工具（纯整数运算，不依赖宿主时区）
+
+def is_leap(y)
+    if y % 400 == 0
+        return true
+    if y % 100 == 0
+        return false
+    return y % 4 == 0
+
+def days_in_month(y, m)
+    expect(m >= 1, true, "月份必须 >= 1")
+    expect(m <= 12, true, "月份必须 <= 12")
+    var dm = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    if m == 2
+        if is_leap(y)
+            return 29
+        return 28
+    return dm[m - 1]
+
+def day_of_year(y, m, d)
+    expect(d >= 1, true, "日必须 >= 1")
+    expect(d <= days_in_month(y, m), true, "日超出了该月天数")
+    var total = 0
+    var i = 1
+    while i < m
+        set total = total + days_in_month(y, i)
+        set i = i + 1
+    return total + d
+
+def days_between(y1, m1, d1, y2, m2, d2)
+    var a = y1 * 365 + div(y1, 4) - div(y1, 100) + div(y1, 400) + day_of_year(y1, m1, d1)
+    var b = y2 * 365 + div(y2, 4) - div(y2, 100) + div(y2, 400) + day_of_year(y2, m2, d2)
+    return b - a
+
+def two(n)
+    if n < 10
+        return "0" + str(n)
+    return str(n)
+
+def iso(y, m, d)
+    return str(y) + "-" + two(m) + "-" + two(d)

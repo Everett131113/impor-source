@@ -83,7 +83,7 @@ python bootstrap/selfhost_check.py
 - `impor/imporc.exe`：v3.6.14，417,280 B；
 - `bootstrap/imporc_py.exe`：Python 后端重建的 A，588,288 B；
 - `bootstrap/build_with_python.py`：可复现的重建入口；
-- 桌面目录：`C:\Users\41482\Desktop\总Impor文件\Impor(I++) 3.6.14`；
+- 桌面目录：`C:\Users\41482\Desktop\Impor_Master_Files\Impor(I++) 3.6.14`；
 - ZIP：`Impor-3.6.14-Windows-x64.zip`；
 - VSIX：`vscode-impor-3.6.14.vsix`，482,362 B，
   SHA256 `C3198F000EA6D65BA3E6993BF084A5E0E2133BA08A645C038A68D5575C25B4B5`。

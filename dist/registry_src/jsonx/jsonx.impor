@@ -1,0 +1,38 @@
+# jsonx 0.1.0 — JSON 便捷层
+# 与内建 json_decode 的差别：这里的函数对坏输入不抛错，返回给定的默认值。
+# 业务脚本处理外部数据时，"这一段数据可能不是 JSON"是常态，不该让整个请求崩掉。
+
+def get(text, key, dflt)
+    try
+        var d = json_decode(text)
+        return d[key]
+    catch e
+        return dflt
+
+def keys(text)
+    var out = []
+    try
+        var d = json_decode(text)
+        for k in d
+            arrappend(out, k)
+    catch e
+        set out = []
+    return out
+
+def has(text, key)
+    try
+        var d = json_decode(text)
+        var v = d[key]
+        return true
+    catch e
+        return false
+
+def to_text(v)
+    return json_encode(v)
+
+def is_json(text)
+    try
+        json_decode(text)
+        return true
+    catch e
+        return false

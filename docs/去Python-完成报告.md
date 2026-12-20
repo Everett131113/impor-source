@@ -1,7 +1,7 @@
 # 去 Python 完成报告
 
 日期：2026-12-14
-范围：`C:\Users\41482\Desktop\总Impor文件\关于Impor\Impor 5.17.0`
+范围：`C:\Users\41482\Desktop\Impor_Master_Files\About_Impor\Impor 5.17.0`
 基线：VERSION 5.17（本地），参照 `docs\脱离CPython-5.17.11.md` 的方案执行
 
 ---

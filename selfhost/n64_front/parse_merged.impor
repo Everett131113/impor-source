@@ -749,7 +749,7 @@ def parse_program() {
 }
 
 var names = ["p1", "p2", "p3", "p4"]
-var base = "C:/Users/41482/Desktop/总Impor文件/ImporWorkAI/Impor 5.2.0/selfhost/n64_front/parse_cases"
+var base = "C:/Users/41482/Desktop/Impor_Master_Files/ImporWorkAI/Impor 5.2.0/selfhost/n64_front/parse_cases"
 var ni = 0
 while ni < len(names) {
   var path = base + "/" + names[ni] + ".impor"

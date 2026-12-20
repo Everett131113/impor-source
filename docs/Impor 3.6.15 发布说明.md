@@ -135,9 +135,9 @@ GUI SMOKE OK
 
 ## 交付物
 
-- 桌面目录：`C:\Users\41482\Desktop\总Impor文件\Impor(I++) 3.6.15`
-- ZIP：`C:\Users\41482\Desktop\总Impor文件\Impor-3.6.15-Windows-x64.zip`
-- VSIX：`C:\Users\41482\Desktop\总Impor文件\vscode-impor-3.6.15.vsix`
+- 桌面目录：`C:\Users\41482\Desktop\Impor_Master_Files\Impor(I++) 3.6.15`
+- ZIP：`C:\Users\41482\Desktop\Impor_Master_Files\Impor-3.6.15-Windows-x64.zip`
+- VSIX：`C:\Users\41482\Desktop\Impor_Master_Files\vscode-impor-3.6.15.vsix`
 - 桌面快捷方式：`C:\Users\41482\Desktop\Impor (I++) 3.6.15.lnk`
 - 工具源码与说明：`apps/impor_focus/focus.impor`、`apps/impor_focus/README.md`
 - 工具 exe：`apps/impor_focus/Impor专注计时器.exe`（同时进入桌面目录与 ZIP）

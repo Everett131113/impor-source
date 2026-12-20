@@ -2033,7 +2033,7 @@ IR 上补三项优化、长循环性能、以及把验收脚本收进仓库。�
 - **自举 CLI**：`bootstrap/imporc.impor` 优先读 `args()`，无参数才回退 `imporc_args.txt`；支持 `imporc <脚本> [-o 输出]` 与 `imporc run|build <脚本> [-o 输出]`。
 - **不再静默**：`-o` 缺输出名、未知参数、`run/build` 缺脚本都打印明确错误并返回 2；成功时真正写到 `-o` 指定的路径，不再忽略参数自编译成 `imporc_self_raw.exe`。
 - **可在外目录调用**：新增 C 运行时 `exedir()`，`imporc` 按自身可执行文件目录定位 `impor/c_runtime.c` 与 tcc；在临时目录调用 `imporc hi.impor -o custom.exe` 也能生成并运行产物，不再隐含要求当前目录是仓库。
-- **中文目录可用**：Windows 下 `exedir()` 先取 `GetModuleFileNameW` 的宽字符模块路径，再转 UTF-8；`桌面\总Impor文件\Impor(I++) 3.8.1` 这类路径不会再被 ANSI 字节截断或误读，`imporc` 在干净副本里能正常调用 tcc。TCC 自带精简头缺少 `WideCharToMultiByte` 声明，已在运行库内补齐，编译不再出现隐式声明告警。
+- **中文目录可用**：Windows 下 `exedir()` 先取 `GetModuleFileNameW` 的宽字符模块路径，再转 UTF-8；`桌面\Impor_Master_Files\Impor(I++) 3.8.1` 这类路径不会再被 ANSI 字节截断或误读，`imporc` 在干净副本里能正常调用 tcc。TCC 自带精简头缺少 `WideCharToMultiByte` 声明，已在运行库内补齐，编译不再出现隐式声明告警。
 - **自举位置兼容**：`imporc` 位于 `<安装根>\impor\` 时向上取安装根；位于仓库根或其他目录（自举验证中的 B/C 代）时按当前目录解析运行时，A/B/C 逐字节一致闭环保持通过。
 - **语言层**：`exit(code)` 可作为带退出码的内建调用（裸 `exit` 仍是结束脚本）；解释器与 C 后端都按给定码退出。
 
@@ -2360,7 +2360,7 @@ IR 上补三项优化、长循环性能、以及把验收脚本收进仓库。�
 - `imporc` 的 `run` 模式执行产物路径同样加引号。
 - 测试写 `imporc_args.txt` 时统一用双引号包裹脚本/输出路径；`cmd /c` 调用 `imporc.cmd` 改为整条命令双引号包裹，避免空格与括号截断。
 - C 运行时 Windows 文件 API 改为 UTF-8 → UTF-16 后走 `_wfopen`；`system` 改用 `CreateProcessW`。中文目录下 `fileread` / `filewrite` / tcc 子进程不再被 ANSI 代码页截断。
-- 桌面路径 `C:\Users\41482\Desktop\总Impor文件\Impor(I++) 3.6.13\` 下默认 suite 实测 `Ran 566 tests in 123.649s / OK`；仓库路径 `140.922s / OK`。
+- 桌面路径 `C:\Users\41482\Desktop\Impor_Master_Files\Impor(I++) 3.6.13\` 下默认 suite 实测 `Ran 566 tests in 123.649s / OK`；仓库路径 `140.922s / OK`。
 
 ### 文档
 

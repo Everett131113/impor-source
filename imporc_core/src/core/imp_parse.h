@@ -22,6 +22,7 @@
 #include <stddef.h>
 
 #include "imp_code.h"
+#include "imp_diag.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -29,6 +30,15 @@ extern "C" {
 
 /* 编译一段源码，成功返回顶层函数（无参数），失败返回 NULL 并写 err */
 ImpFunc *imp_compile(const char *src, size_t len, char *err, size_t errcap);
+
+/* 编译一段源码，成功返回顶层函数（无参数），失败返回 NULL 并写 err。
+ * set == NULL：第一条错就停（生产路径，行为与 5.19 一致）。
+ * set != NULL：panic 恢复，尽量多收几条真实错误；此时产物**不可执行**。 */
+ImpFunc *imp_compile_set(const char *src, size_t len, char *err, size_t errcap, ImpDiagSet *set);
+
+/* 同上，但错误同时以结构交出（out 可为 NULL）。
+ * 这是宿主和 --diag 取「码/位置/类别」的唯一入口：文本只是结构的一个视图。 */
+ImpFunc *imp_compile_ex(const char *src, size_t len, char *err, size_t errcap, ImpDiag *out);
 
 /* 词法自检：把记号流打出来（调试/测试用） */
 void imp_lex_dump(const char *src, size_t len);

@@ -105,7 +105,30 @@ _EXACT = {
 # Sentence templates for messages assembled by concatenation (`"函数需要" + n +
 # "个参数，给了" + m + "个"`). A template wins over fragment stitching because
 # it can reorder and drop the Chinese measure word.
+def _re_prefixed(name_en):
+    """把「<异常名>: <中文正文>」整条翻掉；没有前缀就只出正文。
+    渲染层传进来的是 f"{e.name}: {e.msg}"，所以模板必须容忍前缀。"""
+    def sub(m):
+        head = m.group(1)
+        body = name_en(m)
+        return ("%s: %s" % (head, body)) if head else body
+    return sub
+
+
 _TEMPLATES = [
+    (re.compile(r"^(?:([\w ]+?):\s*)?(num|to_float|to_num) 不是合法数字（不做部分解析）：(.+)$"),
+     _re_prefixed(lambda m: "%s is not a valid number (no partial parsing): %s" % (m.group(2), m.group(3)))),
+    (re.compile(r"^(?:([\w ]+?):\s*)?(num|to_float|to_num) 的入参是空字符串，里面没有数字$"),
+     _re_prefixed(lambda m: "%s got an empty string: there is no number in it" % m.group(2))),
+    (re.compile(r"^(?:([\w ]+?):\s*)?(num|to_float|to_num) 只能吃数字或数字字符串$"),
+     _re_prefixed(lambda m: "%s only accepts numbers or numeric strings" % m.group(2))),
+    (re.compile(r"^(?:([\w ]+?):\s*)?(num|to_float|to_num) 不接受 bool；要 0/1 就写 int\(x\)$"),
+     _re_prefixed(lambda m: "%s does not accept bool; write int(x) to get 0/1" % m.group(2))),
+    (re.compile(r"^(?:([\w ]+?):\s*)?类型不可比较：(.+?) 与 (.+?)$"),
+     _re_prefixed(lambda m: "types are not comparable: %s and %s" % (m.group(2), m.group(3)))),
+    (re.compile(r"^(?:([\w ]+?):\s*)?算术运算不接受 bool 操作数（左边 (.+?)，右边 (.+?)）$"),
+     _re_prefixed(lambda m: "arithmetic does not accept bool operands (left %s, right %s)"
+                  % (m.group(2), m.group(3)))),
     (re.compile(r"^函数需要\s*(.+?)\s*个参数，给了\s*(.+?)\s*个$"),
      r"function expects \1 arguments, got \2"),
     (re.compile(r"^构造函数需要\s*(.+?)\s*个参数，给了\s*(.+?)\s*个$"),

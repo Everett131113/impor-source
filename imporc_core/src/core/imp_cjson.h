@@ -11,6 +11,8 @@ extern "C" {
 
 /* 解析一段 JSON 文本，失败返回 nil */
 ImpV imp_cjson_parse(const char *s, size_t n);
+/* 最近一次 imp_cjson_parse 是否失败（合法 "null" 也返回 nil，只能用这个区分） */
+int imp_cjson_last_error(void);
 /* 把任意值序列化成 JSON 文本（dict / list / str / number / bool / nil） */
 ImpV imp_cjson_dump(ImpV v);
 

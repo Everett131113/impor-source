@@ -35,7 +35,7 @@
 所有「实测」结论都能用一条命令复验：
 
 ```powershell
-cd "C:\Users\41482\Desktop\总Impor文件\关于Impor\Impor 5.17.0"
+cd "C:\Users\41482\Desktop\Impor_Master_Files\About_Impor\Impor 5.17.0"
 python Impor.py run 你的探针.impor
 ```
 
@@ -1151,7 +1151,7 @@ Impor 的定位偏教学，所以给一条经过验证的推进路线。每课�
 ## 附录 D：复验脚本
 
 ```powershell
-cd "C:\Users\41482\Desktop\总Impor文件\关于Impor\Impor 5.17.0"
+cd "C:\Users\41482\Desktop\Impor_Master_Files\About_Impor\Impor 5.17.0"
 $t="$env:TEMP\impor_spec"; mkdir $t -Force | Out-Null
 python Impor.py run $t\s1.impor    # 相等/除法/取模/字符串/插值
 python Impor.py run $t\c1.impor    # 类/继承/super

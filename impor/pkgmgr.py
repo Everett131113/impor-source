@@ -299,6 +299,32 @@ def _pkg_meta(pkg_dir):
     return str(name), str(proj.get("version", "0.0.0"))
 
 
+def _pkg_meta_full(pkg_dir):
+    """读取包元信息全量（name/version/description/tags/requires）。
+
+    index.json 里的检索字段就来自这里：没有描述的包在 `pkg search` 里搜不到，
+    所以 publish 时必须把这三样带进索引，而不是让客户端去下载 zip 才知道。
+    """
+    toml_path = os.path.join(pkg_dir, CONFIG_NAME)
+    if not os.path.isfile(toml_path):
+        raise ValueError(f"{pkg_dir} 不是 Impor 包（缺少 {CONFIG_NAME}）")
+    data = _read_toml(toml_path)
+    proj = data.get("project") or {}
+    name = proj.get("name")
+    if not name:
+        raise ValueError(f"{pkg_dir} 的 {CONFIG_NAME} 缺少 [project] name")
+    tags = proj.get("tags") or []
+    if isinstance(tags, str):
+        tags = [tags]
+    return {
+        "name": str(name),
+        "version": str(proj.get("version", "0.0.0")),
+        "description": str(proj.get("description") or ""),
+        "tags": [str(t) for t in tags],
+        "requires": data.get("dependencies") or {},
+    }
+
+
 # ---------- 安装源 ----------
 def _is_git_source(spec):
     s = spec.strip().lower()
@@ -492,8 +518,15 @@ def _load_index_or_empty(base, token):
 
 
 def _write_index(base, packages, token):
-    data = json.dumps({"packages": packages}, ensure_ascii=False,
-                      indent=2, sort_keys=True).encode("utf-8")
+    """写索引。顶层带 schema 与 updated：客户端据此判断格式与新鲜度。
+
+    schema=1 的兼容约定：只加字段不删字段，老客户端只读 packages 仍然可用。
+    """
+    data = json.dumps({
+        "schema": 1,
+        "updated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "packages": packages,
+    }, ensure_ascii=False, indent=2, sort_keys=True).encode("utf-8")
     _write_bytes(_join_url(base, "index.json"), data, token, "application/json")
 
 
@@ -539,7 +572,20 @@ def publish(package=None, registry_url=None, token=None, project_dir=None,
     archive_url = _join_url(base, archive_name)
     with open(zip_path, "rb") as f:
         _write_bytes(archive_url, f.read(), token, "application/zip")
-    versions[ver] = {"url": archive_name, "sha256": sha}
+    # 检索字段随索引一起发布：客户端不必下载 zip 就能搜到/看懂这个包。
+    pkg_dir = src if os.path.isdir(src) else root
+    full = _pkg_meta_full(pkg_dir)
+    prev = versions.get(ver) or {}
+    versions[ver] = {
+        "url": archive_name,
+        "sha256": sha,
+        "description": full["description"],
+        "tags": full["tags"],
+        "requires": sorted((full["requires"] or {}).keys()),
+        "published": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        # 同版本重发不自动解除撤回：撤回是发布者的显式决定，只能 --unyank 撤销
+        "yanked": bool(prev.get("yanked")),
+    }
     packages[name] = versions
     _write_index(base, packages, token)
     return name, ver, archive_url, sha
@@ -621,14 +667,24 @@ def resolve_registry_package(name, constraint="", base=None, token=None, project
     if not versions:
         raise ValueError(f"私有源中找不到包: {name}")
     ordered = sorted(versions.keys(), key=_norm_ver, reverse=True)
+    yanked = []
     for ver in ordered:
+        info = versions[ver] or {}
+        # 已撤回的版本不允许被解析到：撤回的意义就是「别再装到它」
+        if info.get("yanked"):
+            if ver_satisfies(ver, constraint):
+                yanked.append(ver)
+            continue
         if ver_satisfies(ver, constraint):
-            info = versions[ver]
             sha = str(info.get("sha256") or "").lower()
             if not sha:
                 raise ValueError(f"{name} {ver} 未提供 sha256，私有源拒绝安装（无法校验完整性）")
             url = _join_url(base, str(info.get("url") or f"{name}-{ver}.zip"))
             return {"version": ver, "url": url, "sha256": sha}
+    if yanked:
+        raise ValueError(
+            "%s 满足约束 %s 的版本都已撤回（yanked: %s）；请放宽约束或让发布者 --unyank"
+            % (name, constraint or "(任意)", ", ".join(yanked)))
     raise ValueError(f"{name} 没有满足约束 {constraint or '(任意)'} 的版本")
 
 
@@ -963,6 +1019,12 @@ def restore_frozen(project_dir=None, cache_dir=None):
     issues = check_lock(proj_dir, cache_dir)
     if issues:
         raise ValueError("按锁还原后仍有 %d 处不一致：%s" % (len(issues), "; ".join(issues)))
+    # 与 install 保持一致：锁里的包都要 vendor 进项目的 lib/。
+    # 只往缓存装的话，新机器上 --frozen 之后 lib/ 是空的，
+    # impor.toml 的 ./lib 搜索路径形同虚设，项目也就不再自包含。
+    for name in entries:
+        if os.path.isdir(os.path.join(cache_dir, name)):
+            _vendor_pkg(name, proj_dir, cache_dir)
     return restored
 
 
@@ -1371,9 +1433,99 @@ def _cmd_run(rest):
     print(f"$ impor {os.path.relpath(path, proj)}", file=sys.stderr)
     return subprocess.call([sys.executable, "-m", "impor", path], cwd=proj, env=env)
 
+def _latest_of(versions):
+    """从 {ver: meta} 里取语义版本最高的那个。"""
+    if not versions:
+        return None, None
+    ver = sorted(versions.keys(), key=_norm_ver)[-1]
+    return ver, versions[ver]
+
+
+def search_remote(keyword="", base=None, token=None, project_dir=None):
+    """在源上检索包：匹配名字 / 描述 / 标签，不需要先装任何东西。
+
+    PyPI 的核心体验是「搜得到」。索引里既然已经带了 description 与 tags，
+    检索就完全在客户端完成，源只要能 GET 一个静态 JSON。
+    """
+    proj = project_dir or _project_dir()
+    base_cfg, token_cfg = _registry_config(proj)
+    base = (base or base_cfg).rstrip("/")
+    if not base:
+        raise ValueError("未配置源：设置 IMPOR_REGISTRY，或在 impor.toml 写 [registry] url")
+    pkgs = _registry_index(base, token if token is not None else token_cfg)
+    words = [w for w in (keyword or "").strip().lower().split() if w]
+    rows = []
+    for name, entry in sorted(pkgs.items()):
+        versions = _normalize_versions(entry)
+        ver, meta = _latest_of(versions)
+        if not ver:
+            continue
+        meta = meta or {}
+        desc = str(meta.get("description") or "")
+        tags = [str(t) for t in (meta.get("tags") or [])]
+        blob = " ".join([name, desc] + tags).lower()
+        if words and not all(w in blob for w in words):
+            continue
+        rows.append({
+            "name": name,
+            "version": ver,
+            "description": desc,
+            "tags": tags,
+            "yanked": bool(meta.get("yanked")),
+            "versions": len(versions),
+            "published": str(meta.get("published") or ""),
+        })
+    return rows, base
+
+
+def package_info(name, base=None, token=None, project_dir=None):
+    """等效 `pip show`：最新版、全部版本与哈希、描述、标签、依赖、撤回状态。"""
+    proj = project_dir or _project_dir()
+    base_cfg, token_cfg = _registry_config(proj)
+    base = (base or base_cfg).rstrip("/")
+    if not base:
+        raise ValueError("未配置源：设置 IMPOR_REGISTRY，或在 impor.toml 写 [registry] url")
+    pkgs = _registry_index(base, token if token is not None else token_cfg)
+    if name not in pkgs:
+        raise ValueError(f"源上没有这个包: {name}")
+    versions = _normalize_versions(pkgs.get(name))
+    latest, meta = _latest_of(versions)
+    installed = None
+    cached = os.path.join(CACHE_DIR, name)
+    if os.path.isdir(cached):
+        try:
+            installed = _pkg_meta(cached)[1]
+        except ValueError:
+            installed = None
+    return {"name": name, "base": base, "latest": latest, "meta": meta or {},
+            "versions": versions, "installed": installed}
+
+
+def yank(name, version, undo=False, base=None, token=None, project_dir=None):
+    """撤回（或恢复）某个版本：只改索引里的 yanked 标记，归档本身不删。
+
+    撤回后解析器不会再挑到它，但已在锁里的项目仍能按锁还原——
+    这是 PyPI yank 的同款语义：撤回治「别再装到坏版本」，不治「已装的人」。
+    """
+    proj = project_dir or _project_dir()
+    base_cfg, token_cfg = _registry_config(proj)
+    base = (base or base_cfg).rstrip("/")
+    if not base:
+        raise ValueError("未配置源：设置 IMPOR_REGISTRY，或在 impor.toml 写 [registry] url")
+    token = token_cfg if token is None else token
+    packages = _load_index_or_empty(base, token)
+    versions = _normalize_versions(packages.get(name))
+    if version not in versions:
+        raise ValueError(f"{name} 没有版本 {version}（现有: {', '.join(sorted(versions)) or '无'}）")
+    versions[version]["yanked"] = (not undo)
+    packages[name] = versions
+    _write_index(base, packages, token)
+    return versions[version].get("yanked")
+
+
 def main_pkg(args):
     if not args:
-        print("用法: impor pkg init|add|run|install|remove|list|search|lock|check|graph|audit|upgrade|registry|pack|publish|outdated|prune ...",
+        print("用法: impor pkg init|add|run|install|remove|list|search|info|yank|lock|check|graph|audit|upgrade|registry|pack|publish|outdated|prune ...",
               file=sys.stderr)
         return 3
     sub = args[0]
@@ -1485,18 +1637,78 @@ def main_pkg(args):
             print("令牌: " + ("已配置（不显示）" if token else "未配置（公开源或允许匿名）"))
             return 0
         if sub == "search":
+            remote = "--remote" in args[1:]
             kw = None
             for a in args[1:]:
                 if not a.startswith("--"):
                     kw = a
                     break
+            if remote:
+                rows, base = search_remote(kw or "")
+                if not rows:
+                    print(f"源上没有匹配的包：{base}")
+                    return 0
+                print(f"源 {base} 上共 {len(rows)} 个匹配：")
+                for h in rows:
+                    mark = "  [已撤回]" if h["yanked"] else ""
+                    tags = ("  #" + " #".join(h["tags"])) if h["tags"] else ""
+                    print("  %-18s %-9s %s%s%s" % (h["name"], h["version"], h["description"], tags, mark))
+                return 0
             hits = search(kw or "")
             if not hits:
                 print("本地没有匹配的包（已扫过缓存目录与项目的 *.zip）")
+                print("要搜源上有什么：impor pkg search --remote <关键字>")
                 return 0
             for h in hits:
                 print("  %-20s %-10s  [%s]  %s" % (h["name"], h["version"], h["kind"], h["path"]))
             print("共 %d 个" % len(hits))
+            return 0
+        if sub == "info":
+            target = next((a for a in args[1:] if not a.startswith("--")), None)
+            if not target:
+                print("用法: impor pkg info <包名>", file=sys.stderr)
+                return 3
+            info = package_info(target)
+            meta = info["meta"] or {}
+            print(f"{info['name']} {info['latest']}")
+            print(f"  源      {info['base']}")
+            print(f"  已装    {info['installed'] or '未装'}")
+            print(f"  描述    {meta.get('description') or '（无）'}")
+            tags = meta.get("tags") or []
+            print(f"  标签    {', '.join(tags) if tags else '（无）'}")
+            req = meta.get("requires") or []
+            print(f"  依赖    {', '.join(req) if req else '（无）'}")
+            print(f"  版本    {len(info['versions'])} 个")
+            for ver in sorted(info["versions"], key=_norm_ver, reverse=True):
+                m = info["versions"][ver] or {}
+                flags = []
+                if m.get("yanked"):
+                    flags.append("已撤回")
+                if m.get("published"):
+                    flags.append(str(m["published"]))
+                print("    %-9s %s  %s" % (ver, str(m.get("sha256") or "")[:12] + "…",
+                                           " / ".join(flags) if flags else ""))
+            return 0
+        if sub == "yank":
+            undo = "--unyank" in args[1:]
+            rest = [a for a in args[1:] if not a.startswith("--")]
+            if not rest:
+                print("用法: impor pkg yank <包名>@<版本> [--unyank]", file=sys.stderr)
+                return 3
+            spec = rest[0]
+            if "@" in spec:
+                name, ver = spec.rsplit("@", 1)
+            elif len(rest) >= 2:
+                name, ver = spec, rest[1]
+            else:
+                print("要指明版本：impor pkg yank <包名>@<版本>", file=sys.stderr)
+                return 3
+            state = yank(name, ver, undo=undo)
+            if undo:
+                print(f"已恢复 {name} {ver}（解析器会重新考虑它）")
+            else:
+                print(f"已撤回 {name} {ver}（解析器不会再挑到它；已装的项目仍可按锁还原）")
+                _ = state
             return 0
         if sub == "upgrade":
             report = {}
@@ -1571,8 +1783,8 @@ def main_pkg(args):
             else:
                 print("没有可清理的缓存包")
             return 0
-        print(f"未知 pkg 子命令: {sub}（install / remove / list / lock / check / graph / audit / "
-              f"upgrade / registry / pack / publish / outdated / prune）",
+        print(f"未知 pkg 子命令: {sub}（install / remove / list / search [--remote] / info / yank / "
+              f"lock / check / graph / audit / upgrade / registry / pack / publish / outdated / prune）",
               file=sys.stderr)
         return 3
     except ValueError as e:

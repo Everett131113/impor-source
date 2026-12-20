@@ -1,4 +1,4 @@
-var lib = "C:/Users/41482/Desktop/总Impor文件/ImporWorkAI/Impor 5.2.0/bindings/native/impor_native.dll"
+var lib = "C:/Users/41482/Desktop/Impor_Master_Files/ImporWorkAI/Impor 5.2.0/bindings/native/impor_native.dll"
 var buf = ffi_alloc(1024)
 var ok = ffi_call(lib, "im_open_file", ["Impor 选择文件", "文本文件 (*.txt)|*.txt|所有文件 (*.*)|*.*", buf, 1024], "int", ["cstr", "cstr", "addr", "int"])
 print("im_open_file 返回 =", ok)

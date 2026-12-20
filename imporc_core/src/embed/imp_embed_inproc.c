@@ -14,6 +14,7 @@
 
 #include "imp_alloc.h"
 #include "imp_code.h"
+#include "imp_diag.h"
 #include "imp_gc.h"
 #include "imp_int.h"
 #include "imp_obj.h"
@@ -41,6 +42,9 @@ struct ImporInproc {
     ImpFunc     *fn;          /* 当前版本编译出来的顶层函数 */
     Buf          out;
     char         err[512];
+    ImpDiagSet   diag;        /* 上次编译的全部诊断（码/行/类别/为什么/怎么改） */
+    char         diag_json[16384];
+    char         err_json[2048]; /* 运行期/编译期失败的机器可读版本（见 impor_inproc_error_json） */
     long long    budget;      /* 0 = 不限 */
     int          budget_ms;   /* 墙钟预算（毫秒）；0 = 不限 */
     size_t       out_cap;
@@ -185,11 +189,15 @@ int impor_inproc_load_src(ImporInproc *vm, const char *src, size_t len, const ch
     if (!vm || !src) return IMP_EMB_ERR_ARG;
     cerr[0] = 0;
     imp_vm_clear_error();
-    f = imp_compile(src, len, cerr, sizeof(cerr));
+    /* 用 imp_compile_set 而不是 imp_compile：宿主需要「码/行/类别/为什么/怎么改」，
+     * 而 impor_inproc_error() 只能给一段字符串，宿主拿去做路由和重试都没法做。
+     * 这里顺手把全部诊断留在 vm 上，出错时宿主要么取 JSON，要么逐条取文本。 */
+    f = imp_compile_set(src, len, cerr, sizeof(cerr), &vm->diag);
     if (!f) {
         snprintf(vm->err, sizeof(vm->err), "%s", cerr[0] ? cerr : "compile failed");
         return IMP_EMB_ERR_COMPILE;
     }
+    /* 编译成功时 diag 已被清空（imp_compile_set 负责），不会残留上一次的错 */
     vm->fn = f;
     snprintf(vm->src_name, sizeof(vm->src_name), "%s", name ? name : "<src>");
     vm->err[0] = 0;
@@ -354,7 +362,150 @@ const char *impor_inproc_error(ImporInproc *vm)
 
 const char *impor_inproc_version(void) { return EMB_VERSION; }
 
+/* ---------------- 结构化诊断（2026-12-19 新增） ----------------
+ * 以前这里只有一个 impor_inproc_error() 返回裸 const char*：
+ * 宿主能读、不能算。想知道「是哪个错误码、第几行、能不能重试」只能对字符串做
+ * 正则，宿主语言一换就散。下面三个口子把编译期诊断变成可枚举的数据。 */
+
+int impor_inproc_diag_count(ImporInproc *vm)
+{
+    return vm ? vm->diag.n : 0;
+}
+
+const char *impor_inproc_diag_json(ImporInproc *vm)
+{
+    size_t need;
+    if (!vm) return "";
+    /* 直接写内存，不经过 tmpfile：DLL 被别的进程加载时 TMP 目录未必可写，
+     * 一旦 tmpfile() 返回 NULL，宿主拿到的是空串 —— 那等于接口在、数据假。
+     * imp_diag_json_buf 与 CLI 的 --diag=json 是同一段代码，所以两边一致。 */
+    need = imp_diag_json_buf(&vm->diag, vm->diag_json, sizeof(vm->diag_json));
+    if (need >= sizeof(vm->diag_json)) {
+        /* 截断了就明说，宿主知道这份 JSON 不完整，而不是当成完整结果去解析 */
+        snprintf(vm->diag_json, sizeof(vm->diag_json),
+                 "{\"schema\":\"impor.diagnostics/1\",\"count\":%d,\"truncated\":true,\"items\":[]}\n",
+                 vm->diag.n);
+    }
+    return vm->diag_json;
+}
+
+/* 第 i 条诊断的六段式文本。用轮转缓冲，宿主连续取几条再打印也不会互相覆盖。 */
+const char *impor_inproc_diag_text(ImporInproc *vm, int i)
+{
+    static char slot[4][1024];
+    static int  turn = 0;
+    char *buf;
+    if (!vm || i < 0 || i >= vm->diag.n) return "";
+    buf = slot[turn++ & 3];
+    return imp_diag_render(&vm->diag.it[i], buf, sizeof(slot[0]));
+}
+
 size_t impor_inproc_instructions(ImporInproc *vm)
 {
     return vm ? vm->last_instr : 0;
+}
+
+/* ---------------- 失败的结构化出口（运行期 + 编译期统一一个 schema） ----------------
+ * 宿主拿 impor_inproc_error() 只有一段中文；要判断「这条错能不能重试」
+ * 只能靠正则抠 "[E1015]"，宿主语言一换就散。这里给一条 JSON：
+ *   {"schema":"impor.error/1","stage":"compile|runtime","code":"E1015",
+ *    "line":3,"col":0,"exc":"RuntimeError","what":"…","why":"…","fix":"…",
+ *    "doc":"docs/errors.md#E1015","message":"原始文本"}
+ * 没有错误时返回 count=0 的 JSON，而不是空串——空串会让宿主以为接口坏了。 */
+static size_t ejson_str(char *dst, size_t cap, const char *s);
+
+/* 写一个 "name":"值" 字段（值里有引号/换行也会被转义）。
+ * 早先漏了包裹的引号，产出的 JSON 是 "code":E2002 —— 宿主 json.loads 直接报错；
+ * 这种错只能靠「同一条 JSON 真的去解析一遍」发现，所以 test_embed_err.py 必须留着。 */
+static size_t ejson_field(char *dst, size_t cap, const char *name, const char *val)
+{
+    size_t n = (size_t)snprintf(dst, cap, ",\"%s\":\"", name);
+    n += ejson_str(dst + n, cap - n, val ? val : "");
+    if (n + 1 < cap) { dst[n++] = '"'; dst[n] = 0; }
+    return n;
+}
+
+static size_t ejson_str(char *dst, size_t cap, const char *s)
+{
+    size_t n = 0;
+    if (!s) s = "";
+    while (*s) {
+        unsigned char c = (unsigned char)*s++;
+        const char *esc = 0;
+        char tmp[8];
+        if (c == '"') esc = "\\\"";
+        else if (c == '\\') esc = "\\\\";
+        else if (c == '\n') esc = "\\n";
+        else if (c == '\r') esc = "\\r";
+        else if (c == '\t') esc = "\\t";
+        if (!esc) {
+            if (c < 0x20) { snprintf(tmp, sizeof tmp, "\\u%04x", c); esc = tmp; }
+            else { tmp[0] = (char)c; tmp[1] = 0; esc = tmp; }
+        }
+        while (*esc) { if (n + 1 < cap) dst[n++] = *esc; esc++; }
+    }
+    if (cap) dst[n < cap ? n : cap - 1] = 0;
+    return n;
+}
+
+const char *impor_inproc_error_code(ImporInproc *vm)
+{
+    const char *c;
+    if (!vm) return "";
+    if (vm->diag.n > 0) return vm->diag.it[0].code;   /* 编译期：第一条诊断的码 */
+    c = imp_vm_error_code();
+    return c ? c : "";
+}
+
+const char *impor_inproc_error_json(ImporInproc *vm)
+{
+    char code[16], exc[32], what[256], why[320], fix[320], msg[600];
+    int line = 0, col = 0;
+    const char *stage = "none";
+    size_t n = 0;
+    if (!vm) return "{\"schema\":\"impor.error/1\",\"count\":0,\"message\":\"no vm\"}";
+
+    code[0] = exc[0] = what[0] = why[0] = fix[0] = msg[0] = 0;
+    if (vm->diag.n > 0) {
+        const ImpDiag *d = &vm->diag.it[0];
+        stage = "compile";
+        snprintf(code, sizeof code, "%s", d->code);
+        snprintf(exc, sizeof exc, "%s", d->exc);
+        snprintf(what, sizeof what, "%s", d->what);
+        snprintf(why, sizeof why, "%s", d->why);
+        snprintf(fix, sizeof fix, "%s", d->fix);
+        line = d->line; col = d->col;
+        snprintf(msg, sizeof msg, "%s", vm->err);
+    } else if (imp_vm_last_error()[0] || imp_vm_error_code()[0]) {
+        const char *c = imp_vm_error_code();
+        stage = "runtime";
+        snprintf(code, sizeof code, "%s", c ? c : "");
+        snprintf(exc, sizeof exc, "%s", imp_vm_error_exc());
+        snprintf(why, sizeof why, "%s", imp_vm_error_why());
+        snprintf(fix, sizeof fix, "%s", imp_vm_error_fix());
+        line = imp_vm_error_line();
+        snprintf(msg, sizeof msg, "%s", imp_vm_last_error());
+        /* what：运行期的原因在 err 文本的第一行里，但没有单独字段，
+         * 这里不编造，留空并由 message 承载原文。 */
+    } else {
+        return "{\"schema\":\"impor.error/1\",\"count\":0,\"message\":\"\"}";
+    }
+
+    n += (size_t)snprintf(vm->err_json + n, sizeof(vm->err_json) - n,
+                          "{\"schema\":\"impor.error/1\",\"count\":1,\"stage\":\"%s\"", stage);
+    n += ejson_field(vm->err_json + n, sizeof(vm->err_json) - n, "code", code);
+    n += (size_t)snprintf(vm->err_json + n, sizeof(vm->err_json) - n,
+                          ",\"line\":%d,\"col\":%d", line, col);
+    n += ejson_field(vm->err_json + n, sizeof(vm->err_json) - n, "exc", exc);
+    n += ejson_field(vm->err_json + n, sizeof(vm->err_json) - n, "what", what);
+    n += ejson_field(vm->err_json + n, sizeof(vm->err_json) - n, "why", why);
+    n += ejson_field(vm->err_json + n, sizeof(vm->err_json) - n, "fix", fix);
+    {
+        char doc[64];
+        snprintf(doc, sizeof doc, "docs/errors.md#%s", code);
+        n += ejson_field(vm->err_json + n, sizeof(vm->err_json) - n, "doc", doc);
+    }
+    n += ejson_field(vm->err_json + n, sizeof(vm->err_json) - n, "message", msg);
+    snprintf(vm->err_json + n, sizeof(vm->err_json) - n, "}\n");
+    return vm->err_json;
 }

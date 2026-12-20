@@ -1,7 +1,7 @@
 # 用 build\imp.exe -c 扫 conformance\cases，统计 C 前端能编过多少
 import subprocess, sys, pathlib, collections, re
 
-root = pathlib.Path(r"C:\Users\41482\Desktop\总Impor文件\关于Impor\Impor 5.17.0")
+root = pathlib.Path(r"C:\Users\41482\Desktop\Impor_Master_Files\About_Impor\Impor 5.17.0")
 exe = root / "imporc_core" / "build" / "imp.exe"
 dirs = [root / "conformance" / "cases", root / "tests" / "sys"]
 

@@ -12,7 +12,7 @@ import std.netbin as net
 import std.mem as mem
 
 var PORT = 18100
-var ROOT = "C:/Users/41482/Desktop/总Impor文件/ImporWorkAI/Impor 5.2.0/apps/impor_binhttp/public"
+var ROOT = "C:/Users/41482/Desktop/Impor_Master_Files/ImporWorkAI/Impor 5.2.0/apps/impor_binhttp/public"
 var TMPREQ = "C:/TempShots/_impor_req.txt"
 var CRLF = chr(13) + chr(10)
 

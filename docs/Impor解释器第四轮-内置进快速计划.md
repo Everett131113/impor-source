@@ -146,7 +146,7 @@ CPython 3.11 的 `try` 在不抛异常时**不花钱**，所以纯整数循环�
 ## 五、复验命令
 
 ```powershell
-cd "C:\Users\41482\Desktop\总Impor文件\关于Impor\Impor 5.17.0"
+cd "C:\Users\41482\Desktop\Impor_Master_Files\About_Impor\Impor 5.17.0"
 $py = "D:\编程软件\python3.11\python.exe"
 
 # 差分（全 0 才算过）

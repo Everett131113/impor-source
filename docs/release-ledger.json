@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "what": "Impor 自举固定点代际账本——每一代编译器产物的 SHA-256，只追加不改写",
-  "updated": "2026-12-18",
+  "updated": "2026-12-19",
   "policy": {
     "unit": "一代 = 一次让固定点发生变化的改动。只改运行库也会换固定点（见第 ⑨ 代），所以按产物记账，不按源码 diff 记账。",
     "append_only": "已写下的条目永不改写。发现记错了就追加一条 errata 指向原条目，保留错误本身作为记录。",
@@ -75,7 +75,8 @@
       "trigger": "位运算定为 int64（VM 从 int32 改走大整数模块）、from_tc 符号位改在裁零前判定、新增 strbytes() 取整串 UTF-8 字节；c_runtime.c 同步，所以固定点换代",
       "evidence": "SHA-256/HMAC 五例与 Python hashlib 逐个一致且两后端一致；imporc_core 全部单测通过；verify_bootstrap 收敛",
       "source": "docs\\自举.md 第 ⑮ 代表格"
-    },   {
+    },
+    {
       "gen": 16,
       "date": "2026-12-18",
       "fixed_point": "EF2246B54E6848732228C4BF60C8B4810D6897EE7FBC97FA2DEC4646C48B9B50",
@@ -108,7 +109,7 @@
       "evidence": "verify_bootstrap.ps1 G0 == G1 == G2 且功能验证 bootstrap-ok / 0123（一轮收敛）；包 hello2 vendor 后自举产物实跑 hi, pkg add、本地模块 lib/m1 实跑 hi there, Y，与 VM 逐字一致（修复前自举印 imx_hello2_hi, X）",
       "source": "docs\\自举.md 第 ⑱ 代表格；docs\\后端一致表-20261216.md §14"
     },
-{
+    {
       "gen": 19,
       "date": "2026-12-18",
       "fixed_point": "99219B6E6AC1A62B44D14D97AB6FBC693D2D6E74BE110BE4FFB2D1D6666BBC90",
@@ -118,6 +119,105 @@
       "trigger": "包内多模块：模块执行期间把「当前模块所在目录」设为 import 优先搜索根（VM 新增 g_mod_dir 保存/恢复形成栈，reset_globals 清零；自举 mi_read_module 记 g_mod_path，mi_bind_module_imports 改传模块自身路径）",
       "evidence": "verify_bootstrap.ps1 G1 == G2 收敛于 99219B6E…；功能验证 bootstrap-ok / 0123；impor_multi 项目（pkg add 的 lib/multi/，包内 multi.impor → import multi_util）三后端逐字一致输出 [vm]（修复前 VM 与自举均 E1015）",
       "source": "docs\\自举.md 第 ⑲ 代表格；docs\\后端一致表-20261216.md §15"
+    },
+    {
+      "gen": 20,
+      "date": "2026-12-19",
+      "fixed_point": "0C4EFDEBB5B36CF548ACD2715499CCAAAD96DDF84760F77136537122C4848DA5",
+      "fixed_point_prefix": "0C4EFDEB…8DA5",
+      "bytes": 3444224,
+      "gselfver": "b5.22-0",
+      "trigger": "修自举固定点 2-循环：main 组装处把裸 return 换成 return 0 时，锚点补「行尾换行」，只命中真正的裸 return 语句；此前会连编译器自身源码里的 v_str_lit(\"__FLWB__return v_null();\") 字面量一起改掉，导致 G1→G2→G1 在 07EE595F / 4BD2F2BD 之间永久振荡",
+      "evidence": "连编三代 G1 == G2 == G3 == 0C4EFDEB… 逐字节相同；verify_bootstrap.ps1 G0 == G1 == G2 且功能验证 bootstrap-ok / 0123；修复前实测 G0=7818DCB0 → G1=07EE595F → G2=4BD2F2BD → G3=07EE595F（2-周期）",
+      "source": "docs\\自举.md 第 ⑳ 代表格"
+    },
+    {
+      "gen": 21,
+      "date": "2026-12-19",
+      "fixed_point": "1BD5B70BBEEA807CF66B597EA85E328AC463D194B7CD7B8DF82D74DA29E02D6E",
+      "fixed_point_prefix": "1BD5B70B…2D6E",
+      "bytes": 3444224,
+      "gselfver": "b5.22-0",
+      "trigger": "C 编译器驱动从 32 位 tcc 换成真 64 位驱动：旧 impor\\tcc\\win32\\x86_64-win32-tcc.exe 名字带 x86_64 但二进制是 PE 0x014C（32 位进程，2 GB 地址空间），编 1 MB 源码会偶发 wingdi.h:1527 memory full (malloc)；改为 impor\\tcc\\win64\\tcc.exe（PE 0x8664，tcc 0.9.27 x86_64 Windows）。同时改 bootstrap\\imporc.impor 的 g_tcc 与 bootstrap\\cc64.bat 的 TCC64 路径，随包新增 impor\\tcc\\win64\\ 完整发行包，旧 win32 包整体保留作 32 位产物路径",
+      "evidence": "G1 == G2 == G3 == 1BD5B70B… 逐字节相同（3,444,224 字节），一轮收敛无振荡；win64 驱动编 1 MB C 源码实测 0.23 s / exit 0，不再出现 malloc 失败；换驱动不改生成结果——用 win64 驱动重编第 ⑳ 代同一份 C 源码，得到与 0C4EFDEB… 逐字节相同的 imporc.exe",
+      "source": "docs\\自举.md 第 ㉑ 代表格；docs\\已知缺陷-32位tcc内存触顶-20261219.md"
+    },
+    {
+      "gen": 22,
+      "date": "2026-12-19",
+      "fixed_point": "65D1ACFA4A71335BB0BE08178CC607417399FD9EEC7B98044665EEC6B7D5191D",
+      "fixed_point_prefix": "65D1ACFA…191D",
+      "bytes": 3481088,
+      "gselfver": "b5.22-0",
+      "trigger": "修自举编译器两处词法 bug：① mi_interp 只跳 // 注释、不跳 # 注释，注释里的转义序列让字符串扫描错位，真字面量被当插值段改写（实测 export 字面量计数 2→0、括号 4295→4457）；② 续行判定只看行首是不是运算符，else 下一行的 -x（一元负号起头的新语句）被当成续行，IND 被吞掉，后续所有顶层语句嵌进上一个块里不再执行",
+      "evidence": "G0 == G1 == G2 == 65D1ACFA… 同为 3,481,088 字节；conformance 173/173（修复前干净候选 172/173）；103_implicit_return 实跑 11 行与 golden 逐字一致（修复前只输出前 7 行、exit 0）；最小复现 def g(x)/if x>0/x/else/-x 加三行打印由「一行都不输出」恢复为 A / nil / B",
+      "source": "docs\\自举.md 第 ㉒ 代表格"
+    },
+    {
+      "gen": 23,
+      "date": "2026-12-19",
+      "fixed_point": "8DBD57B141E68609475276F11B81832A37A37DFDE9F5CB002B27E318ABEA1557",
+      "fixed_point_prefix": "8DBD57B1…1557",
+      "bytes": 3478016,
+      "gselfver": "b5.22-0",
+      "trigger": "第 ㉒ 代之后 bootstrap\\imporc.impor 又改了两轮：3526018（18:34「发布前六修」，该文件 +288/−70）与 a4161fa（18:38「逐语句行号 + E1020 步数闸门真生效」，+7/−6）；impor\\imporc.exe 于 19:23 重编，固定点 65D1ACFA…（3,481,088 字节）→ 8DBD57B1…（3,478,016 字节）。运行库 impor\\c_runtime.c 与 HEAD 逐字节相同（仅 CRLF/LF 行尾差异），所以这一代不是运行库变动，也不是桌面目录改英文引起的——那份 c_runtime.c 里连带路径的字符串一处没动",
+      "evidence": "G0 == G1 == G2 == 8DBD57B1…1557，同为 3,478,016 字节，一轮收敛无振荡；把这版 imporc.impor 连同 impor\\imporc.exe、impor\\c_runtime.c、impor\\tcc\\win64 复制到独立目录重编，产物逐字节相同（与路径无关）；同一份种子重编历史两版源码得 07060b2 → 90D577B4…（3,435,520 字节）、3526018 → 0C327503…（3,475,968 字节），都不等于 ㉑ ㉒ 的记账值，说明那两代是从当时未提交的工作区记的——账本按产物记账这条规则这次被验证了一遍；verify_all.ps1 实测 conformance 177/177、parity 本次差异 1 在册 1、error_contract 两侧 11/11 + 自举 11/11 + 原生 11/11、ast_parity 3/3",
+      "source": "docs\\自举.md 第 ㉓ 代段落；tools\\verify_all.ps1 于 2026-12-19 运行产物 _lab\\evidence\\report.md"
+    },
+    {
+      "gen": 24,
+      "date": "2026-12-19",
+      "fixed_point": "C414FA94D79D3B84682201B5AE0EBB3ABE35298C71C3C41C1DC8D0931EB2F10C",
+      "fixed_point_prefix": "C414FA94…F10C",
+      "bytes": 3493888,
+      "gselfver": "b5.22-0",
+      "trigger": "自举侧报错接码表：bootstrap\\imporc.impor 新增 mi_err/mi_why_of/mi_fix_of/mi_exc_of（码 → 异常名/为什么/修复，文案与 imp_catalog.c 逐字一致），把 expect_op 与 24 处裸 print(gname, \": 第\", ...) 改成带码出口（E2001/E2002/E2004/E2005/E2006/E2011/E2101/E2102），模块名超长改报 E2102 而不是 E1015「找不到模块」",
+      "evidence": "G0 == G1 == G2 == C414FA94…F10C，同为 3,493,888 字节；自举侧持码数 10 → 16、语法语料 67 条里报出码的用例 8 → 27、六段式齐全 27/27、与原生侧码一致 1/8 → 20/27（tools\\bootstrap_diag.ps1 对同一份 conformance\\diag\\syntax.json 实测）；check_catalog_drift.ps1 源码 46 = 码表 46 = 文档 46（exit 0）；verify_all -SkipBootstrap 除本账本外四道全通过（conformance 147.8s、parity 34.7s、error_contract 8.4s、ast_parity 9.9s）",
+      "source": "docs\\诊断系统-多错-20261219.md 第 5 节；tools\\bootstrap_diag.ps1 实测输出"
+    },
+    {
+      "gen": 25,
+      "date": "2026-12-19",
+      "fixed_point": "8A92580B14E5D684A5909883BDB6A2B19E84935631404A8BEAA755103CA518E4",
+      "fixed_point_prefix": "8A92580B…18E4",
+      "bytes": 3510784,
+      "gselfver": "b5.22-0",
+      "trigger": "自举侧报错码第二次收敛：`var` 名位置非标识符改报 E2002（原来照旧往下走，最后把非法 C 交给 tcc，报 _build_tmp 行号）；点号后无属性名报 E2002；空表达式报 E2003（原来报 E1008「名字未定义」）；语句关键字出现在表达式位置报 E2003；裸 `import` / 裸 `from` / `from import x` / `import m as` 改报 E2002（原来分别落到 E1008/E1015）；超长模块名改报 E2102",
+      "evidence": "G0 == G1 == G2 == 8A92580B…18E4，同为 3,510,784 字节；tools\\bootstrap_diag.ps1 对 conformance\\diag\\syntax.json 67 条实测：报出码的用例 27 → 43、六段式齐全 43/43、与原生侧码一致 20/27 → 43/43；check_catalog_drift.ps1 源码 46 = 码表 46 = 文档 46；verify_all -SkipBootstrap 五道全通过",
+      "source": "docs\\诊断系统-多错-20261219.md 第 6.4 节；tools\\bootstrap_diag.ps1 实测输出"
+    },
+    {
+      "gen": 26,
+      "date": "2026-12-19",
+      "fixed_point": "2D9C75E2F0559312C6EF8A289B2D108D6927D25009B95D422E1DA1B83BA89F49",
+      "fixed_point_prefix": "2D9C75E2…9F49",
+      "bytes": 3517440,
+      "gselfver": "b5.22-0",
+      "trigger": "把 E2003 的 what 改回历史文案：`表达式错误 token= ...` 而不是新写的「表达式不完整」。原因：conformance\\errors\\017_increment_postfix_rejected.expect 断言的正是 `表达式错误` 这个字符串，改文案会让 native 侧 177/177 掉成 176/177。码换成 E2003，话保持原样——文案属于对外契约，不该顺手改",
+      "evidence": "G0 == G1 == G2 == 2D9C75E2…9F49；conformance\\run_native.ps1 恢复 pass 177 / 177（改前 176/177，唯一失败项 017_increment_postfix_rejected diagnostics missing '表达式错误'）",
+      "source": "conformance\\run_native.ps1 实测"
+    },
+    {
+      "gen": 27,
+      "date": "2026-12-19",
+      "fixed_point": "0A4D879B3E97ED1522A738EDB9BFDC7EC049F1C1BFE0B738DDA2AC222C19A52E",
+      "fixed_point_prefix": "0A4D879B…9A52E",
+      "bytes": 3517440,
+      "gselfver": "b5.22-0",
+      "trigger": "顶层孤立 `else` / `elif` 的码从 E2099（未分类）改成 E2002（这里不能出现这个关键字），与原生侧口径一致；这是本轮 7 条错路由里最后一条",
+      "evidence": "G0 == G1 == G2 == 0A4D879B…9A52E；tools\\bootstrap_diag.ps1 对 syntax.json 67 条实测：报出码 44、六段式齐全 44/44、与原生侧码一致 44/44（本轮起点 20/27）；自举侧持码 19（check_catalog_drift 报 缺 27）；conformance\\run_native.ps1 pass 177/177",
+      "source": "tools\\bootstrap_diag.ps1、conformance\\run_native.ps1 实测输出"
+    },
+    {
+      "gen": 28,
+      "date": "2026-12-19",
+      "fixed_point": "FD749D0024106C330A8B44E5984A97247EDEC37FCA3BA5A467B85FE80AF814AA",
+      "fixed_point_prefix": "FD749D00…814AA",
+      "bytes": 3548672,
+      "gselfver": "b5.22-0",
+      "trigger": "自举侧补齐 E2007（默认值只认字面量/最多 8 个/必须排最后）、E2009（break/continue 不在循环里）、E2010（嵌套超过 16 层）；并把 12 条静默通过的写法改成真报错：块不缩进、大括号不闭合、with 缺 as、match 裸分支、new 无类名、super 不接方法、参数名是关键字、exception 无名、类体 var 无名；每条都按触发点给 why/fix（mi_errwf），不再拿码表里那条 \u000bar 文案去解释 super",
+      "evidence": "G0 == G1 == G2 == FD749D00…814AA（3,548,672 字节）；tools\\\\bootstrap_diag.ps1：67 条语料报码 66、六段式齐全 66/66、与原生侧码一致 66/66（本代起点 54/67、54/54）；conformance\\\\run_native.ps1 pass 177/177；tools\\\\diag_conformance.ps1 113/113；tools\\\\lsp_diag_parity.ps1 105/105；check_catalog_drift 源码 46 = 码表 46 = 文档 46，自举侧持码 23",
+      "source": "tools\\\\verify_bootstrap.ps1、tools\\\\bootstrap_diag.ps1、conformance\\\\run_native.ps1、tools\\\\diag_conformance.ps1、tools\\\\lsp_diag_parity.ps1 实测输出"
     }
   ],
   "errata": []

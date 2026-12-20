@@ -73,6 +73,32 @@ const char *impor_inproc_error(ImporInproc *vm);
 const char *impor_inproc_version(void);
 size_t      impor_inproc_instructions(ImporInproc *vm);   /* 上一次执行消耗的指令数 */
 
+/* ---- 编译期结构化诊断（2026-12-19） ----
+ * impor_inproc_error() 只给一句话，宿主拿它做不了路由/统计/重试。
+ * 下面三个口子给的是可直接解析的数据：
+ *
+ *   impor_inproc_diag_count(vm)        上次编译一共几条错（0 = 编译通过）
+ *   impor_inproc_diag_json(vm)         全部诊断的 JSON（schema impor.diagnostics/1）
+ *   impor_inproc_diag_text(vm, i)      第 i 条的六段式文本（轮转缓冲，4 条内不覆盖）
+ *
+ * JSON 里每条含：code / line / col / exc / what / why / fix / doc。
+ * 返回值都指向 vm 内部缓冲，vm 释放或下一次 load 之后失效，宿主需要就自己拷走。 */
+int         impor_inproc_diag_count(ImporInproc *vm);
+const char *impor_inproc_diag_json(ImporInproc *vm);
+const char *impor_inproc_diag_text(ImporInproc *vm, int i);
+
+/* 失败的结构化出口（2026-12-19）——编译期失败和**运行期**失败共用一个 schema：
+ *
+ *   impor_inproc_error_code(vm)   "E1015"；没有错时是空串
+ *   impor_inproc_error_json(vm)   {"schema":"impor.error/1","count":1,"stage":"runtime",
+ *                                  "code":"E1001","line":1,"exc":"ZeroDivisionError",
+ *                                  "why":"…","fix":"…","doc":"…","message":"原始文本"}
+ *
+ * 为什么需要：宿主是「执行不可信逻辑 + 审计」的位置，必须能机读到码才知道
+ * 该重试、该拒绝、还是该改脚本。以前只有一段中文，宿主只能拿正则去抠。 */
+const char *impor_inproc_error_code(ImporInproc *vm);
+const char *impor_inproc_error_json(ImporInproc *vm);
+
 #ifdef __cplusplus
 }
 #endif

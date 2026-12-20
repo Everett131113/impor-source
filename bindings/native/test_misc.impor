@@ -1,4 +1,4 @@
-var lib = "C:/Users/41482/Desktop/总Impor文件/ImporWorkAI/Impor 5.2.0/bindings/native/impor_native.dll"
+var lib = "C:/Users/41482/Desktop/Impor_Master_Files/ImporWorkAI/Impor 5.2.0/bindings/native/impor_native.dll"
 var k = "C:/Windows/System32/kernel32.dll"
 var t = ffi_call(k, "GetTickCount64", [], "int", [])
 var ok = ffi_call(lib, "im_toast", ["Impor", "A 档托盘气泡测试", 3], "int", ["cstr", "cstr", "int"])

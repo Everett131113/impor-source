@@ -1,0 +1,942 @@
+[
+  {
+    "name": "001_var_no_name",
+    "src": "var  = 1\n",
+    "expect": {
+      "clean": false,
+      "code": "E2002",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "var 后面要跟变量名"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "002_var_at_eof",
+    "src": "var",
+    "expect": {
+      "clean": false,
+      "code": "E2002",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "var 后面要跟变量名"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "003_class_no_name",
+    "src": "class\n",
+    "expect": {
+      "clean": false,
+      "code": "E2002",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "class 后面要跟类名"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "004_def_no_name",
+    "src": "def ()\n",
+    "expect": {
+      "clean": false,
+      "code": "E2002",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "def 后面要跟函数名"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "005_def_no_paren",
+    "src": "def f\n",
+    "expect": {
+      "clean": false,
+      "code": "E2004",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "def 后面缺少 '('"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "006_interface_no_name",
+    "src": "interface\n",
+    "expect": {
+      "clean": false,
+      "code": "E2002",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "interface 后面要跟名字"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "007_exception_no_name",
+    "src": "exception\n",
+    "expect": {
+      "clean": false,
+      "code": "E2002",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "exception 后面要跟名字"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "008_abstract_not_class",
+    "src": "abstract def f()\n",
+    "expect": {
+      "clean": false,
+      "code": "E2002",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "abstract 后面要跟 class"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "009_enum_no_name",
+    "src": "enum\n",
+    "expect": {
+      "clean": false,
+      "code": "E2002",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "enum 后面要跟名字"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "010_new_no_class",
+    "src": "var a = new\n",
+    "expect": {
+      "clean": false,
+      "code": "E2002",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "new 后面要跟类名"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "011_import_as_no_name",
+    "src": "import a as\n",
+    "expect": {
+      "clean": false,
+      "code": "E2002",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "as 后面要跟名字"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "012_import_no_name",
+    "src": "import\n",
+    "expect": {
+      "clean": false,
+      "code": "E2002",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "import 后面要跟"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "013_from_no_module",
+    "src": "from import x\n",
+    "expect": {
+      "clean": false,
+      "code": "E2002",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "from 后面要跟模块名"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "014_for_no_var",
+    "src": "for in [1]\n",
+    "expect": {
+      "clean": false,
+      "code": "E2002",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "for 后面要跟变量名"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "015_for_no_in",
+    "src": "for x [1]\n",
+    "expect": {
+      "clean": false,
+      "code": "E2002",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "for 语句缺少 in"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "016_dict_no_colon",
+    "src": "var d = {\"a\": 1, \"b\"}\n",
+    "expect": {
+      "clean": false,
+      "code": "E2002",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "字典字面量缺少 ':'"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "018_dot_no_attr",
+    "src": "var a = b.\n",
+    "expect": {
+      "clean": false,
+      "code": "E2002",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "'.' 后面要跟属性名"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "019_block_not_indented",
+    "src": "if true\nprint(1)\n",
+    "expect": {
+      "clean": false,
+      "code": "E2002",
+      "line": 2,
+      "count": 1,
+      "must": [
+        "语句块要用"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "020_with_no_as",
+    "src": "with open(\"a\")\n    print(1)\n",
+    "expect": {
+      "clean": false,
+      "code": "E2002",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "with 后面要跟 as 名字"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "021_unclosed_paren",
+    "src": "print(1\n",
+    "expect": {
+      "clean": false,
+      "code": "E2004",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "缺少 ')'"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "022_unclosed_bracket",
+    "src": "var a = [1, 2\n",
+    "expect": {
+      "clean": false,
+      "code": "E2004",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "缺少 ']'"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "023_unclosed_brace",
+    "src": "var d = {1: 2\n",
+    "expect": {
+      "clean": false,
+      "code": "E2004",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "缺少 '}'"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "024_catch_no_paren",
+    "src": "try\n    print(1)\ncatch (\n    print(2)\n",
+    "expect": {
+      "clean": false,
+      "code": "E2004",
+      "line": 3,
+      "count": 1,
+      "must": [
+        "缺少 ')'"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "025_unclosed_paren_nested",
+    "src": "print(add(1, 2)\nprint(1)\n",
+    "expect": {
+      "clean": false,
+      "code": "E2004",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "缺少 ')'"
+      ],
+      "mustnot": [
+        "第2行: SyntaxError: 缺少"
+      ]
+    }
+  },
+  {
+    "name": "026_multiline_args_unclosed",
+    "src": "print(\n    1,\n    2\n",
+    "expect": {
+      "clean": false,
+      "code": "E2004",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "缺少 ')'"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "027_expr_op_end",
+    "src": "var a = 1 +\n",
+    "expect": {
+      "clean": false,
+      "code": "E2003",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "表达式不完整"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "028_expr_eq_end",
+    "src": "var c = \n",
+    "expect": {
+      "clean": false,
+      "code": "E2003",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "表达式不完整"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "029_return_expr_missing",
+    "src": "def f():\n    return +\nprint(f())\n",
+    "expect": {
+      "clean": false,
+      "code": "E2003",
+      "line": 2,
+      "count": 1,
+      "must": [
+        "表达式不完整"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "030_error_points_back",
+    "src": "var a = 1\nvar b =\nvar d = 4\n",
+    "expect": {
+      "clean": false,
+      "code": "E2003",
+      "line": 2,
+      "count": 1,
+      "must": [
+        "表达式不完整"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "031_break_outside",
+    "src": "break\n",
+    "expect": {
+      "clean": false,
+      "code": "E2009",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "break 不在循环里"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "032_continue_outside",
+    "src": "continue\n",
+    "expect": {
+      "clean": false,
+      "code": "E2009",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "continue 不在循环里"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "033_break_in_def",
+    "src": "def f():\n    break\n",
+    "expect": {
+      "clean": false,
+      "code": "E2009",
+      "line": 2,
+      "count": 1,
+      "must": [
+        "break 不在循环里"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "034_continue_in_if_in_def",
+    "src": "def f():\n    if true:\n        continue\n",
+    "expect": {
+      "clean": false,
+      "code": "E2009",
+      "line": 3,
+      "count": 1,
+      "must": [
+        "continue 不在循环里"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "035_default_not_last",
+    "src": "def f(a = 1, b):\n    return a\n",
+    "expect": {
+      "clean": false,
+      "code": "E2007",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "带默认值的形参必须放在最后"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "036_default_expr",
+    "src": "var x = 1\ndef f(a = x):\n    return a\n",
+    "expect": {
+      "clean": false,
+      "code": "E2007",
+      "line": 2,
+      "count": 1,
+      "must": [
+        "默认值只支持字面量"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "037_default_too_many",
+    "src": "def f(a1 = 1, a2 = 2, a3 = 3, a4 = 4, a5 = 5, a6 = 6, a7 = 7, a8 = 8, a9 = 9):\n    return 1\n",
+    "expect": {
+      "clean": false,
+      "code": "E2007",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "默认值最多 8 个"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "038_param_name_invalid",
+    "src": "def f(1):\n    return 1\n",
+    "expect": {
+      "clean": false,
+      "code": "E2101",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "参数名不合法"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "039_name_too_long",
+    "src": "import aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+    "expect": {
+      "clean": false,
+      "code": "E2102",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "模块名太长"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "040_enum_value_not_int",
+    "src": "enum E {\n    A = \"x\"\n}\n",
+    "expect": {
+      "clean": false,
+      "code": "E2011",
+      "line": 2,
+      "count": 1,
+      "must": [
+        "enum 成员的值只支持整数字面量"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "041_implements_incomplete",
+    "src": "interface I\n    def f()\n    def g()\nclass C implements I\n    def f()\n        return 1\n",
+    "expect": {
+      "clean": false,
+      "code": "E1014",
+      "line": 4,
+      "count": 1,
+      "must": [
+        "implements"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "042_implements_incomplete_fix_text",
+    "src": "interface I\n    def f()\nclass C implements I\n    return 1\n",
+    "expect": {
+      "clean": false,
+      "code": "E1014",
+      "line": 3,
+      "count": 1,
+      "must": [
+        "implements"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "043_loop_nesting_too_deep",
+    "src": "while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { while true { print(1) } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } }\n",
+    "expect": {
+      "clean": false,
+      "code": "E2010",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "循环嵌套过深"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "044_three_independent_errors",
+    "src": "var  = 2\nvar c = \nprint(add(1, 2)\n",
+    "expect": {
+      "clean": false,
+      "code": "E2002",
+      "line": 1,
+      "count": 3,
+      "must": [
+        "var 后面要跟变量名"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "045_same_line_one_report",
+    "src": "var  = 1\nprint(1)\n",
+    "expect": {
+      "clean": false,
+      "code": "E2002",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "var 后面要跟变量名"
+      ],
+      "mustnot": [
+        "表达式不完整"
+      ]
+    }
+  },
+  {
+    "name": "046_error_then_next_line_ok",
+    "src": "var  = 1\nvar b = 2\nprint(b)\n",
+    "expect": {
+      "clean": false,
+      "code": "E2002",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "var 后面要跟变量名"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "047_unknown_char",
+    "src": "var a = 1 $ 2\n",
+    "expect": {
+      "clean": false,
+      "code": "E2099",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "无法识别的字符"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "048_super_bare",
+    "src": "class A\n    def f()\n        super\n",
+    "expect": {
+      "clean": false,
+      "code": "E2002",
+      "line": 3,
+      "count": 1,
+      "must": [
+        "super 后面要跟 .方法名()"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "049_super_dot_only",
+    "src": "class A\n    def f()\n        super.\n",
+    "expect": {
+      "clean": false,
+      "code": "E2002",
+      "line": 3,
+      "count": 1,
+      "must": [
+        "super. 后面要跟方法名"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "050_super_no_call",
+    "src": "class A\n    def f()\n        super.g\n",
+    "expect": {
+      "clean": false,
+      "code": "E2002",
+      "line": 3,
+      "count": 1,
+      "must": [
+        "super.方法 后面要跟 '('"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "051_dot_no_class",
+    "src": "var a = .b\n",
+    "expect": {
+      "clean": false,
+      "code": "E2003",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "表达式不完整"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "052_match_bad_member",
+    "src": "match 1\n    1\n",
+    "expect": {
+      "clean": false,
+      "code": "E2002",
+      "line": 2,
+      "count": 1,
+      "must": [
+        "match 体里只能写 case / default"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "054_keyword_misplaced",
+    "src": "var a = 1\nelse\n",
+    "expect": {
+      "clean": false,
+      "code": "E2002",
+      "line": 2,
+      "count": 1,
+      "must": [],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "056_brace_unclosed_block",
+    "src": "while true { print(1)\n",
+    "expect": {
+      "clean": false,
+      "code": "E2004",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "缺少 '}'"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "057_call_unclosed_after_arg",
+    "src": "print(f(1)\n",
+    "expect": {
+      "clean": false,
+      "code": "E2004",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "缺少 ')'"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "058_index_unclosed",
+    "src": "var a = [1]\nprint(a[0\n",
+    "expect": {
+      "clean": false,
+      "code": "E2004",
+      "line": 2,
+      "count": 1,
+      "must": [
+        "缺少 ']'"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "059_two_errors_two_lines",
+    "src": "var  = 1\nvar  = 2\n",
+    "expect": {
+      "clean": false,
+      "code": "E2002",
+      "line": 1,
+      "count": 2,
+      "must": [
+        "var 后面要跟变量名"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "060_error_after_valid_block",
+    "src": "def ok():\n    return 1\nvar  = 2\n",
+    "expect": {
+      "clean": false,
+      "code": "E2002",
+      "line": 3,
+      "count": 1,
+      "must": [
+        "var 后面要跟变量名"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "061_error_in_nested_block",
+    "src": "if true:\n    var  = 1\n",
+    "expect": {
+      "clean": false,
+      "code": "E2002",
+      "line": 2,
+      "count": 1,
+      "must": [
+        "var 后面要跟变量名"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "062_error_in_class_body",
+    "src": "class A\n    var  = 1\n",
+    "expect": {
+      "clean": false,
+      "code": "E2002",
+      "line": 2,
+      "count": 1,
+      "must": [
+        "var 后面要跟变量名"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "063_error_in_while_body",
+    "src": "while true:\n    var  = 1\n",
+    "expect": {
+      "clean": false,
+      "code": "E2002",
+      "line": 2,
+      "count": 1,
+      "must": [
+        "var 后面要跟变量名"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "064_error_in_for_body",
+    "src": "for x in [1]:\n    var  = 1\n",
+    "expect": {
+      "clean": false,
+      "code": "E2002",
+      "line": 2,
+      "count": 1,
+      "must": [
+        "var 后面要跟变量名"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "065_error_after_multiline_call",
+    "src": "print(\n    1\n)\nvar  = 1\n",
+    "expect": {
+      "clean": false,
+      "code": "E2002",
+      "line": 4,
+      "count": 1,
+      "must": [
+        "var 后面要跟变量名"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "066_error_after_string_line",
+    "src": "var s = \"a\nb\"\nvar  = 1\n",
+    "expect": {
+      "clean": false,
+      "code": "E2002",
+      "line": 3,
+      "count": 1,
+      "must": [
+        "var 后面要跟变量名"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "067_default_literal_bool",
+    "src": "def f(a = true, b):\n    return a\n",
+    "expect": {
+      "clean": false,
+      "code": "E2007",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "带默认值的形参必须放在最后"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "068_two_defaults_order",
+    "src": "def f(a = 1, b = 2, c):\n    return a\n",
+    "expect": {
+      "clean": false,
+      "code": "E2007",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "带默认值的形参必须放在最后"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "069_param_name_keyword",
+    "src": "def f(if):\n    return 1\n",
+    "expect": {
+      "clean": false,
+      "code": "E2101",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "参数名不合法"
+      ],
+      "mustnot": []
+    }
+  },
+  {
+    "name": "070_module_name_too_long",
+    "src": "from mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm import x\n",
+    "expect": {
+      "clean": false,
+      "code": "E2102",
+      "line": 1,
+      "count": 1,
+      "must": [
+        "模块名太长"
+      ],
+      "mustnot": []
+    }
+  }
+]

@@ -1,0 +1,23 @@
+# 元组解包：var 声明式解包 + set 并行赋值（5.22）
+var a, b = 1, 2
+print(a, b)
+
+var c, d = [3, 4]
+print(c, d)
+
+def pair()
+    return [5, 6]
+
+var e, f = pair()
+print(e, f)
+
+# 并行赋值：右边全部基于旧值求值，所以这里不是自赋值
+var g = 0
+var h = 0
+set g, h = h + 7, g + 8
+print(g, h)
+
+var i = 1
+var j = 2
+set i, j = j, i
+print(i, j)

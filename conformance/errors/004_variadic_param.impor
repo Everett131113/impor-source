@@ -1,2 +1,2 @@
-def h(*args)
+def h(a, *r, b)
     return 1

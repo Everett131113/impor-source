@@ -66,7 +66,7 @@ _ffi_ret_disp(k)  = base + 64 + 520*nstr + 1024*k
 ## 四、验证方法（改完必须跑）
 
 ```bat
-cd /d "C:\Users\41482\Desktop\总Impor文件\ImporWorkAI\Impor 5.2.0"
+cd /d "C:\Users\41482\Desktop\Impor_Master_Files\ImporWorkAI\Impor 5.2.0"
 python Impor.py native build tests\probes\native_ffi_layout.impor -o native_ffi_layout.exe
 python Impor.py native build tests\probes\native_ffi_wide.impor -o native_ffi_wide.exe
 native_ffi_layout.exe

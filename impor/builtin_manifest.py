@@ -43,7 +43,19 @@ RUNTIME_BUILTINS = frozenset({
     # 5.2：字符串/数组/数值/函数式补充
     "strsplit", "strcount", "strstart", "strend",
     "arrinsert", "arrremove", "arrsort", "arrcount",
+    "sorted", "sorted_desc",
     "round", "floor", "ceil",
+    # 数学与 getenv：原生 VM 的 g_bi_names 里一直有，解释器以前只有 floor/ceil/round。
+    # 不补这一批，sqrt(x) 在 imp.exe 上能跑、--no-native 就「名字未定义」，
+    # import std.math 也只有原生建得起来。
+    "sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "atan2",
+    "exp", "log", "log2", "log10", "pow", "hypot", "getenv",
+    # 原生 g_bi_names 里有、解释器一直缺的其余名字（纯值语义、转译产物也该有）
+    "band", "bor", "bxor", "bnot", "shl", "shr", "u32hex",
+    "dwidth", "dpad",
+    "read_file", "write_file", "append_file", "file_exists", "file_size", "remove_file",
+    "float", "num", "to_float", "strbyte", "strbytes",
+    "now_us", "now_ms", "now_s", "wall_s", "sleep_ms", "copy",
     "any", "all", "map", "filter", "zip", "enumerate",
 })
 
@@ -56,8 +68,15 @@ INTERPRETER_ONLY_BUILTINS = frozenset({
     "ffi_buffers", "ffi_read_f64", "ffi_read_i64",
     "ffi_read_str", "ffi_read_str_at", "ffi_write_f64", "ffi_write_i64", "ffi_write_str",
     "filesize", "filewritebytes", "filereadb", "filewriteb", "gc", "mem", "memstats", "mem_get8",
-    "regex_find", "regex_replace", "reload", "run_tasks",
+    "regex_find", "regex_find_all", "regex_spans", "regex_split", "regex_replace",
+    "str_is_ascii", "json_parse", "json_dump", "reload", "run_tasks",
     "system", "task_status",
+    # GC / FFI / 宿主钩子 / 语言内部入口：只有解释器侧有真实实现，
+    # 转译产物不承诺提供（原生 VM 里这些直接操作的是自己的堆和句柄表）。
+    "gc_collect", "gc_live_objects", "gc_live_bytes", "gc_check",
+    "gc_disable", "gc_enable", "gc_pending",
+    "mem_put8", "ffi_free", "ffi_reset", "host_call",
+    "__dict__", "__list__", "__init__", "__import__",
 })
 
 ALL_BUILTINS = RUNTIME_BUILTINS | HOST_BUILTINS | INTERPRETER_ONLY_BUILTINS
