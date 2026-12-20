@@ -9,7 +9,7 @@
 - 语言名 **Impor**、**I++**、**Impor (I++)**，以及它们的组合与大小写变体（`impor`、`IMPOR`）；
 - 项目图标：仓库里的 `impor.ico` / `impor-lang.ico` / `impor-lang-105.ico` 及任何基于它改色、改字形、加边框的版本（俗称「白纸 + Impor」那张图）；
 - 产品名 **Impor Studio**、**ImporLang**、**ImporWork**、**ImporGuard**、**ImporBrowserX**；
-- 官网与官方地址：`everett131113.github.io/Impor`、`impor.everett.is-a.dev` 及其子域。
+- 官网与官方地址：`everett131113.github.io`、`github.com/Everett131113/Impor`；`impor.everett.is-a.dev` 为预留名称（尚未启用），启用后同样受保护。
 
 ## 2. Apache-2.0 给了你什么，没给你什么
 
