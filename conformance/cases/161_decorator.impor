@@ -1,0 +1,26 @@
+# 5.24：装饰器 @ ——后写的先应用，等价于 f = a(b(f))
+def twice(f)
+    return lambda x : f(x) * 2
+
+def add1(f)
+    return lambda x : f(x) + 1
+
+@twice
+def inc(x)
+    return x + 1
+
+print(inc(3))
+
+@add1
+@twice
+def scale(x)
+    return x * 5
+
+print(scale(2))
+
+# 没被装饰的函数仍走直接调用，行为不变
+def plain(x)
+    return x * 3
+
+print(plain(4))
+print(plain(4) + 1)

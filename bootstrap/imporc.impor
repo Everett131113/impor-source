@@ -23,6 +23,7 @@ var gloopd = 0
 var gfdflt = "|" # 5.19：形参默认值表，格式 |函数名#参数序号#C文本|
 var gtype = 0 # 1=标识符 2=数字 3=字符串 4=操作符 5=EOF 6=缩进增 7=缩进减
 var gvars = "" # 收集到的全局变量名（| 分隔）
+var gdecos = "" # 5.24：待应用的装饰器 C 表达式，换行分隔，后写的在前
 # 5.18.13：转译输出不再用 Impor 字符串，改成运行库里的两段「可截断缓冲」
 #   seg 0 = 函数段（原 gfuncs），seg 1 = main 段（原 gout）
 # 追加摊还 O(1)、回退截断 O(1)，只有切片段 / 取成品文本时才物化一次。
@@ -1843,7 +1844,7 @@ def parse_primary0()
                                                                                                                                 if ginfunc and cap_index(t) >= 0
                                                                                                                                     set base = call_expr("(*c_" + t + ")", args, narg)
                                                                                                                                 else
-                                                                                                                                    if is_func(t)
+                                                                                                                                    if is_func(t) and list_has(gvars, t) == 0
                                                                                                                                         var vnf = mi_va_nfixed(t)
                                                                                                                                         var dbargs = args
                                                                                                                                         var dbn = narg
@@ -1910,17 +1911,23 @@ def parse_primary0()
                                 if ginfunc and cap_index(t) >= 0
                                     set base = "(*c_" + t + ")"
                                 else
-                                    if is_func(t)
-                                        # 5.17.4：函数名当值传递（after(ms, step) 这类回调），
-                                        # 以前只在文件作用域才包成函数值，函数体里会退化成 g_step
-                                        set base = "v_fn(&fob_c_" + t + ")"
+                                    if is_func(t) and list_has(gvars, t) == 1
+                                        # 5.24：被装饰器重新绑定过的函数名——它仍是函数，
+                                        # 但当前的值存在全局变量里，照 is_func 发 fob_c_ 会
+                                        # 拿到未装饰的原函数，装饰器形同虚设。
+                                        set base = "g_" + t
                                     else
-                                        if mi_known_name(t) == 1
-                                            set base = "g_" + t
+                                        if is_func(t)
+                                            # 5.17.4：函数名当值传递（after(ms, step) 这类回调），
+                                            # 以前只在文件作用域才包成函数值，函数体里会退化成 g_step
+                                            set base = "v_fn(&fob_c_" + t + ")"
                                         else
-                                            mi_err_code("E1008", "NameError", "名字未定义：" + t, "这里既没有叫 " + t + " 的变量/参数，也没有同名函数或内建。", "检查拼写；要用就先声明（var " + t + " = ... 或 def " + t + "(...)），并且声明写在使用之前。")
-                                            set gfail = true
-                                            set base = "v_null()"
+                                            if mi_known_name(t) == 1
+                                                set base = "g_" + t
+                                            else
+                                                mi_err_code("E1008", "NameError", "名字未定义：" + t, "这里既没有叫 " + t + " 的变量/参数，也没有同名函数或内建。", "检查拼写；要用就先声明（var " + t + " = ... 或 def " + t + "(...)），并且声明写在使用之前。")
+                                                set gfail = true
+                                                set base = "v_null()"
                         set gassign_kind = "var"
                         set gassign_name = base
                         set gassign_raw = t
@@ -5539,6 +5546,23 @@ def ann_is_float(name: str) -> bool
     return false
 
 
+def mi_deco_apply(fname)
+    # 5.24：@a + @b + def f() 等价于 f = a(b(f))——后写的先应用，
+    # 所以 gdecos 里"新的在前"，从头取就是应用顺序。
+    # 函数值走已有的 v_fn(&fob_c_x) 与 rt_call，不新增运行时设施。
+    while len(gdecos) > 0
+        var p = strfind(gdecos, "\n", 0)
+        var d = gdecos
+        if p >= 0
+            set d = strcut(gdecos, 0, p)
+            set gdecos = strcut(gdecos, p + 1, len(gdecos))
+        else
+            set gdecos = ""
+        if len(d) > 0
+            out("g_" + fname + " = " + call_expr(d, "g_" + fname, 1) + ";")
+    return true
+
+
 def gen_stmt()
     # 期望当前 token 是一条语句关键字
     var t = gtok
@@ -5570,6 +5594,22 @@ def gen_stmt()
     # 直接吃掉即可——以前它会落进兜底，报"无法识别的语句 [ ; ]"。
     if t == ";"
         scan()
+        return true
+    # 5.24：装饰器 @expr。语句级修饰符，本身不生成 C：把表达式攒进 gdecos，
+    # 等紧跟的 def 生成完函数值以后再逆序套上去。scan() 会自动跳过换行，
+    # 所以这里不额外吃行尾，下一个 token 已经是 def。
+    if len(gdecos) > 0 and t != "@" and t != "def"
+        mi_err("E2002", "装饰器（@...）后面必须紧跟一个 def")
+        set gfail = true
+        return false
+    if t == "@"
+        if ginfunc
+            mi_err("E2001", "装饰器目前只支持顶层函数（方法和嵌套函数暂不支持）")
+            set gfail = true
+            return false
+        scan()
+        var dcx = parse_expr()
+        set gdecos = dcx + "\n" + gdecos
         return true
     # 5.17.10：async / await 参考实现明确拒绝（E2001 + rc=2）。以前 imporc 把
     # async 当普通标识符译成 g_async，C 层报 'g_async' undeclared——报错指向
@@ -6528,6 +6568,9 @@ def gen_stmt()
     if t == "def"
         scan()
         var fname = gtok
+        # 5.24：装饰器先就地收走——否则函数体里每条语句都会被"装饰器后面必须紧跟 def"误判。
+        var mydecos = gdecos
+        set gdecos = ""
         if gtype != 1
             mi_err("E2002", "def 后需要函数名")
             set gfail = true
@@ -6694,6 +6737,14 @@ def gen_stmt()
             set fary = 16
         gf_add(gf_take() + "static Val wrap_c_" + fname + "(void *env, Val *args) {\n    (void)env;\n" + fdfl + "    return c_" + fname + "(" + argrefs + "); }\n")
         gf_add(gf_take() + "static Fn fob_c_" + fname + " = {wrap_c_" + fname + ", 0, 0, " + to_str(fary) + ", " + to_str(fmin) + ", \"" + fname + "\"};\n")
+        # 5.24：把攒下的装饰器逆序套到刚生成的函数值上。
+        # 一旦有装饰器，函数名必须变成普通全局变量——否则 bi_expr0 见到
+        # is_func(fname) 会直接发 c_<name>(...)，装饰器形同虚设。
+        if len(mydecos) > 0
+            set gdecos = mydecos
+            add_var(fname)
+            out("g_" + fname + " = v_fn(&fob_c_" + fname + ");")
+            mi_deco_apply(fname)
         return true
     if t == "if"
         scan()
