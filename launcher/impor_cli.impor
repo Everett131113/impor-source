@@ -69,6 +69,16 @@ def home_dir()
         return dirname(ed)
     return ed
 
+def want_py()
+    # 5.32：把 --py 透传给 imporc（Python 源码重写层）。launcher 只负责转命令，
+    # 真正的重写在 imporc 里，所以这里只需要原样带过去。
+    var k = 0
+    while k < len(gargs)
+        if gargs[k] == "--py"
+            return " --py"
+        set k = k + 1
+    return ""
+
 def imporc_path()
     var h = home_dir()
     var p1 = h + "/impor/imporc.exe"
@@ -397,7 +407,7 @@ def build_one(src, out)
     if oc == ""
         say("impor: 找不到 imporc.exe —— 应位于 impor/imporc.exe 或与 impor.exe 同目录")
         return 2
-    var cmd = q(oc) + " build " + q(src) + " -o " + q(out) + gb_extra
+    var cmd = q(oc) + " build " + q(src) + " -o " + q(out) + gb_extra + want_py()
     var rc = compile_proc(cmd)
     if rc == 0
         keep_c(out)
@@ -414,7 +424,7 @@ def build_one_old(src, out)
     if oc == ""
         say("impor: 找不到 imporc.exe —— 应位于 impor/imporc.exe 或与 impor.exe 同目录")
         return 2
-    var cmd = q(oc) + " build " + q(src) + " -o " + q(out)
+    var cmd = q(oc) + " build " + q(src) + " -o " + q(out) + want_py()
     var rc = run_wait(cmd)
     if rc == 0
         keep_c(out)
@@ -1894,23 +1904,122 @@ def pk_artifact(nm, ver)
         set v = "0"
     return d + "\\" + nm + "-" + v + ".zip"
 
+# 装包可能落在项目 ./lib，也可能落在 SDK <home>\lib；这份列表给 lock 与 check 共用。
+def pk_lock_libs()
+    var lib = pk_lib()
+    var home_lib = home_dir() + "\\lib"
+    var libs = [lib]
+    if home_lib != lib
+        set libs = libs + [home_lib]
+    return libs
+
+# 包的指纹，三级回退：
+#   1) 有安装产物 .zip —— 指纹产物（最硬，装的时候就定了）
+#   2) 有单入口 .impor —— 指纹入口源文件
+#   3) 多文件包（比如 std）—— 指纹 `dir /s` 的清单，改名/增删/改大小都会变
+# 第 3 级抓不到「改动前后大小与时间戳都一样」的编辑，这点写在文档里，不装成比 2 级更强。
+def pk_pkg_sha(dir, nm, v)
+    var art = pk_artifact(nm, v)
+    if fileexists(art)
+        return pk_sha(art)
+    var e = pk_toml_get(dir, "entry")
+    if len(e) == 0
+        set e = nm + ".impor"
+    if fileexists(dir + "\\" + e)
+        return pk_sha(dir + "\\" + e)
+    if fileexists(dir + "\\" + nm + ".impor")
+        return pk_sha(dir + "\\" + nm + ".impor")
+    var mf = pk_state() + "\\_manifest.txt"
+    if fileexists(mf)
+        system("del /q " + q(mf) + " > nul 2>&1")
+    # 必须滤掉结尾那行 "0 Dir(s) … bytes free"：磁盘剩余空间每秒都在变，
+    # 不滤掉的话同一份目录两次算出的哈希都不一样（实测被这个坑了一次）。
+    system("dir /s /a-d " + q(dir) + " | findstr /v /c:\"Dir(s)\" > " + q(mf) + " 2>nul")
+    if not fileexists(mf)
+        return ""
+    return pk_sha(mf)
+
 def pk_lock_text()
-    var names = pk_ls_dirs(pk_lib())
+    var libs = pk_lock_libs()
     var out = "# 由 impor pkg lock 生成，勿手改。\n"
-    for nm in names
-        var v = pk_ver(nm)
+    for nm in pk_all_names(libs)
+        var d = pk_locate(libs, nm)
+        var v = pk_toml_get(d, "version")
         if len(v) == 0
             set v = "0"
         set out = out + "\n[package.\"" + nm + "\"]\nversion = \"" + v + "\"\n"
-        var sh = pk_sha(pk_artifact(nm, v))
+        var sh = pk_pkg_sha(d, nm, v)
         if len(sh) > 0
             set out = out + "sha256 = \"" + sh + "\"\n"
     return out
 
+def pk_lock_find()
+    var p1 = pk_proj() + "\\impor.lock"
+    if fileexists(p1)
+        return p1
+    var p2 = home_dir() + "\\impor.lock"
+    if fileexists(p2)
+        return p2
+    return ""
+
+# 从 `k = "v"` 里取引号内（或等号右）的值。
+def pk_qval(s)
+    var eq = strfind(s, "=")
+    if eq < 0
+        return ""
+    var q1 = strfind(s, "\"")
+    if q1 < 0 or q1 < eq
+        return f_strip(strcut(s, eq + 1, len(s)))
+    var rest = strcut(s, q1 + 1, len(s))
+    var q2 = strfind(rest, "\"")
+    if q2 < 0
+        return f_strip(rest)
+    return strcut(rest, 0, q2)
+
+# 从 `[package."名"]` 里取名字。注意这里没有等号，不能走 pk_qval。
+def pk_header_name(s)
+    var q1 = strfind(s, "\"")
+    if q1 < 0
+        return ""
+    var rest = strcut(s, q1 + 1, len(s))
+    var q2 = strfind(rest, "\"")
+    if q2 < 0
+        return f_strip(rest)
+    return strcut(rest, 0, q2)
+
+# impor.lock → [[名, 版本, sha256], ...]
+def pk_lock_parse(path)
+    var out = []
+    if len(path) == 0
+        return out
+    var cur = ""
+    var ver = ""
+    var sha = ""
+    for ln in f_split(fileread(path), "\n")
+        var s = f_strip(ln)
+        if f_startswith(s, "[package.")
+            if len(cur) > 0
+                set out = out + [[cur, ver, sha]]
+            set cur = pk_header_name(s)
+            set ver = ""
+            set sha = ""
+        elif len(cur) > 0 and f_startswith(s, "version")
+            set ver = pk_qval(s)
+        elif len(cur) > 0 and f_startswith(s, "sha256")
+            set sha = pk_qval(s)
+    if len(cur) > 0
+        set out = out + [[cur, ver, sha]]
+    return out
+
+def pk_lock_has(locked, nm)
+    for L in locked
+        if L[0] == nm
+            return 1
+    return 0
+
+# 项目作用域就写项目根，否则写 SDK 根。这里不能因为 lib 不存在就跳过——
+# 项目自己的 ./lib 往往是空的，锁照样该落在项目根（之前就是因为提前 return，pkg lock 什么都没写）。
 def pk_lock_quiet()
-    var lib = pk_lib()
-    if not fileexists(lib)
-        return 0
     if pk_scope() == 1
         filewrite(pk_proj() + "\\impor.lock", pk_lock_text())
     else
@@ -1922,6 +2031,8 @@ def pk_install(a)
         say("用法：impor pkg install <包名 | 本地.zip | http(s)://…zip>")
         return 2
     var arg = a[0]
+    var want = arg
+    var cst = ""
     var lib = pk_lib()
     pk_mkdirp(lib)
     var st = pk_state()
@@ -1936,36 +2047,93 @@ def pk_install(a)
         if fileexists(zip)
             system("del /q " + q(zip) + " > nul 2>&1")
         say("下载 " + arg)
-        var rc = system("curl -L -s -S -o " + q(zip) + " " + q(arg))
+        var rc = system("curl -L -s -S -f -o " + q(zip) + " " + q(arg))
         if rc != 0
-            say("[失败] curl 退出码 " + to_str(rc))
+            say("[失败] curl 退出码 " + to_str(rc) + "（22=HTTP 4xx/5xx；不加 -f 时 curl 会把 404 页面写成文件，后面报成 tar 解包失败）")
             return 1
         if not fileexists(zip)
             say("[失败] 下载没有产物")
             return 1
     else
-        if f_endswith(arg, ".zip") and fileexists(arg)
-            set zip = arg
+        if not f_endswith(want, ".zip")
+            var at = strfind(want, "@")
+            if at > 0
+                set cst = f_strip(strcut(want, at + 1, len(want)))
+                set want = f_strip(strcut(want, 0, at))
+        if f_endswith(want, ".zip") and fileexists(want)
+            set zip = want
         else
             var reg = pk_registry()
+            var vers = []
             if not (f_startswith(reg, "http://") or f_startswith(reg, "https://"))
-                # 本地目录型 registry：<reg>\<name>\<name>.zip 或 <reg>\<name>.zip
-                # 单机、内网、离线机器都能用，不需要起服务。
-                if fileexists(reg + "\\" + arg + "\\" + arg + ".zip")
-                    set zip = reg + "\\" + arg + "\\" + arg + ".zip"
-                if len(zip) == 0 and fileexists(reg + "\\" + arg + ".zip")
-                    set zip = reg + "\\" + arg + ".zip"
-                if len(zip) > 0
-                    say("从本地 registry 取 " + arg)
+                # 本地目录型 registry：读 index.txt / Python 侧 index.json，都没有就现扫目录。
+                # 三种布局都认：
+                #   <reg>\<name>\<name>-<ver>.zip   ← 多版本，按约束挑
+                #   <reg>\<name>-<ver>.zip          ← 平铺多版本（Python 侧 registry）
+                #   <reg>\<name>\<name>.zip         ← 单版本旧布局
+                var lrows = pk_idx_load(reg)
+                set vers = pk_idx_vers(lrows, want)
+                if len(vers) > 0
+                    if len(cst) == 0
+                        set cst = pk_dep_cst(pk_proj(), want)
+                    var pick = pk_pick(vers, cst)
+                    if len(pick) == 0
+                        say("[失败] " + want + " 有 " + to_str(len(vers)) + " 个版本，没有一个满足 " + pk_cst_show(cst))
+                        say("       可用：" + pk_join_list(vers))
+                        return 1
+                    var lrow = pk_idx_row(lrows, want, pick)
+                    var lfn = lrow[3]
+                    if len(lfn) == 0
+                        set lfn = want + "/" + want + "-" + pick + ".zip"
+                    set zip = reg + "\\" + lfn.replace("/", "\\")
+                    say("从本地 registry 取 " + want + " " + pick + "（约束 " + pk_cst_show(cst) + "）")
+                if len(zip) == 0 and fileexists(reg + "\\" + want + "\\" + want + ".zip")
+                    set zip = reg + "\\" + want + "\\" + want + ".zip"
+                if len(zip) == 0 and fileexists(reg + "\\" + want + ".zip")
+                    set zip = reg + "\\" + want + ".zip"
+                if len(zip) > 0 and len(vers) == 0
+                    say("从本地 registry 取 " + want)
             if len(zip) == 0
+                # 远程：先读源的索引（index.txt 优先，其次 Python 侧 index.json）。
+                # 有索引就按约束挑版本并核对 sha256；没有索引就退回单版本老路径。
+                var eurl = ""
+                var esha = ""
+                if f_startswith(reg, "http://") or f_startswith(reg, "https://")
+                    var rows = pk_idx_load(reg)
+                    var rvs = pk_idx_vers(rows, want)
+                    if len(rvs) > 0
+                        if len(cst) == 0
+                            set cst = pk_dep_cst(pk_proj(), want)
+                        var rpick = pk_pick(rvs, cst)
+                        if len(rpick) == 0
+                            say("[失败] " + want + " 远端有 " + to_str(len(rvs)) + " 个版本，没有一个满足 " + pk_cst_show(cst))
+                            say("       可用：" + pk_join_list(rvs))
+                            return 1
+                        var rrow = pk_idx_row(rows, want, rpick)
+                        set esha = rrow[2]
+                        var rfn = rrow[3]
+                        if len(rfn) == 0
+                            set rfn = want + "/" + want + "-" + rpick + ".zip"
+                        set eurl = reg + "/" + rfn
+                        say("索引选 " + want + " " + rpick + "（约束 " + pk_cst_show(cst) + "）")
+                if len(eurl) == 0
+                    set eurl = reg + "/" + want + "/" + want + ".zip"
+                    say("从 registry 取 " + want + "（远端无索引，按单版本取）")
                 set zip = st + "\\_download.zip"
-                var url = reg + "/" + arg + "/" + arg + ".zip"
-                say("从 registry 取 " + arg + " …")
-                var r2 = system("curl -L -s -S -o " + q(zip) + " " + q(url))
+                say("下载 " + eurl)
+                var r2 = system("curl -L -s -S -f -o " + q(zip) + " " + q(eurl))
                 if r2 != 0 or not fileexists(zip)
-                    say("[失败] 取不到 " + url)
+                    say("[失败] 取不到 " + eurl + "（curl " + to_str(r2) + "）")
                     say("       先 impor pkg registry <地址|本地目录>，或直接 install 一个本地 .zip")
                     return 1
+                if len(esha) > 0
+                    var gsha = pk_sha(zip)
+                    if gsha != esha
+                        say("[失败] 下载内容与索引 sha256 不符")
+                        say("       索引 " + strcut(esha, 0, 12) + "…，实际 " + strcut(gsha, 0, 12) + "…")
+                        system("del /q " + q(zip) + " > nul 2>&1")
+                        return 1
+                    say("sha256 与索引一致")
 
     var trc = system("tar -xf " + q(zip) + " -C " + q(tmp) + " > nul 2>&1")
     if trc != 0
@@ -1994,6 +2162,11 @@ def pk_install(a)
         say("[失败] 复制到 lib 失败，退出码 " + to_str(cp))
         return 1
     say("已安装 " + nm + " " + ver + "  ->  " + dst)
+    # 装完当场复核：本地 registry 挑版本时已经对齐，手工给 .zip 时这一层是唯一把关。
+    if len(cst) > 0
+        if pk_ver_sat(ver, cst) == 0
+            say("[失败] 装上的是 " + ver + "，不满足要求 " + pk_cst_show(cst))
+            return 1
     var art = pk_artifact(nm, ver)
     if not fileexists(art)
         system("copy /y " + q(zip) + " " + q(art) + " > nul 2>&1")
@@ -2152,8 +2325,13 @@ def pk_install_all()
     var bad = 0
     var here = 0
     for nm in names
-        if fileexists(pk_lib() + "\\" + nm)
-            say("已就位 " + nm)
+        var have = ""
+        var d0 = pk_locate(pk_lock_libs(), nm)
+        if len(d0) > 0
+            set have = pk_toml_get(d0, "version")
+        var need = pk_dep_cst(base, nm)
+        if len(have) > 0 and pk_ver_sat(have, need) == 1
+            say("已就位 " + nm + " " + have)
             set here = here + 1
         else
             var one = [nm]
@@ -2167,37 +2345,627 @@ def pk_install_all()
     say("[失败] " + to_str(bad) + " 个依赖装不上（registry=" + pk_registry() + "）")
     return 1
 
-def pk_check()
-    var toml = pk_proj() + "\\impor.toml"
-    if not fileexists(toml)
-        say("[跳过] 当前目录没有 impor.toml")
+# ---- 版本约束与冲突检测（2026-12-20）----
+# 约束写法与 impor.toml 一致：>=1.2.0 / <= / > / < / == / != / 裸版本（精确）/ 空或 0（任意）。
+# 只做「每个包选一个版本」的判定，不做 SAT——和 docs 里说的范围一致。
+
+def pk_has(xs, x)
+    for it in xs
+        if it == x
+            return 1
+    return 0
+
+def pk_index_of(xs, x)
+    var i = 0
+    while i < len(xs)
+        if xs[i] == x
+            return i
+        set i = i + 1
+    return -1
+
+# 取主.次.补三段数字，缺的补 0；"-beta" 之类的后缀直接丢。
+def pk_ver_nums(s)
+    var out = [0, 0, 0]
+    var seg = ""
+    var pos = 0
+    var t = f_strip(s)
+    var i = 0
+    while i <= len(t)
+        var ch = "."
+        if i < len(t)
+            set ch = t[i]
+        var o = ord(ch)
+        if ch == "." or ch == "-" or ch == "+"
+            if pos < 3
+                if len(seg) > 0
+                    set out[pos] = to_num(seg)
+                set pos = pos + 1
+            set seg = ""
+        elif o >= 48 and o <= 57
+            set seg = seg + ch
+        set i = i + 1
+    if pos < 3
+        if len(seg) > 0
+            set out[pos] = to_num(seg)
+    return out
+
+def pk_ver_cmp(a, b)
+    var x = pk_ver_nums(a)
+    var y = pk_ver_nums(b)
+    var i = 0
+    while i < 3
+        if x[i] < y[i]
+            return -1
+        elif x[i] > y[i]
+            return 1
+        set i = i + 1
+    return 0
+
+def pk_ver_sat(v, c)
+    var s = f_strip(c)
+    if len(s) == 0
+        return 1
+    if s == "0" or s == "*"
+        return 1
+    var op = ""
+    if f_startswith(s, ">=") or f_startswith(s, "<=") or f_startswith(s, "==") or f_startswith(s, "!=")
+        set op = strcut(s, 0, 2)
+        set s = f_strip(strcut(s, 2, len(s)))
+    elif f_startswith(s, ">") or f_startswith(s, "<") or f_startswith(s, "=")
+        set op = strcut(s, 0, 1)
+        set s = f_strip(strcut(s, 1, len(s)))
+    if len(s) == 0
+        return 1
+    var d = pk_ver_cmp(v, s)
+    # 统一返回整数 1/0：这里若直接 return 布尔，调用处 == 1 / == 0 判不出来
+    if len(op) == 0
+        if d == 0
+            return 1
         return 0
-    var lines = f_split(fileread(toml), "\n")
-    var in_dep = 0
-    var total = 0
-    var miss = 0
-    for ln in lines
+    if op == ">="
+        if d >= 0
+            return 1
+        return 0
+    if op == "<="
+        if d <= 0
+            return 1
+        return 0
+    if op == ">"
+        if d > 0
+            return 1
+        return 0
+    if op == "<"
+        if d < 0
+            return 1
+        return 0
+    if op == "!="
+        if d != 0
+            return 1
+        return 0
+    if d == 0
+        return 1
+    return 0
+
+def pk_cst_show(c)
+    var s = f_strip(c)
+    if len(s) == 0
+        return "(任意版本)"
+    if s == "0"
+        return "(任意版本)"
+    return s
+
+# 读 <dir>/impor.toml 的 [dependencies]，返回 [[名, 约束], ...]
+def pk_dep_pairs(dir)
+    var out = []
+    var p = dir + "\\impor.toml"
+    if not fileexists(p)
+        return out
+    var ind = 0
+    for ln in f_split(fileread(p), "\n")
         var s = f_strip(ln)
         if f_startswith(s, "[")
             if f_startswith(s, "[dependencies]")
-                set in_dep = 1
+                set ind = 1
             else
-                set in_dep = 0
-        if in_dep == 1 and strfind(s, "=") > 0 and strcut(s, 0, 1) != "#"
+                set ind = 0
+        if ind == 1 and strfind(s, "=") > 0 and strcut(s, 0, 1) != "#"
             var eq = strfind(s, "=")
             var k = f_strip(strcut(s, 0, eq))
-            set total = total + 1
-            if not fileexists(pk_lib() + "\\" + k)
-                say("  缺 " + k)
-                set miss = miss + 1
-    if total == 0
-        say("impor.toml 没有声明依赖。")
+            var v = f_strip(strcut(s, eq + 1, len(s)))
+            if len(v) > 1 and strcut(v, 0, 1) == "\""
+                var e = strfind(strcut(v, 1, len(v)), "\"")
+                if e >= 0
+                    set v = strcut(v, 1, e + 1)
+            if len(k) > 0
+                set out = out + [[k, v]]
+    return out
+
+# ---- 版本选择（本地 registry 多版本）----
+# 约定：<registry>\<包名>\<包名>-<版本>.zip 一个版本一个文件。
+# 老的单文件布局 <registry>\<包名>.zip 和 <registry>\<包名>\<包名>.zip 继续认，优先用多版本。
+
+def pk_ls_files(d)
+    var out = []
+    if not fileexists(d)
+        return out
+    var t = pk_state() + "\\_lsf.txt"
+    if fileexists(t)
+        system("del /q " + q(t) + " > nul 2>&1")
+    system("dir /b /a-d " + q(d) + " > " + q(t) + " 2>nul")
+    if not fileexists(t)
+        return out
+    for ln in f_split(fileread(t), "\n")
+        var s = f_strip(ln)
+        if len(s) > 0
+            set out = out + [s]
+    return out
+
+def pk_reg_versions(reg, nm)
+    var out = []
+    var pre = nm + "-"
+    for f in pk_ls_files(reg + "\\" + nm)
+        if f_endswith(f, ".zip")
+            if f_startswith(f, pre)
+                var v = strcut(f, len(pre), len(f) - 4)
+                if len(v) > 0
+                    set out = out + [v]
+    return out
+
+# 满足约束的最高版本；一个都没有返回空串。
+def pk_pick(vers, cst)
+    var best = ""
+    for v in vers
+        if pk_ver_sat(v, cst) == 1
+            if len(best) == 0
+                set best = v
+            elif pk_ver_cmp(v, best) > 0
+                set best = v
+    return best
+
+def pk_dep_cst(dir, name)
+    for pr in pk_dep_pairs(dir)
+        if pr[0] == name
+            return pr[1]
+    return ""
+
+def pk_join_list(xs)
+    var out = ""
+    for x in xs
+        if len(out) == 0
+            set out = x
+        else
+            set out = out + " " + x
+    return out
+
+# ---- registry 索引 ----
+# 两种格式都认：
+#   index.txt   一行一个版本：包名|版本|sha256|文件名（文件名相对源根，可带子目录）
+#   index.json  Python 侧 pkgmgr.py 产出的静态索引（packages → 包 → 版本 → sha256/url/yanked）
+# 远程源是静态托管（GitHub Pages 这类），列不出目录，只能靠索引说清有哪些版本。
+def pk_dl_text(url)
+    var t = pk_state() + "\\_dl.txt"
+    if fileexists(t)
+        system("del /q " + q(t) + " > nul 2>&1")
+    var rc = system("curl -L -s -S -f -o " + q(t) + " " + q(url) + " 2>nul")
+    if rc != 0
+        return ""
+    if not fileexists(t)
+        return ""
+    return fileread(t)
+
+def pk_indent(ln)
+    var n = 0
+    var i = 0
+    var stop = 0
+    while i < len(ln) and stop == 0
+        var c = strcut(ln, i, i + 1)
+        if c == " "
+            set n = n + 1
+        else
+            set stop = 1
+        set i = i + 1
+    return n
+
+# 行内第一个引号串（"key": … → key）
+def pk_json_s1(s)
+    var a1 = strfind(s, "\"")
+    if a1 < 0
+        return ""
+    var r = strcut(s, a1 + 1, len(s))
+    var a2 = strfind(r, "\"")
+    if a2 < 0
+        return ""
+    return strcut(r, 0, a2)
+
+# 行内第二个引号串（"url": "x.zip" → x.zip）
+def pk_json_s2(s)
+    var a1 = strfind(s, "\"")
+    if a1 < 0
+        return ""
+    var r = strcut(s, a1 + 1, len(s))
+    var a2 = strfind(r, "\"")
+    if a2 < 0
+        return ""
+    var r1 = strcut(r, a2 + 1, len(r))
+    var b1 = strfind(r1, "\"")
+    if b1 < 0
+        return ""
+    var r2 = strcut(r1, b1 + 1, len(r1))
+    var b2 = strfind(r2, "\"")
+    if b2 < 0
+        return ""
+    return strcut(r2, 0, b2)
+
+# 只认格式化输出（每键一行、缩进是 2 的整数倍）——pkgmgr.py 的 indent=2 就长这样。
+# 缩进 4 = 包名，6 = 版本块起止，8 = 字段。压缩成一行的 JSON 读不出来。
+def pk_json_rows(t)
+    var out = []
+    var inpk = 0
+    var cur = ""
+    var ver = ""
+    var sh = ""
+    var fn = ""
+    var yk = 0
+    for ln in f_split(t, "\n")
+        var s = f_strip(ln)
+        if len(s) > 0
+            var ind = pk_indent(ln)
+            if inpk == 0
+                if strfind(s, "\"packages\"") >= 0
+                    set inpk = 1
+            else
+                if ind == 4 and f_endswith(s, "{")
+                    set cur = pk_json_s1(s)
+                elif ind == 6 and f_endswith(s, "{")
+                    set ver = pk_json_s1(s)
+                    set sh = ""
+                    set fn = ""
+                    set yk = 0
+                elif ind == 6 and s == "}"
+                    if len(cur) > 0 and len(ver) > 0 and yk == 0
+                        set out = out + [[cur, ver, sh, fn]]
+                elif ind == 8
+                    if f_startswith(s, "\"sha256\"")
+                        set sh = pk_json_s2(s)
+                    elif f_startswith(s, "\"url\"")
+                        set fn = pk_json_s2(s)
+                    elif f_startswith(s, "\"yanked\"")
+                        if strfind(s, "true") >= 0
+                            set yk = 1
+    return out
+
+def pk_idx_rows(t)
+    var out = []
+    for ln in f_split(t, "\n")
+        var s = f_strip(ln)
+        if len(s) > 0
+            if strcut(s, 0, 1) != "#"
+                var p = f_split(s, "|")
+                if len(p) >= 2
+                    var sh = ""
+                    var fn = ""
+                    if len(p) >= 3
+                        set sh = f_strip(p[2])
+                    if len(p) >= 4
+                        set fn = f_strip(p[3])
+                    set out = out + [[f_strip(p[0]), f_strip(p[1]), sh, fn]]
+    return out
+
+def pk_idx_vers(rows, nm)
+    var out = []
+    for r in rows
+        if r[0] == nm
+            set out = out + [r[1]]
+    return out
+
+def pk_idx_row(rows, nm, ver)
+    for r in rows
+        if r[0] == nm and r[1] == ver
+            return r
+    return ["", "", "", ""]
+
+# 平铺布局：<reg>\<包名>-<版本>.zip（Python 侧 registry 就是这种），按最后一个 - 拆名与版本
+def pk_idx_flat(reg)
+    var out = []
+    for f in pk_ls_files(reg)
+        if f_endswith(f, ".zip")
+            var body = strcut(f, 0, len(f) - 4)
+            var i = len(body) - 1
+            var cut = -1
+            while i > 0 and cut < 0
+                if strcut(body, i, i + 1) == "-"
+                    set cut = i
+                set i = i - 1
+            if cut > 0
+                var nm = strcut(body, 0, cut)
+                var v = strcut(body, cut + 1, len(body))
+                if len(nm) > 0 and len(v) > 0
+                    set out = out + [[nm, v, f]]
+    return out
+
+# 扫本地目录列出 [包名, 版本, "", 相对文件名]，不碰哈希（选版本够用，快）
+def pk_idx_scan(reg)
+    var out = []
+    for nm in pk_ls_dirs(reg)
+        for v in pk_reg_versions(reg, nm)
+            set out = out + [[nm, v, "", nm + "/" + nm + "-" + v + ".zip"]]
+    for x in pk_idx_flat(reg)
+        set out = out + [[x[0], x[1], "", x[2]]]
+    return out
+
+# 扫本地目录生成索引文本（每个 zip 算一次 sha256）。两种布局都扫：
+#   <reg>\<包名>\<包名>-<版本>.zip  → 文件名写 包名/包名-版本.zip
+#   <reg>\<包名>-<版本>.zip          → 文件名写 包名-版本.zip
+def pk_idx_build(reg)
+    var t = ""
+    for r in pk_idx_scan(reg)
+        var sh = pk_sha(reg + "\\" + r[3].replace("/", "\\"))
+        set t = t + r[0] + "|" + r[1] + "|" + sh + "|" + r[3] + "\n"
+    return t
+
+# 读源的索引：本地优先 index.txt、其次 index.json、都没有就现扫目录；远端先 txt 再 json。
+def pk_idx_load(reg)
+    if pk_is_remote(reg) == 1
+        var t = pk_dl_text(reg + "/index.txt")
+        if len(t) > 0
+            return pk_idx_rows(t)
+        var j = pk_dl_text(reg + "/index.json")
+        if len(j) > 0
+            return pk_json_rows(j)
+        return []
+    if fileexists(reg + "\\index.txt")
+        var t2 = pk_idx_rows(fileread(reg + "\\index.txt"))
+        if len(t2) > 0
+            return t2
+    if fileexists(reg + "\\index.json")
+        var t3 = pk_json_rows(fileread(reg + "\\index.json"))
+        if len(t3) > 0
+            return t3
+    return pk_idx_scan(reg)
+
+def pk_idx_show(rows)
+    if len(rows) == 0
+        say("索引是空的")
         return 0
-    if miss == 0
-        say("依赖齐了（" + to_str(total) + " 个）。")
+    var names = []
+    for r in rows
+        if pk_has(names, r[0]) == 0
+            set names = names + [r[0]]
+    say("索引：" + to_str(len(names)) + " 个包、" + to_str(len(rows)) + " 个版本")
+    for nm in names
+        say("  " + padsp(nm, 26) + pk_join_list(pk_idx_vers(rows, nm)))
+    return 0
+
+def pk_is_remote(p)
+    if f_startswith(p, "http://") or f_startswith(p, "https://")
+        return 1
+    return 0
+
+def pk_index_cmd(a)
+    var reg = pk_registry()
+    if len(a) > 0
+        set reg = a[0]
+    if pk_is_remote(reg) == 1
+        var t = pk_dl_text(reg + "/index.txt")
+        if len(t) > 0
+            say("源：" + reg + "/index.txt")
+            return pk_idx_show(pk_idx_rows(t))
+        var j = pk_dl_text(reg + "/index.json")
+        if len(j) > 0
+            say("源：" + reg + "/index.json（Python 侧索引）")
+            return pk_idx_show(pk_json_rows(j))
+        say("[失败] " + reg + " 上既没有 index.txt 也没有 index.json")
+        say("       都没有时 install 会退回按单版本 <包名>/<包名>.zip 取")
+        return 1
+    var t2 = pk_idx_build(reg)
+    if len(t2) == 0
+        say("[失败] " + reg + " 下没有 <包名>\\<包名>-<版本>.zip，也没有平铺的 <包名>-<版本>.zip")
+        return 1
+    filewrite(reg + "\\index.txt", "# Impor registry 索引：包名|版本|sha256|文件名\n" + t2)
+    say("已写 " + reg + "\\index.txt")
+    return pk_idx_show(pk_idx_rows(t2))
+
+def pk_avail_cmd(a)
+    if len(a) == 0
+        say("用法：impor pkg avail <包名>")
+        return 2
+    var nm = a[0]
+    var reg = pk_registry()
+    say("源：" + reg)
+    var rows = pk_idx_load(reg)
+    var vs = pk_idx_vers(rows, nm)
+    if len(vs) == 0
+        say("[失败] 源上没有 " + nm + "（或源上没有可读的 index.txt / index.json）")
+        return 1
+    say(nm + " 可用版本：" + pk_join_list(vs))
+    var cst = pk_dep_cst(pk_proj(), nm)
+    if len(cst) > 0
+        var p2 = pk_pick(vs, cst)
+        if len(p2) == 0
+            say("  项目约束 " + pk_cst_show(cst) + "：无解")
+        else
+            say("  项目约束 " + pk_cst_show(cst) + "：会装 " + p2)
+    return 0
+
+# 一个包可能装在项目 ./lib，也可能在 SDK 的 <home>\lib；按顺序返回第一个存在的目录。
+def pk_locate(libs, nm)
+    for L in libs
+        var d = L + "\\" + nm
+        if fileexists(d)
+            return d
+    return ""
+
+def pk_all_names(libs)
+    var out = []
+    for L in libs
+        for nm in pk_ls_dirs(L)
+            if pk_has(out, nm) == 0
+                set out = out + [nm]
+    return out
+
+# 两包互相依赖（最常见的环）。三包以上的长环没做，命中即报。
+def pk_pair_cycle(libs)
+    var names = pk_all_names(libs)
+    for a in names
+        var da = pk_dep_pairs(pk_locate(libs, a))
+        for pr in da
+            var b = pr[0]
+            if b == a
+                return a + " 依赖自己"
+            if pk_has(names, b) == 1
+                var db = pk_dep_pairs(pk_locate(libs, b))
+                for pr2 in db
+                    if pr2[0] == a
+                        return a + " <-> " + b
+    return ""
+
+def pk_check(a)
+    var nohash = 0
+    for x in a
+        if x == "--no-hash"
+            set nohash = 1
+    var proj = pk_proj()
+    var lib = pk_lib()
+    var home_lib = home_dir() + "\\lib"
+    var libs = [lib]
+    if home_lib != lib
+        set libs = libs + [home_lib]
+    var has_toml = fileexists(proj + "\\impor.toml")
+    var names = pk_all_names(libs)
+    var reqs = []
+    if has_toml
+        for pr in pk_dep_pairs(proj)
+            set reqs = reqs + [[".", pr[0], pr[1]]]
+    for nm in names
+        var d = pk_locate(libs, nm)
+        if fileexists(d + "\\impor.toml")
+            for pr in pk_dep_pairs(d)
+                set reqs = reqs + [[nm, pr[0], pr[1]]]
+    say("检查范围：" + proj)
+    var shown = ""
+    for L in libs
+        if len(shown) == 0
+            set shown = L
+        else
+            set shown = shown + " ; " + L
+    say("  包目录：" + shown)
+    say("  包个数：" + to_str(len(names)))
+    if not has_toml
+        say("  当前目录没有 impor.toml，只检查包里声明的依赖")
+    say("  依赖声明：" + to_str(len(reqs)) + " 条")
+    var bad = 0
+    var good = 0
+    if len(reqs) == 0
+        say("  没有任何依赖声明")
+    for r in reqs
+        var who = r[0]
+        var k = r[1]
+        var c = r[2]
+        var d = pk_locate(libs, k)
+        if len(d) == 0
+            say("  x " + who + " 要 " + k + " " + pk_cst_show(c) + " —— 找不到这个包")
+            set bad = bad + 1
+        else
+            var v = pk_toml_get(d, "version")
+            if len(v) == 0
+                say("  ? " + who + " 要 " + k + " " + pk_cst_show(c) + " —— 包缺 version，跳过")
+            elif pk_ver_sat(v, c) == 1
+                set good = good + 1
+            else
+                say("  x " + who + " 要 " + k + " " + pk_cst_show(c) + "，实际 " + v)
+                set bad = bad + 1
+    var pkgs = []
+    var allc = []
+    for r in reqs
+        var k2 = r[1]
+        var idx = pk_index_of(pkgs, k2)
+        if idx < 0
+            set pkgs = pkgs + [k2]
+            set allc = allc + [[r[2]]]
+        else
+            var cur = allc[idx]
+            set allc[idx] = cur + [r[2]]
+    var multi = 0
+    var i = 0
+    while i < len(pkgs)
+        var k3 = pkgs[i]
+        var cs = allc[i]
+        if len(cs) > 1
+            set multi = multi + 1
+            var v3 = pk_toml_get(pk_locate(libs, k3), "version")
+            if len(v3) > 0
+                var okall = 1
+                var line = ""
+                for c3 in cs
+                    set line = line + pk_cst_show(c3) + " "
+                    if pk_ver_sat(v3, c3) == 0
+                        set okall = 0
+                if okall == 1
+                    say("  v " + k3 + " " + v3 + " 同时满足 " + to_str(len(cs)) + " 条：" + f_strip(line))
+                else
+                    say("  x 冲突：" + k3 + " 被要求 " + f_strip(line) + "，实际 " + v3)
+                    set bad = bad + 1
+        set i = i + 1
+    var cyc = pk_pair_cycle(libs)
+    if len(cyc) > 0
+        say("  x 循环依赖：" + cyc)
+        set bad = bad + 1
+    var lockp = pk_lock_find()
+    if len(lockp) == 0
+        say("  ? 没有 impor.lock，跑 impor pkg lock 生成一份（不锁版本与哈希）")
+    else
+        var locked = pk_lock_parse(lockp)
+        say("  锁文件：" + lockp + "（" + to_str(len(locked)) + " 个包）")
+        if nohash == 1
+            say("  内容指纹：跳过（--no-hash，只查版本对齐）")
+        var ln_ok = 0
+        for L in locked
+            var ln = L[0]
+            var lv = L[1]
+            var ls = L[2]
+            var dl = pk_locate(libs, ln)
+            if len(dl) == 0
+                say("  x 锁里锁着 " + ln + " " + lv + "，lib 里没有这个包")
+                set bad = bad + 1
+            else
+                var av = pk_toml_get(dl, "version")
+                if len(av) == 0
+                    set av = "0"
+                if av != lv
+                    say("  x 锁 " + ln + " " + lv + "，实际 " + av)
+                    set bad = bad + 1
+                elif len(ls) > 0 and nohash == 0
+                    var as = pk_pkg_sha(dl, ln, av)
+                    if len(as) > 0 and as != ls
+                        say("  x " + ln + " 内容 sha256 不符（锁 " + strcut(ls, 0, 12) + "…，实际 " + strcut(as, 0, 12) + "…）")
+                        set bad = bad + 1
+                    else
+                        set ln_ok = ln_ok + 1
+                else
+                    set ln_ok = ln_ok + 1
+        for nm2 in names
+            if pk_lock_has(locked, nm2) == 0
+                say("  x " + nm2 + " 装着呢，但没进 impor.lock（跑 impor pkg lock）")
+                set bad = bad + 1
+        if ln_ok > 0
+            say("  v 锁与 lib 对上的 " + to_str(ln_ok) + " 个包")
+    say("")
+    if bad == 0
+        if len(reqs) == 0
+            if len(lockp) == 0
+                say("[通过] 没有依赖声明，也没有锁文件")
+            else
+                say("[通过] 没有依赖声明，锁与 lib 一致")
+        else
+            say("[通过] " + to_str(good) + " 项版本约束满足，无缺失、无冲突" + pk_multi_note(multi))
         return 0
-    say("[失败] 缺 " + to_str(miss) + " 个依赖")
+    say("[失败] " + to_str(bad) + " 个问题")
     return 1
+
+def pk_multi_note(n)
+    if n > 0
+        return "（" + to_str(n) + " 个包被多处要求）"
+    return ""
 
 def pk_json_names(t)
     var out = []
@@ -2225,28 +2993,20 @@ def pk_search(a)
     if len(a) > 0
         set kw = a[0]
     var reg = pk_registry()
-    var nm_file = pk_state() + "\\_names.txt"
-    if fileexists(nm_file)
-        system("del /q " + q(nm_file) + " > nul 2>&1")
     say("源：" + reg)
-    var rc = system("curl -L -s -S -o " + q(nm_file) + " " + q(reg + "/names.txt"))
-    var got = 0
-    if rc == 0 and fileexists(nm_file)
-        var rows = []
-        for ln in f_split(fileread(nm_file), "\n")
-            var s = f_strip(ln)
-            if len(s) > 0
-                if strcut(s, 0, 1) != "#"
-                    set rows = rows + [s]
-        if len(rows) > 0
-            set got = 1
-            say("")
-            say("源上 " + to_str(len(rows)) + " 个包：")
-            for s in rows
-                if len(kw) == 0 or strfind(s, kw) >= 0
-                    say("  " + s)
-    if got == 0
-        say("[提示] 取不到包列表（源上可能没有 names.txt）")
+    var rows = pk_idx_load(reg)
+    var names = []
+    for r in rows
+        if pk_has(names, r[0]) == 0
+            set names = names + [r[0]]
+    if len(names) > 0
+        say("")
+        say("源上 " + to_str(len(names)) + " 个包：")
+        for nm in names
+            if len(kw) == 0 or strfind(nm, kw) >= 0
+                say("  " + padsp(nm, 26) + pk_join_list(pk_idx_vers(rows, nm)))
+    else
+        say("[提示] 源上没有可读的索引（index.txt / index.json）")
     var local = pk_ls_dirs(pk_lib())
     if len(local) > 0
         say("")
@@ -2254,6 +3014,117 @@ def pk_search(a)
         for nm in local
             if len(kw) == 0 or strfind(nm, kw) >= 0
                 say("  " + nm)
+    return 0
+
+# ---- publish：把当前包打进源，并维护 index.txt ----
+# 只写本地目录型源。静态托管（Pages）写不了，先把文件推上去，再在源目录跑 pkg index。
+def pk_idx_put(reg, nm, ver, sh, fn)
+    var rows = []
+    if fileexists(reg + "\\index.txt")
+        set rows = pk_idx_rows(fileread(reg + "\\index.txt"))
+    var out = "# Impor registry 索引：包名|版本|sha256|文件名\n"
+    var put = 0
+    for r in rows
+        if r[0] == nm and r[1] == ver
+            if put == 0
+                set out = out + nm + "|" + ver + "|" + sh + "|" + fn + "\n"
+                set put = 1
+        else
+            set out = out + r[0] + "|" + r[1] + "|" + r[2] + "|" + r[3] + "\n"
+    if put == 0
+        set out = out + nm + "|" + ver + "|" + sh + "|" + fn + "\n"
+    filewrite(reg + "\\index.txt", out)
+    return 0
+
+def pk_publish(a)
+    var proj = pk_proj()
+    if not fileexists(proj + "\\impor.toml")
+        say("[失败] 当前目录没有 impor.toml（在包根目录里跑 publish）")
+        return 1
+    var nm = pk_toml_get(proj, "name")
+    var ver = pk_toml_get(proj, "version")
+    if len(nm) == 0 or len(ver) == 0
+        say("[失败] impor.toml 缺 name 或 version")
+        return 1
+    var reg = pk_registry()
+    if len(a) > 0
+        set reg = a[0]
+    if pk_is_remote(reg) == 1
+        say("[失败] 静态托管源不能直接写：" + reg)
+        say("       先 publish 到本地目录，把 zip 与 index.txt 推上去；源上没索引时重跑 impor pkg index")
+        return 1
+    if not fileexists(reg)
+        say("[失败] 源目录不存在：" + reg)
+        return 1
+    var st = pk_state()
+    var stage = st + "\\pub"
+    if fileexists(stage)
+        system("rmdir /s /q " + q(stage) + " > nul 2>&1")
+    pk_mkdirp(stage)
+    # 先复制一份干净副本：lib / .impor / node_modules 和已有 zip 不进包
+    var rcp = system("robocopy " + q(proj) + " " + q(stage) + " /E /XD lib .impor node_modules .git /XF *.zip /NFL /NDL /NJH /NJS /NC /NS > nul 2>&1")
+    if rcp >= 8
+        say("[失败] 复制包内容失败，robocopy 退出码 " + to_str(rcp))
+        return 1
+    var dst = reg + "\\" + nm
+    pk_mkdirp(dst)
+    var zip = dst + "\\" + nm + "-" + ver + ".zip"
+    # 版本号不重用：已发布的同版本不覆盖（tar 的 mtime 会让同内容打出的 sha 不同，
+    # 覆盖会让别人锁里的指纹突然失配）。要改内容就升版本号。
+    if fileexists(zip)
+        say("[失败] " + nm + " " + ver + " 已经在源里：" + zip)
+        say("       版本号不能重用，改 impor.toml 的 version 再发布")
+        return 1
+    var trc = system("tar -a -c -f " + q(zip) + " -C " + q(stage) + " . > nul 2>&1")
+    if trc != 0 or not fileexists(zip)
+        say("[失败] 打包失败，tar 退出码 " + to_str(trc))
+        return 1
+    var sh = pk_sha(zip)
+    pk_idx_put(reg, nm, ver, sh, nm + "/" + nm + "-" + ver + ".zip")
+    say("已发布 " + nm + " " + ver)
+    say("  zip   " + zip + "（源目录里现有 " + to_str(len(pk_ls_files(dst))) + " 个文件）")
+    if len(sh) > 0
+        say("  sha256 " + sh)
+    say("  索引  " + reg + "\\index.txt")
+    return 0
+
+def pk_maxver(vs)
+    var best = ""
+    for v in vs
+        if len(best) == 0 or pk_ver_cmp(v, best) > 0
+            set best = v
+    return best
+
+def pk_outdated()
+    var proj = pk_proj()
+    var reg = pk_registry()
+    say("源：" + reg)
+    var rows = pk_idx_load(reg)
+    if len(rows) == 0
+        say("[失败] 源上没有可读索引（index.txt / index.json）")
+        return 1
+    var lib = pk_lib()
+    var names = pk_ls_dirs(lib)
+    if len(names) == 0
+        say("本地没装包（" + lib + "）")
+        return 0
+    var n = 0
+    for nm in names
+        var cur = pk_toml_get(lib + "\\" + nm, "version")
+        if len(cur) == 0
+            set cur = "0"
+        var vs = pk_idx_vers(rows, nm)
+        if len(vs) > 0
+            var cst = pk_dep_cst(proj, nm)
+            var best = pk_pick(vs, cst)
+            if len(best) > 0 and pk_ver_cmp(best, cur) > 0
+                say("  ^ " + padsp(nm, 26) + cur + " -> " + best + "（约束 " + pk_cst_show(cst) + "）")
+                set n = n + 1
+    if n == 0
+        say("全部是最新可装版本（" + to_str(len(names)) + " 个包）")
+    else
+        say("")
+        say(to_str(n) + " 个包可升级，跑 impor pkg update")
     return 0
 
 def pk_upgrade(a)
@@ -2672,7 +3543,7 @@ if gcmd == "check"
     var clog = "_impor_check_" + stem_of(basename(csrc)) + ".log"
     var ctool = check_tool()
     if ctool != ""
-        var crc0 = run_wait(q(ctool) + " check " + q(csrc) + " > " + q(clog) + " 2>&1")
+        var crc0 = run_wait(q(ctool) + " check " + q(csrc) + want_py() + " > " + q(clog) + " 2>&1")
         var ctxt0 = ""
         if fileexists(clog)
             set ctxt0 = trim(fileread(clog))
@@ -2693,7 +3564,7 @@ if gcmd == "check"
     if fileexists("out2.c")
         set cpre = 1
     var ctmp = "_impor_check_" + stem_of(basename(csrc)) + ".exe"
-    var crc = run_wait(q(cocc) + " build " + q(csrc) + " -o " + q(ctmp) + " > " + q(clog) + " 2>&1")
+    var crc = run_wait(q(cocc) + " build " + q(csrc) + " -o " + q(ctmp) + want_py() + " > " + q(clog) + " 2>&1")
     # Windows 上刚生成的 exe 可能被杀软/索引短暂占用，直接删会抛 OSError 把 check 误判成失败。
     # sleep 的单位是秒（rt_sleep: Sleep(sec*1000)），0.2 秒足够放锁。
     sleep(0.2)
@@ -3068,10 +3939,16 @@ if gcmd == "pkg"
         arrappend(pa, gargs[pj])
         set pj = pj + 1
     if len(pa) == 0
-        say("pkg 子命令：init | add | install | remove | list | lock | check | search | upgrade | registry")
+        say("pkg 子命令：init | add | install | remove | list | lock | check | search | upgrade | registry | index | avail | publish | outdated | update")
         say("  impor pkg add <名|./x.zip|url>    装一个包并写进 impor.toml 的 [dependencies]")
         say("  impor pkg install                照 impor.toml 把依赖全装齐（clone 后一条命令）")
         say("  impor pkg registry <地址|目录>    远程 URL 或本地目录型 registry（离线可用）")
+        say("  impor pkg index [目录]            扫版本、算 sha256，写 index.txt（远端源可读）")
+        say("  impor pkg avail <包名>            列源上有哪些版本、项目约束会装哪个")
+        say("  impor pkg publish [目录]          把当前包打进本地源：打包 + sha256 + 更新索引")
+        say("  impor pkg outdated                哪些已装包在源上有更高版本")
+        say("  impor pkg update                  按约束把已装包升到最新（同 upgrade）")
+        say("  impor pkg check [--no-hash]       查约束/冲突/锁；--no-hash 跳过内容指纹")
         say("      impor pkg install ./mylib.zip")
         say("      impor pkg install https://…/mylib.zip")
         say("      impor pkg list")
@@ -3095,10 +3972,26 @@ if gcmd == "pkg"
     if psub == "list"
         exit(pk_list())
     if psub == "check"
-        exit(pk_check())
+        exit(pk_check(pargs))
+    if psub == "index"
+        exit(pk_index_cmd(pargs))
+    if psub == "avail"
+        exit(pk_avail_cmd(pargs))
+    if psub == "publish"
+        exit(pk_publish(pargs))
+    if psub == "outdated"
+        exit(pk_outdated())
+    if psub == "update"
+        exit(pk_upgrade(pargs))
     if psub == "lock"
         pk_lock_quiet()
-        say("已写 impor.lock（" + to_str(len(pk_ls_dirs(pk_lib()))) + " 个包）")
+        var lp = home_dir() + "\\impor.lock"
+        if pk_scope() == 1
+            set lp = pk_proj() + "\\impor.lock"
+        if not fileexists(lp)
+            say("[失败] 没能写出 " + lp)
+            exit(1)
+        say("已写 " + lp + "（" + to_str(len(pk_lock_parse(lp))) + " 个包）")
         exit(0)
     if psub == "search"
         exit(pk_search(pargs))
@@ -3107,7 +4000,7 @@ if gcmd == "pkg"
     if psub == "registry"
         exit(pk_registry_cmd(pargs))
     say("impor: 不认识的 pkg 子命令 " + psub)
-    say("       可用：init install remove list search lock check upgrade registry")
+    say("       可用：init install remove list search lock check upgrade registry index avail publish outdated update")
     exit(3)
 # 旧 CPython 工具链的子命令名（照 cli.py 的 cmd_* 抄的清单）。
 # 5.17.11：这里不再把用户往 py -3.11 上引——原生 CLI 自己给出替代方案。

@@ -9040,6 +9040,383 @@ var goutname = ""
 var gextra = ""
 # 5.18.1：--sandbox 打开运行时语句计数（c_runtime 的 RT_STEPS / E1020 闸门）。
 # `impor run x --steps N` 走的就是这条：CLI 传 --sandbox 并把 --max-steps N 转发给脚本。
+# ===== 5.32：--py 源码重写层 =====
+# Python 源码与 Impor 的语法差里，最挡路的是两条：块用冒号收尾、赋值即声明。
+# 这一层在词法分析之前按行重写：剥掉行尾冒号；裸赋值第一次出现写成 var，
+# 同一个作用域里之后再出现写成 set。字符串与 # 注释里的内容一律不动。
+var gpy_on = 0
+var gpy_decl = ""
+var gpy_stack = ""
+var gpy_defs = ""
+var gpy_pend = -1
+var gpy_pendargs = ""
+
+def py_isid(ch)
+    if len(ch) != 1
+        return 0
+    if strfind("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_", ch) >= 0
+        return 1
+    return 0
+
+def py_isdecl(nm)
+    if len(nm) == 0
+        return 0
+    if strfind(gpy_decl, "|" + nm + "|") >= 0
+        return 1
+    return 0
+
+def py_topdef()
+    var k = strfind(gpy_defs, "|")
+    if k < 0
+        return -1
+    return to_num(strcut(gpy_defs, 0, k))
+
+def py_declare(nm)
+    if py_isdecl(nm) == 0
+        set gpy_decl = gpy_decl + nm + "|"
+
+def py_kw(nm)
+    # 行首关键字：不能当成赋值目标的那些
+    var w = "|var|set|const|if|elif|else|while|for|in|return|def|class|import|from|pass|break|continue|try|except|finally|with|raise|assert|del|global|nonlocal|lambda|yield|and|or|not|is|"
+    if strfind(w, "|" + nm + "|") >= 0
+        return 1
+    return 0
+
+def py_popscope()
+    # 回到外层作用域：声明集合从栈里取回
+    var hk = strfind(gpy_stack, "#")
+    if hk < 0
+        set gpy_decl = ""
+    else
+        set gpy_decl = strcut(gpy_stack, 0, hk)
+        set gpy_stack = strcut(gpy_stack, hk + 1, len(gpy_stack))
+
+def py_split_args(s)
+    # 按顶层逗号切开，返回 a|b|c；嵌套括号里的逗号不算分隔。
+    var res = ""
+    var cur = ""
+    var d = 0
+    var i = 0
+    while i < len(s)
+        var c = strcut(s, i, i + 1)
+        if c == "(" or c == "[" or c == "{"
+            set d = d + 1
+            set cur = cur + c
+        elif c == ")" or c == "]" or c == "}"
+            set d = d - 1
+            set cur = cur + c
+        elif c == "," and d == 0
+            set res = res + cur + "|"
+            set cur = ""
+        else
+            set cur = cur + c
+        set i = i + 1
+    return res + cur
+
+def py_defargs(line)
+    # def 的形参也算「已声明」：Python 里 `def f(x)` 之后写 `x = x + 1` 就是改参数，
+    # 不是新声明。漏了这一步，函数体里第一次赋值会被重写成 var，和形参撞名。
+    if strfind(line, "def ") < 0
+        return ""
+    var open_i = strfind(line, "(")
+    if open_i < 0
+        return ""
+    var d = 0
+    var i = open_i
+    var close_i = -1
+    while i < len(line)
+        var c = strcut(line, i, i + 1)
+        if c == "("
+            set d = d + 1
+        elif c == ")"
+            set d = d - 1
+            if d == 0
+                set close_i = i
+                break
+        set i = i + 1
+    if close_i < 0
+        return ""
+    var inner = strcut(line, open_i + 1, close_i)
+    var segs = py_split_args(inner)
+    var res = ""
+    var rest = segs
+    while len(rest) > 0
+        var k = strfind(rest, "|")
+        var one = rest
+        if k >= 0
+            set one = strcut(rest, 0, k)
+            set rest = strcut(rest, k + 1, len(rest))
+        else
+            set rest = ""
+        set one = mi_trim(one)
+        if len(one) > 0
+            if strcut(one, 0, 1) != "*"
+                var e = 0
+                while e < len(one) and py_isid(strcut(one, e, e + 1)) == 1
+                    set e = e + 1
+                if e > 0
+                    var nm = strcut(one, 0, e)
+                    if strfind(res, "|" + nm + "|") < 0
+                        set res = res + nm + "|"
+    if len(res) > 0
+        return "|" + res
+    return ""
+
+def py_fix_maxmin(line)
+    # Impor 的 max/min 只收两个实参；Python 里常见三个（max(r, g, b)）。
+    # 这里左折叠成 max(max(r, g), b)，语义完全等价。
+    var nm = "max"
+    var q = strfind(line, "max(")
+    if q < 0
+        set nm = "min"
+        set q = strfind(line, "min(")
+    if q < 0
+        return line
+    var open_i = q + 3
+    var d = 0
+    var i = open_i
+    var close_i = -1
+    while i < len(line)
+        var c = strcut(line, i, i + 1)
+        if c == "("
+            set d = d + 1
+        elif c == ")"
+            set d = d - 1
+            if d == 0
+                set close_i = i
+                break
+        set i = i + 1
+    if close_i < 0
+        return line
+    var inner = strcut(line, open_i + 1, close_i)
+    var segs = py_split_args(inner)
+    if strfind(segs, "|") < 0
+        return line
+    var acc = ""
+    var rest = segs
+    while len(rest) > 0
+        var k = strfind(rest, "|")
+        var one = rest
+        if k >= 0
+            set one = strcut(rest, 0, k)
+            set rest = strcut(rest, k + 1, len(rest))
+        else
+            set rest = ""
+        if len(acc) == 0
+            set acc = one
+        else
+            set acc = nm + "(" + acc + ", " + one + ")"
+    return strcut(line, 0, q) + acc + strcut(line, close_i + 1, len(line))
+
+def py_ret_tuple(line)
+    # `return a, b, c`（不带括号的元组）→ `return [a, b, c]`。
+    # 只看 return 之后到行尾、括号外层的逗号；有就整段包成数组。
+    var q = strfind(line, "return ")
+    if q < 0
+        return line
+    var rs = q + 7
+    var rest = strcut(line, rs, len(line))
+    var i = 0
+    while i < len(rest)
+        var c = strcut(rest, i, i + 1)
+        if c != " " and c != "\t"
+            break
+        set i = i + 1
+    if i >= len(rest)
+        return line
+    var first = strcut(rest, i, i + 1)
+    if first == "[" or first == "("
+        return line
+    var d = 0
+    var k = i
+    var found = 0
+    while k < len(rest)
+        var c2 = strcut(rest, k, k + 1)
+        if c2 == "(" or c2 == "[" or c2 == "{"
+            set d = d + 1
+        elif c2 == ")" or c2 == "]" or c2 == "}"
+            set d = d - 1
+        elif c2 == "," and d == 0
+            set found = 1
+        elif c2 == "#"
+            break
+        set k = k + 1
+    if found == 0
+        return line
+    return strcut(line, 0, rs) + strcut(rest, 0, i) + "[" + strcut(rest, i, len(rest)) + "]"
+
+def py_tuple_fix(line)
+    # `return (a, b)` → `return [a, b]`：Python 的元组在 Impor 侧用数组接，
+    # 解包语法两边都支持。只对 return 行、单行、括号平衡、括号里有顶层逗号时动手。
+    var q = strfind(line, "return (")
+    if q < 0
+        return line
+    var open_i = q + 7
+    var d = 0
+    var i = open_i
+    var close_i = -1
+    var topcomma = 0
+    while i < len(line)
+        var c = strcut(line, i, i + 1)
+        if c == "("
+            set d = d + 1
+        elif c == ")"
+            set d = d - 1
+            if d == 0
+                set close_i = i
+                break
+        elif c == "," and d == 1
+            set topcomma = 1
+        set i = i + 1
+    if close_i < 0 or topcomma == 0
+        return line
+    return strcut(line, 0, open_i) + "[" + strcut(line, open_i + 1, close_i) + "]" + strcut(line, close_i + 1, len(line))
+
+def mi_pyrewrite(src)
+    set gpy_decl = ""
+    set gpy_stack = ""
+    set gpy_defs = ""
+    set gpy_pend = -1
+    var out = ""
+    var i = 0
+    var n = len(src)
+    var st = 0
+    while i < n
+        var j = i
+        while j < n
+            if strcut(src, j, j + 1) == "\n"
+                break
+            set j = j + 1
+        var line = strcut(src, i, j)
+        var nh = 0
+        if j < n
+            set nh = 1
+        if st == 3 or st == 4
+            # 在上一个三引号里：原样透传，只找收尾
+            var zz = 0
+            while zz < len(line)
+                if st == 3 and strcut(line, zz, zz + 3) == "'''"
+                    set st = 0
+                    set zz = zz + 3
+                elif st == 4 and strcut(line, zz, zz + 3) == "\"\"\""
+                    set st = 0
+                    set zz = zz + 3
+                else
+                    set zz = zz + 1
+            # docstring 正文：Impor 无多行字符串，清空但保留换行
+            set out = out + ""
+        else
+            var p = 0
+            while p < len(line)
+                var ic = strcut(line, p, p + 1)
+                if ic != " " and ic != "\t"
+                    break
+                set p = p + 1
+            # 空行不碰作用域
+            if p < len(line)
+                # 缩进退到 def 一级了：回到外层
+                while gpy_pend < 0 and py_topdef() >= 0
+                    if p <= py_topdef()
+                        set gpy_defs = strcut(gpy_defs, strfind(gpy_defs, "|") + 1, len(gpy_defs))
+                        py_popscope()
+                    else
+                        break
+                # 上一条是 def/class，这一行更深：进新作用域
+                if gpy_pend >= 0 and p > gpy_pend
+                    set gpy_stack = gpy_decl + "#" + gpy_stack
+                    set gpy_decl = gpy_pendargs
+                    set gpy_pendargs = ""
+                    set gpy_defs = to_str(gpy_pend) + "|" + gpy_defs
+                    set gpy_pend = -1
+            # 行内扫描：找最后一个代码字符、以及三引号是否开局
+            var kk = 0
+            var lastc = -1
+            var qt = 0
+            var cmnt = 0
+            while kk < len(line) and cmnt == 0
+                var c = strcut(line, kk, kk + 1)
+                if qt == 0
+                    if c == "#"
+                        set cmnt = 1
+                    elif c == "'" or c == "\""
+                        var t3 = strcut(line, kk, kk + 3)
+                        if c == "'" and t3 == "'''"
+                            var cl1 = strfind(strcut(line, kk + 3, len(line)), "'''")
+                            if cl1 >= 0
+                                set kk = kk + 3 + cl1 + 3
+                            else
+                                set st = 3
+                                set lastc = -1
+                                set kk = len(line)
+                        elif c == "\"" and t3 == "\"\"\""
+                            var cl2 = strfind(strcut(line, kk + 3, len(line)), "\"\"\"")
+                            if cl2 >= 0
+                                set kk = kk + 3 + cl2 + 3
+                            else
+                                set st = 4
+                                set lastc = -1
+                                set kk = len(line)
+                        else
+                            if c == "'"
+                                set qt = 1
+                            else
+                                set qt = 2
+                            set kk = kk + 1
+                    else
+                        if c != " " and c != "\t"
+                            set lastc = kk
+                        set kk = kk + 1
+                else
+                    if qt == 1 and c == "'"
+                        set qt = 0
+                    elif qt == 2 and c == "\""
+                        set qt = 0
+                    set kk = kk + 1
+            var nl = line
+            if strfind(mi_trim(nl), "from _") == 0 or strfind(mi_trim(nl), "import _") == 0
+                set nl = mi_indent_of(nl) + "# --py: 跳过 C 加速模块导入"
+            # 剥行尾冒号（只在代码区、且这一行没开三引号）
+            if lastc >= 0 and st == 0 and strcut(line, lastc, lastc + 1) == ":"
+                set nl = strcut(line, 0, lastc) + strcut(line, lastc + 1, len(line))
+            # 行首裸赋值 → var / set
+            if st == 0 and py_isid(strcut(line, p, p + 1)) == 1
+                var e = p
+                while e < len(line)
+                    if py_isid(strcut(line, e, e + 1)) == 0
+                        break
+                    set e = e + 1
+                var nmm = strcut(line, p, e)
+                var e2 = e
+                while e2 < len(line)
+                    var sc = strcut(line, e2, e2 + 1)
+                    if sc != " " and sc != "\t"
+                        break
+                    set e2 = e2 + 1
+                if nmm == "def" or nmm == "class"
+                    set gpy_pend = p
+                    set gpy_pendargs = py_defargs(line)
+                if nmm != "def" and nmm != "class" and py_kw(nmm) == 0
+                    if e2 < len(line) and strcut(line, e2, e2 + 1) == "=" and strcut(line, e2 + 1, e2 + 2) != "="
+                        var pre = "var "
+                        if py_isdecl(nmm) == 1
+                            set pre = "set "
+                        else
+                            py_declare(nmm)
+                        set nl = strcut(nl, 0, p) + pre + strcut(nl, p, len(nl))
+            set nl = py_fix_maxmin(nl)
+            # 这一行开了多行三引号：整行丢弃（收尾在后续行内检测）
+            if st == 3 or st == 4
+                set nl = ""
+            set nl = py_ret_tuple(nl)
+            set nl = py_tuple_fix(nl)
+            set out = out + nl
+        if nh == 1
+            set out = out + "\n"
+        set i = j + 1
+    if getenv("IMP_PY_DUMP", "") == "1"
+        print("--PYREWRITE-BEGIN--" + out + "--PYREWRITE-END--")
+    return out
+
 var gsandbox = 0
 # 参数来源：args() 或 imporc_args.txt（imporc.cmd 封装写入；自举验证也写此文件）
 if len(gt2) > 0
@@ -9081,6 +9458,10 @@ if len(gt2) > 0
         elif gt2 == "--sandbox"
             # 5.18.1：数语句要在编出来的程序里数，只能编译期开宏。
             set gsandbox = 1
+            next_arg()
+        elif gt2 == "--py"
+            # 5.32：按 Python 语法读源码（剥行尾冒号 / 裸赋值改 var-set）
+            set gpy_on = 1
             next_arg()
         elif gmode == "run"
             set gextra = gextra + " "
@@ -9295,6 +9676,10 @@ set src = mi_brace_to_indent(src)
 # 5.17.9：插值改为全局启用（以前只对 legacy-CN 源开启，普通源里 `"值 {n}"` 原样输出）。
 # 自举种子里会误伤的三处字符串已改成 `{{ ... }}` 转义（Method 表尾部、rt_throw_again）。
 set src = mi_interp(src)
+# 5.32：--py 必须赶在 mi_preregister 之前重写：函数表是按重写后的文本建的，
+# 否则 `def f(x):` 这种带冒号的头会在预登记里认不出来，后面调用 f 就整段塌掉。
+if gpy_on == 1
+    set src = mi_pyrewrite(src)
 set gsrc = src
 set gsrcn = len(gsrc)
 set gpdepth = 0

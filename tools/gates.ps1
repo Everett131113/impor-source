@@ -128,8 +128,8 @@ if ($pyTest) {
 } else {
   # 5.30：这一行原来是「CPython 测试套件 未找到 / 装 3.11 完整版」。那是假话——
   # 本机装的是 3.13 嵌入式发行，本来就没有 Lib\test；而且就算装上完整版，
-  # 凭 Impor 现在的 Python 兼容层也编不过（实测 colorsys.py 第 24 行 __all__ 就停）。
-  # 改成真的拿本机 CPython 标准库源码来喂：抽 12 个顶层 .py 用 check 过一遍。
+  # 5.32：--py 重写层上线后 colorsys.py 已能 check 通过并 build 出可执行。
+  # 改成真的拿本机 CPython 标准库源码来喂：抽 12 个顶层 .py 用 check --py 过一遍。
   # 这是「距离」的读数，不是及格线，所以不计入硬闸门（结果留 null）——
   # 等它真能过再改成 PASS/FAIL。
   $pyLib = Join-Path (Split-Path (Get-Command python).Source) 'Lib'
@@ -138,7 +138,9 @@ if ($pyTest) {
     $libFiles = @(Get-ChildItem -LiteralPath $pyLib -Filter '*.py' | Sort-Object Name | Select-Object -First 12)
     foreach ($lf in $libFiles) {
       $libAll++
-      & $Imp check $lf.FullName *> $null
+      # 5.32 口径修正：这些是 Python 源码，必须走 --py 重写层；
+      # 原来裸 check 相当于让 Impor 语法直接读 Python，读数必然是 0，不是能力读数。
+      & $Imp check $lf.FullName --py *> $null
       if ($LASTEXITCODE -eq 0) { $libOk++ } else { $libBad += $lf.Name }
     }
   }
