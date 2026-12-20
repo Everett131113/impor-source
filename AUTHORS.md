@@ -47,7 +47,7 @@ A person, repository or website that claims authorship but cannot show all three
 | GitHub | https://github.com/Everett131113 |
 | Website | https://everett131113.github.io |
 | Impor site | https://github.com/Everett131113/Impor |
-| PyPI | https://pypi.org/project/impor-mcp/ (owner: Everett131113) |
+| PyPI | https://pypi.org/project/impor-lang/ · https://pypi.org/project/impor-mcp/ (owner: Everett131113) |
 | Contact | everett131113@users.noreply.github.com |
 
 The website carries `<link rel="me" href="https://github.com/Everett131113">`, and this

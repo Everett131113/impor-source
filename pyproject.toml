@@ -32,4 +32,4 @@ version = { file = ["VERSION"] }
 packages = ["impor"]
 
 [tool.setuptools.package-data]
-impor = ["assets/icons/*", "std/*.impor", "std/atlas/*.impor", "std/atlas/*.md"]
+impor = ["assets/icons/*", "std/*.impor", "std/atlas/*.impor", "std/atlas/*.md", "VERSION"]
