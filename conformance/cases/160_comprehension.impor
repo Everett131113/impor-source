@@ -1,0 +1,18 @@
+# 5.23：列表推导 / 字典推导
+var a = [x for x in range(3)]
+print(a)
+
+var b = [i * 2 for i in range(4)]
+print(b)
+
+var d = {x: x for x in range(3)}
+print(d)
+
+def g(n)
+    return [k + 1 for k in range(n)]
+
+print(g(4))
+
+var src = [1, 2]
+var mapped = [x + 10 for x in src]
+print(mapped, src)

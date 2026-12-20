@@ -1548,6 +1548,9 @@ def parse_primary0()
         # 字典字面量 {k: v, ...} → rt_dict_of(n, k, v, ...)；{} 为空字典
         scan()
         mi_skip_layout()
+        var dpad = mi_comp_probe(gpos)
+        if dpad != ""
+            return mi_comp_dict(dpad)
         var ditems = ""
         var dcnt = 0
         if gtok != "}"
@@ -1575,6 +1578,9 @@ def parse_primary0()
         # 数组字面量 [a, b, c] → rt_arr_of(n, ...)
         scan()
         mi_skip_layout()
+        var cpad = mi_comp_probe(gpos)
+        if cpad != ""
+            return mi_comp_list(cpad)
         var items = ""
         var cnt = 0
         if gtok != "]"
@@ -2590,6 +2596,136 @@ def parse_pipe()
             expect_op(")")
         set a = mi_pipe_call(fn, args, narg)
     return a
+
+def mi_comp_probe(ps)
+    # 5.23：从 "[" 或 "{" 之后前扫，判断是不是推导式并取出循环变量名。
+    # 为什么要前扫：`[元素 for 变量 in 迭代]` 里变量名出现在元素后面，而解析
+    # 元素表达式时它必须已经绑定。这里只做字符级扫描，不动词法状态。
+    var n = len(graw)
+    var i = ps
+    # gpos 可能还停在开括号本身，也可能已越过它，两种都兼容
+    var ch0 = strcut(graw, i, i + 1)
+    if ch0 == "[" or ch0 == "{"
+        set i = i + 1
+    var dep = 0
+    var found = -1
+    while i + 2 < n
+        var ch = strcut(graw, i, i + 1)
+        if ch == "[" or ch == "(" or ch == "{"
+            set dep = dep + 1
+        else
+            if ch == "]" or ch == ")" or ch == "}"
+                if dep <= 1
+                    break
+                set dep = dep - 1
+        if dep == 0
+            if strcut(graw, i, i + 3) == "for"
+                var pb = " "
+                if i > 0
+                    set pb = strcut(graw, i - 1, i)
+                if is_alpha(pb) == false and is_digit(pb) == false
+                    set found = i
+                    break
+        set i = i + 1
+    if found < 0
+        return ""
+    var j = found + 3
+    var nm = ""
+    while j < n
+        var c2 = strcut(graw, j, j + 1)
+        if is_alpha(c2) or is_digit(c2)
+            set nm = nm + c2
+        else
+            if len(nm) > 0
+                break
+        set j = j + 1
+    return nm
+
+def mi_comp_decl(cvar)
+    # 把推导式的循环变量登记成一个真正的变量，元素表达式才能解析到它。
+    # 函数内走盒子（序言会声明 Val *l_x），顶层走全局 g_x。
+    if ginfunc
+        if list_has(glocals, cvar) == 0
+            set glocals = glocals + cvar + "|"
+        if list_has(gdeclared, cvar) == 0
+            set gdeclared = gdeclared + cvar + "|"
+    else
+        if mi_is_declared(cvar) == 0
+            add_var(cvar)
+
+def mi_comp_list(cvar)
+    # [元素 for 变量 in 迭代] → 语句表达式里建数组、逐项 append
+    mi_comp_decl(cvar)
+    var celem = parse_expr()
+    if gtok != "for"
+        mi_err("E2002", "列表推导式需要 for")
+        set gfail = true
+        return "rt_arr_of(0)"
+    scan()
+    mi_skip_layout()
+    scan()
+    mi_skip_layout()
+    if gtok != "in"
+        mi_err("E2002", "列表推导式需要 in")
+        set gfail = true
+        return "rt_arr_of(0)"
+    scan()
+    var cit = parse_expr()
+    mi_skip_layout()
+    if gtok != "]"
+        mi_err("E2004", "列表推导式需要 ]")
+        set gfail = true
+        return "rt_arr_of(0)"
+    scan()
+    mi_comp_emit(cit, celem, cvar, "")
+
+def mi_comp_dict(cvar)
+    # {键: 值 for 变量 in 迭代} 与列表推导同构，只是容器换成字典
+    mi_comp_decl(cvar)
+    var ckey = parse_expr()
+    expect_op(":")
+    var cval = parse_expr()
+    if gtok != "for"
+        mi_err("E2002", "字典推导式需要 for")
+        set gfail = true
+        return "rt_dict_of(0)"
+    scan()
+    mi_skip_layout()
+    scan()
+    mi_skip_layout()
+    if gtok != "in"
+        mi_err("E2002", "字典推导式需要 in")
+        set gfail = true
+        return "rt_dict_of(0)"
+    scan()
+    var cit = parse_expr()
+    mi_skip_layout()
+    if gtok != "}"
+        mi_err("E2004", "字典推导式需要 }")
+        set gfail = true
+        return "rt_dict_of(0)"
+    scan()
+    mi_comp_emit(cit, cval, cvar, ckey)
+
+def mi_comp_emit(cit, celem, cvar, ckey)
+    # 公共发射：一次求值迭代对象，逐项绑定循环变量后 append/set，最后一个表达式就是结果。
+    set gargseq = gargseq + 1
+    var tg = to_str(gargseq)
+    var cb = "g_" + cvar
+    if ginfunc
+        set cb = "(*l_" + cvar + ")"
+    var acc = "rt_arrappend(_cr" + tg + ", " + celem + "); "
+    if len(ckey) > 0
+        set acc = "rt_dict_set(_cd" + tg + ", " + ckey + ", " + celem + "); "
+    var head = ""
+    if len(ckey) > 0
+        set head = "Val _cd" + tg + " = rt_dict_of(0); "
+    else
+        set head = "Val _cr" + tg + " = rt_arr_of(0); "
+    var tail = "_cr" + tg
+    if len(ckey) > 0
+        set tail = "_cd" + tg
+    return "({ Val _ci" + tg + " = " + cit + "; long long _cn" + tg + " = rt_int(rt_len(_ci" + tg + ")); " + head + "long long _cj" + tg + " = 0; while (_cj" + tg + " < _cn" + tg + ") { " + cb + " = rt_index(_ci" + tg + ", v_int(_cj" + tg + ")); " + acc + "_cj" + tg + " = _cj" + tg + " + 1; } " + tail + "; })"
 
 def parse_expr()
     return parse_pipe()
