@@ -1827,7 +1827,7 @@ def pk_registry()
         var r = f_strip(fileread(f))
         if len(r) > 0
             return r
-    return "https://registry.impor.dev"
+    return "https://everett131113.github.io/Impor/registry"
 
 def pk_set_registry(u)
     filewrite(pk_reg_file(), u)
@@ -2230,22 +2230,28 @@ def pk_search(a)
     if len(a) > 0
         set kw = a[0]
     var reg = pk_registry()
-    var idx = pk_state() + "\\_index.json"
-    say("索引：" + reg + "/index.json")
-    var rc = system("curl -L -s -S -o " + q(idx) + " " + q(reg + "/index.json"))
+    var nm_file = pk_state() + "\\_names.txt"
+    if fileexists(nm_file)
+        system("del /q " + q(nm_file) + " > nul 2>&1")
+    say("源：" + reg)
+    var rc = system("curl -L -s -S -o " + q(nm_file) + " " + q(reg + "/names.txt"))
     var got = 0
-    if rc == 0 and fileexists(idx)
-        var t = fileread(idx)
-        var names = pk_json_names(t)
-        if len(names) > 0
+    if rc == 0 and fileexists(nm_file)
+        var rows = []
+        for ln in f_split(fileread(nm_file), "\n")
+            var s = f_strip(ln)
+            if len(s) > 0
+                if strcut(s, 0, 1) != "#"
+                    set rows = rows + [s]
+        if len(rows) > 0
             set got = 1
             say("")
-            say("远程 " + to_str(len(names)) + " 个包：")
-            for nm in names
-                if len(kw) == 0 or strfind(nm, kw) >= 0
-                    say("  " + nm)
+            say("源上 " + to_str(len(rows)) + " 个包：")
+            for s in rows
+                if len(kw) == 0 or strfind(s, kw) >= 0
+                    say("  " + s)
     if got == 0
-        say("[提示] 取不到索引（registry 可能还没起，或不是 JSON 索引）")
+        say("[提示] 取不到包列表（源上可能没有 names.txt）")
     var local = pk_ls_dirs(pk_lib())
     if len(local) > 0
         say("")

@@ -44,6 +44,8 @@ from . import versionsolve
 
 REGISTRY_ENV = "IMPOR_REGISTRY"
 TOKEN_ENV_DEFAULT = "IMPOR_TOKEN"
+# 公开官方源：装包时不需要任何配置，开箱即用。发布/覆盖写操作不回落此默认值。
+PUBLIC_REGISTRY = "https://everett131113.github.io/Impor/registry"
 LOCK_VERSION = "1.1"
 
 def _posix_cache_dir(xdg_home):
@@ -394,11 +396,18 @@ def _dir_hash(path):
     return _dir_sha256(path)[:12]
 
 
-def _registry_config(proj_dir):
-    """返回 (registry_url, token)。环境变量优先，令牌不打印。"""
+def _registry_config(proj_dir, for_write=False):
+    """返回 (registry_url, token)。环境变量优先，令牌不打印。
+
+    读操作（install/search/upgrade）在没有配置时回落到公开官方源，
+    因此 `impor pkg install <名字>` 开箱可用，不需要先写 impor.toml。
+    写操作（publish）不回落，必须显式指定源，避免误写公共索引。
+    """
     cfg = _read_toml(os.path.join(proj_dir, CONFIG_NAME))
     reg = cfg.get("registry") or {}
     url = os.environ.get(REGISTRY_ENV) or str(reg.get("url") or "").strip()
+    if not url and not for_write:
+        url = PUBLIC_REGISTRY
     token_env = str(reg.get("token_env") or TOKEN_ENV_DEFAULT)
     token = os.environ.get(token_env) or str(reg.get("token") or "")
     return url.rstrip("/"), token
@@ -545,10 +554,10 @@ def publish(package=None, registry_url=None, token=None, project_dir=None,
             force=False, out=None):
     """发布包到私有源：本地目录直接复制，HTTP 源用 PUT 上传归档并更新 index.json。"""
     proj_dir = _project_dir(project_dir)
-    base_cfg, token_cfg = _registry_config(proj_dir)
+    base_cfg, token_cfg = _registry_config(proj_dir, for_write=True)
     base = (registry_url or base_cfg).rstrip("/")
     if not base:
-        raise ValueError("未配置私有源：请在 impor.toml 添加 [registry] url，或设置 IMPOR_REGISTRY")
+        raise ValueError("未配置发布源：请在 impor.toml 添加 [registry] url，或设置 IMPOR_REGISTRY")
     token = token_cfg if token is None else token
 
     src = os.path.abspath(package or proj_dir)
@@ -1633,7 +1642,11 @@ def main_pkg(args):
             if not url:
                 print("未配置私有源：impor.toml 添加 [registry] url，或设置 IMPOR_REGISTRY")
                 return 1
-            print(f"私有源: {url}")
+            default_hint = ""
+            if url == PUBLIC_REGISTRY and not os.environ.get(REGISTRY_ENV) \
+                    and not (_read_toml(os.path.join(proj, CONFIG_NAME)).get("registry") or {}):
+                default_hint = "（默认官方公开源，无需配置）"
+            print(f"源: {url}{default_hint}")
             print("令牌: " + ("已配置（不显示）" if token else "未配置（公开源或允许匿名）"))
             return 0
         if sub == "search":

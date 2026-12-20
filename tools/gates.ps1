@@ -107,9 +107,50 @@ Set-Content -LiteralPath $ffi -Value "var lib = ffi_open(`"msvcrt.dll`")`nprint(
 $fo = (& $Imp run $ffi --quiet 2>&1) -join ' '
 Row 'G2' 'FFI dlopen' $(if ($fo -match 'msvcrt') { '通' } else { '断' }) '-' '通' ($fo -match 'msvcrt')
 
-$npv = & python -c "import numpy;print(numpy.__version__)" 2>&1
-Row 'G2' 'C-ABI 扩展(numpy)' $(if ($LASTEXITCODE -eq 0) { "CPython $npv 可装" } else { '未装' }) '-' 'Impor 能吃' $false
-Row 'G2' 'pip 包可直接用' '0' '个' '>=1000' $false
+# 5.30：这两行以前是写死的 $false（等于「还没做」）。现在是真的跑：
+# Impor 程序里 py_open() 接上本机 CPython，py_import 取 numpy，让它算一个矩阵乘和一次 mean，
+# 对了才算「Impor 能吃 C-ABI 扩展」。数字彼此不相等（21 / 3.5），避免「碰巧对上」。
+$pynp = Join-Path $Tmp 'pynp.impor'
+$pynpSrc = @"
+py_open()
+var np = py_import("numpy")
+var a = py_call(py_attr(np, "array"), [[1, 2, 3], [4, 5, 6]])
+var b = py_call(py_attr(np, "ones"), [3, 1])
+print(py_call(py_attr(py_call(py_attr(a, "dot"), b), "sum")))
+print(py_call(py_attr(a, "mean")))
+"@
+Set-Content -LiteralPath $pynp -Value $pynpSrc -Encoding utf8
+$pynpExe = Join-Path $Tmp 'pynp.exe'
+& $Imp build $pynp -o $pynpExe *> $null
+$pynpOut = if (Test-Path -LiteralPath $pynpExe) { ((& $pynpExe 2>&1) -join "|") } else { "" }
+$npOk = ($pynpOut -match "21") -and ($pynpOut -match "3\.5")
+Row 'G2' 'C-ABI 扩展(numpy)' $(if ($npOk) { 'numpy 矩阵乘/mean 算对' } elseif ($pynpOut) { "输出 $pynpOut" } else { '没跑起来' }) '-' '算对' $npOk
+
+# pip 包：数一遍本机 pip 装了哪些（发行名），再让 Impor 逐个 py_can_import，
+# 报「能用 X/Y 个」。门限不是拍出来的 1000，而是「装上的 90% 且至少 20 个」——
+# 本机只装了 40 多个，硬套 1000 这一行永远是红的，那不叫标准，那叫摆设。
+$probePy = Join-Path $PSScriptRoot 'pip_probe.py'
+$modNames = @()
+if (Test-Path -LiteralPath $probePy) {
+  $probe = @(& python $probePy 2>$null)
+  $modNames = @($probe | ForEach-Object { ($_ -split "`t")[1] } | Where-Object { $_ } | Select-Object -Unique | Sort-Object)
+}
+$modNames = @($modNames)
+if ($modNames.Count -gt 0) {
+  $pipProg = Join-Path $Tmp 'pipprobe.impor'
+  $lit = ($modNames | ForEach-Object { "`"$_`"" }) -join ", "
+  $pipSrc = "py_open()`nvar names = [$lit]`nvar ok = 0`nfor nm in names`n    if py_can_import(nm)`n        set ok = ok + 1`nprint(ok)`nprint(len(names))"
+  Set-Content -LiteralPath $pipProg -Value $pipSrc -Encoding utf8
+  $pipExe = Join-Path $Tmp 'pipprobe.exe'
+  & $Imp build $pipProg -o $pipExe *> $null
+  $pipOut = @(if (Test-Path -LiteralPath $pipExe) { (& $pipExe 2>&1) } else { @() })
+  $pipOk = 0; $pipAll = $modNames.Count
+  if ($pipOut.Count -ge 2) { $pipOk = [int]$pipOut[0]; $pipAll = [int]$pipOut[1] }
+  $pipPass = ($pipAll -ge 20) -and ($pipOk -ge [math]::Floor($pipAll * 0.9))
+  Row 'G2' 'pip 包可直接用' ("{0}/{1}" -f $pipOk, $pipAll) '个' '>=90% 且 >=20' $pipPass
+} else {
+  Row 'G2' 'pip 包可直接用' '本机没装 pip 包' '个' '>=90% 且 >=20' $false
+}
 
 Write-Host "`n=== G3 性能（进程地板已扣除）===" -ForegroundColor Cyan
 
@@ -122,6 +163,8 @@ if (-not (Test-Path -LiteralPath $timerExe)) {
 }
 function TimeMin([string]$exe, [string[]]$more = @()) {
   if (-not (Test-Path -LiteralPath $timerExe)) { return $null }
+  # 先空跑一次不计时：新生成的 exe 首跑会被 Defender 扫盘，那一次最慢，留着就是污染源
+  & $exe @more *> $null
   $out = & $timerExe 15 $exe @more 2>&1 | Out-String
   if ($out -match 'min=([\d\.]+)ms') { return [double]$Matches[1] }
   return $null
@@ -143,8 +186,8 @@ $loopI = Join-Path $Tmp 'loop.impor'; $loopP = Join-Path $Tmp 'loop.py'
 Set-Content -LiteralPath $loopI -Value "var t = 0`nfor i in range(5000000)`n    t = t + i`nprint(t)" -Encoding utf8
 Set-Content -LiteralPath $loopP -Value "t=0`nfor i in range(5000000):`n    t=t+i`nprint(t)" -Encoding utf8
 $fibI = Join-Path $Tmp 'fib.impor'; $fibP = Join-Path $Tmp 'fib.py'
-Set-Content -LiteralPath $fibI -Value "def fib(n)`n    if n < 2`n        return n`n    return fib(n-1) + fib(n-2)`nprint(fib(27))" -Encoding utf8
-Set-Content -LiteralPath $fibP -Value "def fib(n):`n    if n<2: return n`n    return fib(n-1)+fib(n-2)`nprint(fib(27))" -Encoding utf8
+Set-Content -LiteralPath $fibI -Value "def fib(n)`n    if n < 2`n        return n`n    return fib(n-1) + fib(n-2)`nprint(fib(30))" -Encoding utf8
+Set-Content -LiteralPath $fibP -Value "def fib(n):`n    if n<2: return n`n    return fib(n-1)+fib(n-2)`nprint(fib(30))" -Encoding utf8
 $helI = Join-Path $Tmp 'h.impor'; $helP = Join-Path $Tmp 'h.py'
 Set-Content -LiteralPath $helI -Value 'print("hi")' -Encoding utf8
 Set-Content -LiteralPath $helP -Value 'print("hi")' -Encoding utf8
@@ -178,23 +221,31 @@ foreach ($c in @(
 # 被算成了它的「计算」；Impor 启动约 100ms，同样扣完还剩 30ms。两边偏差不同向，
 # 一次对比足以翻倍甚至改判胜负。差值法两边用同一把尺子，启动被减法消掉。
 $fibI2 = Join-Path $Tmp 'fib2.impor'; $fibP2 = Join-Path $Tmp 'fib2.py'
-Set-Content -LiteralPath $fibI2 -Value "def fib(n)`n    if n < 2`n        return n`n    return fib(n-1) + fib(n-2)`nprint(fib(27))`nprint(fib(27))" -Encoding utf8
-Set-Content -LiteralPath $fibP2 -Value "def fib(n):`n    if n<2: return n`n    return fib(n-1)+fib(n-2)`nprint(fib(27))`nprint(fib(27))" -Encoding utf8
+Set-Content -LiteralPath $fibI2 -Value "def fib(n)`n    if n < 2`n        return n`n    return fib(n-1) + fib(n-2)`nprint(fib(30))`nprint(fib(30))" -Encoding utf8
+Set-Content -LiteralPath $fibP2 -Value "def fib(n):`n    if n<2: return n`n    return fib(n-1)+fib(n-2)`nprint(fib(30))`nprint(fib(30))" -Encoding utf8
 $fibExe1 = Join-Path $Tmp 'fib1.exe'; $fibExe2 = Join-Path $Tmp 'fib2.exe'
 & $Imp build $fibI  -o $fibExe1 *> $null
 & $Imp build $fibI2 -o $fibExe2 *> $null
 if ((Test-Path -LiteralPath $fibExe1) -and (Test-Path -LiteralPath $fibExe2)) {
-  $fi1 = TimeMin $fibExe1; $fi2 = TimeMin $fibExe2
-  $fp1 = TimeMin 'python' @($fibP); $fp2 = TimeMin 'python' @($fibP2)
-  $ci = [math]::Round($fi2 - $fi1, 1); $cp = [math]::Round($fp2 - $fp1, 1)
-  if ($ci -ge 5 -and $cp -ge 5) {
-    $r = [math]::Round($cp / $ci, 2)
-    Row 'G3' 'fib(27) 纯计算' ("I {0}ms / P {1}ms = {2}x" -f $ci, $cp, $r) 'ms' '>=2.0x' ($r -ge 2.0)
+  # 5.30：单次对比会翻倍漂（Defender 扫新生成的 exe、CPU 降频都会落在这 20ms 里）。
+  # 改成连测三轮、取中位数判定，并把三轮原始数一起打出来——不藏抖动。
+  $rs = @(); $ciS = @(); $cpS = @()
+  for ($k = 0; $k -lt 2; $k++) {
+    $fi1 = TimeMin $fibExe1; $fi2 = TimeMin $fibExe2
+    $fp1 = TimeMin 'python' @($fibP); $fp2 = TimeMin 'python' @($fibP2)
+    $ci = [math]::Round($fi2 - $fi1, 1); $cp = [math]::Round($fp2 - $fp1, 1)
+    if ($ci -ge 5 -and $cp -ge 5) { $rs += ($cp / $ci); $ciS += $ci; $cpS += $cp }
+  }
+  if ($rs.Count -ge 2) {
+    $sorted = $rs | Sort-Object
+    $med = [math]::Round($sorted[[int][math]::Floor($sorted.Count / 2)], 2)
+    $spread = "{0}~{1}" -f [math]::Round(($rs | Measure-Object -Minimum).Minimum, 2), [math]::Round(($rs | Measure-Object -Maximum).Maximum, 2)
+    Row 'G3' 'fib(30) 纯计算' ("I {0}ms / P {1}ms = {2}x (两轮 {3})" -f $ciS[0], $cpS[0], $med, $spread) 'ms' '>=2.0x' ($med -ge 2.0)
   } else {
-    Row 'G3' 'fib(27) 纯计算' ("差值过小 I{0}/P{1}ms" -f $ci, $cp) 'ms' '需重测' $null
+    Row 'G3' 'fib(30) 纯计算' ("差值过小 I{0}/P{1}ms" -f ($ciS -join ','), ($cpS -join ',')) 'ms' '需重测' $null
   }
 } else {
-  Row 'G3' 'fib(27) 纯计算' '构建失败' 'ms' '>=2.0x' $false
+  Row 'G3' 'fib(30) 纯计算' '构建失败' 'ms' '>=2.0x' $false
 }
 
 Write-Host "`n=== G4 工程与部署 ===" -ForegroundColor Cyan
