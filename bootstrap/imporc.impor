@@ -8260,6 +8260,11 @@ def mi_decl_symbols(src)
         else
             if strfind(t, "var ") == 0
                 set head = strcut(t, 4, len(t))
+            else
+                # 5.35：class 也算模块符号。以前只认 def/var，于是
+                # from collections import ChainMap 找不到目标，桩只能绑 nil。
+                if strfind(t, "class ") == 0
+                    set head = strcut(t, 6, len(t))
         if len(head) > 0
             var name2 = ""
             var j = 0
@@ -9525,6 +9530,99 @@ def py_tuple_fix(line)
         return line
     return strcut(line, 0, open_i) + "[" + strcut(line, open_i + 1, close_i) + "]" + strcut(line, close_i + 1, len(line))
 
+def py_is_op(line)
+    # 5.35：Python 的 `is` / `is not` 在 Impor 侧没有对应运算符。
+    # 对象同一性在 Impor 里就是值相等（nil 单例、小整数缓存都按值走），
+    # 所以按 == / != 译，语义上只在「同一对象不同数值」的极端场景有偏差。
+    var out = ""
+    var n = len(line)
+    var i = 0
+    var qt = 0
+    while i < n
+        var c = strcut(line, i, i + 1)
+        if qt == 1
+            if c == "\"" or c == "'"
+                set qt = 0
+            set out = out + c
+            set i = i + 1
+        else
+            if c == "\"" or c == "'"
+                set qt = 1
+                set out = out + c
+                set i = i + 1
+            else
+                if i + 8 <= n and strcut(line, i, i + 8) == " is not "
+                    set out = out + " != "
+                    set i = i + 8
+                else
+                    if i + 4 <= n and strcut(line, i, i + 4) == " is "
+                        set out = out + " == "
+                        set i = i + 4
+                    else
+                        set out = out + c
+                        set i = i + 1
+    return out
+
+def py_oct(line)
+    # 5.35：Python 八进制 0o777 —— Impor 数字只认十进制，直接算出值。
+    if strfind(line, "0o") < 0 and strfind(line, "0O") < 0
+        return line
+    var out = ""
+    var n = len(line)
+    var i = 0
+    while i < n
+        var c = strcut(line, i, i + 1)
+        var nx = strcut(line, i + 1, i + 2)
+        if c == "0" and (nx == "o" or nx == "O")
+            var j = i + 2
+            var v = 0
+            while j < n
+                var d = strcut(line, j, j + 1)
+                var dv = strfind("01234567", d)
+                if dv < 0
+                    break
+                set v = v * 8 + dv
+                set j = j + 1
+            if j > i + 2
+                set out = out + to_str(v)
+                set i = j
+            else
+                set out = out + c
+                set i = i + 1
+        else
+            set out = out + c
+            set i = i + 1
+    return out
+
+def py_bpfx(line)
+    # 5.35：bytes 字面量 b"..." —— Impor 只有字符串，去掉前缀即可。
+    if strfind(line, "b\"") < 0 and strfind(line, "b'") < 0
+        return line
+    var out = ""
+    var n = len(line)
+    var i = 0
+    while i < n
+        var c = strcut(line, i, i + 1)
+        if c == "b" and i + 1 < n
+            var c2 = strcut(line, i + 1, i + 2)
+            if c2 == "\"" or c2 == "'"
+                var prev = ""
+                if i > 0
+                    set prev = strcut(line, i - 1, i)
+                if prev == "" or py_isid(prev) == 0
+                    set out = out + c2
+                    set i = i + 2
+                else
+                    set out = out + c
+                    set i = i + 1
+            else
+                set out = out + c
+                set i = i + 1
+        else
+            set out = out + c
+            set i = i + 1
+    return out
+
 def mi_pyrewrite(src)
     set gpy_decl = ""
     set gpy_stack = ""
@@ -9661,6 +9759,9 @@ def mi_pyrewrite(src)
             set nl = py_except(nl)
             set nl = py_boollit(nl)
             set nl = py_fix_idiv(nl)
+            set nl = py_is_op(nl)
+            set nl = py_oct(nl)
+            set nl = py_bpfx(nl)
             # 这一行开了多行三引号：整行丢弃（收尾在后续行内检测）
             if st == 3 or st == 4
                 set nl = ""
