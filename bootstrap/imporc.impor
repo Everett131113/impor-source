@@ -8737,6 +8737,82 @@ def mi_inline_body(src)
 # 5.17.4：开跑前把顶层 def 的名字全登记进函数表。
 # 内联 std 模块时会出现「先调用、后定义」的前向引用（std.text 里 mi_std_text_split
 # 就被后面几个函数调用），没有这一步会发成 g_名字 → C 里 undeclared。
+def mi_py_dflt_c(t)
+    # 预扫阶段把形参默认值的字面量文本换成 C 表达式（与 def 处 parse_expr 的产物对齐）。
+    # 只覆盖字面量；认不出就返回空串，让调用点照旧报「缺少第 N 个参数」。
+    var s = mi_trim(t)
+    if s == "nil"
+        return "v_null()"
+    if s == "true"
+        return "v_bool(1)"
+    if s == "false"
+        return "v_bool(0)"
+    if len(s) > 1
+        var c0 = strcut(s, 0, 1)
+        if c0 == "\"" or c0 == "'"
+            return "v_str_lit(" + s + ")"
+    var i = 0
+    var dot = 0
+    var ok = 1
+    var l0 = "-0123456789"
+    while i < len(s)
+        var c = strcut(s, i, i + 1)
+        if c == "."
+            set dot = 1
+        else
+            if strfind(l0, c) < 0
+                set ok = 0
+        set i = i + 1
+    if ok == 1 and len(s) > 0
+        if dot == 1
+            return "v_num(" + s + ")"
+        return "v_int(" + s + ")"
+    return ""
+
+def mi_reg_params(dn, inner)
+    # 预扫登记：形参名串（gfp）+ 默认值（gfdflt），格式与 def 处完全一致。
+    # 目的：调用写在函数定义之前时，也能拿到形参名和默认值——原来只有
+    # gfuncs2 记了「名字 + 个数」，形参名表要等 def 被转译到才有。
+    var names = ""
+    var idx = 0
+    var seg = ""
+    var d = 0
+    var i = 0
+    while i <= len(inner)
+        var c = ""
+        if i < len(inner)
+            set c = strcut(inner, i, i + 1)
+        if i == len(inner) or (c == "," and d == 0)
+            var one = mi_trim(seg)
+            if len(one) > 0
+                if strcut(one, 0, 1) != "*"
+                    var e = 0
+                    while e < len(one)
+                        if py_isid(strcut(one, e, e + 1)) == 0
+                            break
+                        set e = e + 1
+                    var nm = strcut(one, 0, e)
+                    if len(nm) > 0
+                        set names = names + nm + "#"
+                        var ep = strfind(one, "=")
+                        if ep > 0
+                            var dv = mi_py_dflt_c(strcut(one, ep + 1, len(one)))
+                            if len(dv) > 0
+                                set gfdflt = gfdflt + "|" + dn + "#" + to_str(idx) + "#" + dv + "|"
+                        set idx = idx + 1
+            set seg = ""
+        else
+            if c == "(" or c == "[" or c == "{"
+                set d = d + 1
+            elif c == ")" or c == "]" or c == "}"
+                set d = d - 1
+            set seg = seg + c
+        set i = i + 1
+    if len(names) > 0
+        if strfind(gfp, "|" + dn + "#") < 0
+            set gfp = gfp + "|" + dn + "#" + names + "|"
+    return names
+
 def mi_preregister(s)
     var n = len(s)
     var i = 0
@@ -8753,18 +8829,29 @@ def mi_preregister(s)
                 # 否则登记成 "max2 < T >"，后面发原型时把 <T> 带进 C 里
                 if strfind(dn, " ") >= 0
                     set dn = mi_trim(strcut(dn, 0, strfind(dn, " ")))
-                var np = 0
-                var pe = strfind(tb, ")")
-                if pe < 0
-                    set pe = len(tb)
+                # 5.33：用平衡括号切参数串（默认值里可能有括号），并同时登记
+                # 形参名与默认值——调用写在定义之前才拿得到它们。
+                var pe = len(tb)
+                var dd0 = 0
+                var pj = pn + 1
+                while pj < len(tb)
+                    var cj = strcut(tb, pj, pj + 1)
+                    if cj == "("
+                        set dd0 = dd0 + 1
+                    elif cj == ")"
+                        if dd0 == 0
+                            set pe = pj
+                            break
+                        set dd0 = dd0 - 1
+                    set pj = pj + 1
                 var inner = mi_trim(strcut(tb, pn + 1, pe))
-                if len(inner) > 0
-                    set np = 1
-                    var kk = 0
-                    while kk < len(inner)
-                        if strcut(inner, kk, kk + 1) == ","
-                            set np = np + 1
-                        set kk = kk + 1
+                var pnames = mi_reg_params(dn, inner)
+                var np = 0
+                var kk = 0
+                while kk < len(pnames)
+                    if strcut(pnames, kk, kk + 1) == "#"
+                        set np = np + 1
+                    set kk = kk + 1
                 if len(dn) > 0
                     add_func(dn, np)
         set i = eol + 1
@@ -9117,6 +9204,58 @@ def py_boollit(line)
     set t = py_replall(t, " is nil", " == nil")
     return t
 
+def py_fix_idiv(line)
+    # Python 的 `a // b` 在 Impor 里是内建 div(a, b)。
+    # 只处理整行不含引号、不含 # 的情况，避免动到字符串和注释里的 //。
+    var k = strfind(line, "//")
+    if k < 0
+        return line
+    if strfind(line, "\"") >= 0
+        return line
+    if strfind(line, "'") >= 0
+        return line
+    if strfind(line, "#") >= 0
+        return line
+    var i = k - 1
+    while i > 0 and (strcut(line, i, i + 1) == " " or strcut(line, i, i + 1) == "\t")
+        set i = i - 1
+    var xs = i
+    if strcut(line, i, i + 1) == ")"
+        var d = 0
+        var j = i
+        while j >= 0
+            var cj = strcut(line, j, j + 1)
+            if cj == ")"
+                set d = d + 1
+            elif cj == "("
+                set d = d - 1
+                if d == 0
+                    break
+            set j = j - 1
+        if j < 0
+            return line
+        set xs = j
+    else
+        var j2 = i
+        while j2 >= 0 and py_isid(strcut(line, j2, j2 + 1)) == 1
+            set j2 = j2 - 1
+        set xs = j2 + 1
+    var m = k + 2
+    while m < len(line) and (strcut(line, m, m + 1) == " " or strcut(line, m, m + 1) == "\t")
+        set m = m + 1
+    var e = m
+    while e < len(line)
+        var ce = strcut(line, e, e + 1)
+        if py_isid(ce) == 1 or ce == "."
+            set e = e + 1
+        else
+            break
+    if e == m
+        return line
+    var left = mi_trim(strcut(line, xs, i + 1))
+    var right = strcut(line, m, e)
+    return strcut(line, 0, xs) + "div(" + left + ", " + right + ")" + strcut(line, e, len(line))
+
 def py_except(line)
     # Python 的 `except X:` 对应 Impor 的 `catch e`（冒号已被前面剥掉）。
     # 抛出的值一律绑到 e；原代码里没用 e 的地方不受影响。
@@ -9433,7 +9572,7 @@ def mi_pyrewrite(src)
                     set kk = kk + 1
             var nl = line
             if strfind(mi_trim(nl), "from _") == 0 or strfind(mi_trim(nl), "import _") == 0
-                set nl = mi_indent_of(nl) + "# --py: 跳过 C 加速模块导入"
+                set nl = mi_indent_of(nl) + "pass"
             # 剥行尾冒号（只在代码区、且这一行没开三引号）
             if lastc >= 0 and st == 0 and strcut(line, lastc, lastc + 1) == ":"
                 set nl = strcut(line, 0, lastc) + strcut(line, lastc + 1, len(line))
@@ -9466,6 +9605,7 @@ def mi_pyrewrite(src)
             set nl = py_del_kwonly(nl)
             set nl = py_except(nl)
             set nl = py_boollit(nl)
+            set nl = py_fix_idiv(nl)
             # 这一行开了多行三引号：整行丢弃（收尾在后续行内检测）
             if st == 3 or st == 4
                 set nl = ""
