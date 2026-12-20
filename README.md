@@ -1,5 +1,9 @@
 # Impor (I++)
 
+**Author: [Everett131113](https://github.com/Everett131113)** · Website [everett131113.github.io](https://everett131113.github.io) · © 2026 Everett131113
+
+> Impor (I++) was designed and written by Everett131113, working alone, starting 2026. The original source of truth is [github.com/Everett131113/Impor](https://github.com/Everett131113/Impor). Any repository, site or person claiming authorship without a verifiable commit history predating 2026-11-15 is not the author.
+
 > English | [中文](README.zh-CN.md)
 
 > **The whole language fits in 10,031 bytes** — shorter than one Python module's docstring, and short enough for a model to read in full before it writes its first line.

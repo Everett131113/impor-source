@@ -13,6 +13,13 @@ var gpos = 0
 var gname = "imporc.impor" # patch8b：诊断用的真实脚本名
 var gtok = ""
 var gpre = "|" # 5.19：整份源码里所有顶层声明名（预收集，用于 E1008 前置检查）
+# 语句关键字：出现在「要一个表达式」的位置上，说明表达式被提前截断了（E2003），
+# 不是「名字未定义」（E1008）。实测 `var b =` 后面紧跟 `var d = 4` 时，
+# 旧代码把 var 当标识符查，报的是「名字未定义：var」。
+var gstmtkw = "|var|set|if|while|for|each|return|break|continue|def|class|interface|enum|struct|import|from|raise|try|catch|match|case|default|pass|use|async|await|defer|yield|abstract|global|nonlocal|elif|else|"
+# 当前所在的循环层数：break/continue 有没有出口、嵌套有没有超 16 层，都靠它。
+# def 里要清零（函数体里的 break 不能跳到外面的循环），返回时恢复。
+var gloopd = 0
 var gfdflt = "|" # 5.19：形参默认值表，格式 |函数名#参数序号#C文本|
 var gtype = 0 # 1=标识符 2=数字 3=字符串 4=操作符 5=EOF 6=缩进增 7=缩进减
 var gvars = "" # 收集到的全局变量名（| 分隔）
@@ -43,6 +50,9 @@ var g_mod_path = "" # 6.0：mi_read_module 最后命中的模块路径，供模�
 var gded_target = 0 # DED 补发到哪一层缩进为止
 var gcur_cls = "" # 当前正在编译的类名（super 调用需要）
 var gsuper_pending = false # super() 后等待 .方法( 调用
+# var gpdepth 已移除：super 落地检查改在语句层做（见 gen_stmt 末尾与 return）
+var gsuper_armed = false # 本次调用确实来自 super（进参数解析前就落地）
+var gvafn = "|" # 变长参数函数表：|名字#位置参数个数|
 # 5.17.5：中文关键字兼容层与隐式返回
 var gcn = 0 # 1=启用中文关键字映射（仅在源码用了中文声明关键字时）
 var gcntbl = ",如果=if,否则如果=elseif,否则若=elseif,否则当=elseif,否则=else,当=while,只要=while,循环=loop,对于=for,遍历=for,每=for,重复=for,在=in,打断=break,继续=continue,函数=def,定义=def,变量=var,设置=set,为=set,将=set,把=set,让=set,类=class,新=new,异常=exception,导出=export,导入=import,从=from,用=use,返回=return,真=true,假=false,并且=and,且=and,或者=or,或=or,非=not,尝试=try,捕获=catch,最终=finally,抛出=raise,退出=exit,父类=super,全局=global,非局部=nonlocal,断言=assert,空=none,无=none,直到=until,静态=static,只读=readonly,产出=yield,异步=async,等待=await,此=this,实例=this,打印=print,"
@@ -218,6 +228,24 @@ def add_func(name, np)
         set gfuncs2 = gfuncs2 + name + ";" + to_str(np) + ";"
     return true
 
+def mi_va_add(name, nfixed)
+    # 5.22：登记变长参数函数。nfixed 是 * 之前的位置参数个数。
+    # 口径：*args 函数的 C 签名只收一个 Val（实参数组），由调用点 rt_arr_of 打包，
+    # 函数体序言再拆回位置参数与剩余数组 —— 这样调用点不需要按逗号切分实参文本。
+    set gvafn = gvafn + name + "#" + to_str(nfixed) + "|"
+    return true
+
+def mi_va_nfixed(name)
+    # 变长函数的固定形参个数；不是变长函数返回 -1
+    var key = "|" + name + "#"
+    var kp = strfind(gvafn, key)
+    if kp < 0
+        return -1
+    var st = kp + len(key)
+    var en = strfind(strcut(gvafn, st, len(gvafn)), "|")
+    if en < 0
+        return -1
+    return to_num(strcut(gvafn, st, st + en))
 def is_func(name)
     # 精确判断 name 是否为函数（避免 total 命中 add_to_total）
     if strfind(";" + gfuncs2, ";" + name + ";") >= 0
@@ -299,6 +327,82 @@ def mi_err_code_at(line, code, exc, what, why, fix)
 def mi_err_code(code, exc, what, why, fix)
     # 5.19：编译期错误的统一六字段形态（阶段/行号/异常名/原因/码/为什么/修复/文档）。
     mi_err_code_at(mi_line_at(gpos), code, exc, what, why, fix)
+
+# —— 码表驱动（自举侧）——
+# 调用点只给码 + what，异常名/为什么/修复从下面这张表取。
+# 文案与 imp_catalog.c 逐字一致：两边对账时既能比码，也能比文本。
+def mi_exc_of(code)
+    if code == "E2005"
+        return "IndentError"
+    if code == "E1003"
+        return "IndexError"
+    return "SyntaxError"
+
+def mi_why_of(code)
+    if code == "E2001"
+        return "用了本语言未实现的关键字（如 `async`/`await`/`defer`）。"
+    if code == "E2002"
+        return "`var` 是声明，必须给出被声明的名字；`var = 1` 没有名字可绑。"
+    if code == "E2004"
+        return "左括号没有对应的右括号。注意：括号没闭合时，词法器会把后面的换行都当成括号内的续行，所以真正的漏括号位置通常在这条报错行**之前**，越往后的行越像是「全错」。"
+    if code == "E2003"
+        return "表达式被截断了：等号右边、运算符后面或括号里需要一个值，但这一行已经结束。"
+    if code == "E2005"
+        return "同一代码块里的缩进必须一致；空格与 Tab 混用时，缩进量按字符算会让块的边界落在意想不到的位置。"
+    if code == "E2006"
+        return "赋值号左边必须是「可以写进去」的东西：变量、下标或属性。字面量和表达式没有存储位置。"
+    if code == "E2011"
+        return "枚举的底层表示是整数，赋别的类型的值无法序列化。"
+    if code == "E2101"
+        return "形参名必须是合法标识符，且不能是关键字——否则函数体里没法引用它。"
+    if code == "E2102"
+        return "名字长度超过了编译器内部登记表的容量（约 250 字节），截断会让两个名字撞在一起。"
+    if code == "E2007"
+        return "默认值在函数定义时求值一次，只能写字面量，而且必须排在参数表末尾；否则按位置传参时，后面的必填参数没法对上。"
+    if code == "E2009"
+        return "`break` / `continue` 的跳转目标是它所在的那一层循环；没有循环，就没有出口、也没有下一轮的起点。"
+    if code == "E2010"
+        return "嵌套层数超过了编译器为跳转回填预留的表长度（16 层）。"
+    return "见 docs/errors.md#" + code + "。"
+
+def mi_fix_of(code)
+    if code == "E2001"
+        return "删除该写法。"
+    if code == "E2002"
+        return "写成 `var x = 1`；如果只是想给已有变量赋值，用 `set x = 1`。"
+    if code == "E2004"
+        return "从这条报错往上找到最近一个没配对的 `(`，补上 `)`；一对一对地数，不要从报错行往后找。"
+    if code == "E2003"
+        return "把缺的值补上；确实要空值就写 `nil`。"
+    if code == "E2005"
+        return "同一个代码块统一用 4 个空格，不要混用 Tab。"
+    if code == "E2006"
+        return "把左边改成 `x`、`a[i]` 或 `obj.field` 之一。"
+    if code == "E2011"
+        return "只给整数；需要附加信息就另建一张表。"
+    if code == "E2101"
+        return "改成 `[A-Za-z_][A-Za-z0-9_]*` 形式，并避开关键字表。"
+    if code == "E2102"
+        return "把名字改短到 64 字符以内；机器生成的标识符请改用编号。"
+    if code == "E2007"
+        return "把带默认值的形参挪到参数表末尾，只写数字/字符串/true/false/nil，最多 8 个；复杂默认值改在函数体开头赋值。"
+    if code == "E2009"
+        return "把它放进 `while` / `for` 体内；想从函数里提前退出就用 `return`。"
+    if code == "E2010"
+        return "把最内层循环抽成函数，或者合并两层循环。"
+    return "见 docs/errors.md#" + code + "。"
+
+def mi_err(code, what)
+    mi_err_code(code, mi_exc_of(code), what, mi_why_of(code), mi_fix_of(code))
+
+def mi_errwf(code, what, why, fix)
+    # 同一个码下面触发点太多时，按触发点给 why/fix —— 码表里的那条只对最常见的
+    # 写法成立（E2002 的默认文案是讲 `var` 没名字的），拿它去解释 super 会误导。
+    mi_err_code(code, mi_exc_of(code), what, why, fix)
+
+def mi_err_at(line, code, what)
+    # 预处理阶段（还没开始分词）用这个：gpos 没意义，行号由调用方给。
+    mi_err_code_at(line, code, mi_exc_of(code), what, mi_why_of(code), mi_fix_of(code))
 
 def mi_skip_default()
     # 跳过形参默认值表达式，停在顶层的 , 或 ) 上（不消费）
@@ -1228,7 +1332,20 @@ def scan()
 
 def expect_op(op)
     if gtok != op
-        print(gname, ": 第", mi_line_at(gpos), "行: 期望 ", op, " 实际 ", gtok)
+        # 码跟着「缺的是哪种括号」走：缺右括号是 E2004，缺其它符号是 E2002。
+        var cbox = "E2002"
+        if op == "(" or op == ")" or op == "]" or op == "}"
+            set cbox = "E2004"
+        if op == "("
+            mi_err("E2004", "这里需要 '('，实际是 [" + gtok + "]")
+        elif op == ")"
+            mi_err("E2004", "这里需要 ')'，实际是 [" + gtok + "]")
+        elif op == "]"
+            mi_err("E2004", "这里需要 ']'，实际是 [" + gtok + "]")
+        elif op == "}"
+            mi_err("E2004", "这里需要 '}'，实际是 [" + gtok + "]")
+        else
+            mi_err(cbox, "这里需要 [" + op + "]，实际是 [" + gtok + "]")
         set gfail = true
     scan()
 
@@ -1258,6 +1375,8 @@ def mi_skip_annot()
 
 def mi_skip_ret()
     # 返回类型 -> T 直接跳过
+    # 注意：不要顺手把 `:` 也吞掉——`def f():` 这种带冒号的块引导写法会因此吃掉整块，
+    # 2026-12-19 试过 `if gtok == ":" or gtok == "->"`，157 例里 17 例编译失败，已回滚。
     if gtok == "->"
         scan()
         while gtype != 5 and gtype != 6 and gtype != 7 and gtok != "{"
@@ -1406,6 +1525,11 @@ def mi_lambda()
 
 def parse_primary0()
     var t = gtok
+    # 这里在要「一个值」，却来了个语句关键字：表达式在这一行就断了。
+    # 旧行为是把它当标识符去查表，报「名字未定义：var」，指向完全错的方向。
+    if gtype == 1 and list_has(gstmtkw, t) == 1
+        mi_err("E2003", "表达式错误：这里是语句关键字 [" + t + "]")
+        return "v_null()"
     # 5.18.16：str/int 只是内建别名，真名叫 to_str/to_int。
     # 用户在脚本里自己定义 to_int(s, fallback) 时，别名不能把它截胡——
     # 否则 to_int("7", 0) 会被当成内建 int(...) 发成 rt_to_num(x, fb)，
@@ -1465,7 +1589,7 @@ def parse_primary0()
                 set cnt = cnt + 1
                 mi_skip_layout()
         if gtok != "]"
-            print(gname, ": 第", mi_line_at(gpos), "行: 数组字面量需要 ]")
+            mi_err("E2004", "数组字面量需要 ]")
             set gfail = true
             return "0"
         scan()
@@ -1528,16 +1652,27 @@ def parse_primary0()
             # new 类名(args)：运行时 rt_new（先字段初始化，再沿链找 __init__）
             # 5.17.9：`new 盒` 省略空括号也允许，等价于 `new 盒()`——参考实现接受这种写法。
             var clsname = gtok
+            # `new` 后面必须真的有个类名。写成 `var a = new` 时 gtok 是 EOF/换行，
+            # 以前会拿去查符号表，空名字正好命中表头那个空槽，
+            # 报出「 是 interface，不能 new」这种没有主语的怪话。
+            # 2026-12-19：这条检查必须在 scan() 之前。scan() 之后 gtype 已经变成
+            # 类名后面那个 token（`(`），拿它判"是不是名字"会把 `new Point(3,4)`
+            # 整片判死（17 个类用例红）。
+            if gtype != 1
+                mi_errwf("E2002", "new 后面要跟类名", "`new` 后面必须是要实例化的类名；没有名字就没有东西可造。", "写成 `new 类名()`。")
+                set grc = 2
+                set gfail = true
+                return "v_null()"
             scan()
             # 5.17.12：接口和抽象类都不能实例化。参考实现把这两条当硬错误
             # （run / build / check 都拦，rc=2），不能在 C 层留到运行时。
             if list_has(gifs, clsname) == 1
-                print(gname, ": 第", mi_line_at(gpos), "行:", clsname, "是 interface，不能 new；new 一个实现它的类")
+                mi_err_code("E1014", "ContractError", clsname + " 是 interface，不能 new；new 一个实现它的类", "接口只有方法签名、没有对象布局，new 出来没法放字段，也没法跑方法。", "new 一个 implements 这个接口的具体类。")
                 set grc = 2
                 set gfail = true
                 return "v_null()"
             if list_has(gabs, clsname) == 1
-                print(gname, ": 第", mi_line_at(gpos), "行:", clsname, "是抽象类，不能 new；new 它的具体子类")
+                mi_err_code("E1014", "ContractError", clsname + " 是抽象类，不能 new；new 它的具体子类", "抽象类只声明契约、不提供完整实现，直接 new 会得到一个方法没长全的对象。", "改成 new 一个实现了全部接口方法的具体子类；如果它本来就该能实例化，去掉 abstract。")
                 set grc = 2
                 set gfail = true
                 return "v_null()"
@@ -1703,17 +1838,25 @@ def parse_primary0()
                                                                                                                                     set base = call_expr("(*c_" + t + ")", args, narg)
                                                                                                                                 else
                                                                                                                                     if is_func(t)
+                                                                                                                                        var vnf = mi_va_nfixed(t)
                                                                                                                                         var dbargs = args
                                                                                                                                         var dbn = narg
-                                                                                                                                        while 1
-                                                                                                                                            var dvv = mi_dsame(t, dbn)
-                                                                                                                                            if dvv == ""
-                                                                                                                                                break
-                                                                                                                                            if dbn == 0
-                                                                                                                                                set dbargs = dvv
+                                                                                                                                        if vnf >= 0
+                                                                                                                                            # 变长函数：整个实参表打包成一个数组，签名只收这一个 Val。
+                                                                                                                                            if narg > 0
+                                                                                                                                                set dbargs = "rt_arr_of(" + to_str(narg) + ", " + args + ")"
                                                                                                                                             else
-                                                                                                                                                set dbargs = dbargs + ", " + dvv
-                                                                                                                                            set dbn = dbn + 1
+                                                                                                                                                set dbargs = "rt_arr_of(0)"
+                                                                                                                                        else
+                                                                                                                                            while 1
+                                                                                                                                                var dvv = mi_dsame(t, dbn)
+                                                                                                                                                if dvv == ""
+                                                                                                                                                    break
+                                                                                                                                                if dbn == 0
+                                                                                                                                                    set dbargs = dvv
+                                                                                                                                                else
+                                                                                                                                                    set dbargs = dbargs + ", " + dvv
+                                                                                                                                                set dbn = dbn + 1
                                                                                                                                         set base = "({ rt_trace_push(\"" + t + "\", " + to_str(mi_line_at(gpos)) + "); Val _tr = c_" + t + "(" + dbargs + "); rt_trace_pop(); _tr; })"
                                                                                                                                     else
                                                                                                                                         if t == "expect"
@@ -1780,8 +1923,19 @@ def parse_primary0()
             if gtok == "."
                 scan()
                 var mname = gtok
+                if gtype != 1
+                    # `var a = b.`：点号后面什么都没有。以前把空名字当成员名，
+                    # 反过来先报「名字未定义：b」，指向了错的一侧。
+                    mi_err("E2002", "点号后面要跟属性名或方法名")
+                    set gfail = true
+                    return "v_null()"
                 scan()
                 if gtok == "("
+                    # 标记必须在这里就落地：下面解析参数会递归进 parse_expr，
+                    # 而 parse_expr 末尾会检查 pending，没清就误报「super 后面要跟 .方法()」。
+                    # 实测 super.__init__(7) 必炸、super.__str__() 不炸，差别只在有没有参数。
+                    set gsuper_armed = gsuper_pending
+                    set gsuper_pending = false
                     scan()
                     var margs = ""
                     var mn = 0
@@ -1798,7 +1952,7 @@ def parse_primary0()
                     expect_op(")")
                     set gassign_kind = ""
                     set gcalln = gcalln + 1
-                    if gsuper_pending
+                    if gsuper_armed
                         if mn > 0
                             set gargseq = gargseq + 1
                             set base = "({ Val _ia" + to_str(gargseq) + "[" + to_str(mn) + "] = {" + margs + "}; rt_supercall(" + base + ", \"" + gcur_cls + "\", \"" + mname + "\", _ia" + to_str(gargseq) + ", " + to_str(mn) + "); })"
@@ -1813,9 +1967,12 @@ def parse_primary0()
                             set base = "rt_method(" + base + ", \"" + mname + "\", 0, 0)"
                 else
                     if gsuper_pending
-                        # 5.17.9：`super.hi` 省略空括号，等价于 `super.hi()`。
-                        set base = "rt_supercall(" + base + ", \"" + gcur_cls + "\", \"" + mname + "\", 0, 0)"
-                        set gsuper_pending = false
+                        # 参考实现对 `super.hi` 报 E2002（super.方法 后面要跟 '('）；
+                        # 这里以前把没括号的写法当 super.hi() 容忍下来，等于替用户猜意图，
+                        # 而且作者本意若是取父类方法对象，跑出来的结果完全不同。
+                        mi_errwf("E2002", "super.方法 后面要跟 '('", "`super.方法` 是调用，不是取函数值；不写括号编译器不知道该传什么、也不知道该不该执行。", "补上括号：`super.方法()`。")
+                        set gfail = true
+                        return base
                     else
                         set gassign_kind = "prop"
                         set gassign_base = base
@@ -1853,7 +2010,7 @@ def parse_primary0()
         var e = parse_expr()
         expect_op(")")
         return e
-    print(gname, ": 第", mi_line_at(gpos), "行: 表达式错误 token=", t)
+    mi_err("E2003", "表达式错误 token=" + t)
     set gfail = true
     return ""
 
@@ -1880,7 +2037,7 @@ def parse_primary()
                     break
         mi_skip_layout()
         if gtok != ")"
-            print(gname, ": 第", mi_line_at(gpos), "行: 调用实参表需要 )")
+            mi_err("E2004", "调用实参表需要 )")
             set gfail = true
             return base
         scan()
@@ -4845,6 +5002,9 @@ def fl_build_if(cond, body)
     var res = "/* 5.18 整数快循环（带 if） */\n{\nint _fdv = 0;\nif (" + fl_guard(vars) + ") {\n"
     set res = res + fl_hoist(vars)
     set res = res + "while (" + wc + ") {\n"
+    # 5.22：循环体每圈把提升变量从 _f_ 影子写回盒子。缺这一步，循环体里读循环变量
+    # 拿到的是进入循环前的旧值（并行解包就是被这条坑到：两圈都写下标 0）。
+    set res = res + fl_writeback(vars)
     set res = res + code
     set res = res + "}\n"
     set res = res + "if (_fdv == 0) {\n" + wb + "}\n"
@@ -4972,6 +5132,8 @@ def fl_build(cond, body)
     var code = "/* 5.18 整数快循环 */\n{\nif (" + fl_guard(vars) + ") {\n"
     set code = code + fl_hoist(vars)
     set code = code + "while (" + fl_side(list_at(cd, 1)) + " " + list_at(cd, 0) + " " + fl_side(list_at(cd, 2)) + ") {\n"
+    # 5.22：同上，逐圈回写，保证循环体内读到当前值
+    set code = code + fl_writeback(vars)
     # 循环体
     set code = code + fl_emit(prog)
     set code = code + "}\n"
@@ -4979,7 +5141,9 @@ def fl_build(cond, body)
     set code = code + "} else {\nwhile (rt_truth(" + cond + ")) {\n" + body + "}\n}\n}\n"
     return code
 
-def gen_block()
+def gen_block(strict = 1)
+    # strict=0 供顶层驱动用：顶层没有块头，第一行不缩进是正常的；
+    # 复合语句（if/while/for/def/with/match…）一律 strict=1，块必须缩进。
     # 进入块：消费可选 IND，循环转译语句直到 DED / EOF
     # v3.8.3：同时接受单行/多行大括号块 { ... }，不再把 `{` 当成无法识别的语句。
     # 5.17.10：块头的冒号在这里统一吃掉。参考实现的三种块写法（`{ }`、缩进、
@@ -4997,12 +5161,29 @@ def gen_block()
             gen_stmt()
         if gtok == "}" and gtype == 4
             scan()
+        else
+            # 大括号块没闭合时以前是静默收工，生成的 C 少一个 `}`，
+            # 报错落在 tcc 那一侧（`expected '}'`，行号还是 C 的）。
+            if not gfail
+                mi_err("E2004", "缺少 '}'")
+                set gfail = true
+            set gbdepth = gbdepth - 1
+            return false
         set gbdepth = gbdepth - 1
         return true
     var sl_mode = 1
     if gtype == 6
         set sl_mode = 0
         scan()
+    else
+        # 块头写完换行、下一行却没缩进：以前当成"单行块"把下一行吃进来，
+        # 于是 `if true` / `print(1)` 这种漏缩进的写法会静默通过，跑出来的
+        # 行为和作者本意完全不同。参考实现一律报错，这里对齐。
+        if strict == 1 and gtype != 5 and gtype != 7 and gtok_nl > 0
+            mi_errwf("E2002", "块需要缩进：下一行起比本行多缩进 4 个空格（单行块请写在同一行）", "块头这一行只负责写条件和关键字，块体靠缩进划边界；不缩进就分不清哪句属于这个块。", "把块体整体右移 4 个空格；或者把唯一一句写在块头同一行。")
+            set gfail = true
+            set gbdepth = gbdepth - 1
+            return false
     # 5.17.8：单行块的两条边界规则。
     # 规则一（进块前）：同行 else / elif 属于 if 结构本身，不是块里的语句，交还上层。
     # 规则二（每条语句后）：单行块的作用域到本行行末，下一条语句在下一行就收工；
@@ -5051,6 +5232,26 @@ def gen_block2()
         gen_block()
     return true
 
+def gen_loop_body()
+    # 循环体的统一入口：记层数（给 break/continue 判出口）、挡 16 层嵌套。
+    # 原生侧的上限就是 16（imp_parse.c: loop_depth >= 16 → E2010）。
+    if gloopd >= 16
+        mi_err("E2010", "循环嵌套过深")
+        return true
+    set gloopd = gloopd + 1
+    gen_block()
+    set gloopd = gloopd - 1
+    return true
+
+def gen_loop_body2()
+    if gloopd >= 16
+        mi_err("E2010", "循环嵌套过深")
+        return true
+    set gloopd = gloopd + 1
+    gen_block2()
+    set gloopd = gloopd - 1
+    return true
+
 def mi_kv_get(tbl, k)
     # 5.17.12：从 "|k=v|k2=v2" 这类表里取 v。找不到返回 ""。
     # 表里每个键都带前导竖线（追加时统一写 "|" + k + "="），否则第一个键查不到。
@@ -5088,7 +5289,7 @@ def gen_interface()
     # 所以这里一条 C 都不生成，只把方法签名登记进 gifm，供 class implements 查契约。
     scan()
     if gtype != 1
-        print(gname, ": 第", mi_line_at(gpos), "行: interface 后需要接口名")
+        mi_err("E2002", "interface 后需要接口名")
         set grc = 2
         set gfail = true
         return false
@@ -5108,7 +5309,7 @@ def gen_interface()
     if gtok == ":"
         scan()
     if gtype != 6
-        print(gname, ": 第", mi_line_at(gpos), "行: interface 需要缩进块")
+        mi_err("E2002", "interface 需要缩进块")
         set grc = 2
         set gfail = true
         return false
@@ -5215,11 +5416,11 @@ def gen_stmt()
     # 5.17.5：隐式返回标记默认清掉，只有最外层的兜底表达式语句会重新置位
     set gexprd = 0
     if gtype == 6
-        print(gname, ": 第", mi_line_at(gpos), "行: 意外的缩进开始 pos=", gpos, " tok=[", gtok, "] type=", gtype, " ind=", gindstack)
+        mi_err("E2005", "意外的缩进开始 pos=" + to_str(gpos) + " tok=[" + gtok + "] type=" + gtype)
         set gfail = true
         return false
     if gtype == 7
-        print(gname, ": 第", mi_line_at(gpos), "行: 意外的缩进结束 pos=", gpos, " tok=[", gtok, "] type=", gtype)
+        mi_err("E2005", "意外的缩进结束 pos=" + to_str(gpos) + " tok=[" + gtok + "]")
         set gfail = true
         return false
     # 5.17.4：export / pub 只是可见性修饰，跳过即可（c_abi 那批例子）
@@ -5238,12 +5439,12 @@ def gen_stmt()
     # async 当普通标识符译成 g_async，C 层报 'g_async' undeclared——报错指向
     # 生成的 C 行号，用户完全看不懂，而且 C 编译失败后还会去跑旧产物。
     if t == "async"
-        print(gname, ": 第", mi_line_at(gpos), "行: async 尚未实现（v3.x 计划）；不再静默接受或执行 [E2001]")
+        mi_err("E2001", "async 尚未实现（v3.x 计划）")
         set grc = 2
         set gfail = true
         return false
     if t == "await"
-        print(gname, ": 第", mi_line_at(gpos), "行: await 尚未实现（v3.x 计划）；不再静默接受或执行 [E2001]")
+        mi_err("E2001", "await 尚未实现（v3.x 计划）")
         set grc = 2
         set gfail = true
         return false
@@ -5279,7 +5480,69 @@ def gen_stmt()
     if t == "var"
         scan()
         var name = gtok
+        if gtype != 1
+            # `var  = 2`：名字位置不是标识符。以前照旧往下走，最后把 `Val * = ...`
+            # 这样的 C 交给 tcc，报的是「_build_tmp/...:9998: identifier expected」，
+            # 用户看到的是临时文件行号，不是自己脚本的行号。
+            mi_err("E2002", "var 后需要变量名")
+            set gfail = true
+            return false
         scan()
+        if gtok == ","
+            # 5.22：元组解包 `var a, b = 1, 2` / `var a, b = [1, 2]`。
+            # 右边先算成一个数组（一遍求值），再按位置逐个取出来绑定 ——
+            # 逐个赋值而不是并行赋值，省掉临时数组之间的交换逻辑。
+            var unames = name + "|"
+            var ucount = 1
+            while gtok == ","
+                scan()
+                if gtype != 1
+                    mi_err("E2002", "元组解包时每个位置都需要变量名")
+                    set gfail = true
+                    return false
+                set unames = unames + gtok + "|"
+                set ucount = ucount + 1
+                scan()
+            if gtok != "="
+                mi_err("E2002", "元组解包必须给出等号右边的值")
+                set gfail = true
+                return false
+            scan()
+            var uarr = ""
+            if gtok == "["
+                set uarr = parse_expr()
+            else
+                var uitems = parse_expr()
+                var ucnt = 1
+                while gtok == ","
+                    scan()
+                    set uitems = uitems + ", " + parse_expr()
+                    set ucnt = ucnt + 1
+                if ucnt == 1
+                    # 右边只有一个表达式：它自己就是被解包的那个序列。
+                    # `var a, b = f()` 里 f 返回的是列表，再包一层数组就成了 [[..]]，
+                    # 取第 2 个元素必然越界。
+                    set uarr = uitems
+                else
+                    set gargseq = gargseq + 1
+                    set uarr = "rt_arr_of(" + to_str(ucnt) + ", " + uitems + ")"
+            set gargseq = gargseq + 1
+            var utn = "_tu" + to_str(gargseq)
+            out("Val " + utn + " = " + uarr + ";\n")
+            # 值不够时给一句人话，而不是让用户看到「下标越界」去猜是谁的问题。
+            out("if (rt_int(rt_len(" + utn + ")) < " + to_str(ucount) + ") rt_throw(\"ValueError\", \"解包需要 " + to_str(ucount) + " 个值\");\n")
+            var ui = 0
+            while ui < ucount
+                var un = list_at(unames, ui)
+                if ginfunc
+                    set glocals = glocals + un + "|"
+                    set gdeclared = gdeclared + un + "|"
+                    out("l_" + un + " = rt_box_new(rt_arr_get(" + utn + ", v_int(" + to_str(ui) + ")));\n")
+                else
+                    add_var(un)
+                    out("g_" + un + " = rt_arr_get(" + utn + ", v_int(" + to_str(ui) + "));\n")
+                set ui = ui + 1
+            return true
         # 5.17.2：接受类型注解 `var x: int = 1`。注解不只是"写给人看"了——
         # v7.5 起 float 参与代码生成（整数抬成浮点，与解释器/ctrans 同一口径）；
         # 其余标注仍然只跳过。跳过时以「跨行」为界，这样 `var x: int` 后面
@@ -5304,16 +5567,16 @@ def gen_stmt()
         # 这里对字面量初值做同样的拒绝（时机提前到编译期，值不可静态判定时放行）。
         if ann == "int"
             if strfind(val, "v_float") >= 0
-                print(gname, ": 第", mi_line_at(gpos), "行: 变量 ", name, " 标注为 int，但初值是小数")
+                mi_err_code("E1002", "TypeError", "变量 " + name + " 标注为 int，但初值是小数", "类型注解是承诺：写了 int，之后所有读写都按 64 位整数处理，小数部分会被悄悄截掉。", "把注解改成 float，或把初值写成整数。")
                 set gfail = true
                 return false
         if ann == "str"
             if strfind(val, "v_int") >= 0
-                print(gname, ": 第", mi_line_at(gpos), "行: 变量 ", name, " 标注为 str，但初值是数字")
+                mi_err_code("E1002", "TypeError", "变量 " + name + " 标注为 str，但初值是数字", "类型注解是承诺：写了 str，之后所有读写都按文本处理，数字放进去会在取长度、拼接时出错。", "把初值改成字符串，或把注解改成 int/float。")
                 set gfail = true
                 return false
             if strfind(val, "v_float") >= 0
-                print(gname, ": 第", mi_line_at(gpos), "行: 变量 ", name, " 标注为 str，但初值是数字")
+                mi_err_code("E1002", "TypeError", "变量 " + name + " 标注为 str，但初值是数字", "类型注解是承诺：写了 str，之后所有读写都按文本处理，数字放进去会在取长度、拼接时出错。", "把初值改成字符串，或把注解改成 int/float。")
                 set gfail = true
                 return false
         if ginfunc
@@ -5328,6 +5591,63 @@ def gen_stmt()
         scan()
         var name = gtok
         scan()
+        if gtok == ","
+            # 5.22：并行赋值 set a, b = b, a。右边整体先求值成一个数组，
+            # 再逐个写回 —— 顺序读、顺序写，所以交换成立（不是逐条覆盖）。
+            var us_names = name + "|"
+            var us_cnt = 1
+            while gtok == ","
+                scan()
+                if gtype != 1
+                    mi_err("E2002", "并行赋值时每个位置都需要变量名")
+                    set gfail = true
+                    return false
+                set us_names = us_names + gtok + "|"
+                set us_cnt = us_cnt + 1
+                scan()
+            if gtok != "="
+                mi_err("E2002", "并行赋值缺等号")
+                set gfail = true
+                return false
+            # 名字预检放在解析右边之前：出错时报的是这一行的行号，
+            # 不会因为先扫完右边而漂到下一行。
+            var us_i = 0
+            while us_i < us_cnt
+                var us_nm = list_at(us_names, us_i)
+                if list_has(gconsts, us_nm) == 1
+                    mi_err_code("E1009", "ConstError", "常量 " + us_nm + " 不可修改", "const 声明后只能读；要改值就在声明处写成 var。", "把声明处的 const 改成 var，或删掉这行赋值。")
+                    set gfail = true
+                    return false
+                if mi_is_declared(us_nm) == 0
+                    mi_err_code("E1008", "NameError", "变量" + us_nm + " 未声明；首次赋值请写 var " + us_nm + " = ...", "赋值不会自动声明变量：名字必须先用 var 声明过，否则读到的是空的。", "首次声明写 var " + us_nm + " = ...；只改已有的值写 set " + us_nm + " = ...。")
+                    set grc = 2
+                    set gfail = true
+                    return false
+                set us_i = us_i + 1
+            scan()
+            var us_items = parse_expr()
+            var us_n = 1
+            while gtok == ","
+                scan()
+                set us_items = us_items + ", " + parse_expr()
+                set us_n = us_n + 1
+            var us_arr = ""
+            if us_n == 1
+                set us_arr = us_items
+            else
+                set gargseq = gargseq + 1
+                set us_arr = "rt_arr_of(" + to_str(us_n) + ", " + us_items + ")"
+            set gargseq = gargseq + 1
+            var us_tn = "_su" + to_str(gargseq)
+            out("Val " + us_tn + " = " + us_arr + ";\n")
+            out("if (rt_int(rt_len(" + us_tn + ")) < " + to_str(us_cnt) + ") rt_throw(\"ValueError\", \"解包需要 " + to_str(us_cnt) + " 个值\");\n")
+            set us_i = 0
+            while us_i < us_cnt
+                var us_w = ""
+                set us_w = list_at(us_names, us_i)
+                out(lv_ref(us_w) + " = rt_arr_get(" + us_tn + ", v_int(" + to_str(us_i) + "));\n")
+                set us_i = us_i + 1
+            return true
         if gtok == "["
             # v3.3：下标赋值 set 数组[下标] = 值 → rt_arr_set(数组, 下标, 值)
             scan()
@@ -5360,7 +5680,7 @@ def gen_stmt()
                     out("rt_setattr(" + oexpr + ", \"" + prop + "\", " + pval + ");\n")
             else
                 if gtok != "="
-                    print(gname, ": 第", mi_line_at(gpos), "行: set 缺 =")
+                    mi_err("E2002", "set 缺 '='")
                     exit(1)
                 # 5.17.9：常量不可修改。参考实现抛 ConstError，C 后端在编译期拒绝，
                 # 这里对齐后者——静默改掉常量比拒绝更糟。
@@ -5381,7 +5701,7 @@ def gen_stmt()
                         else
                             print("[dbg] gvars=", gvars)
                         print("[dbg] glocals=", strcut(glocals, 0, 200), " gdeclared=", strcut(gdeclared, 0, 200))
-                    print(gname, ": 第", mi_line_at(gpos), "行: 变量", name, "未声明；首次赋值请写 var", name, "= ...")
+                    mi_err_code("E1008", "NameError", "变量" + name + " 未声明；首次赋值请写 var " + name + " = ...", "赋值不会自动声明变量：名字必须先用 var 声明过，否则读到的是空的。", "首次声明写 var " + name + " = ...；只改已有的值写 set " + name + " = ...。")
                     set grc = 2
                     set gfail = true
                     return false
@@ -5444,7 +5764,7 @@ def gen_stmt()
         scan()
         var ename = gtok
         if gtype != 1
-            print(gname, ": 第", mi_line_at(gpos), "行: enum 后需要类型名")
+            mi_err("E2002", "enum 后需要类型名")
             set gfail = true
             return false
         scan()
@@ -5457,7 +5777,7 @@ def gen_stmt()
         elif gtype == 6
             scan()
         else
-            print(gname, ": 第", mi_line_at(gpos), "行: enum 需要缩进块或大括号块")
+            mi_err("E2002", "enum 需要缩进块或大括号块")
             set gfail = true
             return false
         var edefault = 0
@@ -5474,7 +5794,7 @@ def gen_stmt()
                     scan()
                 else
                     if gtype != 1
-                        print(gname, ": 第", mi_line_at(gpos), "行: enum 成员名应为标识符")
+                        mi_err("E2101", "enum 成员名应为标识符")
                         set gfail = true
                         return false
                     var emem = gtok
@@ -5487,7 +5807,7 @@ def gen_stmt()
                             set eneg = true
                             scan()
                         if gtype != 2
-                            print(gname, ": 第", mi_line_at(gpos), "行: enum 成员值必须是整数字面量")
+                            mi_err("E2011", "enum 成员值必须是整数字面量")
                             set gfail = true
                             return false
                         set ev = to_num(gtok)
@@ -5512,7 +5832,7 @@ def gen_stmt()
         set genum_types = genum_types + ename + "|"
         if ebrace
             if gtok != "}"
-                print(gname, ": 第", mi_line_at(gpos), "行: enum 缺少 } 闭合")
+                mi_err("E2004", "enum 缺少 '}' 闭合")
                 set gfail = true
                 return false
             scan()
@@ -5602,7 +5922,7 @@ def gen_stmt()
         # scan 过了就能直接落进去，解析逻辑只有一份。
         scan()
         if gtok != "class"
-            print(gname, ": 第", mi_line_at(gpos), "行: abstract 只能修饰类（abstract class 名称）")
+            mi_err_code("E2002", "SyntaxError", "abstract 只能修饰类（abstract class 名称）", "`abstract` 是修饰词，只能紧跟在它后面的那个 class 声明上生效；单独写 abstract 没有任何作用对象。", "写成 `abstract class 名字`；只想声明接口方法就去用 interface。")
             set grc = 2
             set gfail = true
             return false
@@ -5613,7 +5933,7 @@ def gen_stmt()
         var clsname = gtok
         var clsline = mi_line_at(gpos)
         if gtype != 1
-            print(gname, ": 第", mi_line_at(gpos), "行: class 后需要类名")
+            mi_err("E2002", "class 后需要类名")
             set gfail = true
             return false
         scan()
@@ -5643,7 +5963,7 @@ def gen_stmt()
             # 5.17.10：`class A:` / `class B(A):` 的冒号
             scan()
         if gtype != 6
-            print(gname, ": 第", mi_line_at(gpos), "行: class 需要缩进块")
+            mi_err("E2002", "class 需要缩进块")
             set gfail = true
             return false
         scan()
@@ -5655,6 +5975,9 @@ def gen_stmt()
         var clsmeths = ""
         var clsmabs = ""
         var mhasb = 0
+        var badcls = 0
+        var badcls_line = 0
+        var badcls_text = ""
         set gcur_cls = clsname
         while gtype != 7 and gtype != 5 and not gfail
             if gtok == "abstract"
@@ -5688,7 +6011,7 @@ def gen_stmt()
                     while 1
                         var pname = gtok
                         if gtype != 1
-                            print(gname, ": 第", mi_line_at(gpos), "行: 参数名应为标识符")
+                            mi_err("E2101", "参数名应为标识符")
                             set gfail = true
                             return false
                         # 5.17.6：self 不是实参——方法体里 args[] 只装显式实参
@@ -5781,6 +6104,10 @@ def gen_stmt()
                 if gtok == "var"
                     scan()
                     var fname2 = gtok
+                    if gtype != 1
+                        mi_errwf("E2002", "var 后面要跟变量名", "`var` 是声明，必须给出被声明的名字；`var  = 1` 没有名字可绑。", "写成 `var x = 1`；想给已有变量赋值用 `set x = 1`。")
+                        set gfail = true
+                        return false
                     scan()
                     var fval = "v_null()"
                     # 5.17.2：类字段也允许类型注解
@@ -5798,9 +6125,17 @@ def gen_stmt()
                         # 类体里的 pass：只继承不加东西的类（class MyErr(Exception)）就靠它
                         scan()
                     else
-                        print(gname, ": 第", mi_line_at(gpos), "行: class 体内未知语句 [", gtok, "]")
-                        set gfail = true
-                        return false
+                        # 类体里出现不能当成员的东西（裸表达式、`return` 之类）。
+                        # 不当场退出：先把类体扫完，让 implements 契约校验先说话——
+                        # 原生侧就是这么排序的（042 用例：缺 f 报 E1014，而不是
+                        # 「类体内未知语句」）。契约没问题时，再回来报这一条。
+                        if badcls == 0
+                            set badcls = 1
+                            set badcls_line = mi_line_at(gpos)
+                            set badcls_text = gtok
+                        scan()
+                        while gtok_nl == 0 and gtype != 7 and gtype != 5 and gtype != 6
+                            scan()
         if gtype == 7
             scan()
         # 5.17.12：契约层。先登记本类，再检查——
@@ -5840,6 +6175,11 @@ def gen_stmt()
                                 set grc = 2
                                 set gfail = true
                                 return false
+        # 契约层说完了，才轮到类体里那条放错位置的语句。
+        if badcls == 1 and not gfail
+            mi_err_at(badcls_line, "E2002", "class 体内未知语句 [" + badcls_text + "]：类体里只能写 def / var / pass")
+            set gfail = true
+            return false
         var fip = "0"
         if len(fiedefs) > 0
             gf_add(gf_take() + "static void fi_" + clsname + "(Obj *o) {\n" + fiedefs + "}\n")
@@ -5858,7 +6198,7 @@ def gen_stmt()
         scan()
         var cfn = gtok
         if gtype != 1
-            print(gname, ": 第", mi_line_at(gpos), "行: def 后需要函数名")
+            mi_err("E2002", "def 后需要函数名")
             set gfail = true
             return false
         scan()
@@ -5885,7 +6225,7 @@ def gen_stmt()
             while 1
                 var cp = gtok
                 if gtype != 1
-                    print(gname, ": 第", mi_line_at(gpos), "行: 参数名应为标识符")
+                    mi_err("E2101", "参数名应为标识符")
                     set gfail = true
                     return false
                 if cnp > 0
@@ -6053,7 +6393,7 @@ def gen_stmt()
         scan()
         var fname = gtok
         if gtype != 1
-            print(gname, ": 第", mi_line_at(gpos), "行: def 后需要函数名")
+            mi_err("E2002", "def 后需要函数名")
             set gfail = true
             return false
         scan()
@@ -6062,13 +6402,45 @@ def gen_stmt()
         var params = ""
         var fplist = ""
         var nparam = 0
+        var dflt_seen = 0 # 已经出现过带默认值的形参
+        var ndflt = 0
+        var isva = 0 # 本函数是否声明了 *args
+        var vaname = "" # *args 的名字
+        var vanfixed = 0 # * 之前的位置参数个数
         set glocals = ""
         set gdeclared = "|"
         if gtok != ")"
             while 1
+                if gtok == "*"
+                    # 5.22：变长参数 *args，必须是最后一个形参。
+                    scan()
+                    if gtype != 1
+                        mi_err("E2101", "变长参数名应为标识符")
+                        set gfail = true
+                        return false
+                    if list_has(gstmtkw, gtok) == 1
+                        mi_err("E2101", "参数名不能是关键字")
+                        set gfail = true
+                        return false
+                    set vaname = gtok
+                    set isva = 1
+                    set vanfixed = nparam
+                    set fplist = fplist + gtok + "|"
+                    set glocals = glocals + gtok + "|"
+                    mi_va_add(fname, nparam)
+                    scan()
+                    if gtok == ","
+                        mi_err("E2101", "变长参数必须放在参数表最后")
+                        set gfail = true
+                        return false
+                    break
                 var pname = gtok
                 if gtype != 1
-                    print(gname, ": 第", mi_line_at(gpos), "行: 参数名应为标识符")
+                    mi_err("E2101", "参数名应为标识符")
+                    set gfail = true
+                    return false
+                if list_has(gstmtkw, pname) == 1
+                    mi_err("E2101", "参数名不能是关键字")
                     set gfail = true
                     return false
                 if nparam > 0
@@ -6083,26 +6455,62 @@ def gen_stmt()
                 # 由调用点在实参不足时补齐。只能写常量表达式。
                 if gtok == "="
                     scan()
+                    # 默认值只认字面量：标识符（变量名/表达式）在定义时取不到值。
+                    if gtype == 1 and gtok != "true" and gtok != "false" and gtok != "nil"
+                        mi_err("E2007", "默认值只支持字面量（数字、字符串、true/false/nil），不能写表达式")
+                        set gfail = true
+                        return false
                     var dflt = parse_expr()
+                    set ndflt = ndflt + 1
+                    if ndflt > 8
+                        mi_err("E2007", "默认值最多 8 个")
+                        set gfail = true
+                        return false
+                    set dflt_seen = 1
                     set gfdflt = gfdflt + "|" + fname + "#" + to_str(nparam - 1) + "#" + dflt + "|"
+                else
+                    # 已经出现过带默认值的形参，后面又来了必填形参：按位置传参就乱了。
+                    if dflt_seen == 1
+                        mi_err("E2007", "带默认值的形参必须放在最后")
+                        set gfail = true
+                        return false
                 if gtok == ","
                     scan()
                 else
                     break
         expect_op(")")
+        if isva == 1
+            # 变长函数的 C 签名只收一个数组：调用点用 rt_arr_of 把全部实参打包进来。
+            # 位置参数和 *args 在函数体序言里从数组拆出来（见下面的拆包循环）。
+            set params = "Val _va"
         mi_skip_ret()
         gf_add(gf_take() + "static Val c_" + fname + "(" + params + ") {\n")
-        var fbi = 0
-        while fbi < nparam
-            gf_add(gf_take() + "Val *l_" + list_at(fplist, fbi) + " = rt_box_new(p" + to_str(fbi) + ");\n")
-            set fbi = fbi + 1
+        if isva == 1
+            var fbi3 = 0
+            if vanfixed > 0
+                # 缺固定实参时不要掉进 rt_arr_get 的 IndexError —— 那种报错只说「下标越界」，
+                # 看不出是调用方少传了参数。这里先挡一道，报出函数名和必需个数。
+                gf_add(gf_take() + "if (rt_int(rt_len(_va)) < " + to_str(vanfixed) + ") rt_throw(\"TypeError\", \"变长函数 " + fname + " 至少需要 " + to_str(vanfixed) + " 个实参\");\n")
+            while fbi3 < vanfixed
+                gf_add(gf_take() + "Val *l_" + list_at(fplist, fbi3) + " = rt_box_new(rt_arr_get(_va, v_int(" + to_str(fbi3) + ")));\n")
+                set fbi3 = fbi3 + 1
+            gf_add(gf_take() + "Val *l_" + vaname + " = rt_box_new(rt_slice(_va, v_int(" + to_str(vanfixed) + "), v_null(), v_null()));\n")
+        else
+            var fbi = 0
+            while fbi < nparam
+                gf_add(gf_take() + "Val *l_" + list_at(fplist, fbi) + " = rt_box_new(p" + to_str(fbi) + ");\n")
+                set fbi = fbi + 1
         set ginfunc = true
         var saved_decl = gdeclared
         set gdeclared = "|"
         var fdeclpos = gf_len()
         set gbdepth = 0
         set gexprd = 0
+        # 函数体里 break/continue 不能跳到外面的循环：层数清零，出函数再恢复。
+        var saved_loop = gloopd
+        set gloopd = 0
         gen_block()
+        set gloopd = saved_loop
         set ginfunc = false
         # 5.17.5：隐式返回——函数体最外层最后一条是表达式语句时补 return。
         # 解释器 v6.x 的行为：`def f(x)` 末尾写 `x * 2` 等价于 `return x * 2`。
@@ -6140,8 +6548,16 @@ def gen_stmt()
                     set fmin = fi
                 set fdfl = fdfl + "    if (rt_argc <= " + to_str(fi) + ") args[" + to_str(fi) + "] = " + fdv + ";\n"
             set fi = fi + 1
+        var fary = nparam
+        if mi_va_nfixed(fname) >= 0
+            # 5.22：变长函数没有固定形参表可展开 —— 适配层改成把 args[0..rt_argc) 打包成数组。
+            # Fn 的 arity 写 16（形参上限，rt_call 只认 <=16），min_arity 保持固定个数，
+            # 于是「少传固定参数」仍由 rt_call 报「函数参数个数不匹配」。
+            set argrefs = "_vap"
+            set fdfl = "    Val _vap = rt_arr_of(0);\n    int _vai = 0;\n    while (_vai < rt_argc) { rt_arrappend(_vap, args[_vai]); _vai = _vai + 1; }\n"
+            set fary = 16
         gf_add(gf_take() + "static Val wrap_c_" + fname + "(void *env, Val *args) {\n    (void)env;\n" + fdfl + "    return c_" + fname + "(" + argrefs + "); }\n")
-        gf_add(gf_take() + "static Fn fob_c_" + fname + " = {wrap_c_" + fname + ", 0, 0, " + to_str(nparam) + ", " + to_str(fmin) + ", \"" + fname + "\"};\n")
+        gf_add(gf_take() + "static Fn fob_c_" + fname + " = {wrap_c_" + fname + ", 0, 0, " + to_str(fary) + ", " + to_str(fmin) + ", \"" + fname + "\"};\n")
         return true
     if t == "if"
         scan()
@@ -6189,7 +6605,7 @@ def gen_stmt()
         else
             gout_add(go_take())
             set wmark = sblen(1)
-        gen_block()
+        gen_loop_body()
         var wbody = ""
         if wfun
             gf_add(gf_take())
@@ -6223,15 +6639,23 @@ def gen_stmt()
             out(rw + "return " + parse_expr() + ";\n")
         return true
     if t == "elif" or t == "elseif" or t == "else"
-        print(gname, ": 第", mi_line_at(gpos), "行: ", t, " 需要紧跟在 if 块后")
+        mi_err_code("E2002", "SyntaxError", t + " 需要紧跟在 if 块后", "else / elif 属于上一条 if，中间隔了别的语句就配不上对了。", "把 else 挪到 if 块的右花括号紧后面；条件确实独立就改写成新的 if。")
         set gfail = true
         return false
     if t == "break"
         scan()
+        if gloopd == 0
+            mi_err("E2009", "break 不在循环里")
+            set gfail = true
+            return false
         out("break;\n")
         return true
     if t == "continue"
         scan()
+        if gloopd == 0
+            mi_err("E2009", "continue 不在循环里")
+            set gfail = true
+            return false
         out("continue;\n")
         return true
     if t == "for" or t == "each"
@@ -6239,12 +6663,12 @@ def gen_stmt()
         scan()
         var iv = gtok
         if gtype != 1
-            print(gname, ": 第", mi_line_at(gpos), "行: for/each 后需要迭代变量")
+            mi_err("E2002", "for/each 后需要迭代变量")
             set gfail = true
             return false
         scan()
         if gtok != "in"
-            print(gname, ": 第", mi_line_at(gpos), "行: for/each 需要 in")
+            mi_err("E2002", "for/each 需要 in")
             set gfail = true
             return false
         scan()
@@ -6307,7 +6731,7 @@ def gen_stmt()
             else
                 gout_add(go_take())
                 set fmark = sblen(1)
-            gen_block2()
+            gen_loop_body2()
             var fbody = ""
             if ginfunc
                 gf_add(gf_take())
@@ -6348,7 +6772,7 @@ def gen_stmt()
                 out(var_ref(iv) + " = rt_iter_at(_t" + to_str(tag) + "_k, _t" + to_str(tag) + "_i);\n")
             else
                 out("g_" + iv + " = rt_iter_at(_t" + to_str(tag) + "_k, _t" + to_str(tag) + "_i);\n")
-            gen_block2()
+            gen_loop_body2()
             out("}\n")
         out("}\n")
         return true
@@ -6367,7 +6791,7 @@ def gen_stmt()
         else
             gout_add(go_take())
             set rmark = sblen(1)
-        gen_block2()
+        gen_loop_body2()
         var rbody = ""
         if ginfunc
             gf_add(gf_take())
@@ -6408,6 +6832,12 @@ def gen_stmt()
         while gtype != 5 and not gfail and not(mbrace and gtok == "}" and gtype == 4)
             if gtype == 6
                 scan()
+            # match 体里只允许 case/default/else；裸值（写 `1` 当分支）是常见手误，
+            # 以前会被静默跳过，整个分支凭空消失。DED 交给下面的收尾分支处理。
+            if gtype != 7 and gtok != "case" and gtok != "default" and gtok != "else" and not(mbrace and gtok == "}" and gtype == 4)
+                mi_errwf("E2002", "match 的每个分支都要写成 case 值: 或 default:", "match 体只认 case 和 default 两种分支标签；裸值没有分支语义，写了也不会被执行。", "把 `1` 改成 `case 1:`，兜底分支写 `default:`。")
+                set gfail = true
+                return false
             if gtok == "case"
                 scan()
                 # v3.9：case v / case _ 是绑定模式（任何值都命中），不是常量比较。
@@ -6495,6 +6925,10 @@ def gen_stmt()
             if gtype == 1
                 set wn = gtok
                 scan()
+        if wn == ""
+            mi_errwf("E2002", "with 后面要跟 as 名字", "with 打开资源后要把句柄交给一个名字，块里才能引用它；没有 as，块里拿不到任何东西。", "写成 `with 表达式 as 名字`。")
+            set gfail = true
+            return false
         out("{\n")
         if wn != ""
             if ginfunc
@@ -6603,6 +7037,10 @@ def gen_stmt()
         scan()
         if gtype == 1
             scan()
+        else
+            mi_errwf("E2002", "exception 后面要跟异常类型名", "exception 是声明语句，后面必须跟要声明的异常类型名。", "写成 `exception 名字`。")
+            set gfail = true
+            return false
         return true
     if t == "raise"
         scan()
@@ -6642,7 +7080,7 @@ def gen_stmt()
         # 5.17.10：yield 需要真正的协程/状态机，C 后端没有。以前它落进兜底表达式，
         # 被译成 g_yield，C 层报 'g_yield' undeclared（指向生成文件的行号）。
         # 现在与 async / defer 同一口径：编译期明确拒绝，rc=2。
-        print(gname, ": 第", mi_line_at(gpos), "行: imporc 暂不支持 yield 生成器（参考实现的 coroutine 尚未移植），本脚本请用 impor run / impor build / --py 跑")
+        mi_err_code("E1016", "NotSupportedError", "imporc 暂不支持 yield 生成器（参考实现的 coroutine 尚未移植），本脚本请用 impor run / impor build / --py 跑", "yield 需要真正的协程和状态机，C 后端还没移植这部分，硬编会生成一个不存在的运行时符号。", "这段脚本先用 impor run / impor build / --py 跑；或把生成器改成一次性返回列表。")
         set grc = 2
         set gfail = true
         return false
@@ -6688,7 +7126,7 @@ def gen_stmt()
                     return false
                 # 5.17.12：裸赋值 `q = 5`（不带 set）走的是这条路径，同样要查声明。
                 if mi_is_declared(ar) == 0
-                    print(gname, ": 第", mi_line_at(gpos), "行: 变量", ar, "未声明；首次赋值请写 var", ar, "= ...")
+                    mi_err_code("E1008", "NameError", "变量" + ar + " 未声明；首次赋值请写 var " + ar + " = ...", "赋值不会自动声明变量：名字必须先用 var 声明过，否则读到的是空的。", "首次声明写 var " + ar + " = ...；只改已有的值写 set " + ar + " = ...。")
                     set grc = 2
                     set gfail = true
                     return false
@@ -6725,9 +7163,14 @@ def gen_stmt()
                             set ev = opfn + "(rt_index(" + ab + ", " + ai + "), " + ev + ")"
                         out("rt_arr_set(" + ab + ", " + ai + ", " + ev + ");\n")
                     else
-                        print(gname, ": 第", mi_line_at(gpos), "行: 不能赋值的表达式")
+                        mi_err("E2006", "不能赋值的表达式")
                         set gfail = true
             return true
+        # super 必须落到 .方法() 上：裸 super、super.字段 都没有可生成的调用。
+        if gsuper_pending
+            mi_errwf("E2002", "super 后面要跟 .方法()", "`super` 指的是父类那一半对象，只有接上具体方法才有事情可做；单独一个 super 不是一个值。", "写成 `super.方法(实参)`。")
+            set gfail = true
+            return false
         # 5.17.5：记下这条表达式语句的位置——函数体最外层最后一条时改成隐式 return
         if ginfunc
             if gbdepth == 1
@@ -6737,7 +7180,9 @@ def gen_stmt()
                 set gexprd = 0
         out(e0 + ";\n")
         return true
-    print(gname, ": 第", mi_line_at(gpos), "行: 无法识别的语句 [", t, "] type=", gtype, " pos=", gpos)
+    # 兜底：词法认出了字符（$ @ 之类），语法上却没有一条语句能接住它。
+    # type/pos 是给编译器自己排错用的，对写代码的人没有意义，别往外打。
+    mi_errwf("E2099", "无法识别的字符 [" + t + "]", "这个字符不在 Impor 的字符集里：它既不是运算符、也不是标识符的一部分。", "删掉这个字符；别的语言里的变量前缀符号在 Impor 里没有对应写法。")
     set gfail = true
     return false
 
@@ -7888,16 +8333,24 @@ def mi_expand_imports(src, script)
             set t = ""
             set is_imp = true
         # v4.3：from mod import a / a as b / *
-        if strfind(t, "from ") == 0
+        # `from` 单独一行也算命中：否则它落到兜底表达式，被当成标识符查，报「名字未定义：from」。
+        if strfind(t, "from ") == 0 or t == "from"
             set is_imp = true
             var frest = mi_trim(strcut(t, 5, len(t)))
             var fparts = mi_split_from(frest)
             if fparts == ""
-                set obuf = obuf + line
-                set obufn = obufn + len(line)
-                if end < n
-                    set obuf = obuf + "\n"
-                    set obufn = obufn + 1
+                # from 后面没有模块名（`from import x`、`from`）：这是语法错。
+                # 以前把原行留着，兜底表达式把 from 当标识符查，报「名字未定义：from」，
+                # 与真因完全无关。
+                if frest == "" or strfind(frest, "import") == 0
+                    mi_err_at(mi_line_at(i), "E2002", "from 后需要模块名，例如 from std.text import trim")
+                    set gfail = true
+                else
+                    set obuf = obuf + line
+                    set obufn = obufn + len(line)
+                    if end < n
+                        set obuf = obuf + "\n"
+                        set obufn = obufn + 1
             else
                 var fbar = strfind(fparts, "|")
                 var fmod = strcut(fparts, 0, fbar)
@@ -7907,7 +8360,12 @@ def mi_expand_imports(src, script)
                 if list_has(seen, fmod) == 0
                     var fsrc = mi_read_module(fmod, script)
                     if len(fsrc) == 0 and strfind(fmod, "std.") != 0
-                        mi_err_code("E1015", "ModuleNotFound", "找不到模块 " + fmod, "编译期没有找到这个模块的 .impor 文件。", "检查模块名拼写，或确认模块文件放对位置。")
+                        # 名字长到 200 字符以上时，原生编译器在缓冲区那一步就报 E2102；
+                        # 自举侧如果直接去磁盘找，只会得到一句「找不到模块」，把真因藏了。
+                        if len(fmod) > 200
+                            mi_err("E2102", "模块名太长：" + strcut(fmod, 0, 40) + "...")
+                        else
+                            mi_err_code("E1015", "ModuleNotFound", "找不到模块 " + fmod, "编译期没有找到这个模块的 .impor 文件。", "检查模块名拼写，或确认模块文件放对位置。")
                         set gfail = true
                     if len(fsrc) == 0
                         # 同样是内置标准库：from std.text import x 无文件可读，吞掉这行
@@ -7937,9 +8395,26 @@ def mi_expand_imports(src, script)
                         set fsyms = mi_decl_symbols(fbody2)
                     set head = head + mi_bind_from(fnames, fsyms, fprefix)
         else
-            if strfind(t, "import ") == 0
+            # `import` 单独一行也算命中（裸行以前落到兜底表达式，报「名字未定义：import」）。
+            if strfind(t, "import ") == 0 or t == "import"
                 set is_imp = true
                 var rest = mi_trim(strcut(t, 7, len(t)))
+                # 空 import / 空别名 / 超长模块名：原生侧都是语法错。直接进模块解析
+                # 只会得到「找不到模块 xxx」，把真因藏了（实测 `import` → E1008 名字未定义）。
+                # 判完把那行改写成 std.badimport，走标准库那条「只吞掉」的分支。
+                var badimp = false
+                if rest == ""
+                    mi_err_at(mi_line_at(i), "E2002", "import 后需要模块名")
+                    set badimp = true
+                if len(rest) >= 3 and strcut(rest, len(rest) - 3, len(rest)) == " as"
+                    mi_err_at(mi_line_at(i), "E2002", "as 后需要别名，例如 import m as mm")
+                    set badimp = true
+                if len(rest) > 200
+                    mi_err_at(mi_line_at(i), "E2102", "模块名太长：" + strcut(rest, 0, 40) + "...")
+                    set badimp = true
+                if badimp
+                    set rest = "std.badimport"
+                    set t = "import std.badimport"
                 var pair = mi_split_import(rest)
                 var bar = strfind(pair, "|")
                 var modname = strcut(pair, 0, bar)
@@ -8042,6 +8517,7 @@ if len(gt2) > 0
     set gmode = gt2
     if gmode == "version" or gmode == "--version"
         print("imporc (Impor 自举编译器) v5.17 · 子集模式")
+        print("author: Everett131113  https://github.com/Everett131113  (c) 2026")
         exit(0)
     if gmode == "" or gmode == "help" or gmode == "--help"
         print("用法：imporc [run|build|check] <脚本> [-o 输出]  或  imporc version")
@@ -8312,6 +8788,13 @@ while gtype != 5
                     scan()
                     if gtok != ")"
                         while 1
+                            if gtok == "*"
+                                # 5.22：变长参数。* 之前已数过的位置参数个数就是 nfixed。
+                                scan()
+                                if gtype == 1
+                                    mi_va_add(fname, np)
+                                    scan()
+                                break
                             set np = np + 1
                             scan()
                             # 5.17.2：参数可能带类型标注（a: int），预扫描要跳过标注，
@@ -8353,7 +8836,7 @@ set gclosure_depth = 0
 scan()
 
 while gtype != 5 and not gfail
-    gen_block()
+    gen_block(0)
 
 if gfail
     print(gname, ": 第", mi_line_at(gpos), "行: 编译失败，不生成产物")
@@ -8414,12 +8897,15 @@ else
             else
                 set curnp = to_num(f1)
                 var ps = ""
-                var j2 = 0
-                while j2 < curnp
-                    if j2 > 0
-                        set ps = ps + ", "
-                    set ps = ps + "Val"
-                    set j2 = j2 + 1
+                if mi_va_nfixed(curname) >= 0
+                    set ps = "Val"
+                else
+                    var j2 = 0
+                    while j2 < curnp
+                        if j2 > 0
+                            set ps = ps + ", "
+                        set ps = ps + "Val"
+                        set j2 = j2 + 1
                 set proto = proto + "static Val c_" + curname + "(" + ps + ");\n"
                 set fcnt = 0
             set f1 = ""
@@ -8569,5 +9055,3 @@ else
         if gmode == "run"
             var rc2 = system("\"" + goutname + "\"")
             exit(rc2)
-
-

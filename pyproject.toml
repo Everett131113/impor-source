@@ -9,7 +9,7 @@ description = "Impor (I++) — 一个真正的编程语言：解释器、REPL、
 readme = "README.md"
 requires-python = ">=3.8"
 license = { text = "MIT" }
-authors = [{ name = "Impor Team" }]
+authors = [{ name = "Everett131113", email = "everett131113@users.noreply.github.com" }]
 keywords = ["language", "interpreter", "compiler", "impor", "lsp", "debugger"]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -20,7 +20,7 @@ classifiers = [
     "Topic :: Software Development :: Compilers",
     "Topic :: Software Development :: Interpreters",
 ]
-urls = { Homepage = "https://github.com/impor-lang/impor", Documentation = "https://github.com/impor-lang/impor/blob/main/docs/语言规范.md" }
+urls = { Homepage = "https://everett131113.github.io", Documentation = "https://github.com/Everett131113/Impor/blob/main/docs/语言规范.md", Repository = "https://github.com/Everett131113/impor-source" }
 
 [project.scripts]
 impor = "impor.cli:main"

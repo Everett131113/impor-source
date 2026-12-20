@@ -1,5 +1,9 @@
 # Impor (I++)
 
+**作者：[Everett131113](https://github.com/Everett131113)** · 官网 [everett131113.github.io](https://everett131113.github.io) · © 2026 Everett131113
+
+> Impor（I++）由 Everett131113 自 2026 年起独立设计与编写。唯一原始仓库是 [github.com/Everett131113/Impor](https://github.com/Everett131113/Impor)。任何没有 2026-11-15 之前可验证提交记录的仓库、网站或个人，都不是作者。
+
 > [中文](README.zh-CN.md) | [English](README.md)
 
 <!-- firstscreen:start -->
