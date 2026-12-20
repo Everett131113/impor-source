@@ -1,12 +1,13 @@
-Impor Core
-Copyright 2026 Impor Team / Everett131113
+Impor (I++)
+Copyright 2026 Everett131113
 
-本产品包含 Impor (I++) 语言的原生 C 核心，依 Apache License 2.0 授权。
-This product includes the native C core of the Impor (I++) language,
-licensed under the Apache License, Version 2.0.
+This product includes software developed by Everett131113
+(https://github.com/Everett131113/Impor).
 
-名称与图标不在授权范围内 / Names and logos are not licensed:
-"Impor", "I++" and the Impor logo are trademarks of the Impor project.
-See TRADEMARK.md.
+The source code is licensed under the Apache License, Version 2.0.
+See the LICENSE file for the full text.
 
-Project home: https://everett131113.github.io/Impor/
+The name "Impor", the mark "I++", and the project logo are NOT licensed
+under the Apache License. Section 6 of that license grants no trademark
+rights. See TRADEMARK.md for what you may and may not do with the name
+and the logo.
