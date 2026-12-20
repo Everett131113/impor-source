@@ -190,6 +190,13 @@ python -X utf8 tools\loc_audit.py "C:\Users\41482\Desktop\Impor_Master_Files\Abo
 
 这是**整个仓库唯一一处构建期需要 Python、运行期完全不需要**的地方。编出来的 `imp.exe` 不链接 Python，也不读任何 Python 文件；Python 只在这里充当"从 CPython 的 `unicodedata` 模块导出 Unicode 15.1.0 数据"的搬运工。后续计划是把这张表也固化成随仓库发布的压缩产物（或改由 C 侧直接解析 UCD 文本文件），届时连这一步都能去掉。
 
+> **生成它的 Python 决定表的内容。** 仓库内这份是 Unicode 15.1.0，来自 Python 3.13 自带的
+> `unicodedata`。Python 3.12 及更早自带 14.0.0（或更旧）：实测条数变成 144,762 条、11.3 MB，数据版本更旧；更麻烦的是
+> 3.12 及更早的 `east_asian_width()` 对未分配码位返回 `F` 而不是 `N`，旧过滤条件只认 `N`，
+> 于是会把 97 万个空码位写进表（71 MB），与仓库里的 16.6 MB 完全对不上。
+> 生成器已改为同时接受 `N`/`F`，并在 UCD 版本不是 15.1.0 时打印警告。
+> 想字节级复现这份表，用 Python 3.13。
+
 ---
 
 ## 四条硬规矩
