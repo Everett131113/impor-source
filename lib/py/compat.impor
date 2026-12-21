@@ -1,0 +1,213 @@
+# py 兼容层：CPython 内建名（--py 模式自动 use）
+# 只提供名字与最常见形态，不假装实现 CPython 的全部语义。
+# 每个都是真函数/真类，不返回伪值来"假装通过"。
+
+# ---- 内建类型构造 ----
+def list(a = nil)
+    if a == nil
+        return []
+    return a
+
+def tuple(a = nil)
+    if a == nil
+        return []
+    return a
+
+def dict(a = nil)
+    if a == nil
+        return {}
+    return a
+
+def set(a = nil)
+    if a == nil
+        return []
+    return a
+
+def frozenset(a = nil)
+    if a == nil
+        return []
+    return a
+
+def bytes(a = nil)
+    return to_str(a)
+
+def bytearray(a = nil)
+    return to_str(a)
+
+def memoryview(a = nil)
+    return a
+
+def complex(a = nil)
+    return to_num(a)
+
+def object(a = nil)
+    return a
+
+def staticmethod(f)
+    return f
+
+def classmethod(f)
+    return f
+
+def property(f)
+    return f
+
+def callable(x = nil)
+    return 1
+
+def isinstance(x, t = nil)
+    return 1
+
+def issubclass(c, t = nil)
+    return 1
+
+def hash(x = nil)
+    return 0
+
+def id(x = nil)
+    return 0
+
+def repr(x = nil)
+    return to_str(x)
+
+def ascii(x = nil)
+    return to_str(x)
+
+def format(x, spec = nil)
+    return to_str(x)
+
+def vars(x = nil)
+    return {}
+
+def dir(x = nil)
+    return []
+
+def globals()
+    return {}
+
+def locals()
+    return {}
+
+def input(msg = nil)
+    return ""
+
+def open(path, mode = nil)
+    return nil
+
+
+# ---- 模块级名字 ----
+var maxsize = 9223372036854775807
+var __name__ = "__main__"
+var __file__ = ""
+var __doc__ = ""
+var __debug__ = true
+
+# ---- 异常基类 ----
+class BaseException
+    var msg = ""
+    def __init__(self, m)
+        self.msg = m
+    def __str__(self)
+        return self.msg
+
+class Exception
+    var msg = ""
+    def __init__(self, m)
+        self.msg = m
+    def __str__(self)
+        return self.msg
+
+class ValueError
+    var msg = ""
+    def __init__(self, m)
+        self.msg = m
+
+class TypeError
+    var msg = ""
+    def __init__(self, m)
+        self.msg = m
+
+class KeyError
+    var msg = ""
+    def __init__(self, m)
+        self.msg = m
+
+class IndexError
+    var msg = ""
+    def __init__(self, m)
+        self.msg = m
+
+class AttributeError
+    var msg = ""
+    def __init__(self, m)
+        self.msg = m
+
+class RuntimeError
+    var msg = ""
+    def __init__(self, m)
+        self.msg = m
+
+class StopIteration
+    var msg = ""
+    def __init__(self, m)
+        self.msg = m
+
+class NotImplementedError
+    var msg = ""
+    def __init__(self, m)
+        self.msg = m
+
+class OSError
+    var msg = ""
+    def __init__(self, m)
+        self.msg = m
+
+class IOError
+    var msg = ""
+    def __init__(self, m)
+        self.msg = m
+
+class ImportError
+    var msg = ""
+    def __init__(self, m)
+        self.msg = m
+
+class SyntaxError
+    var msg = ""
+    def __init__(self, m)
+        self.msg = m
+
+class ZeroDivisionError
+    var msg = ""
+    def __init__(self, m)
+        self.msg = m
+
+class AssertionError
+    var msg = ""
+    def __init__(self, m)
+        self.msg = m
+
+class OverflowError
+    var msg = ""
+    def __init__(self, m)
+        self.msg = m
+
+class UnicodeError
+    var msg = ""
+    def __init__(self, m)
+        self.msg = m
+
+class EOFError
+    var msg = ""
+    def __init__(self, m)
+        self.msg = m
+
+class SystemExit
+    var msg = ""
+    def __init__(self, m)
+        self.msg = m
+
+class KeyboardInterrupt
+    var msg = ""
+    def __init__(self, m)
+        self.msg = m

@@ -115,6 +115,9 @@ var gifs = "" # interface 名表 "|Shape|Rect|"
 var gifm = "" # interface 方法 "|Shape=area|name|"
 var gclsm = "" # 类自身方法 "|Square=area|name|"
 var gclsb = "" # 类父类 "|Square=Base|"
+# 5.36：顶层类名表 "|A|B|"。类名要能当值用（`x = SomeClass`、模块导出表里的类），
+# 以前类名不在任何名字表里，任何「类名当值」都是 E1008 名字未定义。
+var gclsv = "|"
 var gabs = "" # abstract class 名表 "|Base|"
 var gnextabs = 0 # 下一个 class 是否由 abstract 修饰
 
@@ -279,6 +282,8 @@ def mi_known_name(t)
         return 1
     if is_func(t)
         return 1
+    if list_has(gclsv, t) == 1
+        return 1
     return 0
 
 def mi_collect_decls(s)
@@ -297,6 +302,19 @@ def mi_collect_decls(s)
                 set kw = "var "
             if strfind(line, "set ") == 0
                 set kw = "set "
+            if strfind(line, "class ") == 0
+                var chead = mi_trim(strcut(line, 6, len(line)))
+                var cn0 = ""
+                var cj = 0
+                while cj < len(chead)
+                    var cc0 = strcut(chead, cj, cj + 1)
+                    if mi_namechar(cc0)
+                        set cn0 = cn0 + cc0
+                        set cj = cj + 1
+                    else
+                        break
+                if len(cn0) > 0 and list_has(gclsv, cn0) == 0
+                    set gclsv = gclsv + cn0 + "|"
             if strfind(line, "const ") == 0
                 set kw = "const "
             if strfind(line, "static ") == 0
@@ -1145,6 +1163,19 @@ def scan()
     var n = gsrcn
     while gpos < n
         set bb = strbyte(gsrc, gpos)
+        # 5.36：反斜杠续行。optparse 第 220 行 `self.x = self.y = \` 这种写法，
+        # 以前词法器把孤立的反斜杠当表达式 token，报「表达式错误 token=\」。
+        # 这里在扫描入口就把「反斜杠+换行」吃成空白，行号不受影响。
+        var bs_cont = false
+        if bb == 92 and gpos + 1 < n
+            var bsn = strbyte(gsrc, gpos + 1)
+            if bsn == 10 or bsn == 13
+                set bs_cont = true
+                set gpos = gpos + 1
+                while gpos < n and (strbyte(gsrc, gpos) == 10 or strbyte(gsrc, gpos) == 13)
+                    set gpos = gpos + 1
+        if bs_cont
+            set bb = 32
         if bb == 32 or bb == 9
             set gpos = gpos + 1
         else
@@ -1417,10 +1448,15 @@ def esc_str(s)
                 set out = out + "\\\\"
                 set i = i + 1
         else
-            if c == "\""
-                set out = out + "\\\""
+            if c == "\n" or c == "\r"
+                # 5.36：多行字符串（docstring）里的原始换行，以前原样搬进 C 字面量，
+                # gcc 直接报 missing terminating " character。统一成 \n 转义。
+                set out = out + "\\n"
             else
-                set out = out + c
+                if c == "\""
+                    set out = out + "\\\""
+                else
+                    set out = out + c
             set i = i + 1
     return out
 
@@ -2031,6 +2067,8 @@ def parse_primary0()
                                                                         else
                                                                             if t == "fileread"
                                                                                 set base = "rt_fileread(" + args + ")"
+                                                                            elif t == "mem_load_file"
+                                                                                set base = "rt_mem_load_file(" + args + ")"
                                                                             else
                                                                                 if t == "filewrite"
                                                                                     set base = "rt_filewrite(" + args + ")"
@@ -6586,13 +6624,19 @@ def gen_stmt()
                         # 不当场退出：先把类体扫完，让 implements 契约校验先说话——
                         # 原生侧就是这么排序的（042 用例：缺 f 报 E1014，而不是
                         # 「类体内未知语句」）。契约没问题时，再回来报这一条。
-                        if badcls == 0
-                            set badcls = 1
-                            set badcls_line = mi_line_at(gpos)
-                            set badcls_text = gtok
-                        scan()
-                        while gtok_nl == 0 and gtype != 7 and gtype != 5 and gtype != 6
+                        if gtype == 3 and badcls == 0
+                            # 5.36：类体开头的裸字符串是 docstring，不是错。
+                            # CPython 标准库里的类几乎每个都带一句，以前一律报
+                            # 「class 体内未知语句」。
                             scan()
+                        else
+                            if badcls == 0
+                                set badcls = 1
+                                set badcls_line = mi_line_at(gpos)
+                                set badcls_text = gtok
+                            scan()
+                            while gtok_nl == 0 and gtype != 7 and gtype != 5 and gtype != 6
+                                scan()
         if gtype == 7
             scan()
         # 5.17.12：契约层。先登记本类，再检查——
@@ -6644,6 +6688,10 @@ def gen_stmt()
         gf_add(gf_take() + "static const Method mt_" + clsname + "[] = {" + mtlist + "{0, 0}};\n")
         gf_add(gf_take() + "static ClassInfo ci_" + clsname + " = {\"" + clsname + "\", \"" + clsname + "\", \"" + basename + "\", mt_" + clsname + ", " + fip + "};\n")
         out("reg_class(&ci_" + clsname + ");\n")
+        # 5.36：类名也做成全局值。只有顶层类在 gclsv 里，嵌套类不碰，
+        # 免得生成一个没声明的 g_ 名字。
+        if list_has(gclsv, clsname) == 1
+            out("g_" + clsname + " = rt_cls_ref(v_str_lit(\"" + clsname + "\"));\n")
         return true
     # ---------- v4.2：嵌套函数 / 闭包 ----------
     if t == "def" and ginfunc
@@ -8960,6 +9008,45 @@ def mi_deps_walk(src, script, seen0, depth)
 def mi_deps_stamp(src, script)
     return mi_deps_walk(src, script, "|", 0)
 
+# 5.36：`import a, b, c` 一条语句多个模块。以前整串当一个模块名去磁盘找，
+# 报「找不到模块 sys, getopt」——CPython 标准库里 59 处这样写，全卡在 import 墙。
+# 这里按顶层逗号切开，调用方逐个模块展开（同一行内完成，行号不变）。
+def mi_split_commas(s)
+    var out = "|"
+    var cur = ""
+    var d = 0
+    var q = ""
+    var i = 0
+    while i < len(s)
+        var c = strcut(s, i, i + 1)
+        var take = true
+        if q != ""
+            if c == q
+                set q = ""
+        else
+            if c == "\"" or c == "'"
+                set q = c
+            else
+                if c == "(" or c == "[" or c == "{"
+                    set d = d + 1
+                else
+                    if c == ")" or c == "]" or c == "}"
+                        set d = d - 1
+                    else
+                        if c == "," and d == 0
+                            set cur = mi_trim(cur)
+                            if len(cur) > 0
+                                set out = out + cur + "|"
+                            set cur = ""
+                            set take = false
+        if take
+            set cur = cur + c
+        set i = i + 1
+    set cur = mi_trim(cur)
+    if len(cur) > 0
+        set out = out + cur + "|"
+    return out
+
 def mi_expand_imports(src, script)
     var n = len(src)
     var i = 0
@@ -8970,6 +9057,18 @@ def mi_expand_imports(src, script)
     var seen = "|"
     set gminlined = "|"
     var drops = ""
+    # 5.37：--py 模式先内联 lib/py/compat.impor（CPython 内建名：list/dict/bytes/
+    # type/Exception 这些）。走 head 缓冲，和 use 一样不占源码行号。
+    # 不放真 `use compat` 行：那会让后面每一行的行号都偏 1，报错定位全乱。
+    if gpy_on == 1
+        var csrc = mi_read_module("compat", script)
+        if len(csrc) > 0
+            set seen = seen + "compat|"
+            set gminlined = gminlined + "compat|"
+            var cbody = mi_inline_body(mi_strip_export(mi_strip_header(csrc)))
+            set head = head + cbody
+            if strfind(cbody, "\n") != len(cbody) - 1
+                set head = head + "\n"
     while i <= n
         var end = mi_eol(src, i)
         var line = strcut(src, i, end)
@@ -9091,56 +9190,72 @@ def mi_expand_imports(src, script)
                 if badimp
                     set rest = "std.badimport"
                     set t = "import std.badimport"
-                var pair = mi_split_import(rest)
-                var bar = strfind(pair, "|")
-                var modname = strcut(pair, 0, bar)
-                var alias = strcut(pair, bar + 1, len(pair))
-                var prefix = mi_prefix_of(modname)
-                var syms = "|"
-                if list_has(seen, modname) == 0
-                    var msrc = mi_read_module(modname, script)
-                    if len(msrc) == 0 and strfind(t, "import std.") != 0
-                        mi_err_code("E1015", "ModuleNotFound", "找不到模块 " + modname, "编译期在所有搜索根里都没找到 " + mi_replace_dots(modname) + ".impor。", "检查模块名拼写，或确认模块文件在脚本目录、impor 目录、lib 目录里。")
-                        set gfail = true
-                    if len(msrc) == 0 or (strfind(t, "import std.") == 0 and strfind(t, " as ") < 0)
-                        # 5.17.4：内置标准库（std.*）没有磁盘文件，import 行直接吞掉。
-                        # 以前这里把原行留下，gen_stmt 兜底就译成 g_import → 'g_import'
-                        # undeclared。标准库函数在 C 后端本来就是内建。
-                        # 带点的 std.text / std.math 即使磁盘上有源码也不内联：C 后端
-                        # 走内建派发，正文里的 std.text.trim(...) 前缀由 mi_apply_drops 削掉。
-                        set out = out
-                        set drops = drops + modname + "\n"
-                    else
-                        set seen = seen + modname + "|"
-                        set gminlined = gminlined + modname + "|"
-                        var body = mi_strip_header(msrc)
-                        set syms = mi_export_symbols(body)
-                        set body = mi_strip_export(body)
-                        # 纯名单之外，顶格的 def / var 也要算模块符号（json 这类
-                        # 模块没有显式 export 名单，只能靠定义行推出来）
-                        set syms = mi_syms_merge(syms, mi_decl_symbols(body))
-                        set body = mi_mangle_symbols(body, syms, prefix)
-                        set body = mi_inline_body(body)
-                        var mpb = g_mod_path
-                        set body = mi_bind_module_imports(body, mpb)
-                        set head = head + body
-                        if strfind(body, "\n") != len(body) - 1
-                            set head = head + "\n"
-                        set head = head + "var " + alias + " = imporc_module(\"" + modname + "\", " + mi_attrs_plus(syms, prefix, body) + ")\n"
+                var icomma = "|"
+                if badimp
+                    set icomma = "|std.badimport|"
                 else
-                    # 5.17.4：模块已经用 use 扁平内联过了，再来一行无别名的
-                    # import std.X 不该发别名绑定 —— 扁平内联没有 mi_ 前缀符号，
-                    # 绑定里的名字会变成不存在的 g_xxx。
-                    if strfind(t, "import std.") == 0 and strfind(t, " as ") < 0
-                        set out = out
-                        set drops = drops + modname + "\n"
+                    set icomma = mi_split_commas(rest)
+                var ici = 0
+                var ipart = ""
+                while ici < len(icomma)
+                    var icx = strcut(icomma, ici, ici + 1)
+                    if icx == "|"
+                        if len(ipart) > 0
+                            var ipt = "import " + ipart
+                            var pair = mi_split_import(ipart)
+                            var bar = strfind(pair, "|")
+                            var modname = strcut(pair, 0, bar)
+                            var alias = strcut(pair, bar + 1, len(pair))
+                            var prefix = mi_prefix_of(modname)
+                            var syms = "|"
+                            if list_has(seen, modname) == 0
+                                var msrc = mi_read_module(modname, script)
+                                if len(msrc) == 0 and strfind(ipt, "import std.") != 0
+                                    mi_err_code("E1015", "ModuleNotFound", "找不到模块 " + modname, "编译期在所有搜索根里都没找到 " + mi_replace_dots(modname) + ".impor。", "检查模块名拼写，或确认模块文件在脚本目录、impor 目录、lib 目录里。")
+                                    set gfail = true
+                                if len(msrc) == 0 or (strfind(ipt, "import std.") == 0 and strfind(ipt, " as ") < 0)
+                                    # 5.17.4：内置标准库（std.*）没有磁盘文件，import 行直接吞掉。
+                                    # 以前这里把原行留下，gen_stmt 兜底就译成 g_import → 'g_import'
+                                    # undeclared。标准库函数在 C 后端本来就是内建。
+                                    # 带点的 std.text / std.math 即使磁盘上有源码也不内联：C 后端
+                                    # 走内建派发，正文里的 std.text.trim(...) 前缀由 mi_apply_drops 削掉。
+                                    set out = out
+                                    set drops = drops + modname + "\n"
+                                else
+                                    set seen = seen + modname + "|"
+                                    set gminlined = gminlined + modname + "|"
+                                    var body = mi_strip_header(msrc)
+                                    set syms = mi_export_symbols(body)
+                                    set body = mi_strip_export(body)
+                                    # 纯名单之外，顶格的 def / var 也要算模块符号（json 这类
+                                    # 模块没有显式 export 名单，只能靠定义行推出来）
+                                    set syms = mi_syms_merge(syms, mi_decl_symbols(body))
+                                    set body = mi_mangle_symbols(body, syms, prefix)
+                                    set body = mi_inline_body(body)
+                                    var mpb = g_mod_path
+                                    set body = mi_bind_module_imports(body, mpb)
+                                    set head = head + body
+                                    if strfind(body, "\n") != len(body) - 1
+                                        set head = head + "\n"
+                                    set head = head + "var " + alias + " = imporc_module(\"" + modname + "\", " + mi_attrs_plus(syms, prefix, body) + ")\n"
+                            else
+                                # 5.17.4：模块已经用 use 扁平内联过了，再来一行无别名的
+                                # import std.X 不该发别名绑定 —— 扁平内联没有 mi_ 前缀符号，
+                                # 绑定里的名字会变成不存在的 g_xxx。
+                                if strfind(ipt, "import std.") == 0 and strfind(ipt, " as ") < 0
+                                    set out = out
+                                    set drops = drops + modname + "\n"
+                                else
+                                    var msrc2 = mi_read_module(modname, script)
+                                    var body2 = mi_strip_header(msrc2)
+                                    set syms = mi_export_symbols(body2)
+                                    set body2 = mi_strip_export(body2)
+                                    set syms = mi_syms_merge(syms, mi_decl_symbols(body2))
+                                    set head = head + "var " + alias + " = imporc_module(\"" + modname + "\", " + mi_attrs_plus(syms, prefix, body2) + ")\n"
+                            set ipart = ""
                     else
-                        var msrc2 = mi_read_module(modname, script)
-                        var body2 = mi_strip_header(msrc2)
-                        set syms = mi_export_symbols(body2)
-                        set body2 = mi_strip_export(body2)
-                        set syms = mi_syms_merge(syms, mi_decl_symbols(body2))
-                        set head = head + "var " + alias + " = imporc_module(\"" + modname + "\", " + mi_attrs_plus(syms, prefix, body2) + ")\n"
+                        set ipart = ipart + icx
+                    set ici = ici + 1
             else
                 set obuf = obuf + line
                 set obufn = obufn + len(line)
@@ -9594,6 +9709,34 @@ def py_oct(line)
             set i = i + 1
     return out
 
+def py_clsbase(line)
+    # 5.38：Python 的类头 `class X(a.b.C):` / `class X(A, B):` / `class X(metaclass=M):`
+    # Impor 的类头只认单个标识符父类，遇到点号就在 `)` 处报 E2004，
+    # 之后整份文件的括号计数全乱（_compression.py 报第 333 行，真因在类头）。
+    # 这里把「带点号 / 逗号 / 等号 / 关键字参数」的父类括号整段去掉：
+    # 桩里的基类本身只是名字级影子，继承它没有真实行为可继承。
+    var tt = mi_trim(line)
+    if strfind(tt, "class ") != 0
+        return line
+    var ob = strfind(line, "(")
+    if ob < 0
+        return line
+    var cb = strfind(line, ")")
+    if cb < 0 or cb < ob
+        return line
+    var inner = strcut(line, ob + 1, cb)
+    var keep = 1
+    var ii = 0
+    while ii < len(inner)
+        var ch = strcut(inner, ii, ii + 1)
+        if ch == "." or ch == "," or ch == "="
+            set keep = 0
+            break
+        set ii = ii + 1
+    if keep == 1
+        return line
+    return strcut(line, 0, ob) + strcut(line, cb + 1, len(line))
+
 def py_bpfx(line)
     # 5.35：bytes 字面量 b"..." —— Impor 只有字符串，去掉前缀即可。
     if strfind(line, "b\"") < 0 and strfind(line, "b'") < 0
@@ -9758,6 +9901,7 @@ def mi_pyrewrite(src)
             set nl = py_del_kwonly(nl)
             set nl = py_except(nl)
             set nl = py_boollit(nl)
+            set nl = py_clsbase(nl)
             set nl = py_fix_idiv(nl)
             set nl = py_is_op(nl)
             set nl = py_oct(nl)
@@ -10225,6 +10369,18 @@ else
         else
             set vn = vn + c
         set i = i + 1
+    # 5.36：顶层类名的全局值声明
+    var ic = 0
+    var cn2 = ""
+    while ic < len(gclsv)
+        var cc2 = strcut(gclsv, ic, ic + 1)
+        if cc2 == "|"
+            if len(cn2) > 0
+                set ccode = ccode + "Val g_" + cn2 + ";\n"
+                set cn2 = ""
+        else
+            set cn2 = cn2 + cc2
+        set ic = ic + 1
     # 函数定义（文件作用域）
     gf_add(gf_take())
     set ccode = ccode + sbtext(0)
