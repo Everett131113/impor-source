@@ -1033,7 +1033,7 @@ static void on_initialize(JV *id)
         "\"keyword\",\"function\",\"variable\",\"parameter\",\"class\","
         "\"comment\",\"string\",\"number\",\"property\"],"
         "\"tokenModifiers\":[]},\"full\":true,\"range\":false}"
-        "},\"serverInfo\":{\"name\":\"impor-lsp\",\"version\":\"5.17\"}}";
+        "},\"serverInfo\":{\"name\":\"impor-lsp\",\"version\":\"5.18.0-beta\"}}";
     reply_raw(id, caps);
 }
 

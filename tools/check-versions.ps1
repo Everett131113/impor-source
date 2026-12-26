@@ -116,15 +116,40 @@ if (Test-Path -LiteralPath $p) {
         }
         else { Say 'fail' 'lsp serverInfo' $cur "应为 $expected（-Fix 可改源）"; $bad++ }
         # 源比 exe 新 = exe 里还是旧版号
+        # 判据取真正被编进 exe 的那份源：launcher\impor_lsp.exe 由
+        # imporc_core\build_lsp.ps1 链接 tools\impor_lsp.c + C 核心生成，
+        # launcher\impor_lsp.impor 是另一套（未被这个 exe 使用）。
         $exe = Join-Path $root 'launcher\impor_lsp.exe'
         if (Test-Path -LiteralPath $exe) {
-            if ((Get-Item -LiteralPath $p).LastWriteTime -gt (Get-Item -LiteralPath $exe).LastWriteTime) {
-                Say 'warn' 'lsp.exe 需重编' '源比 exe 新' '二进制里的版号还是旧的'
+            $srcs = @($p, (Join-Path $root 'tools\impor_lsp.c')) | Where-Object { Test-Path -LiteralPath $_ }
+            $newest = ($srcs | ForEach-Object { (Get-Item -LiteralPath $_).LastWriteTime } | Measure-Object -Maximum).Maximum
+            if ($newest -gt (Get-Item -LiteralPath $exe).LastWriteTime) {
+                Say 'warn' 'lsp.exe 需重编' '源比 exe 新' '二进制里的版号还是旧的（pwsh imporc_core\build_lsp.ps1）'
                 $warn++
             }
         }
     }
 } else { Say 'warn' 'launcher\impor_lsp.impor' '(缺失)' '跳过'; $warn++ }
+
+# ---- 5b. tools\impor_lsp.c 的 serverInfo（这才是 launcher\impor_lsp.exe 里的版号） ----
+$lspC = Join-Path $root 'tools\impor_lsp.c'
+if (Test-Path -LiteralPath $lspC) {
+    $lines = Get-Content -LiteralPath $lspC
+    $idx = -1
+    for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match 'impor-lsp') { $idx = $i; break } }
+    if ($idx -lt 0) { Say 'warn' 'lsp.c serverInfo' '(未找到)' '源头里没有 impor-lsp 版号串，跳过'; $warn++ }
+    else {
+        $m = [regex]::Match($lines[$idx], '\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?')
+        $cur = if ($m.Success) { $m.Value } else { '(未解析)' }
+        if ($cur -eq $expected) { Say 'ok' 'lsp.c serverInfo' $cur '' }
+        elseif ($Fix) {
+            $lines[$idx] = $lines[$idx].Remove($m.Index, $m.Length).Insert($m.Index, $expected)
+            Set-Content -LiteralPath $lspC -Value $lines -Encoding utf8
+            Say 'ok' 'lsp.c serverInfo' "$cur -> $expected" '已按 -Fix 改写 C 源（exe 需重编）'
+        }
+        else { Say 'fail' 'lsp.c serverInfo' $cur "应为 $expected（-Fix 可改源）"; $bad++ }
+    }
+} else { Say 'warn' 'tools\impor_lsp.c' '(缺失)' '跳过'; $warn++ }
 
 # ---- 6. dist 下的发行包 VERSION ----
 $distRoot = Join-Path $root 'dist'

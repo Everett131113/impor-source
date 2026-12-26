@@ -26,8 +26,15 @@ $srcLine = $line.Line
 $srcCore = [regex]::Matches($srcLine, "'([^']+\.c)'") | ForEach-Object { $_.Groups[1].Value }
 if (-not $srcCore -or $srcCore.Count -lt 10) { throw "解析 `$srcCore 失败，只拿到 $($srcCore.Count) 个源文件" }
 
-$cc = Join-Path $root '..\impor\tcc\win64\tcc.exe'
-if (-not (Test-Path -LiteralPath $cc)) { throw "找不到 64 位 tcc：$cc" }
+# tcc 查找：仓库里只有 impor\tcc\win32\{tcc.exe, x86_64-win32-tcc.exe}，
+# 没有 win64\tcc.exe（那是我本机旧布局会记成的样子）。按 64 位优先三档找，
+# 找不到才报错——按单一固定路径写死的话，脚本在这台机器上永远跑不起来。
+$cc = $null
+foreach ($cand in @('..\impor\tcc\win64\tcc.exe', '..\impor\tcc\win32\x86_64-win32-tcc.exe', '..\impor\tcc\win32\tcc.exe')) {
+    $p2 = Join-Path $root $cand
+    if (Test-Path -LiteralPath $p2) { $cc = $p2; break }
+}
+if (-not $cc) { throw "找不到 tcc：试过 impor\tcc\win64\tcc.exe、impor\tcc\win32\x86_64-win32-tcc.exe、impor\tcc\win32\tcc.exe" }
 
 $ucd = 'src/ucd/ucd_tables.c'
 if (-not (Test-Path -LiteralPath (Join-Path $root $ucd))) {
