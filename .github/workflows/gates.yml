@@ -31,6 +31,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # 5.18（G7）：版本号同源。真源只有项目根 VERSION，其他任何地方（version.py、
+      # imporc.exe 里的硬编码、lsp serverInfo、update.json、pyproject）都必须同底，
+      # 否则发出去的包会印着上一版号——2026-12-26 真发生过一次。
+      - name: 版本同源（VERSION 是唯一真源）
+        shell: pwsh
+        run: |
+          & ".\tools\check-versions.ps1"
+          if ($LASTEXITCODE -ne 0) { throw "版本号在多处不一致（exit $LASTEXITCODE）" }
+
       # 只为生成 src\ucd\ucd_tables.c（不进任何交付产物）
       - uses: actions/setup-python@v5
         with:

@@ -1,0 +1,113 @@
+def substr_from(s, start) {
+    var i = start
+    if i < 0 {
+        set i = 0
+    }
+    if i >= len(s) {
+        return ""
+    }
+    return s[i:len(s)]
+}
+
+def substr_to(s, stop) {
+    var n = stop
+    if n > len(s) {
+        set n = len(s)
+    }
+    if n <= 0 {
+        return ""
+    }
+    return s[0:n]
+}
+
+def ends_with(s, tail) {
+    var ls = len(s)
+    var lt = len(tail)
+    if lt > ls {
+        return false
+    }
+    return s[ls - lt:ls] == tail
+}
+
+def last_index(s, ch) {
+    var i = 0
+    var n = len(s)
+    var hit = - 1
+    while i < n {
+        if s[i] == ch {
+            set hit = i
+        }
+        set i = i + 1
+    }
+    return hit
+}
+
+def normalize(p) {
+    var out = strreplace(p, "\\", "/")
+    while strfind(out, "//") >= 0 {
+        set out = strreplace(out, "//", "/")
+    }
+    return out
+}
+
+def base(p) {
+    var q = normalize(p)
+    var cut = last_index(q, "/")
+    return substr_from(q, cut + 1)
+}
+
+def dir(p) {
+    var q = normalize(p)
+    var cut = last_index(q, "/")
+    if cut < 0 {
+        return ""
+    }
+    return substr_to(q, cut)
+}
+
+def ext(p) {
+    var q = base(p)
+    var cut = last_index(q, ".")
+    if cut <= 0 {
+        return ""
+    }
+    return substr_from(q, cut)
+}
+
+def stem(p) {
+    var q = base(p)
+    var cut = last_index(q, ".")
+    if cut <= 0 {
+        return q
+    }
+    return substr_to(q, cut)
+}
+
+def is_abs(p) {
+    var q = normalize(p)
+    if len(q) == 0 {
+        return false
+    }
+    if q[0] == "/" {
+        return true
+    }
+    if len(q) >= 2 and q[1] == ":" {
+        return true
+    }
+    return false
+}
+
+def join(a, b) {
+    var x = normalize(a)
+    var y = normalize(b)
+    if len(y) > 0 and y[0] == "/" {
+        set y = substr_from(y, 1)
+    }
+    if len(x) == 0 {
+        return y
+    }
+    if x[len(x) - 1] == "/" {
+        return x + y
+    }
+    return x + "/" + y
+}

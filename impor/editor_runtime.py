@@ -545,6 +545,10 @@ class RuntimeMixin:
     def run_code(self, src=None, coverage=False):
         if not self._ensure_trusted("运行"):
             return
+        # IDLE 模式：运行按钮 / F5 把当前标签跑进下方 Shell，保持 IDLE 的手感
+        if (getattr(self, "idle_mode", False) and src is None and not coverage
+                and not getattr(self, "_debug_mode", False)):
+            return self.idle_run_current()
         if self._running:
             # 4.7.3：运行中再按一次运行键 = 停止（比去找「停止」按钮快）
             if self.stop_code():

@@ -213,7 +213,7 @@ static void ja_store_name(Ja *J, const char *name)
 
 static void ja_int_literal(Ja *J, int64_t x)
 {
-    if (x >= -2147483647LL - 1 && x <= 2147483647LL) {
+    if (x >= IMP_INT_MIN && x <= IMP_INT_MAX) {
         je(J, OP_INT);
         imp_emit_i32(ja_ch(J), (int32_t)x, (uint32_t)J->line);
     } else {

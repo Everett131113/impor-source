@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Impor 基准 · 同一台机器上的实测数字</title>
+<style>
+  :root{
+    --bg:#080b11; --panel:#0d121b; --panel-2:#111826; --line:#1c2532;
+    --fg:#e7edf6; --muted:#8b9ab1; --accent:#59d2c0; --accent-2:#f0b46a; --err:#ff6b6b;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;color:var(--fg);
+    background:
+      radial-gradient(1200px 600px at 78% -10%, rgba(89,210,192,.10), transparent 60%),
+      radial-gradient(900px 500px at -10% 110%, rgba(240,180,106,.08), transparent 60%), var(--bg);
+    font:15px/1.7 -apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans SC",system-ui,sans-serif;}
+  header{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:14px 22px;border-bottom:1px solid var(--line);
+    background:rgba(8,11,17,.72);backdrop-filter:blur(10px);position:sticky;top:0;z-index:5}
+  .brand{display:flex;align-items:center;gap:10px;font-weight:700}
+  .dot{width:10px;height:10px;border-radius:3px;background:linear-gradient(140deg,var(--accent),#2f7f76)}
+  header .sp{flex:1}
+  a{color:var(--accent);text-decoration:none}
+  a:hover{text-decoration:underline}
+  .tag{font-size:12px;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:2px 10px}
+  main{max-width:1000px;margin:0 auto;padding:26px 22px 40px}
+  h1{font-size:23px;margin:0 0 8px}
+  .sub{color:var(--muted);margin:0 0 22px;max-width:70ch}
+  h2{font-size:16px;margin:30px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--line);color:#c9d7e8}
+  table{width:100%;border-collapse:collapse;font-size:14px;background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+  th,td{padding:10px 12px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
+  th{background:var(--panel-2);font-weight:600;color:var(--muted);font-size:12.5px;letter-spacing:.02em}
+  tr:last-child td{border-bottom:0}
+  td.num{font-family:ui-monospace,Consolas,monospace;white-space:nowrap}
+  .win{color:var(--accent);font-weight:600}
+  .lose{color:var(--err);font-weight:600}
+  .note{font-size:12.5px;color:var(--muted)}
+  .callout{border:1px solid rgba(255,107,107,.35);background:rgba(255,107,107,.06);border-radius:12px;padding:12px 14px;margin:16px 0;font-size:13.5px}
+  .callout b{color:#ffb4b4}
+  .box{border:1px solid var(--line);background:var(--panel);border-radius:12px;padding:12px 14px;margin:12px 0;font-size:13.5px;color:var(--muted)}
+  code{font-family:ui-monospace,Consolas,monospace;font-size:12.8px;color:#cfe6e1}
+  pre{background:#0a1420;border:1px solid var(--line);border-radius:10px;padding:11px 13px;overflow:auto;font:12.5px/1.6 ui-monospace,Consolas,monospace;color:#b9cbde}
+  .env{font-size:13px;color:var(--muted)}
+  .env b{color:#c3d2e6;font-weight:600}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="dot"></span>Impor</div>
+  <span class="tag">基准 · 实测</span>
+  <div class="sp"></div>
+  <a href="./builtins.html">内建清单</a>
+  <a href="./playground/audit.html">AI 审计</a>
+  <a href="./playground/live.html">在线运行器</a>
+  <a href="./">官网</a>
+</header>
+
+<main>
+  <h1>同一台机器，同一段逻辑，跑出来的数字</h1>
+  <p class="sub">这里的每一个数字都是在这台电脑上现跑出来的，没有估算、没有"理论上"。跑法写在页面末尾，你可以照着复现——如果你的结果和这里差很多，那是我的问题。</p>
+
+  <h2>一、启动与执行</h2>
+  <table>
+    <thead><tr><th>项目</th><th>Impor（imp.exe）</th><th>CPython 3.11.5</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr>
+        <td>hello 全流程<br><span class="note">含进程创建、解析、执行、输出</span></td>
+        <td class="num win">45 ms</td>
+        <td class="num">266 ms</td>
+        <td class="note">各跑 20 / 10 次取中位；Impor 最快一次 38 ms</td>
+      </tr>
+      <tr>
+        <td>fib(25)<br><span class="note">递归 242,785 次调用</span></td>
+        <td class="num win">182 ms</td>
+        <td class="num">301 ms</td>
+        <td class="note">两边输出都是 75025，已核对一致</td>
+      </tr>
+      <tr>
+        <td>100 万次 while 累加<br><span class="note">s = s + i，i 从 0 到 999,999</span></td>
+        <td class="num lose">1,920 ms</td>
+        <td class="num">598 ms</td>
+        <td class="note">两边输出都是 499999500000；这一项慢 3.2×</td>
+      </tr>
+      <tr>
+        <td>脚本编译吞吐<br><span class="note">进程内重复编译同一脚本 2000 次</span></td>
+        <td class="num">41,930 次/秒</td>
+        <td class="num">—</td>
+        <td class="note">来自 <code>build.ps1</code> 自带基准，47.7 ms 完成 2000 次</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <div class="callout">
+    <b>这一项我们输。</b>100 万次循环累加比 CPython 慢 3.2 倍——原因是每一次变量查都走字符串键的字典查找，而 CPython 在循环里已经把局部变量下沉成数组下标。这不是"以后会优化"的托词，是当前实现的真实形状：树遍历解释器 + 哈希环境。要赢这一项，需要做局部变量槽位化和指令内联，属于 G3 性能阶段的工作。
+  </div>
+
+  <h2>二、真实程序：手写一个 JSON 解析器</h2>
+  <p class="sub" style="margin-bottom:12px">上面那一节跑的是十行级的微基准。这一节的数字来自一个真程序：用纯 Impor 手写递归下降 JSON 解析器（约 200 行，不用内建 <code>json_parse</code>），解析同一个 238,405 字符（254,409 字节）的文件。语义是对的——输出与内建解析逐字段一致。</p>
+  <table>
+    <thead><tr><th>同一份 238 KB JSON</th><th>Impor</th><th>CPython 3.11.5</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr>
+        <td>手写解析器<br><span class="note">纯 Impor，逐字符状态机</span></td>
+        <td class="num lose">1,861–2,398 ms</td>
+        <td class="num">11.4 ms</td>
+        <td class="note">正确性已对拍（结构完全一致）；这一项慢约 175×</td>
+      </tr>
+      <tr>
+        <td>内建 <code>json_parse</code><br><span class="note">C 实现，同一份文件</span></td>
+        <td class="num">28–47 ms<br><span class="note">5 次中位 36 ms</span></td>
+        <td class="num">11.4 ms</td>
+        <td class="note">CPython 的 <code>json.loads</code> 也走 C 扫描器，5 次中位 11.4 ms</td>
+      </tr>
+      <tr>
+        <td>缩放行为<br><span class="note">58,573 字节 → 238,405 字节</span></td>
+        <td class="num">447 ms → 1,897 ms</td>
+        <td class="num">—</td>
+        <td class="note">4 倍数据 4.2 倍耗时，是线性；没有二次退化</td>
+      </tr>
+    </tbody>
+  </table>
+  <div class="callout">
+    <b>这一列才是最该看的。</b>微基准上 Impor 只输一项，而在一个真实程序上，手写解析器比 CPython 慢 175 倍。原因有两条，都能定位到具体代码：①每条 VM 指令 0.2–0.6 µs，逐字节处理一个字符要好几条指令，摊下来约 8 µs/字节；②字符串 <code>+</code> 是 O(n²)，第一版用 <code>s = s + c</code> 累积字符串，2 万次就要 1.4 秒，换扩展包的 <code>sbadd</code> 后降到 94 ms。这两条都记在 issue 里（#1、#2），属于 G3 性能阶段。
+  </div>
+
+  <h2>三、为什么这些数字重要</h2>
+  <div class="box">
+    <p style="margin:0 0 8px"><b style="color:#e7edf6">启动快，才有资格进工具链。</b>45 ms 意味着一台机器可以对同一批脚本反复起进程而不觉得卡；266 ms 的 Python 一旦被外部工具按次调用，延迟就堆在进程创建上。这是"能不能塞进编译流水线"的分界线，不是跑分。</p>
+    <p style="margin:0"><b style="color:#e7edf6">递归快，是因为调用约定简单。</b>Impor 的函数调用就是一个 Env 加一条返回信号，没有帧对象、没有异常状态机；代价是错误信息要靠解释器自己攒上下文。</p>
+  </div>
+
+  <h2>四、环境与方法</h2>
+  <div class="box env">
+    <p style="margin:0 0 6px"><b>机器：</b>Windows 11 · AMD Ryzen 5 7520U（4 核 8 线程）· 15.2 GB 内存 · 无独显</p>
+    <p style="margin:0 0 6px"><b>构建：</b>tcc x64（c99），<code>build.ps1 -NoTest</code> 全程 3.8 秒出一条 <code>imp.exe</code>（10,582,528 B）</p>
+    <p style="margin:0"><b>取数：</b>每次测量都是独立进程；启动类 n=20、计算类 n=5，取中位数，同时记录最小/最大值。没有预热、没有挑最好的一次。</p>
+  </div>
+
+  <pre># 复现
+imp.exe hello.impor                 # 启动 + 执行
+imp.exe fib.impor                   # fib(25) → 75025
+imp.exe loop.impor                  # 100 万次累加 → 499999500000
+imp.exe json_min.impor              # 手写 JSON 解析器对拍 + 计时
+.\build.ps1                         # 编译吞吐与全套测试（56 秒，失败 0 项）</pre>
+
+  <h2>五、不做的三件事</h2>
+  <div class="box">
+    <p style="margin:0 0 6px">1. 不拿"理论上更快"的架构图代替测量。</p>
+    <p style="margin:0 0 6px">2. 不挑对手：CPython 就是同机同形状的对照，输了就写输了多少。</p>
+    <p style="margin:0">3. 不在不同机器之间横比——跨机器的数字没有意义，本页所有数据来自同一台。</p>
+  </div>
+</main>
+</body>
+</html>

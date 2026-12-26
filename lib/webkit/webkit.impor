@@ -1,0 +1,218 @@
+def html_escape(s) {
+    var t = to_str(s)
+    var out = strreplace(t, "&", "&amp;")
+    set out = strreplace(out, "<", "&lt;")
+    set out = strreplace(out, ">", "&gt;")
+    set out = strreplace(out, "\"", "&quot;")
+    set out = strreplace(out, "'", "&#39;")
+    return out
+}
+
+def attr_escape(s) {
+    var t = to_str(s)
+    var out = strreplace(t, "&", "&amp;")
+    set out = strreplace(out, "<", "&lt;")
+    set out = strreplace(out, ">", "&gt;")
+    set out = strreplace(out, "\"", "&quot;")
+    set out = strreplace(out, "'", "&#39;")
+    set out = strreplace(out, "`", "&#96;")
+    set out = strreplace(out, "\n", "&#10;")
+    return out
+}
+
+def hexval(c) {
+    var o = ord(c)
+    if o >= 48 and o <= 57 {
+        return o - 48
+    } elif o >= 65 and o <= 70 {
+        return o - 55
+    } elif o >= 97 and o <= 102 {
+        return o - 87
+    }
+    return - 1
+}
+
+def pct_byte(s, pos) {
+    var h1 = hexval(s[pos + 1])
+    var h2 = hexval(s[pos + 2])
+    if h1 < 0 or h2 < 0 {
+        return - 1
+    }
+    return h1 * 16 + h2
+}
+
+def url_decode(s) {
+    var out = ""
+    var i = 0
+    var n = len(s)
+    while i < n {
+        var ch = s[i]
+        if ch == "+" {
+            set out = out + " "
+            set i = i + 1
+        } elif ch == "%" and i + 2 < n {
+            var b1 = pct_byte(s, i)
+            if b1 < 0 {
+                set out = out + ch
+                set i = i + 1
+            } elif b1 < 192 {
+                set out = out + chr(b1)
+                set i = i + 3
+            } elif b1 < 224 and i + 5 < n and s[i + 3] == "%" {
+                var b2 = pct_byte(s, i + 3)
+                set out = out + chr((b1 % 32) * 64 + b2 % 64)
+                set i = i + 6
+            } elif b1 < 240 and i + 8 < n and s[i + 3] == "%" and s[i + 6] == "%" {
+                var b2 = pct_byte(s, i + 3)
+                var b3 = pct_byte(s, i + 6)
+                set out = out + chr((b1 % 16) * 4096 + (b2 % 64) * 64 + b3 % 64)
+                set i = i + 9
+            } elif b1 < 248 and i + 11 < n and s[i + 3] == "%" and s[i + 6] == "%" and s[i + 9] == "%" {
+                var b2 = pct_byte(s, i + 3)
+                var b3 = pct_byte(s, i + 6)
+                var b4 = pct_byte(s, i + 9)
+                set out = out + chr((b1 % 8) * 262144 + (b2 % 64) * 4096 + (b3 % 64) * 64 + b4 % 64)
+                set i = i + 12
+            } else {
+                set out = out + ch
+                set i = i + 1
+            }
+        } else {
+            set out = out + ch
+            set i = i + 1
+        }
+    }
+    return out
+}
+
+def query_parse(qs) {
+    var out = {}
+    var key = ""
+    var val = ""
+    var in_val = false
+    var i = 0
+    var n = len(qs)
+    while i <= n {
+        var at_end = i == n
+        var ch = "&"
+        if not at_end {
+            set ch = qs[i]
+        }
+        if at_end or ch == "&" {
+            var dk = url_decode(key)
+            var dv = url_decode(val)
+            if len(dk) > 0 {
+                out[dk] = dv
+            }
+            set key = ""
+            set val = ""
+            set in_val = false
+        } elif ch == "=" and not in_val {
+            set in_val = true
+        } else {
+            if in_val {
+                set val = val + ch
+            } else {
+                set key = key + ch
+            }
+        }
+        set i = i + 1
+    }
+    return out
+}
+
+def mime_of(path) {
+    var p = ""
+    var i = 0
+    while i < len(path) {
+        var c = ord(path[i])
+        if c >= 65 and c <= 90 {
+            set p = p + chr(c + 32)
+        } else {
+            set p = p + path[i]
+        }
+        set i = i + 1
+    }
+    var dot = - 1
+    var j = 0
+    while j < len(p) {
+        if p[j] == "." {
+            set dot = j
+        }
+        set j = j + 1
+    }
+    if dot < 0 {
+        return "application/octet-stream"
+    }
+    var ext = ""
+    var k = dot + 1
+    while k < len(p) {
+        set ext = ext + p[k]
+        set k = k + 1
+    }
+    var table = {
+        "html": "text/html; charset=utf-8",
+        "htm": "text/html; charset=utf-8",
+        "css": "text/css; charset=utf-8",
+        "js": "application/javascript; charset=utf-8",
+        "mjs": "application/javascript; charset=utf-8",
+        "json": "application/json; charset=utf-8",
+        "impor": "text/plain; charset=utf-8",
+        "txt": "text/plain; charset=utf-8",
+        "md": "text/plain; charset=utf-8",
+        "svg": "image/svg+xml",
+        "png": "image/png",
+        "jpg": "image/jpeg",
+        "jpeg": "image/jpeg",
+        "wasm": "application/wasm",
+        "ico": "image/x-icon"
+    }
+    if ext in table {
+        return table[ext]
+    }
+    return "application/octet-stream"
+}
+
+def status_text(code) {
+    if code == 200 {
+        return "OK"
+    }
+    if code == 204 {
+        return "No Content"
+    }
+    if code == 301 {
+        return "Moved Permanently"
+    }
+    if code == 302 {
+        return "Found"
+    }
+    if code == 304 {
+        return "Not Modified"
+    }
+    if code == 400 {
+        return "Bad Request"
+    }
+    if code == 404 {
+        return "Not Found"
+    }
+    if code == 405 {
+        return "Method Not Allowed"
+    }
+    if code == 500 {
+        return "Internal Server Error"
+    }
+    return "Unknown"
+}
+
+export html_escape
+export attr_escape
+export url_decode
+export query_parse
+export mime_of
+export status_text
+
+// 说明（放在文件末尾，原因见下）
+// 这个文件内部刻意不写行注释：Impor 5.17.0 native 后端在「模块文件含内部行注释」时，
+// 会把调用点重写成 imx_<模块>_<函数>、但定义处不加前缀，编译报 E1008。
+// 复现：任意可被 import 的模块，只要函数之间插入 // 注释行，调用即失败；删掉注释即恢复。
+// 因此本包所有说明文字集中在末尾与 README，函数体之间保持纯代码。

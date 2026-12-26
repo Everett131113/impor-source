@@ -1,0 +1,19 @@
+LIBRARY impor_bind_socket.new.dll
+
+EXPORTS
+impor_socket_accept
+impor_socket_bytelen
+impor_socket_close
+impor_socket_close_server
+impor_socket_closed
+impor_socket_count
+impor_socket_init
+impor_socket_last_error
+impor_socket_last_len
+impor_socket_listen
+impor_socket_nodelay
+impor_socket_peer
+impor_socket_port
+impor_socket_recv
+impor_socket_send
+impor_socket_wait

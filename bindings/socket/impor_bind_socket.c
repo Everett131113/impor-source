@@ -48,6 +48,15 @@
 #define RECV_CAP (256 * 1024)   /* 单次 recv 上限，也决定每连接缓冲上限 */
 #define RECV_DEF (64 * 1024)    /* 默认单次读 64 KB */
 
+/* tcc 的 -shared 不会自动导出全局符号，得显式 dllexport；gcc 用默认导出行为即可。 */
+#if defined(__TINYC__)
+#define IMPOR_API __declspec(dllexport)
+#else
+#define IMPOR_API
+#endif
+
+/* ---- 临时诊断日志已移除（bind/accept/recv 三个坑已定位并修复）---- */
+
 typedef struct {
     int used;
     SOCKET s;
@@ -98,12 +107,12 @@ static void set_last(const char *msg, int code)
     g_last[sizeof(g_last) - 1] = '\0';
 }
 
-const char *impor_socket_last_error(void)
+const char *IMPOR_API impor_socket_last_error(void)
 {
     return g_last;
 }
 
-int impor_socket_init(void)
+int IMPOR_API impor_socket_init(void)
 {
     WSADATA wsa;
     ensure_lock();
@@ -172,7 +181,7 @@ static Conn *get_conn(int id)
 
 /* ---------- 监听 / 接受 ---------- */
 
-int impor_socket_listen(const char *host, int port)
+int IMPOR_API impor_socket_listen(const char *host, int port)
 {
     SOCKET s;
     struct sockaddr_in addr;
@@ -237,13 +246,13 @@ int impor_socket_listen(const char *host, int port)
     return id;
 }
 
-int impor_socket_port(int srv)
+int IMPOR_API impor_socket_port(int srv)
 {
     Srv *p = get_srv(srv);
     return p ? p->port : 0;
 }
 
-int impor_socket_accept(int srv, int timeout_ms)
+int IMPOR_API impor_socket_accept(int srv, int timeout_ms)
 {
     Srv *p = get_srv(srv);
     fd_set rd;
@@ -286,7 +295,7 @@ int impor_socket_accept(int srv, int timeout_ms)
     return id;
 }
 
-int impor_socket_close_server(int srv)
+int IMPOR_API impor_socket_close_server(int srv)
 {
     Srv *p = get_srv(srv);
     if (!p) return 0;
@@ -300,7 +309,7 @@ int impor_socket_close_server(int srv)
 
 /* ---------- 读 / 写 ---------- */
 
-int impor_socket_wait(int conn, int timeout_ms)
+int IMPOR_API impor_socket_wait(int conn, int timeout_ms)
 {
     Conn *c = get_conn(conn);
     fd_set rd;
@@ -346,12 +355,16 @@ static int utf8_prefix_len(const unsigned char *p, int n)
     return last;
 }
 
-const char *impor_socket_recv(int conn, int max_bytes)
+/* 返回给 Impor 的稳定缓冲：Impor 侧拿到 cstr 会立刻拷成自己的字符串，
+ * 所以这块静态缓冲只要求「在下一次 recv 前有效」。走静态缓冲而不是直接回
+ * c->buf，是因为跨模块返回堆指针在 tcc 编译出的 DLL 上会让宿主读崩。 */
+static char g_out[RECV_CAP + 1];
+
+const char *IMPOR_API impor_socket_recv(int conn, int max_bytes)
 {
     static const char empty[] = "";
     Conn *c = get_conn(conn);
     int want, got, total, full;
-
     if (!c) {
         set_last("未知的连接句柄", 0);
         return empty;
@@ -377,19 +390,22 @@ const char *impor_socket_recv(int conn, int max_bytes)
         c->buf[total] = '\0';
         c->last_len = total;
         c->closed = 1;
-        return c->buf;
+        memcpy(g_out, c->buf, (size_t)total + 1);
+        return g_out;
     }
     if (got < 0) {
         if (WSAGetLastError() == WSAEWOULDBLOCK) {
             c->buf[0] = '\0';
             c->last_len = 0;
-            return c->buf;
+            g_out[0] = '\0';
+            return g_out;
         }
         set_last("recv 失败", WSAGetLastError());
         c->closed = 1;
         c->buf[0] = '\0';
         c->last_len = 0;
-        return c->buf;
+        g_out[0] = '\0';
+        return g_out;
     }
 
     total = c->carry_len + got;
@@ -398,26 +414,27 @@ const char *impor_socket_recv(int conn, int max_bytes)
     if (c->carry_len) memcpy(c->carry, c->buf + full, (size_t)c->carry_len);
     c->buf[full] = '\0';
     c->last_len = full;
-    return c->buf;
+    memcpy(g_out, c->buf, (size_t)full + 1);
+    return g_out;
 }
 
 /* 上一次 impor_socket_recv 实际交付的字节数（= 完整字符的 UTF-8 字节数）。
  * HTTP 的 Content-Length 是按字节算的，Impor 的 len() 是按字符算的，
  * 靠这个数才能把「还要读多少字节」算准。 */
-int impor_socket_last_len(int conn)
+int IMPOR_API impor_socket_last_len(int conn)
 {
     Conn *c = get_conn(conn);
     return c ? c->last_len : 0;
 }
 
 /* 对端是否已关闭 / 读错误终止。recv 返回空串时用它区分「暂时没数据」和「连接没了」。 */
-int impor_socket_closed(int conn)
+int IMPOR_API impor_socket_closed(int conn)
 {
     Conn *c = get_conn(conn);
     return c ? c->closed : 1;
 }
 
-int impor_socket_send(int conn, const char *data)
+int IMPOR_API impor_socket_send(int conn, const char *data)
 {
     Conn *c = get_conn(conn);
     int total = 0, n;
@@ -438,7 +455,7 @@ int impor_socket_send(int conn, const char *data)
     return total;
 }
 
-int impor_socket_close(int conn)
+int IMPOR_API impor_socket_close(int conn)
 {
     Conn *c = get_conn(conn);
     if (!c) return 0;
@@ -458,7 +475,7 @@ int impor_socket_close(int conn)
     return 1;
 }
 
-int impor_socket_nodelay(int conn)
+int IMPOR_API impor_socket_nodelay(int conn)
 {
     Conn *c = get_conn(conn);
     int opt = 1;
@@ -467,7 +484,7 @@ int impor_socket_nodelay(int conn)
                       (const char *)&opt, sizeof(opt)) == 0;
 }
 
-const char *impor_socket_peer(int conn)
+const char *IMPOR_API impor_socket_peer(int conn)
 {
     static char out[64];
     Conn *c = get_conn(conn);
@@ -485,7 +502,7 @@ const char *impor_socket_peer(int conn)
     return out;
 }
 
-int impor_socket_count(void)
+int IMPOR_API impor_socket_count(void)
 {
     int i, n = 0;
     EnterCriticalSection(&g_lock);
@@ -497,7 +514,7 @@ int impor_socket_count(void)
 
 /* UTF-8 字符串的字节长度。HTTP 的 Content-Length 按字节算，Impor 的 len() 按字符算，
  * 在 C 这边数一遍是 O(n)，比在语言层逐字符 ord() 快两个数量级。 */
-int impor_socket_bytelen(const char *s)
+int IMPOR_API impor_socket_bytelen(const char *s)
 {
     return s ? (int)strlen(s) : 0;
 }

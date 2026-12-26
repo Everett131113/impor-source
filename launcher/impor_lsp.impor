@@ -279,7 +279,7 @@ def handle(body)
         # 客户端回的响应（我们没有发出过请求，忽略）
         return 0
     if method == "initialize"
-        var res = "{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":false,\"completionProvider\":{\"triggerCharacters\":[\".\"]}},\"serverInfo\":{\"name\":\"impor-lsp\",\"version\":\"5.17.12\"}}"
+        var res = "{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":false,\"completionProvider\":{\"triggerCharacters\":[\".\"]}},\"serverInfo\":{\"name\":\"impor-lsp\",\"version\":\"5.18.0-beta\"}}"
         reply(idraw, res)
         return 0
     if method == "initialized"

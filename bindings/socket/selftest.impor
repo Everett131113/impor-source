@@ -70,7 +70,7 @@ def main() {
     ok("客户端读回 pong", back == "pong", back)
 
     sock.close(c)
-    ok("close 后标记关闭", sock.closed(c) == 1, "closed=" + to_str(sock.closed(c)))
+    ok("close 后标记关闭", sock.closed(c) == true, "closed=" + to_str(sock.closed(c)))
 
     var idle = sock.accept(srv, 500)
     ok("空闲 accept 超时返回 0", idle == 0, "idle=" + to_str(idle))

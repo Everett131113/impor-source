@@ -1,0 +1,10 @@
+name = "argkit"
+version = "1.0.0"
+description = "命令行参数解析：旗标、位置参数、默认值回退"
+entry = "argkit.impor"
+sandbox_default = false
+
+[module_search_paths]
+paths = ["."]
+
+[dependencies]

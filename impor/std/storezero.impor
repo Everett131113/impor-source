@@ -1,0 +1,312 @@
+# std/storezero.impor — 零依赖存储：一个文件一张表，JSON Lines（v0.1.0）
+#
+# 为什么不用 SQLite：sqlite3.dll 是「随包 DLL」，拷走 exe 就没了。
+# 后端最需要的其实是「增删改查 + 落盘 + 重启还在」，这一层用纯 Impor
+# 做得到，而且数据文件就是人能直接读的 .jsonl。
+#
+# 口径：
+# - 一张表 = 目录下一个 <表名>.jsonl，一行一条 JSON 记录。
+# - 每次写都整表重写（小数据量下最省心、最不容易写坏；上万条再谈追加 + 压缩）。
+# - 记录自带 id（自增整数）、_rev（改一次 +1）、_created / _updated（时间字符串）。
+# - 进程内带互斥锁，多工作线程同时写不会互相踩。
+#
+# 用法：
+#   import std.storezero as db0
+#   var db = db0.open_store("./data")
+#   var row = db0.insert(db, "notes", { "title": "第一条" })
+#   print(db0.get(db, "notes", row["id"])["title"])
+
+import std.json as _z_json
+var __noop = 0
+
+def mutex() {
+    return mutex_new()
+}
+
+def _split(s, sep) {
+    var out = []
+    var m = len(sep)
+    if m == 0 {
+        return out
+    }
+    var start = 0
+    var i = 0
+    while i <= len(s) - m {
+        if strcut(s, i, i + m) == sep {
+            arrappend(out, strcut(s, start, i))
+            set start = i + m
+            set i = start
+        } else {
+            set i = i + 1
+        }
+    }
+    arrappend(out, strcut(s, start, len(s)))
+    return out
+}
+
+def open_store(dir) {
+    var d = str(dir)
+    if !fileexists(d) {
+        filemkdir(d)
+    }
+    return { "dir": d, "tables": { }, "lock": mutex_new(), "writes": 0 }
+}
+
+def _path(db, table) {
+    return str(db["dir"]) + "/" + str(table) + ".jsonl"
+}
+
+def _maxid(rows) {
+    var best = 0
+    var i = 0
+    while i < len(rows) {
+        var r = rows[i]
+        if _z_json.has(r, "id") {
+            var v = int(r["id"])
+            if v > best {
+                set best = v
+            }
+        }
+        set i = i + 1
+    }
+    return best
+}
+
+def _load(db, table) {
+    var ts = db["tables"]
+    var key = str(table)
+    if _z_json.has(ts, key) {
+        return ts[key]
+    }
+    var rows = []
+    var p = _path(db, key)
+    if fileexists(p) {
+        var txt = fileread(p)
+        var lines = _split(txt, "\n")
+        var i = 0
+        while i < len(lines) {
+            var ln = trim(lines[i])
+            if len(ln) > 0 {
+                var row = nil
+                try {
+                    set row = _z_json.parse(ln)
+                } catch e {
+                    set row = nil
+                }
+                if row != nil {
+                    arrappend(rows, row)
+                }
+            }
+            set i = i + 1
+        }
+    }
+    var t = { "rows": rows, "seq": _maxid(rows) }
+    ts[key] = t
+    db["tables"] = ts
+    return t
+}
+
+def _save(db, table) {
+    var t = _load(db, table)
+    var rows = t["rows"]
+    var out = ""
+    var i = 0
+    while i < len(rows) {
+        out += _z_json.stringify(rows[i]) + "\n"
+        set i = i + 1
+    }
+    filewrite(_path(db, table), out)
+    db["writes"] = int(db["writes"]) + 1
+    return len(rows)
+}
+
+def _copy(rec) {
+    var out = { }
+    if rec == nil {
+        return out
+    }
+    var ks = rec.keys()
+    var i = 0
+    while i < len(ks) {
+        out[str(ks[i])] = rec[ks[i]]
+        set i = i + 1
+    }
+    return out
+}
+
+def insert(db, table, rec) {
+    mutex_lock(db["lock"])
+    var t = _load(db, table)
+    var rows = t["rows"]
+    var seq = int(t["seq"]) + 1
+    var row = _copy(rec)
+    row["id"] = seq
+    row["_rev"] = 1
+    row["_created"] = now()
+    row["_updated"] = now()
+    arrappend(rows, row)
+    t["seq"] = seq
+    _save(db, table)
+    mutex_unlock(db["lock"])
+    return row
+}
+
+def all(db, table) {
+    var t = _load(db, table)
+    return t["rows"]
+}
+
+def count(db, table) {
+    return len(_load(db, table)["rows"])
+}
+
+def get(db, table, id) {
+    var rows = _load(db, table)["rows"]
+    var want = int(id)
+    var i = 0
+    while i < len(rows) {
+        if int(rows[i]["id"]) == want {
+            return rows[i]
+        }
+        set i = i + 1
+    }
+    return nil
+}
+
+# 等值筛选：filters 是字典，全部字段都要相等
+def find(db, table, filters) {
+    var rows = _load(db, table)["rows"]
+    var keys = []
+    if filters != nil {
+        set keys = filters.keys()
+    }
+    var out = []
+    var i = 0
+    while i < len(rows) {
+        var ok = true
+        var k = 0
+        while k < len(keys) {
+            var fk = str(keys[k])
+            if !_z_json.has(rows[i], fk) {
+                set ok = false
+            } else {
+                if str(rows[i][fk]) != str(filters[fk]) {
+                    set ok = false
+                }
+            }
+            set k = k + 1
+        }
+        if ok {
+            arrappend(out, rows[i])
+        }
+        set i = i + 1
+    }
+    return out
+}
+
+def page(db, table, offset, limit) {
+    var rows = _load(db, table)["rows"]
+    var out = []
+    var start = int(offset)
+    if start < 0 {
+        set start = 0
+    }
+    var n = int(limit)
+    var i = start
+    var taken = 0
+    while i < len(rows) and taken < n {
+        arrappend(out, rows[i])
+        set i = i + 1
+        set taken = taken + 1
+    }
+    return out
+}
+
+def update(db, table, id, patch) {
+    mutex_lock(db["lock"])
+    var rows = _load(db, table)["rows"]
+    var want = int(id)
+    var found = nil
+    var i = 0
+    while i < len(rows) {
+        if int(rows[i]["id"]) == want {
+            var ks = []
+            if patch != nil {
+                set ks = patch.keys()
+            }
+            var k = 0
+            while k < len(ks) {
+                var fk = str(ks[k])
+                if fk != "id" and fk != "_created" {
+                    rows[i][fk] = patch[fk]
+                }
+                set k = k + 1
+            }
+            rows[i]["_rev"] = int(rows[i]["_rev"]) + 1
+            rows[i]["_updated"] = now()
+            set found = rows[i]
+        }
+        set i = i + 1
+    }
+    if found != nil {
+        _save(db, table)
+    }
+    mutex_unlock(db["lock"])
+    return found
+}
+
+def remove(db, table, id) {
+    mutex_lock(db["lock"])
+    var t = _load(db, table)
+    var rows = t["rows"]
+    var want = int(id)
+    var kept = []
+    var hit = false
+    var i = 0
+    while i < len(rows) {
+        if int(rows[i]["id"]) == want {
+            set hit = true
+        } else {
+            arrappend(kept, rows[i])
+        }
+        set i = i + 1
+    }
+    if hit {
+        t["rows"] = kept
+        _save(db, table)
+    }
+    mutex_unlock(db["lock"])
+    return hit
+}
+
+# 整表重写一遍（清掉手工改坏的行，文件更紧凑）
+def compact(db, table) {
+    mutex_lock(db["lock"])
+    var n = _save(db, table)
+    mutex_unlock(db["lock"])
+    return n
+}
+
+def stats(db) {
+    var ts = db["tables"]
+    var keys = ts.keys()
+    var out = { }
+    var i = 0
+    while i < len(keys) {
+        out[str(keys[i])] = len(ts[keys[i]]["rows"])
+        set i = i + 1
+    }
+    return out
+}
+
+export open_store
+export insert
+export all
+export count
+export get
+export find
+export page
+export update
+export remove
+export compact
+export stats

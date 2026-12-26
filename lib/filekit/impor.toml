@@ -1,0 +1,10 @@
+name = "filekit"
+version = "1.0.0"
+description = "文件与路径：读写、扩展名、路径拼接、目录枚举"
+entry = "filekit.impor"
+sandbox_default = false
+
+[module_search_paths]
+paths = ["."]
+
+[dependencies]

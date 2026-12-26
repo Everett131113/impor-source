@@ -1,0 +1,10 @@
+// 全文件大括号（兼容写法，单独用是合法的，不算混用）
+def add(a, b) {
+    return a + b
+}
+
+var total = 0
+for i in range(3) {
+    total = total + i
+}
+print(add(total, 1))

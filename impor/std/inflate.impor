@@ -1,0 +1,442 @@
+# std/inflate.impor — 0 依赖的 gzip / DEFLATE 解压（2026-12-21）
+#
+# 为什么必须有这一层：真实世界的 HTTP 响应八成是 gzip 的。不带 `Accept-Encoding`,
+# 你拿到的是一份比传输量大 4~5 倍的明文；等哪天想加，才发现"解压"没有现成轮子可用。
+# 而 `zlib1.dll` 这类东西一引入就不叫 0 依赖了 —— 所以 DEFLATE（RFC 1951）自己写。
+#
+# 关键约束：**解压全程在原生内存上按字节做（mem_get8 / mem_set8）**。
+# 原因很硬：netzero 收数据走字符串，字符串在第一个 0x00 处就断了，
+# 而 deflate 流里 0x00 满地都是。所以这里从来不经手 Impor 字符串。
+#
+# 用法：
+#   import std.inflate as inf
+#   var n = inf.inflate_raw(inAddr, inLen, outAddr, outCap)   # 裸 DEFLATE
+#   var m = inf.gzip_inflate(inAddr, inLen, outAddr, outCap)  # gzip 外壳 + DEFLATE
+#   返回写入的字节数；-1 = 数据坏了 / 输出缓冲不够（原因见 last_error()）
+#
+# 口径与边界（写清楚，不吹）：
+#   - 只解压，不压缩（后端要压的话，压缩端比解压端复杂，等有需求再说）。
+#   - 逐位解码（puff 那套 canonical Huffman），没有做 9 位查表加速：
+#     解 1 MB 文本量级的时间在几十毫秒，对后端够用；要更快就得先做查表。
+#   - 不支持 gzip 多 member 拼接（正常 HTTP 响应不会这么干）。
+
+var __inf_err = ""
+var __inf_out = 0
+
+def last_error() {
+    return __inf_err
+}
+
+# ---------- 常量表（DEFLATE 的长度/距离码，RFC 1951 3.2.5） ----------
+
+var LENBASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+var LENEXT = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+var DBASE = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+var DEXT = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+var CLORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+# ---------- 位读取器（状态放在一个局部字典里，随每次调用新建） ----------
+
+def _bs_new(addr, ln) {
+    return { "a": int(addr), "n": int(ln), "p": 0, "buf": 0, "cnt": 0, "bad": false }
+}
+
+# 读 1 位；越过末尾就置 bad 并返回 0
+def _gb(bs) {
+    if int(bs["cnt"]) == 0 {
+        if int(bs["p"]) >= int(bs["n"]) {
+            bs["bad"] = true
+            return 0
+        }
+        bs["buf"] = mem_get8(int(bs["a"]) + int(bs["p"]))
+        bs["p"] = int(bs["p"]) + 1
+        bs["cnt"] = 8
+    }
+    var v = int(bs["buf"])
+    bs["buf"] = div(v, 2)
+    bs["cnt"] = int(bs["cnt"]) - 1
+    return v % 2
+}
+
+# 读 n 位（LSB 在前）
+def _gbits(bs, n) {
+    var v = 0
+    var mul = 1
+    var i = 0
+    while i < int(n) {
+        set v = v + _gb(bs) * mul
+        set mul = mul * 2
+        set i = i + 1
+    }
+    return v
+}
+
+# 按字节读（先丢掉当前字节里剩下的位）
+def _gbyte(bs) {
+    bs["cnt"] = 0
+    if int(bs["p"]) >= int(bs["n"]) {
+        bs["bad"] = true
+        return 0
+    }
+    var v = mem_get8(int(bs["a"]) + int(bs["p"]))
+    bs["p"] = int(bs["p"]) + 1
+    return v
+}
+
+# ---------- canonical Huffman 表 ----------
+#
+# 建表只用"按 (码长, 符号值) 排序"这一条性质，靠两趟循环拼出 symbol 数组，
+# 不去按下标写数组（Impor 里对超长数组按下标写要小心，append 最稳）。
+
+def _build_huff(lengths, n) {
+    var count = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    var i = 0
+    while i < int(n) {
+        var L = int(lengths[i])
+        if L < 0 or L > 15 {
+            return nil
+        }
+        count[L] = int(count[L]) + 1
+        set i = i + 1
+    }
+    count[0] = 0
+    var symbol = []
+    var L = 1
+    while L < 16 {
+        var j = 0
+        while j < int(n) {
+            if int(lengths[j]) == L {
+                arrappend(symbol, j)
+            }
+            set j = j + 1
+        }
+        set L = L + 1
+    }
+    return { "count": count, "symbol": symbol }
+}
+
+# 逐位解码一个符号；-1 = 码表坏了
+def _decode(h, bs) {
+    var count = h["count"]
+    var symbol = h["symbol"]
+    var code = 0
+    var first = 0
+    var index = 0
+    var L = 1
+    while L < 16 {
+        set code = code + _gb(bs)
+        var c = int(count[L])
+        if code - first < c {
+            var k = index + (code - first)
+            if k < 0 or k >= len(symbol) {
+                return -1
+            }
+            return int(symbol[k])
+        }
+        set index = index + c
+        set first = first + c
+        set first = first * 2
+        set code = code * 2
+        set L = L + 1
+    }
+    return -1
+}
+
+# ---------- 固定码表（每个块都要用，建一次就够） ----------
+
+def _fixed_lit() {
+    var lengths = []
+    var i = 0
+    while i < 144 {
+        arrappend(lengths, 8)
+        set i = i + 1
+    }
+    while i < 256 {
+        arrappend(lengths, 9)
+        set i = i + 1
+    }
+    while i < 280 {
+        arrappend(lengths, 7)
+        set i = i + 1
+    }
+    while i < 288 {
+        arrappend(lengths, 8)
+        set i = i + 1
+    }
+    return _build_huff(lengths, 288)
+}
+
+def _fixed_dist() {
+    var lengths = []
+    var i = 0
+    while i < 30 {
+        arrappend(lengths, 5)
+        set i = i + 1
+    }
+    return _build_huff(lengths, 30)
+}
+
+# ---------- 动态码表（HDIST/HLIT/HCLEN 那一套） ----------
+
+def _dyn_tables(bs) {
+    var hlit = _gbits(bs, 5) + 257
+    var hdist = _gbits(bs, 5) + 1
+    var hclen = _gbits(bs, 4) + 4
+    if hlit > 286 or hdist > 30 {
+        set __inf_err = "码表头越界"
+        return nil
+    }
+    var cl = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    var i = 0
+    while i < hclen {
+        cl[int(CLORDER[i])] = _gbits(bs, 3)
+        set i = i + 1
+    }
+    var clh = _build_huff(cl, 19)
+    if clh == nil {
+        set __inf_err = "码长码表非法"
+        return nil
+    }
+    var lens = []
+    var total = hlit + hdist
+    while len(lens) < total {
+        var sym = _decode(clh, bs)
+        if bs["bad"] == true {
+            set __inf_err = "读码长时数据提前结束"
+            return nil
+        }
+        if sym < 0 {
+            set __inf_err = "码长符号非法"
+            return nil
+        }
+        if sym < 16 {
+            arrappend(lens, sym)
+        } else if sym == 16 {
+            if len(lens) == 0 {
+                set __inf_err = "重复码长但前面没有码长"
+                return nil
+            }
+            var prev = int(lens[len(lens) - 1])
+            var rep = _gbits(bs, 2) + 3
+            var k = 0
+            while k < rep {
+                arrappend(lens, prev)
+                set k = k + 1
+            }
+        } else if sym == 17 {
+            var rep2 = _gbits(bs, 3) + 3
+            var k2 = 0
+            while k2 < rep2 {
+                arrappend(lens, 0)
+                set k2 = k2 + 1
+            }
+        } else {
+            var rep3 = _gbits(bs, 7) + 11
+            var k3 = 0
+            while k3 < rep3 {
+                arrappend(lens, 0)
+                set k3 = k3 + 1
+            }
+        }
+        if len(lens) > total {
+            set __inf_err = "码长超额"
+            return nil
+        }
+    }
+    var litLens = []
+    var i2 = 0
+    while i2 < hlit {
+        arrappend(litLens, lens[i2])
+        set i2 = i2 + 1
+    }
+    var dstLens = []
+    var i3 = hlit
+    while i3 < total {
+        arrappend(dstLens, lens[i3])
+        set i3 = i3 + 1
+    }
+    var litH = _build_huff(litLens, hlit)
+    var dstH = _build_huff(dstLens, hdist)
+    if litH == nil or dstH == nil {
+        set __inf_err = "码表非法"
+        return nil
+    }
+    return { "lit": litH, "dist": dstH }
+}
+
+# ---------- 主解压 ----------
+#
+# 返回写入 out 的字节数；-1 表示失败（__inf_err 里有原因）。
+# 输出缓冲由调用方给（VirtualAlloc 出来的原生内存），本函数不分配，也不返回字符串。
+
+def inflate_raw(inAddr, inLen, outAddr, outCap) {
+    set __inf_err = ""
+    var bs = _bs_new(inAddr, inLen)
+    var out = int(outAddr)
+    var cap = int(outCap)
+    var o = 0
+    var litH = _fixed_lit()
+    var dstH = _fixed_dist()
+    var last = 0
+    while last == 0 {
+        if bs["bad"] == true {
+            break
+        }
+        set last = _gb(bs)
+        var typ = _gb(bs) + _gb(bs) * 2
+        if typ == 0 {
+            bs["cnt"] = 0
+            var lenLo = _gbyte(bs)
+            var lenHi = _gbyte(bs)
+            var nlenLo = _gbyte(bs)
+            var nlenHi = _gbyte(bs)
+            var blockLen = lenLo + lenHi * 256
+            var nlen = nlenLo + nlenHi * 256
+            if (blockLen + nlen) % 65536 != 65535 {
+                set __inf_err = "存储块长度校验失败"
+                return -1
+            }
+            var i = 0
+            while i < blockLen {
+                if o >= cap {
+                    set __inf_err = "输出缓冲不够"
+                    return -1
+                }
+                mem_set8(out + o, _gbyte(bs))
+                set o = o + 1
+                set i = i + 1
+            }
+            if bs["bad"] == true {
+                set __inf_err = "存储块数据提前结束"
+                return -1
+            }
+        } else {
+            if typ == 1 {
+                set litH = _fixed_lit()
+                set dstH = _fixed_dist()
+            } else {
+                if typ == 2 {
+                    var t = _dyn_tables(bs)
+                    if t == nil {
+                        return -1
+                    }
+                    set litH = t["lit"]
+                    set dstH = t["dist"]
+                } else {
+                    set __inf_err = "块类型 3 非法"
+                    return -1
+                }
+            }
+            var done = false
+            while !done {
+                var sym = _decode(litH, bs)
+                if bs["bad"] == true {
+                    set __inf_err = "数据提前结束"
+                    return -1
+                }
+                if sym < 0 {
+                    set __inf_err = "字面量符号非法"
+                    return -1
+                }
+                if sym < 256 {
+                    if o >= cap {
+                        set __inf_err = "输出缓冲不够"
+                        return -1
+                    }
+                    mem_set8(out + o, sym)
+                    set o = o + 1
+                } else {
+                    if sym == 256 {
+                        set done = true
+                    } else {
+                        var li = sym - 257
+                        if li < 0 or li > 28 {
+                            set __inf_err = "长度码越界"
+                            return -1
+                        }
+                        var matchLen = int(LENBASE[li]) + _gbits(bs, int(LENEXT[li]))
+                        var dsym = _decode(dstH, bs)
+                        if dsym < 0 or dsym > 29 {
+                            set __inf_err = "距离码非法"
+                            return -1
+                        }
+                        var dist = int(DBASE[dsym]) + _gbits(bs, int(DEXT[dsym]))
+                        if dist < 1 or dist > o {
+                            set __inf_err = "回溯距离越界"
+                            return -1
+                        }
+                        if o + matchLen > cap {
+                            set __inf_err = "输出缓冲不够"
+                            return -1
+                        }
+                        var k = 0
+                        while k < matchLen {
+                            mem_set8(out + o, mem_get8(out + o - dist))
+                            set o = o + 1
+                            set k = k + 1
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if bs["bad"] == true {
+        set __inf_err = "数据提前结束"
+        return -1
+    }
+    return o
+}
+
+# ---------- gzip 外壳（RFC 1952） ----------
+#
+# 头 10 字节固定：1f 8b 08 flags mtime(4) xfl os，然后按 flags 跳过
+# FEXTRA(4) / FNAME(8) / FCOMMENT(16) / FHCRC(2)。
+
+def gzip_inflate(inAddr, inLen, outAddr, outCap) {
+    var a = int(inAddr)
+    var n = int(inLen)
+    if n < 18 {
+        set __inf_err = "gzip 数据太短"
+        return -1
+    }
+    if mem_get8(a) != 31 or mem_get8(a + 1) != 139 {
+        set __inf_err = "不是 gzip（magic 不对）"
+        return -1
+    }
+    var cm = mem_get8(a + 2)
+    if cm != 8 {
+        set __inf_err = "gzip 压缩方法不是 deflate"
+        return -1
+    }
+    var flags = mem_get8(a + 3)
+    var p = 10
+    if div(flags, 4) % 2 == 1 {
+        if p + 2 > n {
+            set __inf_err = "gzip FEXTRA 头断裂"
+            return -1
+        }
+        var xlen = mem_get8(a + p) + mem_get8(a + p + 1) * 256
+        set p = p + 2 + xlen
+    }
+    if div(flags, 8) % 2 == 1 {
+        while p < n and mem_get8(a + p) != 0 {
+            set p = p + 1
+        }
+        set p = p + 1
+    }
+    if div(flags, 16) % 2 == 1 {
+        while p < n and mem_get8(a + p) != 0 {
+            set p = p + 1
+        }
+        set p = p + 1
+    }
+    if div(flags, 2) % 2 == 1 {
+        set p = p + 2
+    }
+    if p >= n {
+        set __inf_err = "gzip 头之后没有数据"
+        return -1
+    }
+    # 尾部 8 字节是 CRC32 + ISIZE，deflate 流在它之前结束（解压到块尾自然收口）
+    return inflate_raw(a + p, n - p, outAddr, outCap)
+}

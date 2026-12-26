@@ -1,0 +1,356 @@
+// std/ecdsa.impor — ECDSA 验签（P-256 / P-384），0 依赖，纯 Impor
+//
+// 用途：TLS 里 ecdsa-with-SHA256/384/512 签名的证书验签。
+//
+// 曲线用整数 id 区分：256 = secp256r1(P-256)，384 = secp384r1(P-384)。
+// 点用 Jacobian 坐标 [X, Y, Z]（仿射 x = X/Z^2），Z == 0 是无穷远点；
+// 全程只有乘模，最后才求一次模逆；验签用 Shamir 同时法把两条标量乘的倍点合并。
+//
+// 验签：w = s^-1 mod n, u1 = z*w, u2 = r*w, X = u1*G + u2*Q, 判 X.x mod n == r
+//       z 取摘要**最左边 bitlen(n) 位**（长摘要要截断，FIPS 186-4 6.4）
+//
+// 依赖：std/bignum、std/x509、std/authzero
+
+import std.bignum as _z_bn
+import std.x509 as _z_x5
+import std.authzero as _z_az
+
+def oid_ec_pubkey() {
+    return "1.2.840.10045.2.1"
+}
+
+def oid_p256() {
+    return "1.2.840.10045.3.1.7"
+}
+
+def oid_p384() {
+    // secp384r1 在 Certicom 弧下，不是 ANSI X9.62 弧：这个写成 1.2.840.10045.3.1.34
+    // 会让真链里所有 P-384 公钥都解析不出来（Cloudflare 的 GTS Root R4 就是这样）
+    return "1.3.132.0.34"
+}
+
+# 曲线 OID -> 曲线 id（认不出来返回 0）
+def curve_id_of(oid) {
+    if oid == oid_p256() {
+        return 256
+    }
+    if oid == oid_p384() {
+        return 384
+    }
+    return 0
+}
+
+def oid_of_curve(id) {
+    if int(id) == 384 {
+        return oid_p384()
+    }
+    return oid_p256()
+}
+
+# 坐标字节数
+def coord_bytes(id) {
+    if int(id) == 384 {
+        return 48
+    }
+    return 32
+}
+
+def curve_p(id) {
+    if int(id) == 384 {
+        return _z_bn.from_hex("fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff")
+    }
+    return _z_bn.from_hex("ffffffff00000001000000000000000000000000ffffffffffffffffffffffff")
+}
+
+def curve_n(id) {
+    if int(id) == 384 {
+        return _z_bn.from_hex("ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973")
+    }
+    return _z_bn.from_hex("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551")
+}
+
+def curve_b(id) {
+    if int(id) == 384 {
+        return _z_bn.from_hex("b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef")
+    }
+    return _z_bn.from_hex("5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b")
+}
+
+def base_x(id) {
+    if int(id) == 384 {
+        return _z_bn.from_hex("aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7")
+    }
+    return _z_bn.from_hex("6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296")
+}
+
+def base_y(id) {
+    if int(id) == 384 {
+        return _z_bn.from_hex("3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f")
+    }
+    return _z_bn.from_hex("4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5")
+}
+
+# ---------- Jacobian 点运算（都在 mod p 下，p 由调用方传入） ----------
+
+# 倍点（a = -3 的快速公式）
+def _dbl(pt, p) {
+    var X = pt[0]
+    var Y = pt[1]
+    var Z = pt[2]
+    if Z == 0 {
+        return [0, 1, 0]
+    }
+    if Y == 0 {
+        return [0, 1, 0]
+    }
+    var delta = _z_bn.mulmod(Z, Z, p)
+    var gamma = _z_bn.mulmod(Y, Y, p)
+    var beta = _z_bn.mulmod(X, gamma, p)
+    var alpha = _z_bn.mulmod(3, _z_bn.mulmod(X - delta, X + delta, p), p)
+    var X3 = (alpha * alpha - 8 * beta) % p
+    var Z3 = ((Y + Z) * (Y + Z) - gamma - delta) % p
+    var Y3 = (alpha * (4 * beta - X3) - 8 * _z_bn.mulmod(gamma, gamma, p)) % p
+    return [X3 % p, Y3 % p, Z3 % p]
+}
+
+# 点加（Jacobian + Jacobian）
+def _add(p1, p2, p) {
+    if p1[2] == 0 {
+        return p2
+    }
+    if p2[2] == 0 {
+        return p1
+    }
+    var Z1Z1 = _z_bn.mulmod(p1[2], p1[2], p)
+    var Z2Z2 = _z_bn.mulmod(p2[2], p2[2], p)
+    var U1 = _z_bn.mulmod(p1[0], Z2Z2, p)
+    var U2 = _z_bn.mulmod(p2[0], Z1Z1, p)
+    var S1 = _z_bn.mulmod(p1[1], _z_bn.mulmod(p2[2], Z2Z2, p), p)
+    var S2 = _z_bn.mulmod(p2[1], _z_bn.mulmod(p1[2], Z1Z1, p), p)
+    var H = (U2 - U1) % p
+    var R = (S2 - S1) % p
+    if H == 0 {
+        if R == 0 {
+            return _dbl(p1, p)
+        }
+        return [0, 1, 0]
+    }
+    var HH = _z_bn.mulmod(H, H, p)
+    var HHH = _z_bn.mulmod(H, HH, p)
+    var V = _z_bn.mulmod(U1, HH, p)
+    var X3 = (R * R - HHH - 2 * V) % p
+    var Y3 = (R * (V - X3) - _z_bn.mulmod(S1, HHH, p)) % p
+    var Z3 = _z_bn.mulmod(_z_bn.mulmod(p1[2], p2[2], p), H, p)
+    return [X3 % p, Y3 % p, Z3 % p]
+}
+
+# 双标量乘 u1*P1 + u2*P2（Shamir 同时法：倍点只做一遍）
+def _mul2(pt1, k1, pt2, k2, p) {
+    var b1 = []
+    var b2 = []
+    var u = k1
+    while u > 0 {
+        arrappend(b1, int(u % 2))
+        set u = div(u, 2)
+    }
+    set u = k2
+    while u > 0 {
+        arrappend(b2, int(u % 2))
+        set u = div(u, 2)
+    }
+    var n1 = len(b1)
+    var n2 = len(b2)
+    var n = n1
+    if n2 > n1 {
+        set n = n2
+    }
+    var r = [0, 1, 0]
+    var i = n - 1
+    while i >= 0 {
+        set r = _dbl(r, p)
+        if i < n1 {
+            if int(b1[i]) == 1 {
+                set r = _add(r, pt1, p)
+            }
+        }
+        if i < n2 {
+            if int(b2[i]) == 1 {
+                set r = _add(r, pt2, p)
+            }
+        }
+        set i = i - 1
+    }
+    return r
+}
+
+# Jacobian -> 仿射 x（只关心 x）
+def _affine_x(pt, p) {
+    if pt[2] == 0 {
+        return 0
+    }
+    var zi = _z_bn.inv(pt[2], p)
+    var z2 = _z_bn.mulmod(zi, zi, p)
+    return _z_bn.mulmod(pt[0], z2, p)
+}
+
+# ---------- SPKI / 签名解析 ----------
+
+# SPKI(DER hex) -> { ok, curve, x_hex, y_hex, err }
+def parse_spki(spki_hex) {
+    var o = { "ok": 0, "curve": 0, "x_hex": "", "y_hex": "", "err": "" }
+    var b = _z_x5.hex_bytes(spki_hex)
+    var top = _z_x5.der_node(b, 0)
+    if int(top["ok"]) == 0 {
+        set o["err"] = "DER 截断"
+        return o
+    }
+    if int(top["tag"]) != 48 {
+        set o["err"] = "SPKI 不是 SEQUENCE"
+        return o
+    }
+    var kids = _z_x5.der_kids(b, top)
+    if len(kids) < 2 {
+        set o["err"] = "SPKI 字段不足"
+        return o
+    }
+    var alg = _z_x5.der_kids(b, kids[0])
+    if len(alg) < 2 {
+        set o["err"] = "AlgorithmIdentifier 字段不足"
+        return o
+    }
+    if _z_x5.oid_text(b, alg[0]) != oid_ec_pubkey() {
+        set o["err"] = "不是 EC 公钥"
+        return o
+    }
+    var cid = curve_id_of(_z_x5.oid_text(b, alg[1]))
+    if cid == 0 {
+        set o["err"] = "不支持的曲线 " + _z_x5.oid_text(b, alg[1])
+        return o
+    }
+    if int(kids[1]["tag"]) != 3 {
+        set o["err"] = "公钥不是 BIT STRING"
+        return o
+    }
+    var cb = coord_bytes(cid)
+    var off = int(kids[1]["voff"]) + 1
+    var cnt = int(kids[1]["len"]) - 1
+    if cnt != cb * 2 + 1 {
+        set o["err"] = "公钥长度不是 " + str(cb * 2 + 1) + " 字节"
+        return o
+    }
+    if int(b[off]) != 4 {
+        set o["err"] = "不是未压缩点"
+        return o
+    }
+    set o["ok"] = 1
+    set o["curve"] = cid
+    set o["x_hex"] = _z_x5.hex_of(b, off + 1, cb)
+    set o["y_hex"] = _z_x5.hex_of(b, off + 1 + cb, cb)
+    return o
+}
+
+# DER 签名 -> { ok, r_hex, s_hex }（SEQUENCE{ INTEGER r, INTEGER s }）
+def parse_sig(sig_hex) {
+    var o = { "ok": 0, "r_hex": "", "s_hex": "" }
+    var b = _z_x5.hex_bytes(sig_hex)
+    var top = _z_x5.der_node(b, 0)
+    if int(top["ok"]) == 0 or int(top["tag"]) != 48 {
+        return o
+    }
+    var f = _z_x5.der_kids(b, top)
+    if len(f) < 2 {
+        return o
+    }
+    if int(f[0]["tag"]) != 2 or int(f[1]["tag"]) != 2 {
+        return o
+    }
+    set o["ok"] = 1
+    set o["r_hex"] = _z_x5.hex_of(b, f[0]["voff"], f[0]["len"])
+    set o["s_hex"] = _z_x5.hex_of(b, f[1]["voff"], f[1]["len"])
+    return o
+}
+
+# 摘要截断到 bitlen(n) 位：hex 版直接切字符
+def _trunc(hash_hex, n) {
+    var lim = div(_z_bn.bitlen(n), 4)
+    if len(hash_hex) > int(lim) {
+        return strcut(hash_hex, 0, int(lim))
+    }
+    return hash_hex
+}
+
+# ---------- 验签 ----------
+
+# curve + r/s + 公钥 + 摘要 -> 0/1
+def verify_rs(curve, hash_hex, r_hex, s_hex, qx_hex, qy_hex) {
+    var cid = int(curve)
+    var p = curve_p(cid)
+    var n = curve_n(cid)
+    var r = _z_bn.from_hex(r_hex)
+    var s = _z_bn.from_hex(s_hex)
+    if r <= 0 or s <= 0 {
+        return 0
+    }
+    if r >= n or s >= n {
+        return 0
+    }
+    var qx = _z_bn.from_hex(qx_hex)
+    var qy = _z_bn.from_hex(qy_hex)
+    # 公钥必须在曲线上：y^2 == x^3 - 3x + b (mod p)
+    var lhs = (qy * qy) % p
+    var rhs = (qx * qx * qx - 3 * qx + curve_b(cid)) % p
+    if lhs != rhs {
+        return 0
+    }
+    var z = _z_bn.from_hex(_trunc(hash_hex, n))
+    set z = z % n
+    var w = _z_bn.inv(s, n)
+    var u1 = _z_bn.mulmod(z, w, n)
+    var u2 = _z_bn.mulmod(r, w, n)
+    var G = [base_x(cid), base_y(cid), _z_bn.one()]
+    var Q = [qx, qy, _z_bn.one()]
+    var X = _mul2(G, u1, Q, u2, p)
+    if X[2] == 0 {
+        return 0
+    }
+    var ax = _affine_x(X, p)
+    if ax % n == r {
+        return 1
+    }
+    return 0
+}
+
+# 一步到位（对摘要）：SPKI + 摘要 + DER 签名（证书链走这个入口）
+def verify_spki_hash(spki_hex, hash_hex, sig_hex) {
+    var pub = parse_spki(spki_hex)
+    if int(pub["ok"]) == 0 {
+        return 0
+    }
+    var sg = parse_sig(sig_hex)
+    if int(sg["ok"]) == 0 {
+        return 0
+    }
+    return verify_rs(int(pub["curve"]), hash_hex, sg["r_hex"], sg["s_hex"], pub["x_hex"], pub["y_hex"])
+}
+
+# 一步到位：SPKI + 消息 + DER 签名
+def verify_spki_sha256(spki_hex, msg, sig_hex) {
+    return verify_spki_hash(spki_hex, _z_az.sha256_hex(msg), sig_hex)
+}
+
+export oid_ec_pubkey
+export oid_p256
+export oid_p384
+export curve_id_of
+export oid_of_curve
+export coord_bytes
+export curve_p
+export curve_n
+export curve_b
+export base_x
+export base_y
+export parse_spki
+export parse_sig
+export verify_rs
+export verify_spki_hash
+export verify_spki_sha256

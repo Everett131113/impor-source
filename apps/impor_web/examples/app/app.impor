@@ -1,0 +1,14 @@
+// app.impor —— 路由 + 挂载。整个应用就这么多"入口代码"
+
+def routes() {
+    return {
+        "/": page_list,
+        "/demo": page_demo,
+        "/about": page_about
+    }
+}
+
+var T0 = clock()
+after_render(lambda x: mark("首屏 1000 行", T0))
+title("Impor 前端 · 组件 / 状态 / 路由")
+mount_app("#app", routes())

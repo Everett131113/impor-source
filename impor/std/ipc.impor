@@ -22,10 +22,10 @@
 # - 单进程最多 8 条连接，单行上限 64KB。
 # - poll 是「查队列」，不阻塞读；超时最小粒度约 1ms。
 
-var __lib = nil
-var __ready = false
-var __shim = ""
-var __why = ""
+var __ipc_lib = nil
+var __ipc_ready = false
+var __ipc_shim = ""
+var __ipc_why = ""
 
 def _try(path) {
     var lib = nil
@@ -34,23 +34,23 @@ def _try(path) {
     try
         set lib = ffi_open(path)
     catch e
-        set __why = to_str(e.msg)
+        set __ipc_why = to_str(e.msg)
         return false
     if lib == nil {
         return false
     }
-    set __lib = lib
-    set __ready = true
-    set __shim = path
-    set __why = ""
+    set __ipc_lib = lib
+    set __ipc_ready = true
+    set __ipc_shim = path
+    set __ipc_why = ""
     return true
 }
 
 def _ensure() {
-    if __ready {
+    if __ipc_ready {
         return true
     }
-    if len(__shim) > 0 and _try(__shim) {
+    if len(__ipc_shim) > 0 and _try(__ipc_shim) {
         return true
     }
     var cands = [
@@ -70,16 +70,16 @@ def _ensure() {
     if _try(exedir() + "/../bindings/ipc/impor_bind_ipc.dll") {
         return true
     }
-    if __why == "" {
-        set __why = "没找到 impor_bind_ipc.dll；用 ipc.configure(路径) 显式指定"
+    if __ipc_why == "" {
+        set __ipc_why = "没找到 impor_bind_ipc.dll；用 ipc.configure(路径) 显式指定"
     }
     return false
 }
 
 export def configure(path) {
-    set __shim = to_str(path)
-    set __ready = false
-    return _try(__shim)
+    set __ipc_shim = to_str(path)
+    set __ipc_ready = false
+    return _try(__ipc_shim)
 }
 
 export def ready() {
@@ -87,14 +87,14 @@ export def ready() {
 }
 
 export def why() {
-    return __why
+    return __ipc_why
 }
 
 export def last_error() {
     if !_ensure() {
-        return __why
+        return __ipc_why
     }
-    return ffi_call(__lib, "impor_ipc_last_error",[], "cstr",[])
+    return ffi_call(__ipc_lib, "impor_ipc_last_error",[], "cstr",[])
 }
 
 # 创建服务端管道实例；返回句柄 id（>0），失败 <0。随后用 accept 等客户端连上来
@@ -102,7 +102,7 @@ export def serve(name, timeout_ms) {
     if !_ensure() {
         return - 1
     }
-    return ffi_call(__lib, "impor_ipc_serve",[to_str(name), int(timeout_ms)], "int",["cstr", "int"])
+    return ffi_call(__ipc_lib, "impor_ipc_serve",[to_str(name), int(timeout_ms)], "int",["cstr", "int"])
 }
 
 # 等客户端连到 serve 创建的管道；1 已连接，0 超时/没来，<0 错
@@ -110,7 +110,7 @@ export def accept(id, timeout_ms) {
     if !_ensure() {
         return - 1
     }
-    return ffi_call(__lib, "impor_ipc_accept",[int(id), int(timeout_ms)], "int",["int", "int"])
+    return ffi_call(__ipc_lib, "impor_ipc_accept",[int(id), int(timeout_ms)], "int",["int", "int"])
 }
 
 # 连上宿主侧的同名管道服务端；返回连接 id（>0），失败 <0
@@ -118,63 +118,63 @@ export def open(name, timeout_ms) {
     if !_ensure() {
         return - 1
     }
-    return ffi_call(__lib, "impor_ipc_open",[to_str(name), int(timeout_ms)], "int",["cstr", "int"])
+    return ffi_call(__ipc_lib, "impor_ipc_open",[to_str(name), int(timeout_ms)], "int",["cstr", "int"])
 }
 
 export def write_text(conn, text) {
     if !_ensure() {
         return - 1
     }
-    return ffi_call(__lib, "impor_ipc_write",[conn, to_str(text)], "int",["int", "cstr"])
+    return ffi_call(__ipc_lib, "impor_ipc_write",[conn, to_str(text)], "int",["int", "cstr"])
 }
 
 export def write_line(conn, text) {
     if !_ensure() {
         return - 1
     }
-    return ffi_call(__lib, "impor_ipc_write_line",[conn, to_str(text)], "int",["int", "cstr"])
+    return ffi_call(__ipc_lib, "impor_ipc_write_line",[conn, to_str(text)], "int",["int", "cstr"])
 }
 
 export def poll(conn, timeout_ms) {
     if !_ensure() {
         return - 1
     }
-    return ffi_call(__lib, "impor_ipc_poll",[conn, timeout_ms], "int",["int", "int"])
+    return ffi_call(__ipc_lib, "impor_ipc_poll",[conn, timeout_ms], "int",["int", "int"])
 }
 
 export def line(conn) {
     if !_ensure() {
         return ""
     }
-    return ffi_call(__lib, "impor_ipc_line",[conn], "cstr",["int"])
+    return ffi_call(__ipc_lib, "impor_ipc_line",[conn], "cstr",["int"])
 }
 
 export def lines(conn) {
     if !_ensure() {
         return 0
     }
-    return ffi_call(__lib, "impor_ipc_lines",[conn], "int",["int"])
+    return ffi_call(__ipc_lib, "impor_ipc_lines",[conn], "int",["int"])
 }
 
 export def closed(conn) {
     if !_ensure() {
         return true
     }
-    return ffi_call(__lib, "impor_ipc_closed",[conn], "int",["int"]) == 1
+    return ffi_call(__ipc_lib, "impor_ipc_closed",[conn], "int",["int"]) == 1
 }
 
 export def close(conn) {
     if !_ensure() {
         return 0
     }
-    return ffi_call(__lib, "impor_ipc_close",[conn], "int",["int"])
+    return ffi_call(__ipc_lib, "impor_ipc_close",[conn], "int",["int"])
 }
 
 export def close_all() {
     if !_ensure() {
         return 0
     }
-    return ffi_call(__lib, "impor_ipc_close_all",[], "int",[])
+    return ffi_call(__ipc_lib, "impor_ipc_close_all",[], "int",[])
 }
 
 export configure

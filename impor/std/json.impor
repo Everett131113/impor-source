@@ -20,11 +20,16 @@ def stringify(value) {
 
 def try_parse(text) {
     // 解析失败返回 null，不抛异常；调用方必须显式判空。
+    // 注意：不能写 `try { return json_decode(text) }` —— Impor 5.17.0 里
+    // 「try 块内 return 一个容器」会把堆搞坏（_lab/try2.impor 实测 5000 次崩 0xC0000005）。
+    // 先接住、出 try 再返回是安全的形状。
+    var v = null
     try {
-        return json_decode(text)
+        set v = json_decode(text)
     } catch e {
         return null
     }
+    return v
 }
 
 def is_valid(text) {

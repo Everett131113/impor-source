@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Impor 零依赖后端 · 控制台</title>
+<style>
+  :root{
+    --bg:#0b1020; --card:#141a2e; --line:#243050; --txt:#e8ecf8; --dim:#93a1c4;
+    --acc:#5b8cff; --acc2:#38d6a6; --bad:#ff6b81;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font:15px/1.6 "Segoe UI","Microsoft YaHei",system-ui,sans-serif;color:var(--txt);
+       background:radial-gradient(1200px 600px at 10% -10%,#1c2a55 0%,transparent 60%),
+                  radial-gradient(900px 500px at 100% 0%,#1a3d38 0%,transparent 55%),var(--bg);
+       min-height:100vh}
+  header{padding:28px 32px 8px}
+  h1{margin:0;font-size:22px;letter-spacing:.5px}
+  h1 span{color:var(--acc2)}
+  .sub{color:var(--dim);font-size:13px;margin-top:6px}
+  .wrap{display:grid;grid-template-columns:360px 1fr;gap:18px;padding:18px 32px 40px}
+  @media (max-width:860px){.wrap{grid-template-columns:1fr}}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px}
+  label{display:block;font-size:12px;color:var(--dim);margin:10px 0 4px}
+  input,textarea{width:100%;padding:9px 11px;border-radius:9px;border:1px solid var(--line);
+       background:#0e1424;color:var(--txt);font:inherit;outline:none}
+  input:focus,textarea:focus{border-color:var(--acc)}
+  button{cursor:pointer;border:0;border-radius:9px;padding:9px 14px;font:inherit;font-weight:600;color:#08101f;
+       background:linear-gradient(135deg,var(--acc),var(--acc2));margin-top:12px}
+  button.ghost{background:#1b2340;color:var(--txt);border:1px solid var(--line);font-weight:500}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .badge{font-size:12px;padding:2px 8px;border-radius:999px;background:#1b2340;color:var(--dim)}
+  .badge.on{background:#133a2c;color:var(--acc2)}
+  .note{border:1px solid var(--line);border-radius:11px;padding:12px;margin-bottom:10px;background:#101728}
+  .note h3{margin:0 0 4px;font-size:15px}
+  .note p{margin:0;color:var(--dim);font-size:13px;white-space:pre-wrap}
+  .note .meta{font-size:11px;color:#5d6b8f;margin-top:8px}
+  pre{margin:0;white-space:pre-wrap;word-break:break-all;font:12px/1.55 Consolas,monospace;color:#a9c1ff}
+  .kbd{font:12px Consolas,monospace;background:#0e1424;border:1px solid var(--line);padding:1px 6px;border-radius:6px;color:var(--dim)}
+  .err{color:var(--bad);font-size:13px;margin-top:8px;min-height:18px}
+</style>
+</head>
+<body>
+<header>
+  <h1>Impor <span>零依赖后端</span> · 控制台</h1>
+  <div class="sub">这个页面和它背后的 API，全由一个 Impor 编译出的 exe 提供；没有 nginx、没有 Python、没有 SQLite DLL。</div>
+</header>
+
+<div class="wrap">
+  <section class="card">
+    <div class="row"><b>账号</b><span id="who" class="badge">未登录</span></div>
+    <label>用户名</label><input id="u" value="everett" autocomplete="username">
+    <label>口令（≥6 位）</label><input id="p" type="password" value="impor123" autocomplete="current-password">
+    <div class="row">
+      <button onclick="doRegister()">注册</button>
+      <button class="ghost" onclick="doLogin()">登录</button>
+      <button class="ghost" onclick="doMe()">我是谁</button>
+    </div>
+    <div id="msg" class="err"></div>
+    <label>token（登录后自动填入）</label>
+    <textarea id="tk" rows="3" placeholder="Bearer token 会出现在这里"></textarea>
+  </section>
+
+  <section class="card">
+    <div class="row"><b>我的笔记</b><span id="cnt" class="badge">0 条</span>
+      <button class="ghost" style="margin-left:auto" onclick="loadNotes()">刷新</button>
+    </div>
+    <label>标题</label><input id="t" placeholder="例如：今天把后端跑起来了">
+    <label>正文</label><textarea id="b" rows="3" placeholder="随手记点什么"></textarea>
+    <button onclick="addNote()">新增一条</button>
+    <div id="list" style="margin-top:16px"></div>
+    <details style="margin-top:14px">
+      <summary class="kbd">看最近一次原始响应</summary>
+      <pre id="raw" style="margin-top:8px"></pre>
+    </details>
+  </section>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let token = "";
+function msg(t, bad){ $("msg").textContent = t || ""; $("msg").style.color = bad ? "var(--bad)" : "var(--acc2)"; }
+async function call(method, path, body){
+  const headers = { "Content-Type": "application/json" };
+  if (token) headers["Authorization"] = "Bearer " + token;
+  const res = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch(e) { data = text; }
+  $("raw").textContent = method + " " + path + " → " + res.status + "\n" + (text || "(空)");
+  if (!res.ok) throw new Error((data && data.error && data.error.message) || ("HTTP " + res.status));
+  return data;
+}
+async function doRegister(){
+  try { const d = await call("POST","/api/register",{username:$("u").value,password:$("p").value}); msg("注册成功，id=" + d.id); }
+  catch(e){ msg(e.message, true); }
+}
+async function doLogin(){
+  try { const d = await call("POST","/api/login",{username:$("u").value,password:$("p").value});
+        token = d.token; $("tk").value = token; $("who").textContent = "已登录 uid=" + d.uid; $("who").className="badge on";
+        msg("登录成功，token 有效期 " + d.expires_in + " 秒"); loadNotes(); }
+  catch(e){ msg(e.message, true); }
+}
+async function doMe(){
+  try { const d = await call("GET","/api/me"); msg("当前用户：" + d.username + "（" + d.role + "）"); }
+  catch(e){ msg(e.message, true); }
+}
+async function loadNotes(){
+  try { const d = await call("GET","/api/notes?limit=20&offset=0");
+        $("cnt").textContent = d.total + " 条";
+        $("list").innerHTML = d.items.map(n =>
+          `<div class="note"><h3>${esc(n.title)}</h3><p>${esc(n.body||"")}</p>
+           <div class="meta">id=${n.id} · rev=${n._rev} · ${esc(n._updated||"")}
+           <a href="#" onclick="delNote(${n.id});return false" style="color:var(--bad);margin-left:8px">删除</a></div></div>`
+        ).join("") || `<div class="badge">还没有笔记，写一条试试</div>`;
+  } catch(e){ msg(e.message, true); }
+}
+async function addNote(){
+  try { await call("POST","/api/notes",{title:$("t").value||"随手一条",body:$("b").value}); $("t").value=""; $("b").value=""; msg("已新增"); loadNotes(); }
+  catch(e){ msg(e.message, true); }
+}
+async function delNote(id){
+  try { await call("DELETE","/api/notes/" + id); msg("已删除 id=" + id); loadNotes(); }
+  catch(e){ msg(e.message, true); }
+}
+function esc(s){ return String(s||"").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+</script>
+</body>
+</html>

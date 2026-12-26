@@ -1,0 +1,75 @@
+// ui.impor —— 组件库：参数进、节点出，都是普通函数
+// 想在别处复用，就把文件加进 manifest.json 的 srcs 里
+
+def nav_bar() {
+    var path = here()
+    var links = [["/", "列表"], ["/demo", "组件"], ["/about", "说明"]]
+    var nodes = []
+    for pair in links {
+        var cls = "nav-a"
+        if path == pair[0] {
+            set cls = "nav-a on"
+        }
+        arrappend(nodes, h("a", {"class": cls, "href": "#" + pair[0]}, [txt(pair[1])]))
+    }
+    return h("header", {"class": "top"}, [
+        h("div", {"class": "brand"}, [
+            h("div", {"class": "mark"}, []),
+            txt("Impor"),
+            h("span", {"class": "v"}, [txt("web")])
+        ]),
+        h("nav", {"class": "nav"}, nodes),
+        h("div", {"class": "right"}, [txt("组件 · 状态 · 路由 · 0 依赖")])
+    ])
+}
+
+def shell(inner) {
+    return h("div", {"class": "app"}, [nav_bar(), inner])
+}
+
+def card(title, kids) {
+    return h("section", {"class": "card"}, [
+        h("h2", {}, [txt(title)]),
+        h("div", {"class": "dim"}, []),
+        kids
+    ])
+}
+
+def btn(label, on_click, cls) {
+    var c = "btn"
+    if cls != "" {
+        set c = "btn " + cls
+    }
+    return h("button", {"class": c, "onclick": on_click}, [txt(label)])
+}
+
+def pill(s, tone) {
+    return h("span", {"class": "pill " + tone}, [txt(s)])
+}
+
+def page_head(title, sub) {
+    return h("div", {"class": "head"}, [
+        h("h1", {}, [txt(title)]),
+        h("p", {"class": "sub"}, [txt(sub)])
+    ])
+}
+
+def row_item(it) {
+    var cls = "row"
+    var kids = []
+    if it["done"] {
+        set cls = "row done"
+    }
+    arrappend(kids, h("span", {"class": "rid"}, [txt(it["id"])]))
+    arrappend(kids, h("span", {"class": "rtext"}, [txt(it["text"])]))
+    if it["done"] {
+        arrappend(kids, h("span", {"class": "tag ok"}, [txt("完成")]))
+    } else {
+        arrappend(kids, h("span", {"class": "tag"}, [txt("未完成")]))
+    }
+    arrappend(kids, h("button", {
+        "class": "mini",
+        "onclick": lambda e: timed("切换一行", lambda y: toggle(it["id"]))
+    }, [txt("切换")]))
+    return h("div", {"class": cls, "key": it["id"]}, kids)
+}

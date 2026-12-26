@@ -34,6 +34,7 @@ from .editor_pane import EditorPane
 from .editor_groups import EditorGroupsMixin
 from .editor_panels import PanelsMixin
 from .editor_runtime import RuntimeMixin
+from .editor_idle import IdleModeMixin
 import tkinter.font as tkfont
 from tkinter import ttk, filedialog, messagebox
 
@@ -492,7 +493,7 @@ from .editor_widgets import (
 # ---------------- 主应用 ----------------
 
 
-class App(EditorGroupsMixin, PanelsMixin, RuntimeMixin):
+class App(IdleModeMixin, EditorGroupsMixin, PanelsMixin, RuntimeMixin):
     def __init__(self, root):
         enable_dpi_awareness()
         i18n.install_tk()
@@ -1170,6 +1171,9 @@ class App(EditorGroupsMixin, PanelsMixin, RuntimeMixin):
                                         kind="success", width=90)
         self.btn_build = self.tb_left.add("\u26a1 构建", command=self.build_exe,
                                           kind="primary", width=90)
+        # IDLE 模式：切成 IDLE 那种「提示符 + 编辑窗」，用的是同一个 Studio
+        self.btn_idle = self.tb_left.add("IDLE 模式", command=self.toggle_idle_mode,
+                                         kind="ghost", width=86)
 
         right = tk.Frame(bar, bg=THEME["titlebar"])
         right.pack(side=tk.RIGHT, padx=12)
@@ -1231,6 +1235,11 @@ class App(EditorGroupsMixin, PanelsMixin, RuntimeMixin):
             self._save_config()
         except Exception:
             pass
+        # IDLE 面板的 Shell 跟着一起缩放，别一个大一个小
+        try:
+            self.idle_refresh_font()
+        except Exception as exc:
+            note_swallowed("editor.font.idle", exc)
         try:
             self.toast("字号 %d" % size, "ok")
         except Exception:
@@ -6118,8 +6127,8 @@ class App(EditorGroupsMixin, PanelsMixin, RuntimeMixin):
                 return
             latest = str(data.get("version") or "")
             try:
-                cur = tuple(int(x) for x in __version__.split("."))
-                new = tuple(int(x) for x in latest.split("."))
+                cur = tuple(int(x) for x in __version__.split("-")[0].split("."))
+                new = tuple(int(x) for x in latest.split("-")[0].split("."))
             except Exception:
                 return
             if new <= cur:
@@ -6188,12 +6197,17 @@ class App(EditorGroupsMixin, PanelsMixin, RuntimeMixin):
             return
         latest = str(data.get("version") or __version__)
         try:
-            cur = tuple(int(x) for x in __version__.split("."))
-            new = tuple(int(x) for x in latest.split("."))
+            cur = tuple(int(x) for x in __version__.split("-")[0].split("."))
+            new = tuple(int(x) for x in latest.split("-")[0].split("."))
         except Exception:
             cur = new = (0,)
         if new <= cur:
             self.toast(f"已是最新版本 {__version__}")
+            return
+        # 5.18：清单里显式写 published: false 时，说明这一版只是本地开发版。
+        # 之前这里会一路走到「找不到安装包」的报错对话框——明明没发布，却说更新失败。
+        if data.get("published") is False:
+            self.toast(f"{latest} 尚未发布安装包（{data.get('channel') or 'alpha'} 通道），无需更新")
             return
         minv = str(data.get("min_version") or "")
         if minv:
@@ -6241,7 +6255,14 @@ class App(EditorGroupsMixin, PanelsMixin, RuntimeMixin):
                         return
                 os.replace(part, target)
             if not os.path.isfile(target):
-                messagebox.showerror("更新失败", "找不到安装包：\n" + target, parent=self.root)
+                # 5.18：把"没发布"和"下载坏了"分开说。清单里 url 为空 = 这一版没发布安装包，
+                # 不是更新失败，别让用户以为是自己的系统出了问题。
+                if not data.get("url"):
+                    messagebox.showinfo("尚未发布",
+                                        f"{latest} 这一版没有发布安装包（清单里 url 为空）。\n"
+                                        "当前为本地开发版，无需更新。", parent=self.root)
+                else:
+                    messagebox.showerror("更新失败", "下载后仍找不到安装包：\n" + target, parent=self.root)
                 return
             try:
                 import subprocess
@@ -6744,6 +6765,7 @@ class App(EditorGroupsMixin, PanelsMixin, RuntimeMixin):
         bind("<Control-k>", lambda e: self._hover_symbol())
         bind("<Control-Shift-space>", lambda e: self.signature_help())
         bind("<Control-Shift-E>", lambda e: self.toggle_sidebar())
+        bind("<Control-Alt-i>", lambda e: self.toggle_idle_mode())
         bind("<Control-p>", lambda e: self.quick_open())
         bind("<Control-Shift-F>", lambda e: self.global_search())
         bind("<Control-Shift-H>", lambda e: self.project_replace())
@@ -6956,6 +6978,11 @@ class App(EditorGroupsMixin, PanelsMixin, RuntimeMixin):
             except Exception:
                 pass
         self._refresh_plugin_ui()
+        # IDLE 面板跟着主题一起换色（没开 IDLE 时内部直接返回）
+        try:
+            self.idle_restyle()
+        except Exception as exc:
+            note_swallowed("editor.theme.idle", exc)
         self.toast("主题：" + {"light": "浅色", "hc": "高对比"}.get(self.theme_name, "深色"))
 
     def toggle_sidebar(self):

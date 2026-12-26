@@ -1,0 +1,25 @@
+# 由 impor pkg lock 生成，勿手改。
+
+[package."argkit"]
+version = "1.0.0"
+sha256 = "802db4afaca204bfaedcc15855e70ab2e2d4b3355a710a5af41d3c48b92b6833"
+
+[package."demo_lib"]
+version = "1.0.0"
+sha256 = "81a880d0eba85c4979868d7f1c882ca6e312c86e651acf0789f880a033ca4711"
+
+[package."filekit"]
+version = "1.0.0"
+sha256 = "8fbe9764ec57d82ff4f2dfbc087077b12401c131083fbe8734c07b31313f25dc"
+
+[package."py"]
+version = "0"
+sha256 = "b96a5c5a4a74074b18027cf962a326e2f9946044031e50a3cd19f4112ddc94c2"
+
+[package."std"]
+version = "0"
+sha256 = "64a32666145636dd421db404a0f74a4f6f493e5686589e72a897ff7655991758"
+
+[package."webkit"]
+version = "1.0.0"
+sha256 = "6534a8a96373d109ef88fd65333dc05c935705f5dcc58233cdd0b61c4806794d"

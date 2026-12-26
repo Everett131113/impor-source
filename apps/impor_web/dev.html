@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>impor dev</title>
+<style>
+:root{--bg:#0e1014;--panel:#151922;--line:#232a36;--txt:#e9edf5;--dim:#8b95a7;--acc:#5b8cff;--err:#ff6b7d;--ok:#35d07f}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{background:var(--bg);color:var(--txt);font:15px/1.6 "Segoe UI","Microsoft YaHei",system-ui,sans-serif;padding-top:34px}
+.devbar{position:fixed;left:0;right:0;top:0;height:34px;display:flex;align-items:center;gap:16px;
+  padding:0 16px;background:#0b0e13;border-bottom:1px solid var(--line);
+  font:12px/1 ui-monospace,Consolas,monospace;color:var(--dim);z-index:99}
+.devbar b{color:var(--txt);font-weight:600}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--ok);display:inline-block;margin-right:6px}
+.dot.bad{background:var(--err)}
+#err{display:none;margin:0;padding:14px 18px;background:#2a1518;border-bottom:1px solid #5c2530;
+  color:#ffb3bd;white-space:pre-wrap;font:13px/1.6 ui-monospace,Consolas,monospace}
+#err b{color:#ff8494}
+#impor-console{display:none}
+#impor-console.has{margin:20px auto;max-width:1080px;padding:12px 16px;border:1px dashed var(--line);
+  border-radius:12px;font:12.5px/1.55 ui-monospace,Consolas,monospace;color:var(--dim);white-space:pre-wrap}
+#impor-console .ln::before{content:"› ";color:var(--acc)}
+</style>
+</head>
+<body>
+<div class="devbar">
+  <span><span class="dot" id="dot"></span>impor dev</span>
+  <span>编译 <b id="ms">–</b> ms</span>
+  <span>DOM <b id="dom">–</b> 次</span>
+  <span id="st">就绪</span>
+  <span style="margin-left:auto;color:#5c6473">改 .impor 存盘，页面自动刷新</span>
+</div>
+<div id="err"></div>
+<div id="host"></div>
+<div id="impor-console"></div>
+
+<script src="/impor_rt.js"></script>
+<script src="/imporc.js"></script>
+<script>
+(function () {
+  var box = document.getElementById("err");
+  var host = document.getElementById("host");
+  var dot = document.getElementById("dot");
+  var st = document.getElementById("st");
+  var SRC = "";
+
+  function pull(url) {
+    return fetch(url + "?t=" + Date.now(), { cache: "no-store" }).then(function (r) {
+      if (!r.ok) throw new Error(url + " → HTTP " + r.status);
+      return r.text();
+    });
+  }
+  function fileMap(text) {
+    var ls = text.split("\n"), out = [];
+    for (var i = 0; i < ls.length; i++) {
+      var m = /^\/\/@@file\s+(.+?)\s*$/.exec(ls[i]);
+      if (m) out.push({ file: m[1], start: i + 1 });
+    }
+    return out;
+  }
+  var FM = [];
+  function at(line) {
+    if (typeof line !== "number" || !isFinite(line) || line <= 0) return "（无行号）";
+    var best = null;
+    for (var i = 0; i < FM.length; i++) if (FM[i].start <= line) best = FM[i];
+    if (!best) return "合并后第 " + line + " 行";
+    return best.file + ":" + (line - best.start);
+  }
+  function bad(title, lines) {
+    box.style.display = "block";
+    box.innerHTML = "<b>" + title + "</b>\n" + lines.join("\n");
+    dot.className = "dot bad";
+    st.textContent = "有错";
+    st.style.color = "#ff6b7d";
+  }
+
+  function boot() {
+    Promise.all([pull("/bundle"), pull("/body.html")]).then(function (res) {
+      SRC = res[0];
+      host.innerHTML = res[1];
+      FM = fileMap(SRC);
+
+      var t0 = performance.now();
+      var out;
+      try { out = ImporCompiler.compile(SRC); }
+      catch (e) { bad("编译器崩了", [String(e && e.message || e)]); return; }
+      var cms = performance.now() - t0;
+      document.getElementById("ms").textContent = cms.toFixed(1);
+
+      if (out.errors.length) {
+        bad("编译没过（" + out.errors.length + " 条）", out.errors.map(function (e) { return at(e.line) + "  " + e.msg; }));
+        return;
+      }
+
+      function jsLine(stack) {
+        var m = /<anonymous>:(\d+):\d+/.exec(String(stack || ""));
+        return m ? parseInt(m[1], 10) : 0;
+      }
+      function toImpor(gl) {
+        var best = 0;
+        for (var i = 0; i < out.map.length; i++) if (out.map[i].g <= gl) best = out.map[i].s;
+        return best;
+      }
+      window.__impor_report = function (e) {
+        var gl = jsLine(e && e.stack);
+        var sl = gl ? toImpor(gl) : 0;
+        var msg = (e && e.msg) ? e.msg : (e && e.message ? e.message : String(e));
+        var lines = [(sl ? at(sl) : "位置不明") + "  " + msg];
+        var frames = String((e && e.stack) || "").split("\n").slice(1, 5);
+        lines = lines.concat(frames.map(function (s) { return "    " + s.trim(); }));
+        bad("运行时出错", lines);
+        if (window.console) console.error(e);
+      };
+
+      try { new Function(out.js)(); }
+      catch (e) { window.__impor_report(e); }
+
+      setTimeout(function () {
+        var d = document.getElementById("dom");
+        if (d && window.__i) d.textContent = String(window.__i.ops_total());
+      }, 300);
+    }).catch(function (e) {
+      bad("拉不到源码", [String(e && e.message || e), "确认 dev_server 在跑，且项目目录里有 manifest.json 或 app.impor"]);
+    });
+  }
+
+  /* 存盘即刷新：每 0.9 秒比对一次源码 */
+  setInterval(function () {
+    if (!SRC) return;
+    pull("/bundle").then(function (now) {
+      if (now !== SRC) {
+        st.textContent = "源码变了，刷新中…";
+        location.reload();
+      }
+    }).catch(function () { });
+  }, 900);
+
+  boot();
+})();
+</script>
+</body>
+</html>

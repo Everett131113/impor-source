@@ -1,0 +1,46 @@
+// app.impor —— 入口：载入、挂载、全局快捷键
+//
+// 键位识别放在 body.html 的桥脚本里（原生 JS 判 ctrlKey 最可靠），
+// 它只把 Ctrl+S / Ctrl+Z / Ctrl+P 翻译成 impor_cmd 事件，
+// 真正的保存、撤销、打印仍然走这里的 Impor 函数。
+
+def on_cmd(e) {
+    var k = e.detail
+    if k == "s" {
+        save_all("手动")
+        return
+    }
+    if k == "z" {
+        undo()
+        return
+    }
+    if k == "p" {
+        do_print()
+        return
+    }
+    if k == "b" {
+        inline_cmd("bold")
+        return
+    }
+    if k == "i" {
+        inline_cmd("italic")
+        return
+    }
+    if k == "u" {
+        inline_cmd("underline")
+    }
+}
+
+def routes() {
+    return {
+        "/": page_editor
+    }
+}
+
+load_all()
+title("ImporOffice")
+on_doc("impor_cmd", on_cmd)
+on_doc("impor_img", on_img_ready)
+mount_app("#app", routes())
+chrome_tick(0)
+print("ImporOffice 已启动，共 " + str(len(val(docs))) + " 篇文档")

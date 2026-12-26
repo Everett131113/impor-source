@@ -1,0 +1,464 @@
+# 官方源网页生成器：把 index.txt + names.txt 生成一个静态页
+#
+# 为什么用 Impor 写：这个页面是"生态的门面"，如果它得靠 Node/npm 构建，
+# 那 Impor 说自己能当前端就还是空话。这里只 import 自家的 webkit + filekit，
+# 跑一次生成 dist/registry/index.html，跟着源一起托管在 GitHub Pages 上。
+# 没有运行时依赖、没有构建缓存、没有 JS 框架：浏览器拿到的就是最终 HTML。
+#
+# 用法：impor run tools/registry_site/build.impor     （在 SDK 根目录跑）
+#
+# 一条血泪教训（2026-12-20 实测）：`impor run` 走 C/tcc 后端，下面这些内建
+# 在这个后端根本不存在，调用会报 E1099：
+#     say / f_split / f_strip / f_startswith / replace
+# 而且"函数返回列表"会生成 rt_gc_add_root(…) 的调用，C 后端链接时直接报
+# `implicit declaration of function 'rt_gc_add_root'`。
+# 还有一个：not has_pre(x) 在 C 后端恒为真（not 对函数返回值失效），必须写成 has_pre(x) == 0。
+
+import webkit as wk
+import filekit as fk
+
+# 前缀判断：不用 f_startswith（native64 才有），切片比较在 C 后端可靠
+def has_pre(s, pre)
+    if len(s) < len(pre)
+        return 0
+    if s[0:len(pre)] == pre
+        return 1
+    return 0
+
+# 去掉行尾的 \r（Windows 换行；切片下界写法在 C 后端可用）
+def strip_cr(s)
+    var n = len(s)
+    if n > 0
+        if s[n - 1:n] == "\r"
+            return s[0:n - 1]
+    return s
+
+# 在 names.txt 里找「包名 · 一句话说明」，返回说明；找不到返回空串
+def find_desc(nm, nt)
+    var pre = nm + " · "
+    var n = len(nt)
+    var i = 0
+    var cur = ""
+    var got = ""
+    var done = 0
+    while i < n
+        var ch = nt[i:i + 1]
+        if ch == "\n"
+            set cur = strip_cr(cur)
+            if done == 0
+                if has_pre(cur, pre)
+                    set got = cur[len(pre):len(cur)]
+                    set done = 1
+            set cur = ""
+        else
+            set cur = cur + ch
+        set i = i + 1
+    return got
+
+# "string,text,format" → 每个标签一个药丸；空串给空串。
+# 不用 f_split（C 后端没有），手写一遍扫描；html_escape 逐段做。
+def tag_pills(s)
+    var out = ""
+    var cur = ""
+    var n = len(s)
+    var i = 0
+    while i < n
+        var ch = s[i:i + 1]
+        if ch == ","
+            if len(cur) > 0
+                set out = out + "<span class=\"tg\">" + wk.html_escape(cur) + "</span>"
+            set cur = ""
+        else
+            set cur = cur + ch
+        set i = i + 1
+    if len(cur) > 0
+        set out = out + "<span class=\"tg\">" + wk.html_escape(cur) + "</span>"
+    return out
+
+# "jsonx@>=0.1.0,datex" → <code>jsonx@&gt;=0.1.0</code>、<code>datex</code>；空串给空串
+def dep_text(s)
+    var out = ""
+    var cur = ""
+    var n = len(s)
+    var i = 0
+    var k = 0
+    while i < n
+        var ch = s[i:i + 1]
+        if ch == ","
+            if len(cur) > 0
+                if k > 0
+                    set out = out + "、"
+                set out = out + "<code>" + wk.html_escape(cur) + "</code>"
+                set k = k + 1
+            set cur = ""
+        else
+            set cur = cur + ch
+        set i = i + 1
+    if len(cur) > 0
+        if k > 0
+            set out = out + "、"
+        set out = out + "<code>" + wk.html_escape(cur) + "</code>"
+    return out
+
+var reg = "dist/registry"
+var inr = "tools/registry_site"
+
+# 数据源直接用 pkg 生成的那份 7 列真索引（dist/registry/index.txt）：
+# 不再另存一份手抄的 4 列副本。两处索引一旦分叉，页面说的就是假话。
+var txt = fileread(fk.join(reg, "index.txt"))
+var ntxt = ""
+if fileexists(fk.join(inr, "names.txt"))
+    set ntxt = fileread(fk.join(inr, "names.txt"))
+
+var cards = ""
+var tbl = ""
+var count = 0
+var n = len(txt)
+var i = 0
+var cur = ""
+var col = 0
+var nm = ""
+var ver = ""
+var sha = ""
+var zp = ""
+var ds = ""
+var snm = ""
+var sds = ""
+var sver = ""
+var ssha = ""
+var szp = ""
+var sz = 0
+var sexp = ""
+var ln = ""
+var lsz = 0
+var yank = ""
+var dep = ""
+var tag = ""
+var stags = ""
+var sdeps = ""
+var synk = ""
+
+while i < n
+    var ch = txt[i:i + 1]
+    if ch == "\n"
+        set cur = strip_cr(cur)
+        # 注意：不能用 len(cur) > 0 判断"这行有内容"——索引是 7 列，
+        # 最后一个「标签」段可以为空（argkit 等 4 个包就是），那样整行会被吞掉。
+        if col > 0
+            # 注释行要按整行的第一段判断（不是最后一段，那是路径）
+            if has_pre(nm, "#") == 0
+                if col == 6
+                    set tag = cur
+                    set ds = find_desc(nm, ntxt)
+                    if len(ds) == 0
+                        set ds = "（源上还没写说明）"
+                    set snm = wk.html_escape(nm)
+                    set sds = wk.html_escape(ds)
+                    set sver = wk.html_escape(ver)
+                    set ssha = wk.html_escape(sha[0:12])
+                    set szp = wk.html_escape(zp)
+                    set sz = filesize(fk.join(reg, zp))
+                    set stags = tag_pills(tag)
+                    set sdeps = dep_text(dep)
+                    set synk = wk.html_escape(yank)
+                    set cards = cards + "<article class=\"card\" data-n=\"" + snm + "\" data-d=\"" + sds + "\" data-t=\"" + wk.html_escape(tag) + "\">\n"
+                    set cards = cards + "  <div class=\"hd\"><a class=\"nm\" href=\"pkg/" + snm + ".html\">" + snm + "<span class=\"arw\">›</span></a><span class=\"ver\">v" + sver + "</span></div>\n"
+                    set cards = cards + "  <p class=\"ds\">" + sds + "</p>\n"
+                    if len(stags) > 0
+                        set cards = cards + "  <div class=\"tgs\">" + stags + "</div>\n"
+                    if len(yank) > 0
+                        set cards = cards + "  <p class=\"dep\">已弃用：" + synk + "</p>\n"
+                    set cards = cards + "  <button class=\"cp\" data-cmd=\"impor pkg install " + snm + "\">impor pkg install " + snm + "</button>\n"
+                    set cards = cards + "  <div class=\"ft\"><a href=\"" + szp + "\">下载 zip</a><span class=\"sha\">" + to_str(sz) + " B · " + ssha + "…</span></div>\n"
+                    set cards = cards + "</article>\n"
+                    set tbl = tbl + nm + "|" + ver + "|" + sha + "|" + zp + "|" + to_str(sz) + "|" + ds + "|" + stags + "|" + sdeps + "|" + yank + "\n"
+                    set count = count + 1
+        set cur = ""
+        set col = 0
+        set nm = ""
+        set ver = ""
+        set sha = ""
+        set zp = ""
+        set yank = ""
+        set dep = ""
+        set tag = ""
+    else
+        if ch == "|"
+            if col == 0
+                set nm = cur
+            else
+                if col == 1
+                    set ver = cur
+                else
+                    if col == 2
+                        set sha = cur
+                    else
+                        if col == 3
+                            set zp = cur
+                        else
+                            if col == 4
+                                set yank = cur
+                            else
+                                if col == 5
+                                    set dep = cur
+            set cur = ""
+            set col = col + 1
+        else
+            set cur = cur + ch
+    set i = i + 1
+
+var css = ""
+
+set css = css + ":root{--bg:#0e1116;--card:#171c24;--line:#242c38;--fg:#e6edf3;--dim:#8b949e;--ac:#4ea1ff;--ok:#3fb950}"
+set css = css + "*{box-sizing:border-box}"
+set css = css + "body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.6 system-ui,-apple-system,'Segoe UI',sans-serif}"
+set css = css + "header{padding:44px 24px 24px;max-width:1120px;margin:0 auto}"
+set css = css + "h1{margin:0 0 8px;font-size:26px;letter-spacing:.5px}"
+set css = css + ".sub{color:var(--dim);margin:0 0 18px}"
+set css = css + ".src{display:inline-block;background:#0b0f14;border:1px solid var(--line);border-radius:6px;padding:4px 10px;color:var(--ac);font:13px/1.5 ui-monospace,Consolas,monospace;text-decoration:none}"
+set css = css + ".bar{max-width:1120px;margin:0 auto 18px;padding:0 24px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}"
+set css = css + "input[type=search]{flex:1;min-width:240px;background:#0b0f14;border:1px solid var(--line);color:var(--fg);border-radius:8px;padding:10px 12px;font-size:14px;outline:none}"
+set css = css + "input[type=search]:focus{border-color:var(--ac)}"
+set css = css + ".n{color:var(--dim);font-size:13px}"
+set css = css + "main{max-width:1120px;margin:0 auto;padding:0 24px 64px;display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:14px}"
+set css = css + ".card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px 16px 12px}"
+set css = css + ".hd{display:flex;align-items:baseline;gap:8px;justify-content:space-between}"
+set css = css + ".nm{font:600 16px/1.4 ui-monospace,Consolas,monospace;color:var(--fg)}"
+set css = css + ".ver{font-size:12px;color:var(--ok);border:1px solid #1f3a24;background:#0f1712;border-radius:20px;padding:1px 9px}"
+set css = css + ".ds{margin:8px 0 12px;color:var(--dim);min-height:44px}"
+set css = css + ".cp{width:100%;text-align:left;background:#0b0f14;border:1px solid var(--line);color:var(--ac);border-radius:7px;padding:8px 10px;font:13px/1.4 ui-monospace,Consolas,monospace;cursor:pointer}"
+set css = css + ".cp:hover{border-color:var(--ac)}"
+set css = css + ".cp:active{background:#0d1620}"
+set css = css + ".ft{display:flex;justify-content:space-between;margin-top:10px;font-size:12px;color:var(--dim)}"
+set css = css + ".ft a{color:var(--dim);text-decoration:none}"
+set css = css + ".ft a:hover{color:var(--ac)}"
+set css = css + ".sha{font-family:ui-monospace,Consolas,monospace}"
+set css = css + "footer{max-width:1120px;margin:0 auto;padding:0 24px 48px;color:var(--dim);font-size:13px;border-top:1px solid var(--line);padding-top:18px}"
+set css = css + "footer code{color:var(--fg)}"
+set css = css + "a.nm{text-decoration:none}"
+set css = css + "a.nm:hover{color:var(--ac)}"
+set css = css + ".arw{color:var(--dim);margin-left:3px;font-weight:400}"
+set css = css + ".card:hover{border-color:#2f3a4a}"
+set css = css + ".card:hover .arw{color:var(--ac)}"
+set css = css + ".ds .more{color:var(--ac);text-decoration:none}"
+set css = css + ".tgs{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}"
+set css = css + ".tg{font-size:11px;color:#9fb3c8;border:1px solid var(--line);background:#0b0f14;border-radius:20px;padding:1px 8px;font-family:ui-monospace,Consolas,monospace}"
+set css = css + ".dep{margin:0 0 12px;color:#d29922;font-size:13px}"
+
+var js = ""
+set js = js + "var q=document.getElementById('q'),cards=[].slice.call(document.querySelectorAll('.card')),n=document.getElementById('n');"
+set js = js + "function f(){var v=q.value.trim().toLowerCase(),k=0;cards.forEach(function(c){var t=(c.dataset.t||'').toLowerCase();var hit=!v||c.dataset.n.toLowerCase().indexOf(v)>=0||c.dataset.d.toLowerCase().indexOf(v)>=0||t.indexOf(v)>=0;c.style.display=hit?'':'none';if(hit)k++;});n.textContent=k+' / '+cards.length;}"
+set js = js + "q.addEventListener('input',f);"
+set js = js + "document.addEventListener('click',function(e){var b=e.target.closest('.cp');if(!b)return;var t=b.dataset.cmd;var o=b.textContent;function ok(){b.textContent='已复制';setTimeout(function(){b.textContent=o;},900);}function fb(){var a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();var done=false;try{done=document.execCommand('copy');}catch(x){}document.body.removeChild(a);if(done){ok();}else{b.textContent='请手动复制';setTimeout(function(){b.textContent=o;},1400);}}if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(t).then(ok).catch(fb);}else{fb();}});"
+
+var page = ""
+set page = page + "<!doctype html>\n<html lang=\"zh-CN\"><head><meta charset=\"utf-8\">\n"
+set page = page + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n"
+set page = page + "<title>Impor 官方源 · " + to_str(count) + " 个包</title>\n"
+set page = page + "<style>" + css + "</style></head>\n<body>\n"
+set page = page + "<header>\n<h1>Impor 官方源</h1>\n"
+set page = page + "<p class=\"sub\">" + to_str(count) + " 个包，<code>impor pkg install &lt;包名&gt;</code> 直接装。零依赖：装包不装 Node、不装 Python。</p>\n"
+set page = page + "<a class=\"src\" href=\"https://everett.is-a.dev/registry\">https://everett.is-a.dev/registry</a>\n"
+set page = page + "</header>\n"
+set page = page + "<div class=\"bar\"><input id=\"q\" type=\"search\" placeholder=\"搜索包名、说明或标签…\"><span class=\"n\" id=\"n\">" + to_str(count) + " / " + to_str(count) + "</span></div>\n"
+set page = page + "<main>\n" + cards + "</main>\n"
+set page = page + "<footer>\n"
+set page = page + "<p>索引：<a class=\"src\" href=\"index.txt\">index.txt</a> · <a class=\"src\" href=\"index.json\">index.json</a> —— <code>pkg</code> 优先读 txt，json 给别的工具读。</p>\n"
+set page = page + "<p>这个页面由 <b>Impor 自己</b>在构建期生成（<code>impor run tools/registry_site/build.impor</code>，只 import 自家的 webkit 与 filekit），没有 JS 框架、没有构建链。</p>\n"
+set page = page + "<p>想投稿自己的库：<a class=\"src\" href=\"README.md\">看 README</a>。</p>\n"
+set page = page + "</footer>\n<script>" + js + "</script>\n</body></html>\n"
+
+# ---------- 第二遍：每个包一页详情 ----------
+# C 后端不支持「函数返回列表」，所以第一遍把每包一行塞进 tbl 这根字符串带过来。
+# filewrite 不会自动造目录，pkg 目录得先有（mkdir 是 cmd 内建，不算外部依赖）。
+system("if not exist \"dist\\registry\\pkg\" mkdir \"dist\\registry\\pkg\" > nul 2>&1")
+
+var dcss = ""
+set dcss = dcss + ":root{--bg:#0e1116;--card:#171c24;--line:#242c38;--fg:#e6edf3;--dim:#8b949e;--ac:#4ea1ff;--ok:#3fb950}"
+set dcss = dcss + "*{box-sizing:border-box}"
+set dcss = dcss + "body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.6 system-ui,-apple-system,'Segoe UI',sans-serif}"
+set dcss = dcss + ".crumb{max-width:820px;margin:0 auto;padding:30px 24px 0;font-size:13px}"
+set dcss = dcss + ".crumb a{color:var(--dim);text-decoration:none}"
+set dcss = dcss + ".crumb a:hover{color:var(--ac)}"
+set dcss = dcss + ".wrap{max-width:820px;margin:0 auto;padding:0 24px 64px}"
+set dcss = dcss + "h1{margin:14px 0 6px;font:600 28px/1.25 ui-monospace,Consolas,monospace;word-break:break-all}"
+set dcss = dcss + ".tag{font-size:12px;color:var(--ok);border:1px solid #1f3a24;background:#0f1712;border-radius:20px;padding:2px 10px;vertical-align:middle;font-family:system-ui,-apple-system,sans-serif;margin-left:8px;white-space:nowrap}"
+set dcss = dcss + ".lead{color:#c9d1d9;font-size:16px;margin:0}"
+set dcss = dcss + ".box{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px 20px;margin:16px 0}"
+set dcss = dcss + ".box h2{font-size:13px;margin:0 0 12px;color:#a8b3bf;letter-spacing:.5px;font-weight:600}"
+set dcss = dcss + "pre{margin:0;background:#0b0f14;border:1px solid var(--line);border-radius:8px;padding:12px 14px;overflow:auto;font:13px/1.7 ui-monospace,Consolas,monospace;color:var(--ac)}"
+set dcss = dcss + ".cp{margin-top:10px;background:#0b0f14;border:1px solid var(--line);color:var(--ac);border-radius:7px;padding:7px 12px;font:13px/1.4 ui-monospace,Consolas,monospace;cursor:pointer}"
+set dcss = dcss + ".cp:hover{border-color:var(--ac)}"
+set dcss = dcss + ".hint{color:var(--dim);font-size:13px;margin:10px 0 0}"
+set dcss = dcss + ".hint code{color:var(--fg);font-family:ui-monospace,Consolas,monospace}"
+set dcss = dcss + "table{width:100%;border-collapse:collapse;font-size:14px}"
+set dcss = dcss + "td{padding:9px 0;border-bottom:1px solid var(--line);vertical-align:top}"
+set dcss = dcss + "tr:last-child td{border-bottom:0}"
+set dcss = dcss + "td:first-child{color:var(--dim);width:104px;white-space:nowrap}"
+set dcss = dcss + "td.mono{font-family:ui-monospace,Consolas,monospace;word-break:break-all}"
+set dcss = dcss + "td a{color:var(--dim)}"
+set dcss = dcss + ".rel{display:flex;flex-wrap:wrap;gap:8px}"
+set dcss = dcss + ".rel a{background:#0b0f14;border:1px solid var(--line);border-radius:20px;padding:5px 12px;color:var(--ac);text-decoration:none;font:13px ui-monospace,Consolas,monospace}"
+set dcss = dcss + ".rel a:hover{border-color:var(--ac)}"
+set dcss = dcss + ".tgs{display:flex;flex-wrap:wrap;gap:6px}"
+set dcss = dcss + ".tg{font-size:12px;color:#9fb3c8;border:1px solid var(--line);background:#0b0f14;border-radius:20px;padding:2px 10px;font-family:ui-monospace,Consolas,monospace}"
+set dcss = dcss + "td code{font-family:ui-monospace,Consolas,monospace;color:var(--fg)}"
+set dcss = dcss + ".ynk{color:#d29922}"
+set dcss = dcss + "footer{color:var(--dim);font-size:12px;margin-top:28px}"
+set dcss = dcss + "footer a{color:var(--dim)}"
+
+var djs = ""
+set djs = djs + "document.addEventListener('click',function(e){var b=e.target.closest('.cp');if(!b)return;var t=b.getAttribute('data-cmd'),o=b.getAttribute('data-l');function ok(){b.textContent='已复制';setTimeout(function(){b.textContent=o;},900);}function fb(){var a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();var d=false;try{d=document.execCommand('copy');}catch(x){}document.body.removeChild(a);if(d){ok();}else{b.textContent='请手动复制';setTimeout(function(){b.textContent=o;},1500);}}if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(t).then(ok).catch(fb);}else{fb();}});"
+
+var j = 0
+var m2 = len(tbl)
+var ch2 = ""
+var fc = 0
+var fnm = ""
+var fver = ""
+var fsha = ""
+var fzp = ""
+var fsz = ""
+var fds = ""
+var fthg = ""
+var fdhg = ""
+var fynk = ""
+var pg = ""
+var made = 0
+var rel = ""
+var k = 0
+var m3 = 0
+var kc = 0
+var knm = ""
+var kver = ""
+var kds = ""
+var ch3 = ""
+var rc = 0
+
+set m3 = m2
+
+while j < m2
+    set ch2 = tbl[j:j + 1]
+    if ch2 == "\n"
+        if fc == 8
+            # ---- 生成这一页 ----
+            set kds = fds
+            if len(kds) == 0
+                set kds = "（源上还没写说明）"
+            # 其它包：从 tbl 里挑 6 个不是自己的
+            set rel = ""
+            set k = 0
+            set kc = 0
+            set rc = 0
+            set knm = ""
+            set kver = ""
+            while k < m3
+                set ch3 = tbl[k:k + 1]
+                if ch3 == "\n"
+                    if len(knm) > 0 and kc == 8
+                        if knm != fnm
+                            if rc < 6
+                                set rel = rel + "<a href=\"" + wk.html_escape(knm) + ".html\">" + wk.html_escape(knm) + "</a>"
+                                set rc = rc + 1
+                    set knm = ""
+                    set kver = ""
+                    set kc = 0
+                else
+                    if ch3 == "|"
+                        set kc = kc + 1
+                    else
+                        if kc == 0
+                            set knm = knm + ch3
+                set k = k + 1
+            set pg = ""
+            set pg = pg + "<!doctype html>\n<html lang=\"zh-CN\"><head><meta charset=\"utf-8\">\n"
+            set pg = pg + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n"
+            set pg = pg + "<title>" + fnm + " " + fver + " · Impor 官方源</title>\n"
+            set pg = pg + "<style>" + dcss + "</style></head>\n<body>\n"
+            set pg = pg + "<div class=\"crumb\"><a href=\"../index.html\">← 回到索引（" + to_str(count) + " 个包）</a></div>\n"
+            set pg = pg + "<div class=\"wrap\">\n"
+            set pg = pg + "<h1>" + wk.html_escape(fnm) + "<span class=\"tag\">v" + wk.html_escape(fver) + "</span></h1>\n"
+            set pg = pg + "<p class=\"lead\">" + wk.html_escape(kds) + "</p>\n"
+            if len(fynk) > 0
+                set pg = pg + "<p class=\"dep ynk\">⚠ 这一版已被标记弃用：" + wk.html_escape(fynk) + "</p>\n"
+            set pg = pg + "<div class=\"box\"><h2>装它</h2>\n"
+            set pg = pg + "<pre>impor pkg install " + wk.html_escape(fnm) + "</pre>\n"
+            set pg = pg + "<button class=\"cp\" data-cmd=\"impor pkg install " + wk.html_escape(fnm) + "\" data-l=\"复制安装命令\">复制安装命令</button>\n"
+            set pg = pg + "<p class=\"hint\">装完在代码里写 <code>import " + wk.html_escape(fnm) + "</code> 就能用。不需要 Node、不需要 Python、不需要编译。</p></div>\n"
+            set pg = pg + "<div class=\"box\"><h2>包信息</h2><table>\n"
+            set pg = pg + "<tr><td>版本</td><td class=\"mono\">" + wk.html_escape(fver) + "</td></tr>\n"
+            set pg = pg + "<tr><td>压缩包</td><td class=\"mono\"><a href=\"../" + wk.html_escape(fzp) + "\">" + wk.html_escape(fzp) + "</a></td></tr>\n"
+            set pg = pg + "<tr><td>大小</td><td class=\"mono\">" + fsz + " 字节</td></tr>\n"
+            set pg = pg + "<tr><td>sha256</td><td class=\"mono\">" + wk.html_escape(fsha) + "</td></tr>\n"
+            set pg = pg + "<tr><td>依赖</td><td>"
+            if len(fdhg) > 0
+                set pg = pg + fdhg
+            else
+                set pg = pg + "无依赖，自包含（装它不会连带装别的包）"
+            set pg = pg + "</td></tr>\n"
+            set pg = pg + "<tr><td>标签</td><td>"
+            if len(fthg) > 0
+                set pg = pg + "<div class=\"tgs\">" + fthg + "</div>"
+            else
+                set pg = pg + "<span class=\"ynk\">源上没写标签</span>"
+            set pg = pg + "</td></tr>\n"
+            set pg = pg + "<tr><td>索引</td><td><a href=\"../index.txt\">index.txt</a> · <a href=\"../index.json\">index.json</a></td></tr>\n"
+            set pg = pg + "</table></div>\n"
+            set pg = pg + "<div class=\"box\"><h2>自己校验一遍</h2>\n"
+            set pg = pg + "<pre>impor pkg install " + wk.html_escape(fnm) + "\n# 装完看锁文件里记的 sha256 对不对得上</pre>\n"
+            set pg = pg + "<p class=\"hint\">源上给的是 zip 的 sha256，<code>impor pkg check</code> 会把 lib 里的实际内容算一遍比对；拿不准就先下 zip 自己算。</p></div>\n"
+            if len(rel) > 0
+                set pg = pg + "<div class=\"box\"><h2>源上的其它包</h2><div class=\"rel\">" + rel + "</div></div>\n"
+            set pg = pg + "<footer>这一页由 <b>Impor 自己</b>生成（<code>impor run tools/registry_site/build.impor</code>）。源：<a href=\"https://everett.is-a.dev/registry\">everett.is-a.dev/registry</a></footer>\n"
+            set pg = pg + "</div>\n<script>" + djs + "</script>\n</body></html>\n"
+            filewrite("dist/registry/pkg/" + fnm + ".html", pg)
+            set made = made + 1
+        set fnm = ""
+        set fver = ""
+        set fsha = ""
+        set fzp = ""
+        set fsz = ""
+        set fds = ""
+        set fthg = ""
+        set fdhg = ""
+        set fynk = ""
+        set fc = 0
+    else
+        if ch2 == "|"
+            if fc < 8
+                set fc = fc + 1
+            else
+                set fynk = fynk + ch2
+        else
+            if fc == 0
+                set fnm = fnm + ch2
+            else
+                if fc == 1
+                    set fver = fver + ch2
+                else
+                    if fc == 2
+                        set fsha = fsha + ch2
+                    else
+                        if fc == 3
+                            set fzp = fzp + ch2
+                        else
+                            if fc == 4
+                                set fsz = fsz + ch2
+                            else
+                                if fc == 5
+                                    set fds = fds + ch2
+                                else
+                                    if fc == 6
+                                        set fthg = fthg + ch2
+                                    else
+                                        if fc == 7
+                                            set fdhg = fdhg + ch2
+                                        else
+                                            set fynk = fynk + ch2
+    set j = j + 1
+
+print("详情页 " + to_str(made) + " 个 → dist/registry/pkg/")
+
+var outp = fk.join(reg, "index.html")
+filewrite(outp, page)
+print("写出 " + outp + "：" + to_str(filesize(outp)) + " 字节，" + to_str(count) + " 个包")

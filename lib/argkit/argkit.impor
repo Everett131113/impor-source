@@ -1,0 +1,73 @@
+def has_flag(args, name) {
+    var i = 0
+    var n = len(args)
+    var want = "--" + name
+    while i < n {
+        if args[i] == want {
+            return true
+        }
+        if starts_with(args[i], want + "=") {
+            return true
+        }
+        set i = i + 1
+    }
+    return false
+}
+
+def starts_with(s, head) {
+    if len(s) < len(head) {
+        return false
+    }
+    var i = 0
+    while i < len(head) {
+        if s[i] != head[i] {
+            return false
+        }
+        set i = i + 1
+    }
+    return true
+}
+
+def value_of(args, name, fallback) {
+    var i = 0
+    var n = len(args)
+    var want = "--" + name
+    while i < n {
+        var a = args[i]
+        if a == want {
+            if i + 1 < n {
+                return args[i + 1]
+            }
+            return fallback
+        }
+        if starts_with(a, want + "=") {
+            var out = ""
+            var k = len(want) + 1
+            while k < len(a) {
+                set out = out + a[k]
+                set k = k + 1
+            }
+            return out
+        }
+        set i = i + 1
+    }
+    return fallback
+}
+
+def positionals(args) {
+    var out = []
+    var i = 0
+    var n = len(args)
+    while i < n {
+        var a = args[i]
+        if starts_with(a, "--") {
+            if strfind(a, "=") < 0 and i + 1 < n {
+                set i = i + 1
+            }
+        } else {
+            out.append(a)
+        }
+        set i = i + 1
+    }
+    return out
+}

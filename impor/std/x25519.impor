@@ -1,0 +1,242 @@
+# std/x25519.impor — 0 依赖 X25519（Curve25519 ECDH），v2.0（2026-12-22）
+#
+# 为什么自己写：TLS 1.3 的密钥交换用 X25519，而 OpenSSL/libsodium 都是依赖。
+#
+# v2.0 换了实现路线：**直接用 Impor 自带的任意精度整数**，模 p 运算就是 `% p`，
+# 一句 FFI 都没有，也不碰位运算、不碰 16 个 16 位 limb、不就地改数组。
+#
+# 为什么放弃 v0.3 的 limb 版（保留在 _lab/x25519_limb_v03.impor.bak）：
+# 那一版把每个 GF 元素拆成 16 个 16 位 limb、用 _car 反复进位，单次 _mul 单独调用
+# 时结果正确（与 Python 逐 limb 一致），但在 255 轮循环里从第二轮开始就出现对不上的值，
+# 还伴随 -0 与 27 位异常数。判定是生成代码/运行时在「循环里反复就地改同一个数组」这种
+# 写法上的缺陷，不是数学错误。改用大整数后整条链路只剩「加、乘、取模」，稳定且更快。
+#
+# 提供：
+#   scalarmult(scalar32, point32)  → 32 字节共享点（RFC 7748 X25519）
+#   base(scalar32)                 → 对基点 9 做一次 scalarmult（生成公钥）
+#   clamp(scalar32)                → 按 RFC 7748 规整过的标量
+#
+# 约束（改代码别踩回去）：
+#   1. 模块级只放常量（P 这种标量），每调用新建的中间量都放函数内。
+#   2. 临时变量一律声明在函数顶部（`var` 放循环里 + 嵌套 if/else 两分支赋值会 codegen 崩）。
+#   3. 所有中间值都 % P 收进 [0, P)，减法先加 P 再取模，别让负数流下去。
+#
+# 验证：RFC 7748 §5.2 / §6.1 向量逐字节一致（见 _lab/x25519_test.impor）。
+
+# p = 2^255 - 19
+def _p() {
+    return 57896044618658097711785492504343953926634992332820282019728792003956564819949
+}
+
+# 2^n，n 只用到 0..8（取标量的位）
+def _p2(n) {
+    var v = 1
+    var i = 0
+    while i < int(n) {
+        set v = v * 2
+        set i = i + 1
+    }
+    return v
+}
+
+# 取模到 [0, P)
+def _mod(v) {
+    var r = int(v) % _p()
+    if r < 0 {
+        set r = r + _p()
+    }
+    return r
+}
+
+# 模乘
+def _mm(a, b) {
+    return (int(a) * int(b)) % _p()
+}
+
+# 模幂（二进制展开，指数用 div/取余逐位剥）
+def _mpow(b, e) {
+    var r = 1
+    var base = _mod(b)
+    var exp = int(e)
+    while exp > 0 {
+        if exp % 2 == 1 {
+            set r = _mm(r, base)
+        }
+        set base = _mm(base, base)
+        set exp = div(exp, 2)
+    }
+    return r
+}
+
+# 模逆：z^(p-2)
+def _inv(a) {
+    return _mpow(a, _p() - 2)
+}
+
+def _xor1(a, b) {
+    return (int(a) + int(b)) % 2
+}
+
+# 把一个标量按 RFC 7748 规整：清低 3 位、清最高位、置次高位
+def clamp(s) {
+    var z = []
+    var i = 0
+    var v = 0
+    while i < 32 {
+        set v = int(s[i]) % 256
+        if v < 0 {
+            set v = v + 256
+        }
+        arrappend(z, v)
+        set i = i + 1
+    }
+    set z[0] = int(z[0]) - int(z[0]) % 8
+    var top = int(z[31]) % 128
+    if top < 0 {
+        set top = top + 128
+    }
+    # 置次高位：等价 (top | 64)。必须写成「已经是 1 就别加」，写成 top + 64
+    # 会在 bit6 本来为 1 时进位到 bit7，把整个字节带偏（这个坑吃过一次）。
+    if top >= 64 {
+        set z[31] = top
+    } else {
+        set z[31] = top + 64
+    }
+    return z
+}
+
+# 32 字节小端 → 整数（最高字节的最高位按 RFC 7748 清掉）
+def decode_u(b) {
+    var v = 0
+    var i = 31
+    var x = 0
+    while i >= 0 {
+        set x = int(b[i]) % 256
+        if x < 0 {
+            set x = x + 256
+        }
+        if i == 31 {
+            set x = x % 128
+        }
+        set v = v * 256 + x
+        set i = i - 1
+    }
+    return v
+}
+
+# 大整数 → 普通 int（走十进制重算：str() 能读大数，重算用的是纯 int 运算）
+# 为什么要这一步：encoder 出来的字节如果还是大整数类型，下游做 & | >> 会 E1002。
+def to_int(v) {
+    var s = str(v)
+    var n = 0
+    var i = 0
+    while i < len(s) {
+        set n = n * 10 + (ord(s[i]) - 48)
+        set i = i + 1
+    }
+    return n
+}
+
+# 整数 → 32 字节小端
+def encode_u(v) {
+    var o = []
+    var i = 0
+    var x = int(v)
+    while i < 32 {
+        arrappend(o, to_int(x % 256))
+        set x = div(x, 256)
+        set i = i + 1
+    }
+    return o
+}
+
+# RFC 7748 的 Montgomery 梯形。条件交换用显式 if，不用掩码。
+def scalarmult(scalar, point) {
+    var z = clamp(scalar)
+    var x1 = decode_u(point)
+    var x2 = 1
+    var z2 = 0
+    var x3 = x1
+    var z3 = 1
+    var swap = 0
+    var kt = 0
+    var A = 0
+    var AA = 0
+    var B = 0
+    var BB = 0
+    var E = 0
+    var C = 0
+    var D = 0
+    var DA = 0
+    var CB = 0
+    var tmp = 0
+    var byte = 0
+    var t = 254
+
+    while t >= 0 {
+        set byte = int(z[div(t, 8)]) % 256
+        if byte < 0 {
+            set byte = byte + 256
+        }
+        set kt = div(byte, _p2(t % 8)) % 2
+
+        set swap = _xor1(swap, kt)
+        if swap == 1 {
+            set tmp = x2
+            set x2 = x3
+            set x3 = tmp
+            set tmp = z2
+            set z2 = z3
+            set z3 = tmp
+        }
+        set swap = kt
+
+        set A = _mod(x2 + z2)
+        set AA = _mm(A, A)
+        set B = _mod(x2 - z2)
+        set BB = _mm(B, B)
+        set E = _mod(AA - BB)
+        set C = _mod(x3 + z3)
+        set D = _mod(x3 - z3)
+        set DA = _mm(D, A)
+        set CB = _mm(C, B)
+        set x3 = _mm(_mod(DA + CB), _mod(DA + CB))
+        set z3 = _mm(x1, _mm(_mod(DA - CB), _mod(DA - CB)))
+        set x2 = _mm(AA, BB)
+        set z2 = _mm(E, _mod(AA + 121665 * E))
+
+        set t = t - 1
+    }
+
+    if swap == 1 {
+        set tmp = x2
+        set x2 = x3
+        set x3 = tmp
+        set tmp = z2
+        set z2 = z3
+        set z3 = tmp
+    }
+
+    return encode_u(_mm(x2, _inv(z2)))
+}
+
+# 基点 9 的 scalarmult = 由私钥算公钥
+def base(scalar) {
+    var p = []
+    var i = 0
+    while i < 32 {
+        if i == 0 {
+            arrappend(p, 9)
+        } else {
+            arrappend(p, 0)
+        }
+        set i = i + 1
+    }
+    return scalarmult(scalar, p)
+}
+
+export scalarmult
+export base
+export clamp
+export decode_u
+export encode_u

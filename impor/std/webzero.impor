@@ -1,0 +1,1509 @@
+# std/webzero.impor — 零依赖 Web 框架（v0.1.0，2026-12-20）
+#
+# 一句话：Java 有 Spring，Impor 现在有 webzero —— 一个不装任何东西就能跑后端的框架。
+#
+# 依赖：只有 Windows 自带的 ws2_32.dll（由 std.netzero 直接 ffi_call）。
+#       不需要随包 DLL、不需要 ffi_allow.json、不需要 Python、不需要 nginx。
+#
+# 最小用法：
+#   import std.webzero as web
+#   var a = web.app()
+#   web.get(a, "/hello", hello)
+#   web.serve(a, "127.0.0.1", 8080, 1)
+#
+#   def hello(req) {
+#       return web.json_resp(200, { "msg": "你好" })
+#   }
+#
+# 处理器签名：def handler(req) → 返回 web.resp/text/html/json_resp/redirect 的字典
+# req = { method, path, raw_target, query, raw_query, headers, body, form, cookies,
+#         params, ip, id, proto, started }
+#
+# 边界（写清楚，不猜）：
+# - HTTP/1.0 / 1.1 明文；不支持 TLS（要 https 就在前面放反代）。
+# - chunked 请求体不解析：带 Transfer-Encoding: chunked 的请求回 411。
+# - multipart 只把原始 body 给处理器，不替它切字段（要上传就自己解析或等后续版本）。
+# - 响应体是 Impor 字符串 → UTF-8 字节；二进制下载要用 netzero 的字节接口，不在这一层。
+# - 单进程；workers > 1 时是「多线程各自 accept」的模型，共享状态要自己加锁。
+
+import std.netzero as _z_nz
+import std.json as _z_json
+var VERSION = "0.1.0"
+var STATUS_TEXT = {
+    "200": "OK", "201": "Created", "202": "Accepted", "204": "No Content",
+    "206": "Partial Content", "301": "Moved Permanently", "302": "Found",
+    "304": "Not Modified", "307": "Temporary Redirect", "308": "Permanent Redirect",
+    "400": "Bad Request", "401": "Unauthorized", "403": "Forbidden",
+    "404": "Not Found", "405": "Method Not Allowed", "408": "Request Timeout",
+    "409": "Conflict", "411": "Length Required", "413": "Payload Too Large",
+    "415": "Unsupported Media Type", "422": "Unprocessable Entity",
+    "429": "Too Many Requests", "500": "Internal Server Error",
+    "501": "Not Implemented", "503": "Service Unavailable"
+}
+
+var MIME = {
+    "html": "text/html; charset=utf-8", "htm": "text/html; charset=utf-8",
+    "css": "text/css; charset=utf-8", "js": "application/javascript; charset=utf-8",
+    "json": "application/json; charset=utf-8", "txt": "text/plain; charset=utf-8",
+    "md": "text/markdown; charset=utf-8", "csv": "text/csv; charset=utf-8",
+    "svg": "image/svg+xml", "xml": "application/xml; charset=utf-8",
+    "ico": "image/x-icon", "png": "image/png", "jpg": "image/jpeg",
+    "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp",
+    "woff2": "font/woff2", "pdf": "application/pdf", "zip": "application/zip",
+    "wasm": "application/wasm", "map": "application/json; charset=utf-8"
+}
+
+var __seq = 0
+var __boot = clock()
+# gc 安全点用的全局槽：
+# 2026-12-23 起「局部变量不是 gc 根」这条不成立了（扫栈上界修好了、箱子也认作根，
+# 见 c_runtime.c 的 v5.20 段与 _lab/gcsafe.impor：局部对象 gc 后 1000 次复读 0 异常）。
+# 但把连接表/应用对象挂模块级仍然是必要的：它们要跨轮存活，而 gc 安全点在请求之外。
+var __rt = { "app": { }, "conns": [] }
+# 【踩过的雷，别再试】试过用一个模块级共享空表来省掉"没有 query / 没有 cookie 时"
+# 每请求那几个空字典。省是省了 3~4 次分配，但 Impor 5.17.0 的容器引用计数在
+# "同一个容器被很多容器持有"时不稳：共享空表被带出函数一次，550~1500 个请求后就堆损坏退出
+# （0xC0000005）。宁可每请求多建三个空表。
+var __gc_every = 0
+var __trace = 0
+var __since_gc = 0
+var __stats = { "requests": 0, "errors": 0, "bytes_out": 0, "s2xx": 0, "s4xx": 0, "s5xx": 0 }
+# 分段时间（毫秒累加），只在 /metrics 里读，用来找瓶颈；不参与任何业务逻辑
+var __prof = { "parse": 0.0, "dispatch": 0.0, "render": 0.0, "send": 0.0 }
+
+# ---------- 小工具（纯内建，跨后端一致） ----------
+
+# 本模块自己导出了 get/post 这类路由函数，和 _z_json.get 撞名：
+# 模块里出现 _z_json.get(...) 时，自举编译器会把整段改写成模块内的 get。
+# 所以模块内部一律走 _jg，不写 _z_json.get。
+def _jg(d, k, dflt) {
+    if d == nil {
+        return dflt
+    }
+    if _z_json.has(d, str(k)) {
+        return d[str(k)]
+    }
+    return dflt
+}
+
+def _split(s, sep) {
+    var out = []
+    var m = len(sep)
+    if m == 0 {
+        return out
+    }
+    var start = 0
+    var i = 0
+    while i <= len(s) - m {
+        if strcut(s, i, i + m) == sep {
+            arrappend(out, strcut(s, start, i))
+            set start = i + m
+            set i = start
+        } else {
+            set i = i + 1
+        }
+    }
+    arrappend(out, strcut(s, start, len(s)))
+    return out
+}
+
+def _hexval(ch) {
+    var c = ord(ch)
+    if c >= 48 and c <= 57 {
+        return c - 48
+    }
+    if c >= 97 and c <= 102 {
+        return c - 87
+    }
+    if c >= 65 and c <= 70 {
+        return c - 55
+    }
+    return -1
+}
+
+def _pct_byte(s, i) {
+    if i + 2 >= len(s) {
+        return -1
+    }
+    if strcut(s, i, i + 1) != "%" {
+        return -1
+    }
+    var h = _hexval(strcut(s, i + 1, i + 2))
+    var l = _hexval(strcut(s, i + 2, i + 3))
+    if h < 0 or l < 0 {
+        return -1
+    }
+    return h * 16 + l
+}
+
+# percent-decode；plus=true 时 '+' 当空格（query / 表单）
+#
+# 热路径快通道：绝大多数路径/参数里没有 '%'（也没有要替换的 '+'），
+# 原实现是无条件逐字符 strcut 一遍，等于每请求白做几十次字符串分配。
+def _decode(s, plus) {
+    if strfind(s, "%") < 0 {
+        if !plus or strfind(s, "+") < 0 {
+            return str(s)
+        }
+    }
+    var out = ""
+    var i = 0
+    while i < len(s) {
+        var ch = strcut(s, i, i + 1)
+        if ch == "%" {
+            var b0 = _pct_byte(s, i)
+            if b0 < 0 {
+                out += ch
+                set i = i + 1
+            } else {
+                if b0 >= 240 {
+                    var b1 = _pct_byte(s, i + 3)
+                    var b2 = _pct_byte(s, i + 6)
+                    var b3 = _pct_byte(s, i + 9)
+                    if b1 >= 128 and b1 < 192 and b2 >= 128 and b2 < 192 and b3 >= 128 and b3 < 192 {
+                        out += chr((b0 - 240) * 262144 + (b1 - 128) * 4096 + (b2 - 128) * 64 + (b3 - 128))
+                        set i = i + 12
+                    } else {
+                        out += ch
+                        set i = i + 1
+                    }
+                } else {
+                    if b0 >= 224 {
+                        var c1 = _pct_byte(s, i + 3)
+                        var c2 = _pct_byte(s, i + 6)
+                        if c1 >= 128 and c1 < 192 and c2 >= 128 and c2 < 192 {
+                            out += chr((b0 - 224) * 4096 + (c1 - 128) * 64 + (c2 - 128))
+                            set i = i + 9
+                        } else {
+                            out += ch
+                            set i = i + 1
+                        }
+                    } else {
+                        if b0 >= 192 {
+                            var d1 = _pct_byte(s, i + 3)
+                            if d1 >= 128 and d1 < 192 {
+                                out += chr((b0 - 192) * 64 + (d1 - 128))
+                                set i = i + 6
+                            } else {
+                                out += ch
+                                set i = i + 1
+                            }
+                        } else {
+                            out += chr(b0)
+                            set i = i + 3
+                        }
+                    }
+                }
+            }
+        } else {
+            if plus and ch == "+" {
+                out += " "
+            } else {
+                out += ch
+            }
+            set i = i + 1
+        }
+    }
+    return out
+}
+
+def _char_width(c) {
+    if c >= 65536 {
+        return 4
+    }
+    if c >= 2048 {
+        return 3
+    }
+    if c >= 128 {
+        return 2
+    }
+    return 1
+}
+
+def _cut_bytes(s, nbytes) {
+    var i = 0
+    var acc = 0
+    while i < len(s) {
+        var c = ord(strcut(s, i, i + 1))
+        var w = _char_width(c)
+        if acc + w > nbytes {
+            return strcut(s, 0, i)
+        }
+        set acc = acc + w
+        set i = i + 1
+    }
+    return s
+}
+
+def _drop_bytes(s, nbytes) {
+    var i = 0
+    var acc = 0
+    var L = len(s)
+    while i < L {
+        var c = ord(strcut(s, i, i + 1))
+        var w = _char_width(c)
+        if acc + w > nbytes {
+            break
+        }
+        set acc = acc + w
+        set i = i + 1
+    }
+    return strcut(s, i, L)
+}
+
+def escape(s) {
+    var t = strreplace(str(s), "&", "&amp;")
+    set t = strreplace(t, "<", "&lt;")
+    set t = strreplace(t, ">", "&gt;")
+    set t = strreplace(t, "\"", "&quot;")
+    return t
+}
+
+def _status_text(code) {
+    return str(_jg(STATUS_TEXT, str(int(code)), "Status"))
+}
+
+def _ext_of(path) {
+    var i = len(path) - 1
+    while i >= 0 {
+        var ch = strcut(path, i, i + 1)
+        if ch == "." {
+            return lower(strcut(path, i + 1, len(path)))
+        }
+        if ch == "/" or ch == "\\" {
+            return ""
+        }
+        set i = i - 1
+    }
+    return ""
+}
+
+def _mime_of(path) {
+    return str(_jg(MIME, _ext_of(path), "application/octet-stream"))
+}
+
+# ---------- 响应构造 ----------
+
+def resp(status, ctype, body) {
+    return { "status": int(status), "headers": { "Content-Type": str(ctype) }, "body": str(body) }
+}
+
+def text(status, body) {
+    return resp(status, "text/plain; charset=utf-8", body)
+}
+
+def html(status, body) {
+    return resp(status, "text/html; charset=utf-8", body)
+}
+
+def json_resp(status, value) {
+    return resp(status, "application/json; charset=utf-8", _z_json.stringify(value))
+}
+
+def redirect(status, location) {
+    return { "status": int(status), "headers": { "Location": str(location) }, "body": "" }
+}
+
+def no_content() {
+    return { "status": 204, "headers": { }, "body": "" }
+}
+
+def header(r, name, value) {
+    var h = _jg(r, "headers", nil)
+    if h == nil {
+        set h = { }
+    }
+    h[str(name)] = str(value)
+    r["headers"] = h
+    return r
+}
+
+def set_cookie(r, name, value, opts) {
+    var jar = _jg(r, "set_cookies", nil)
+    if jar == nil {
+        set jar = []
+    }
+    var line = str(name) + "=" + str(value)
+    var path = "/"
+    if opts != nil {
+        set path = str(_jg(opts, "path", "/"))
+        var age = _jg(opts, "max_age", -1)
+        if age != -1 {
+            line += "; Max-Age=" + str(age)
+        }
+        if _jg(opts, "http_only", false) {
+            line += "; HttpOnly"
+        }
+        var ss = str(_jg(opts, "same_site", ""))
+        if len(ss) > 0 {
+            line += "; SameSite=" + ss
+        }
+        if _jg(opts, "secure", false) {
+            line += "; Secure"
+        }
+    }
+    line += "; Path=" + path
+    arrappend(jar, line)
+    r["set_cookies"] = jar
+    return r
+}
+
+# 统一错误信封（前端拿到的 4xx/5xx 永远是同一个形状，不用猜）
+def error(status, code, message, req) {
+    var rid = ""
+    if req != nil {
+        set rid = str(_jg(req, "id", ""))
+    }
+    var payload = { "error": { "code": str(code), "message": str(message) }, "request_id": rid }
+    var r = json_resp(status, payload)
+    if req != nil {
+        header(r, "X-Request-Id", rid)
+    }
+    return r
+}
+
+# ---------- 请求取值 ----------
+
+def query(req, name, dflt) {
+    var q = _jg(req, "query", { })
+    if _z_json.has(q, str(name)) {
+        return q[str(name)]
+    }
+    return dflt
+}
+
+def form_get(req, name, dflt) {
+    var f = _jg(req, "form", { })
+    if _z_json.has(f, str(name)) {
+        return f[str(name)]
+    }
+    return dflt
+}
+
+def param(req, name, dflt) {
+    var p = _jg(req, "params", { })
+    if _z_json.has(p, str(name)) {
+        return p[str(name)]
+    }
+    return dflt
+}
+
+def cookie(req, name, dflt) {
+    var ck = _jg(req, "cookies", { })
+    if _z_json.has(ck, str(name)) {
+        return ck[str(name)]
+    }
+    return dflt
+}
+
+def header_of(req, name, dflt) {
+    var hs = _jg(req, "headers", { })
+    var k = lower(str(name))
+    if _z_json.has(hs, k) {
+        return hs[k]
+    }
+    return dflt
+}
+
+def bearer(req) {
+    var a = str(header_of(req, "authorization", ""))
+    if strstart(a, "Bearer ") {
+        return strcut(a, 7, len(a))
+    }
+    return ""
+}
+
+# body 按 JSON 解析；解析不出来返回 nil（不抛异常，交给调用方决定回 400 还是 500）
+#
+# 同样不能在 try 里直接 return（见 _dispatch 里那段说明）：先接住、出 try 再返回。
+def json_body(req) {
+    var b = str(_jg(req, "body", ""))
+    if len(trim(b)) == 0 {
+        return nil
+    }
+    var v = nil
+    try {
+        set v = _z_json.parse(b)
+    } catch e {
+        return nil
+    }
+    return v
+}
+
+# 批量取字段并做必填校验：缺一个就返回 {ok:false, missing:[...]}
+def require(req, names) {
+    var src = { }
+    var form = _jg(req, "form", { })
+    var qry = _jg(req, "query", { })
+    var body = json_body(req)
+    for nm in names {
+        src[str(nm)] = ""
+    }
+    if body != nil {
+        for nm in names {
+            if _z_json.has(body, str(nm)) {
+                src[str(nm)] = body[str(nm)]
+            }
+        }
+    }
+    for nm in names {
+        if _z_json.has(form, str(nm)) {
+            src[str(nm)] = form[str(nm)]
+        }
+        if _z_json.has(qry, str(nm)) {
+            src[str(nm)] = qry[str(nm)]
+        }
+    }
+    var missing = []
+    for nm in names {
+        if len(str(src[str(nm)])) == 0 {
+            arrappend(missing, str(nm))
+        }
+    }
+    return { "ok": len(missing) == 0, "values": src, "missing": missing }
+}
+
+# ---------- 应用与路由 ----------
+
+def app() {
+    return { "routes": [], "mws": [], "mounts": [], "healthz": true, "metrics": true, "log": true, "name": "impor" }
+}
+
+def route(a, method, pattern, handler) {
+    var rs = a["routes"]
+    arrappend(rs, { "m": upper(str(method)), "p": str(pattern), "h": handler, "chain": nil, "mwv": -1 })
+    a["routes"] = rs
+    return a
+}
+
+def get(a, pattern, handler) {
+    return route(a, "GET", pattern, handler)
+}
+
+def post(a, pattern, handler) {
+    return route(a, "POST", pattern, handler)
+}
+
+def put(a, pattern, handler) {
+    return route(a, "PUT", pattern, handler)
+}
+
+def patch(a, pattern, handler) {
+    return route(a, "PATCH", pattern, handler)
+}
+
+def delete(a, pattern, handler) {
+    return route(a, "DELETE", pattern, handler)
+}
+
+def options(a, pattern, handler) {
+    return route(a, "OPTIONS", pattern, handler)
+}
+
+def use(a, mw) {
+    var ms = a["mws"]
+    arrappend(ms, mw)
+    a["mws"] = ms
+    return a
+}
+
+def mount(a, prefix, rootdir) {
+    var ms = a["mounts"]
+    arrappend(ms, { "prefix": str(prefix), "root": str(rootdir) })
+    a["mounts"] = ms
+    return a
+}
+
+def _chain(handler, mws, idx) {
+    if idx >= len(mws) {
+        return handler
+    }
+    var outer = mws[idx]
+    var inner = _chain(handler, mws, idx + 1)
+    def wrapped(req) {
+        return outer(req, inner)
+    }
+    return wrapped
+}
+
+# 匹配 /users/:id，末尾 * 当通配（/files/*p 会把余下路径放进 p）
+def _match(pattern, path) {
+    # 静态路由是绝大多数（/api/stats、/healthz…）。它们没有 : 也没有 *，
+    # 直接比一次字符串就能判定，不必 _split 两次造两个数组 + 若干小串。
+    if strfind(pattern, ":") < 0 and strfind(pattern, "*") < 0 {
+        if pattern == path {
+            # 这里必须给新表，不能返回模块级的共享空表：
+            # 共享容器被"带出函数"再被调用方丢掉时，引用计数会被多减一次，
+            # 实测 550~1500 个请求后堆损坏退出。新表只多一次分配，安全。
+            return { }
+        }
+        return nil
+    }
+    var ps = _split(pattern, "/")
+    var xs = _split(path, "/")
+    var out = { }
+    var i = 0
+    while i < len(ps) {
+        if i >= len(xs) {
+            return nil
+        }
+        var seg = ps[i]
+        if seg == "*" {
+            var tail = ""
+            var j = i
+            while j < len(xs) {
+                if j > i {
+                    set tail = tail + "/"
+                }
+                set tail = tail + str(xs[j])
+                set j = j + 1
+            }
+            out["*"] = tail
+            return out
+        }
+        if strstart(seg, ":") {
+            out[strcut(seg, 1, len(seg))] = xs[i]
+        } else {
+            if seg != xs[i] {
+                return nil
+            }
+        }
+        set i = i + 1
+    }
+    if len(xs) != len(ps) {
+        return nil
+    }
+    return out
+}
+
+def _try_static(a, path) {
+    for m in a["mounts"] {
+        var prefix = str(m["prefix"])
+        if strstart(path, prefix) {
+            var rel = strcut(path, len(prefix), len(path))
+            if len(rel) == 0 or strcut(rel, len(rel) - 1, len(rel)) == "/" {
+                set rel = rel + "index.html"
+            }
+            if strfind(rel, "..") >= 0 {
+                return text(403, "403 Forbidden：路径里不允许 ..")
+            }
+            var full = str(m["root"]) + "/" + rel
+            if !fileexists(full) {
+                return nil
+            }
+            return resp(200, _mime_of(full), fileread(full))
+        }
+    }
+    return nil
+}
+
+def _builtin(a, req) {
+    var p = str(req["path"])
+    if a["healthz"] and (p == "/healthz" or p == "/health") {
+        return json_resp(200, { "ok": true, "service": str(a["name"]), "version": VERSION, "uptime_s": floor(clock() - __boot) })
+    }
+    if a["metrics"] and p == "/metrics" {
+        var lines = "# impor webzero metrics"
+        lines += "\nrequests_total " + str(__stats["requests"])
+        lines += "\nerrors_total " + str(__stats["errors"])
+        lines += "\nbytes_out_total " + str(__stats["bytes_out"])
+        lines += "\nstatus_2xx " + str(__stats["s2xx"])
+        lines += "\nstatus_4xx " + str(__stats["s4xx"])
+        lines += "\nstatus_5xx " + str(__stats["s5xx"])
+        var n_req = int(__stats["requests"])
+        if n_req > 0 {
+            lines += "\nprof_ms_per_req{stage=\"parse\"} " + str(floor(__prof["parse"] / n_req * 1000) / 1000)
+            lines += "\nprof_ms_per_req{stage=\"dispatch\"} " + str(floor(__prof["dispatch"] / n_req * 1000) / 1000)
+            lines += "\nprof_ms_per_req{stage=\"render\"} " + str(floor(__prof["render"] / n_req * 1000) / 1000)
+            lines += "\nprof_ms_per_req{stage=\"send\"} " + str(floor(__prof["send"] / n_req * 1000) / 1000)
+        }
+        return resp(200, "text/plain; charset=utf-8", lines)
+    }
+    return nil
+}
+
+def _dispatch(a, req) {
+    var b = _builtin(a, req)
+    if b != nil {
+        return b
+    }
+    var path = str(req["path"])
+    var want = str(req["method"])
+    if want == "HEAD" {
+        set want = "GET"
+    }
+    var allowed = []
+    for rt in a["routes"] {
+        var params = _match(str(rt["p"]), path)
+        if params != nil {
+            var m = str(rt["m"])
+            if m != want and m != "*" {
+                arrappend(allowed, m)
+            } else {
+                req["params"] = params
+                # 中间件链只在「第一次命中这条路由」或「use() 数量变了」时建一次。
+                # 旧写法每请求 _chain 一遍 → 每请求 new 出 len(mws) 个闭包。
+                var h = rt["chain"]
+                var nw = len(a["mws"])
+                if h == nil or int(rt["mwv"]) != nw {
+                    set h = _chain(rt["h"], a["mws"], 0)
+                    rt["chain"] = h
+                    rt["mwv"] = nw
+                }
+                # 【必须写成这样】try 块里 **不要 return**，只给外层变量赋值，出 try 再 return。
+                # Impor 5.17.0 的 try/catch 有个运行时 bug：try 块里 return 一个容器（字典/数组/字符串）
+                # 会把堆搞坏 —— 实测 5000 次就 0xC0000005（_lab/try2.impor 的 mode=a）。
+                # 换成本形状（mode=e）跑 50 万次干净。这个 bug 曾经让真服务在一条连接跑到
+                # 60~1100 个请求时直接堆损坏退出，而 /healthz（走 _builtin，不经过这里）2000 个请求都没事。
+                var hr = nil
+                var herr = nil
+                try {
+                    set hr = h(req)
+                } catch e {
+                    set herr = str(e.msg)
+                }
+                if herr != nil {
+                    set __stats["errors"] = int(__stats["errors"]) + 1
+                    return error(500, "handler_error", herr, req)
+                }
+                if hr == nil {
+                    return error(500, "handler_nil", "处理器返回了 nil", req)
+                }
+                return hr
+            }
+        }
+    }
+    var st = _try_static(a, path)
+    if st != nil {
+        return st
+    }
+    if len(allowed) > 0 {
+        var r405 = error(405, "method_not_allowed", "只允许 " + strjoin(allowed, ", "), req)
+        header(r405, "Allow", strjoin(allowed, ", "))
+        return r405
+    }
+    return error(404, "not_found", "没有这个路由：" + path, req)
+}
+
+# ---------- 请求解析 ----------
+
+def _parse_query(qs) {
+    if len(qs) == 0 {
+        return { }
+    }
+    var out = { }
+    for pair in _split(qs, "&") {
+        if len(pair) > 0 {
+            var eq = strfind(pair, "=")
+            if eq < 0 {
+                out[_decode(pair, true)] = ""
+            } else {
+                out[_decode(strcut(pair, 0, eq), true)] = _decode(strcut(pair, eq + 1, len(pair)), true)
+            }
+        }
+    }
+    return out
+}
+
+def _parse_cookies(raw) {
+    var r = str(raw)
+    if len(r) == 0 {
+        return { }
+    }
+    var out = { }
+    for pair in _split(r, ";") {
+        var p = trim(pair)
+        if len(p) > 0 {
+            var eq = strfind(p, "=")
+            if eq < 0 {
+                out[_decode(p, true)] = ""
+            } else {
+                out[_decode(trim(strcut(p, 0, eq)), true)] = _decode(trim(strcut(p, eq + 1, len(p))), true)
+            }
+        }
+    }
+    return out
+}
+
+def _parse_form(headers, body) {
+    var ct = str(_jg(headers, "content-type", ""))
+    if len(ct) == 0 {
+        return { }
+    }
+    if strfind(lower(ct), "application/x-www-form-urlencoded") >= 0 {
+        return _parse_query(str(body))
+    }
+    return { }
+}
+
+# trim 的免分配快通道：绝大多数头的值本来就没有首尾空白，
+# 这时直接返回原串（少一次分配 + 一次拷贝）。只有真带空白才走 trim。
+def _trim_fast(s) {
+    var n = len(s)
+    if n == 0 {
+        return s
+    }
+    var f = ord(strcut(s, 0, 1))
+    var l = ord(strcut(s, n - 1, n))
+    if f == 32 or f == 9 or l == 32 or l == 9 {
+        return trim(s)
+    }
+    return s
+}
+
+# 拆请求行。旧写法逐字符 strcut(line, i, i+1) 比较空格，22 字节的请求行要 22 次字符串分配，
+# 放在每请求的热路径上纯属浪费；改成 strfind 定位，一两个分配就够。
+#
+# 2026-12-20 起请求行直接在 _parse_buf 里用带偏移的 strfind 切，不再经过这个函数
+# （少一个三元素数组 + 一次前后缀拼接）。留着是为了 _lab 里的老脚本和对照，正式路径不用了。
+def _split_first(line) {
+    var s = str(line)
+    var a = strfind(s, " ")
+    if a < 0 {
+        return [s]
+    }
+    var head = strcut(s, 0, a)
+    var rest = strcut(s, a + 1, len(s))
+    var b = 0
+    while b < len(rest) and strcut(rest, b, b + 1) == " " {
+        set b = b + 1
+    }
+    if b > 0 {
+        set rest = strcut(rest, b, len(rest))
+    }
+    var c = strfind(rest, " ")
+    if c < 0 {
+        return [head, rest]
+    }
+    return [head, strcut(rest, 0, c), strcut(rest, c + 1, len(rest))]
+}
+
+# 读一个完整请求；返回 {req, rest}，对端关闭返回 nil
+#
+# 阻塞模式不再自己抄一份解析：解析只有 _parse_buf 一处，这里只负责"没收全就继续 recv"。
+# 之前两条路径各有一份 70 行的解析代码，改热路径必须改两遍，而且行为会慢慢分叉。
+def _read_request(c, buf) {
+    var data = str(buf)
+    var ip = _z_nz.peer_ip(c)
+    var guard = 0
+    while guard < 1000 {
+        var p = _parse_buf(c, data, 0, _z_nz.byte_len(data), ip)
+        if int(_jg(p, "reject", 0)) != -1 {
+            # 阻塞路径一次只处理一个请求，这里按偏移切一次尾巴就够了（流水线 leftovers 不能丢）
+            var nx0 = int(_jg(p, "next", -1))
+            if nx0 >= 0 {
+                set p["rest"] = strcut(data, nx0, _z_nz.byte_len(data))
+            }
+            return p
+        }
+        var chunk = _z_nz.recv_str(c, 65536)
+        if len(chunk) == 0 {
+            return nil
+        }
+        set data = data + chunk
+        set guard = guard + 1
+    }
+    return nil
+}
+
+# ---------- 写响应 ----------
+
+def _render_response(req, r) {
+    var status = int(_jg(r, "status", 200))
+    var body = str(_jg(r, "body", ""))
+    var hs = _jg(r, "headers", { })
+    # 一次 strjoin：旧写法每拼一段就 "sb = sb + ..." 一次，等于每段都把前面整串复制一遍
+    # （一个 5 个头的响应要复制 5 次、多分配 5 个串），头越多越亏。
+    var parts = []
+    arrappend(parts, "HTTP/1.1 ")
+    arrappend(parts, str(status))
+    arrappend(parts, " ")
+    arrappend(parts, _status_text(status))
+    arrappend(parts, "\r\n")
+    if !_z_json.has(hs, "Server") {
+        arrappend(parts, "Server: impor-webzero/")
+        arrappend(parts, VERSION)
+        arrappend(parts, "\r\n")
+    }
+    if !_z_json.has(hs, "Content-Type") {
+        arrappend(parts, "Content-Type: text/plain; charset=utf-8\r\n")
+    }
+    for k in hs.keys() {
+        arrappend(parts, str(k))
+        arrappend(parts, ": ")
+        arrappend(parts, str(hs[k]))
+        arrappend(parts, "\r\n")
+    }
+    var jar = _jg(r, "set_cookies", nil)
+    if jar != nil {
+        for line in jar {
+            arrappend(parts, "Set-Cookie: ")
+            arrappend(parts, str(line))
+            arrappend(parts, "\r\n")
+        }
+    }
+    arrappend(parts, "Content-Length: ")
+    arrappend(parts, str(_z_nz.byte_len(body)))
+    if _jg(r, "close", false) {
+        arrappend(parts, "\r\nConnection: close\r\n\r\n")
+    } else {
+        arrappend(parts, "\r\nConnection: keep-alive\r\n\r\n")
+    }
+    arrappend(parts, body)
+    return strjoin(parts, "")
+}
+
+def _count_response(r) {
+    var status = int(_jg(r, "status", 200))
+    if status >= 500 {
+        set __stats["s5xx"] = int(__stats["s5xx"]) + 1
+    } else {
+        if status >= 400 {
+            set __stats["s4xx"] = int(__stats["s4xx"]) + 1
+        } else {
+            set __stats["s2xx"] = int(__stats["s2xx"]) + 1
+        }
+    }
+    return 0
+}
+
+def _write_response(c, req, r) {
+    var t0 = clock()
+    var s = _render_response(req, r)
+    var t1 = clock()
+    var n = _z_nz.send_str(c, s)
+    var t2 = clock()
+    set __prof["render"] = __prof["render"] + (t1 - t0) * 1000
+    set __prof["send"] = __prof["send"] + (t2 - t1) * 1000
+    if n > 0 {
+        set __stats["bytes_out"] = int(__stats["bytes_out"]) + n
+    }
+    _count_response(r)
+    return n
+}
+
+def _keep_alive(req, r) {
+    if _jg(r, "close", false) {
+        return false
+    }
+    var conn = lower(str(header_of(req, "connection", "")))
+    if conn == "close" {
+        return false
+    }
+    if str(req["proto"]) == "HTTP/1.0" and conn != "keep-alive" {
+        return false
+    }
+    return true
+}
+
+# ---------- 连接处理 ----------
+
+def _serve_conn(c, a) {
+    var buf = ""
+    var served = 0
+    while served < 100 {
+        var parsed = _read_request(c, buf)
+        if parsed == nil {
+            break
+        }
+        if int(_jg(parsed, "reject", 0)) != 0 {
+            _write_response(c, nil, error(411, "length_required", "不支持 chunked 请求体，请带 Content-Length", nil))
+            break
+        }
+        var req = parsed["req"]
+        set buf = str(_jg(parsed, "rest", ""))
+        set __stats["requests"] = int(__stats["requests"]) + 1
+        set __since_gc = __since_gc + 1
+        var t0 = clock()
+        var r = nil
+        try {
+            set r = _dispatch(a, req)
+        } catch e {
+            set __stats["errors"] = int(__stats["errors"]) + 1
+            set r = error(500, "dispatch_error", str(e.msg), req)
+        }
+        if r == nil {
+            set r = error(500, "empty_response", "处理器没有返回响应", req)
+        }
+        set __prof["dispatch"] = __prof["dispatch"] + (clock() - t0) * 1000
+        var ka = _keep_alive(req, r)
+        if !ka {
+            r["close"] = true
+        }
+        header(r, "X-Request-Id", str(req["id"]))
+        _write_response(c, req, r)
+        if a["log"] {
+            var ms = floor((clock() - t0) * 1000)
+            print(str(req["ip"]) + " " + str(req["method"]) + " " + str(req["path"]) + " → " + str(_jg(r, "status", 0)) + " (" + str(ms) + "ms)")
+        }
+        set served = served + 1
+        if !ka {
+            break
+        }
+    }
+    return _z_nz.close_conn(c)
+}
+
+# ---------- 事件循环（单线程多路复用） ----------
+#
+# 为什么单独做一条：单线程阻塞模型下，一个慢请求（或一个半包）就把后面所有连接钉住。
+# 58 条连接同时发请求时，阻塞版只能逐个处理；事件循环把所有 socket 挂到 WSAPoll 上，
+# 谁的请求到了先读谁，读全了就派发 —— 并发能力不再受「一次一个」限制。
+#
+# 顺带解决另一个问题：ffi_call 在多线程下不安全（见 docs 踩坑 4），
+# 而事件循环是单线程的，天然绕开它。
+
+# 从缓冲区里切一个完整请求；reject=-1 表示还没收全，等下次再读
+#
+# ip 由调用方给（accept 时算一次就够）。之前每个请求都调 _z_nz.peer_ip：
+# 一次 VirtualAlloc + 一次 getpeername + 每次请求重新拼一遍 "a.b.c.d" 字符串。
+# 一条 keep-alive 连接跑 100 个请求，这活儿白干 99 次。
+#
+# 2026-12-23 改为「按偏移量解析」：data 整段只在连接里存一份，from 是本次起点，
+# total 是 _z_nz.byte_len(data)（原生 strlen，可信）。以前每个请求都 strcut 出一个新串，
+# 而 strcut 出来的视图 len() 会偶发偏短 —— 一短就少切一刀、把两个请求吞成一个，
+# 客户端那条连接上就永远等不到响应（_lab\pyrepro.py 抓到的 served=30 就是这个）。
+# 现在只在整段处理完时切一次尾巴，且切完用 byte_len 复核。
+def _parse_buf(c, data, off, total, ip) {
+    var idx = strfind(data, "\r\n\r\n", off)
+    if idx < 0 {
+        return { "req": nil, "next": -1, "reject": -1 }
+    }
+    var head = strcut(data, off, idx)
+    # head 是相对切片，下面所有偏移都以 head 起点（=off）为 0，所以比大小时要减掉 off
+    var hlen = idx - off
+    # ---- 请求行：两次带偏移的原生 strfind 定位，不建数组也不逐字符比较 ----
+    var eol = strfind(head, "\r\n")
+    if eol < 0 {
+        set eol = hlen
+    }
+    var a = strfind(head, " ")
+    if a < 0 or a >= eol {
+        return { "req": nil, "next": -1, "reject": 400 }
+    }
+    var method = upper(strcut(head, 0, a))
+    var ms = a + 1
+    while ms < eol and strcut(head, ms, ms + 1) == " " {
+        set ms = ms + 1
+    }
+    var b = strfind(head, " ", ms)
+    var target = ""
+    var proto = "HTTP/1.1"
+    if b < 0 or b >= eol {
+        set target = strcut(head, ms, eol)
+    } else {
+        set target = strcut(head, ms, b)
+        if b + 1 < eol {
+            set proto = strcut(head, b + 1, eol)
+        }
+    }
+    if len(target) == 0 {
+        return { "req": nil, "next": -1, "reject": 400 }
+    }
+    # ---- 头：直接在头块上向前扫，不建 lines 数组、不逐行 str 复制 ----
+    # 旧写法 _split(head,"\r\n") 先造一个 N 元数组再逐行切，每行还要 str()+trim()+lower()，
+    # 一条只有两个头的请求也要十几次分配；这里每个头只切 key/value 两个串。
+    var headers = { }
+    var pos = eol + 2
+    while pos < hlen {
+        var e = strfind(head, "\r\n", pos)
+        if e < 0 or e > hlen {
+            set e = hlen
+        }
+        var ci = strfind(head, ":", pos)
+        if ci > pos and ci < e {
+            var k = strcut(head, pos, ci)
+            if strfind(k, " ") >= 0 {
+                set k = _trim_fast(k)
+            }
+            headers[lower(k)] = _trim_fast(strcut(head, ci + 1, e))
+        }
+        set pos = e + 2
+    }
+    if lower(str(_jg(headers, "transfer-encoding", ""))) == "chunked" {
+        return { "req": nil, "next": -1, "reject": 411 }
+    }
+    var path = target
+    var qs = ""
+    var qpos = strfind(target, "?")
+    if qpos >= 0 {
+        set path = strcut(target, 0, qpos)
+        set qs = strcut(target, qpos + 1, len(target))
+    }
+    set path = _decode(path, false)
+    var cl = 0
+    var cls = str(_jg(headers, "content-length", "0"))
+    if len(cls) > 0 {
+        set cl = int(cls)
+    }
+    # next 是「下一个请求在 data 里的起点」，整轮按偏移推进，不再逐请求切串。
+    # 头部全是 ASCII，所以 idx（字符位置）与字节位置一致；只有非 ASCII 请求体才需要退回按字节切。
+    var next = idx + 4 + cl
+    var leftover = ""
+    var realbody = ""
+    if cl > 0 {
+        var body0 = strcut(data, idx + 4, total)
+        if _z_nz.byte_len(body0) < cl {
+            return { "req": nil, "next": -1, "reject": -1 }
+        }
+        set realbody = _cut_bytes(body0, cl)
+        if _z_nz.byte_len(realbody) != cl {
+            # 非 ASCII 请求体（中文 JSON 之类）：字符数少于字节数，next 不能当字节用，
+            # 退回老的按字节切法（慢，但行为与 5.17.0 一致），由调用方用 rest 续接。
+            set next = -1
+            set leftover = _drop_bytes(body0, cl)
+        }
+    }
+    set __seq = __seq + 1
+    var rid = str(__seq) + "-" + str(int(clock() * 1000) % 100000)
+    var peer = str(ip)
+    if len(peer) == 0 {
+        set peer = _z_nz.peer_ip(c)
+    }
+    var now = clock()
+    var req = {
+        "method": method, "path": path, "raw_target": target,
+        "query": _parse_query(qs), "raw_query": qs,
+        "headers": headers, "body": realbody, "form": _parse_form(headers, realbody),
+        "cookies": _parse_cookies(str(_jg(headers, "cookie", ""))),
+        "params": { }, "ip": peer, "id": rid, "proto": proto,
+        "started": now, "boot": now
+    }
+    return { "req": req, "next": next, "rest": leftover, "reject": 0 }
+}
+
+# 把一个连接缓冲区里能处理完的请求全处理掉；false 表示这条连接该关了
+#
+# 2026-12-20 实测结论（别再"优化"这一块）：把一轮的响应攒进原生缓冲再一次 send（writev）
+# 并不会更快——单个请求反而多一次 memcpy 和一次 byte_len，串行吞吐降两成；
+# 之前看到的"流水线 30ms/响应"其实是 byte_len 逐字符扫 rest 造成的 O(n²)，改成原生 strlen 后消失。
+def _drain(st, a) {
+    var c = int(_jg(st, "s", -1))
+    var peer = str(_jg(st, "ip", ""))
+    var data = str(_jg(st, "buf", ""))
+    var total = _z_nz.byte_len(data)
+    var pos = 0
+    var guard = 0
+    var keep = true
+    while guard < 100 {
+        var tp = clock()
+        var p = _parse_buf(c, data, pos, total, peer)
+        set __prof["parse"] = __prof["parse"] + (clock() - tp) * 1000
+        var rj = int(_jg(p, "reject", 0))
+        if rj == -1 {
+            break
+        }
+        if rj != 0 {
+            if rj == 411 {
+                _write_response(c, nil, error(411, "length_required", "不支持 chunked 请求体，请带 Content-Length", nil))
+            } else {
+                _write_response(c, nil, error(400, "bad_request", "请求行不合法", nil))
+            }
+            set keep = false
+            break
+        }
+        var req = _jg(p, "req", nil)
+        if req == nil {
+            break
+        }
+        var nx = int(_jg(p, "next", -1))
+        if nx < 0 {
+            # 非 ASCII 请求体：解析器已按字节把尾巴切好了，整段换掉、偏移归零
+            set data = str(_jg(p, "rest", ""))
+            set total = _z_nz.byte_len(data)
+            set pos = 0
+        } else {
+            set pos = nx
+        }
+        set __stats["requests"] = int(__stats["requests"]) + 1
+        set __since_gc = __since_gc + 1
+        var t0 = clock()
+        var r = nil
+        try {
+            set r = _dispatch(a, req)
+        } catch e {
+            set __stats["errors"] = int(__stats["errors"]) + 1
+            set r = error(500, "dispatch_error", str(e.msg), req)
+        }
+        if r == nil {
+            set r = error(500, "empty_response", "处理器没有返回响应", req)
+        }
+        set __prof["dispatch"] = __prof["dispatch"] + (clock() - t0) * 1000
+        var ka = _keep_alive(req, r)
+        if !ka {
+            r["close"] = true
+        }
+        # 每连接上限（默认 100）：到顶的这一条就显式带 Connection: close。
+        # 以前是闷头关连接，流水线客户端不知道，已发出去的后续请求全丢。
+        if int(_jg(st, "served", 0)) + 1 >= 100 {
+            r["close"] = true
+            set ka = false
+        }
+        header(r, "X-Request-Id", str(req["id"]))
+        _write_response(c, req, r)
+        if a["log"] {
+            var ms = floor((clock() - t0) * 1000)
+            print(str(req["ip"]) + " " + str(req["method"]) + " " + str(req["path"]) + " → " + str(_jg(r, "status", 0)) + " (" + str(ms) + "ms)")
+        }
+        set st["served"] = int(_jg(st, "served", 0)) + 1
+        set st["last"] = clock()
+        if !ka {
+            set keep = false
+            break
+        }
+        set guard = guard + 1
+    }
+    # ---- 尾巴只在整轮结束时切一刀 ----
+    # 以前每个请求都 strcut 一次，而 strcut 出来的视图 len() 会偶发偏短：一短就少切一刀，
+    # 两个请求被当成一个吃掉，那条连接上就有一个请求永远没人回（客户端 30s 超时）。
+    # 现在按偏移推进，切完还用 _z_nz.byte_len 复核；复核不过就关连接让客户端重试，绝不静默丢请求。
+    var tail = ""
+    if pos <= 0 {
+        # 一个都没吃掉（没收全），或者走了非 ASCII 慢路径（data 已换成新尾巴）：原样留着
+        set tail = data
+    } else if pos < total {
+        set tail = strcut(data, pos, total)
+        if _z_nz.byte_len(tail) != total - pos {
+            if __trace == 1 {
+                print("[wz] 尾巴长度复核失败 进=" + str(total) + " 已用=" + str(pos))
+            }
+            set keep = false
+            set tail = ""
+        }
+    }
+    set st["buf"] = tail
+    if __trace == 1 and pos > 0 {
+        print("[wz] drain 用掉=" + str(pos) + " / 进=" + str(total) + " 剩=" + str(_z_nz.byte_len(str(_jg(st, "buf", "")))))
+    }
+    return keep
+}
+
+# 单线程事件循环启动（默认）。opts 可给 {max_conns, idle_ms, poll_ms}
+def serve_ev(a, host, port, opts) {
+    var mx = 256
+    var idle = 30000
+    var tmo = 200
+    if opts != nil {
+        set mx = int(_jg(opts, "max_conns", 256))
+        set idle = int(_jg(opts, "idle_ms", 30000))
+        set tmo = int(_jg(opts, "poll_ms", 200))
+        set __gc_every = int(_jg(opts, "gc_every", 0))
+    }
+    if mx < 8 {
+        set mx = 8
+    }
+    if getenv("IMPOR_WZ_TRACE", "") == "1" {
+        set __trace = 1
+    }
+    var srv = _z_nz.listen4(host, port, mx + 16)
+    if srv < 0 {
+        print("绑定失败：" + str(host) + ":" + str(port) + " err=" + str(_z_nz.last_error()))
+        return -1
+    }
+    var real = _z_nz.bound_port(srv)
+    var pbuf = _z_nz.poll_open(mx + 2)
+    var rbuf = _z_nz.buf_new(65536)   # 复用同一个读缓冲，别每次请求都 VirtualAlloc 64KB
+    var conns = []
+    set __rt["app"] = a
+    set __rt["conns"] = conns
+    print("Impor webzero " + VERSION + " 已启动：http://" + str(host) + ":" + str(real) + "/ （事件循环，最多 " + str(mx) + " 条连接）")
+    if __gc_every > 0 {
+        print("每 " + str(__gc_every) + " 个请求回收一次垃圾（2026-12-23 起可用：实测 4000 个请求 fail=0；编译器已把非捕获局部变量放 C 栈，实测约 2KB/请求，见 README）")
+    }
+    while true {
+        # gc 安全点：此刻活着的请求对象为零，连接表/应用对象都能通过 __rt 被 gc 看到
+        if __gc_every > 0 {
+            if __since_gc >= __gc_every {
+                set __since_gc = 0
+                gc()
+            }
+        }
+        var cnt = len(conns)
+        _z_nz.poll_put(pbuf, 0, srv, 1)
+        var i = 0
+        while i < cnt {
+            _z_nz.poll_put(pbuf, i + 1, int(_jg(conns[i], "s", -1)), 1)
+            set i = i + 1
+        }
+        var ready = _z_nz.poll_wait(pbuf, cnt + 1, tmo)
+        if ready > 0 {
+            if _z_nz.poll_events(pbuf, 0) != 0 {
+                var nc = _z_nz.accept_conn(srv)
+                if nc >= 0 {
+                    _z_nz.tune(nc)
+                    if len(conns) < mx {
+                        arrappend(conns, { "s": nc, "buf": "", "served": 0, "last": clock(), "ip": _z_nz.peer_ip(nc) })
+                        if __trace == 1 {
+                            print("[wz] accept sd=" + str(nc) + " conns=" + str(len(conns)))
+                        }
+                    } else {
+                        _z_nz.close_conn(nc)
+                    }
+                }
+            }
+            var keep = []
+            var j = 0
+            while j < cnt {
+                var st = conns[j]
+                var sd = int(_jg(st, "s", -1))
+                var alive = true
+                if _z_nz.poll_events(pbuf, j + 1) != 0 {
+                    var got = _z_nz.recv_at(sd, rbuf, 65536)
+                    if got <= 0 {
+                        set alive = false
+                        if __trace == 1 {
+                            print("[wz] recv-eof sd=" + str(sd) + " got=" + str(got) + " err=" + str(_z_nz.last_error()) + " served=" + str(_jg(st, "served", 0)))
+                        }
+                    } else {
+                        set st["buf"] = str(_jg(st, "buf", "")) + ffi_read_str_at(rbuf)
+                        set st["last"] = clock()
+                        if __trace == 1 {
+                            print("[wz] recv sd=" + str(sd) + " got=" + str(got) + " buf=" + str(len(str(_jg(st, "buf", "")))))
+                        }
+                    }
+                }
+                if alive {
+                    set alive = _drain(st, a)
+                    if __trace == 1 {
+                        print("[wz] drain sd=" + str(sd) + " served=" + str(_jg(st, "served", 0)) + " 剩=" + str(len(str(_jg(st, "buf", "")))) + " alive=" + str(alive))
+                    }
+                }
+                if alive {
+                    if (clock() - int(_jg(st, "last", 0))) * 1000 > idle {
+                        set alive = false
+                    }
+                }
+                if alive {
+                    arrappend(keep, st)
+                } else {
+                    _z_nz.close_conn(sd)
+                }
+                set j = j + 1
+            }
+            var k2 = cnt
+            while k2 < len(conns) {
+                arrappend(keep, conns[k2])
+                set k2 = k2 + 1
+            }
+            set conns = keep
+            set __rt["conns"] = conns
+        } else {
+            if ready < 0 {
+                print("poll 出错：" + str(_z_nz.last_error()))
+            }
+            var keep2 = []
+            var m = 0
+            while m < len(conns) {
+                var st2 = conns[m]
+                var ok2 = true
+                if (clock() - int(_jg(st2, "last", 0))) * 1000 > idle {
+                    set ok2 = false
+                }
+                if ok2 {
+                    arrappend(keep2, st2)
+                } else {
+                    _z_nz.close_conn(int(_jg(st2, "s", -1)))
+                }
+                set m = m + 1
+            }
+            set conns = keep2
+            set __rt["conns"] = conns
+        }
+    }
+    return 0
+}
+
+
+# 真正的单线程阻塞循环（只用来对照；每来一个连接就从头处理到尾，慢请求会堵住后面所有连接）
+def serve_blocking(a, host, port) {
+    var srv = _z_nz.listen4(host, port, 512)
+    if srv < 0 {
+        print("绑定失败：" + str(host) + ":" + str(port) + " err=" + str(_z_nz.last_error()))
+        return -1
+    }
+    print("Impor webzero " + VERSION + " 已启动：http://" + str(host) + ":" + str(_z_nz.bound_port(srv)) + "/ （单线程阻塞）")
+    while true {
+        var c = _z_nz.accept_conn(srv)
+        if c >= 0 {
+            _z_nz.tune(c)
+            _serve_conn(c, a)
+        }
+    }
+    return 0
+}
+def _mk_worker(srv, a) {
+    def job() {
+        while true {
+            var c = _z_nz.accept_conn(srv)
+            if c >= 0 {
+                _z_nz.tune(c)
+                _serve_conn(c, a)
+            }
+        }
+        return 0
+    }
+    return job
+}
+
+# 启动服务（阻塞）。workers 含义（2026-12-20 改）：
+#   0 / 1  → 单线程事件循环（serve_ev）：用 WSAPoll 同时盯住所有连接，
+#            一个慢请求不会把别人堵死。这是默认，也是推荐用法。
+#   >1     → 实验性的多线程各自 accept。实测 ffi_call 在并发下会返回脏值
+#            （netzero 里的 int() 报「只能把数字转成数字」），进程随后退出，
+#            所以只作为对照开关保留，生产别用。
+def serve(a, host, port, workers) {
+    var n = int(workers)
+    if n <= 1 {
+        return serve_ev(a, host, port, nil)
+    }
+    var srv = _z_nz.listen4(host, port, 128)
+    if srv < 0 {
+        print("绑定失败：" + str(host) + ":" + str(port) + " err=" + str(_z_nz.last_error()))
+        return -1
+    }
+    var real = _z_nz.bound_port(srv)
+    var n = int(workers)
+    if n <= 0 {
+        set n = 1
+    }
+    print("Impor webzero " + VERSION + " 已启动：http://" + str(host) + ":" + str(real) + "/ （" + str(n) + " 个工作线程）")
+    if n > 1 {
+        print("注意：多线程模式是实验性的，ffi 调用在并发下不稳定；生产请用 1。")
+    }
+    if n == 1 {
+        var loop = _mk_worker(srv, a)
+        loop()
+    } else {
+        var hs = []
+        var i = 0
+        while i < n {
+            arrappend(hs, thread_spawn(_mk_worker(srv, a)))
+            set i = i + 1
+        }
+        for h in hs {
+            thread_join(h)
+        }
+    }
+    return 0
+}
+
+# 只绑定不服务：给测试拿真实端口用
+def listen_only(host, port) {
+    return _z_nz.listen4(host, port, 128)
+}
+
+def stats() {
+    return __stats
+}
+
+# 诊断用：把事件循环里的连接表原样倒出来。每行一条连接：
+#   sd=套接字 served=已服务请求数 buf=还压在缓冲区里的字节数
+# 排查"某条连接发了请求却一直没响应"时看这张表：served=0 且 buf>0 说明
+# 请求已经到服务端缓冲区却没被读走；buf=0 说明连数据都没收上来。
+def conns_dump() {
+    var out = ""
+    var cs = _jg(__rt, "conns", [])
+    var i = 0
+    while i < len(cs) {
+        var st = cs[i]
+        set out = out + "sd=" + str(_jg(st, "s", -1)) + " served=" + str(_jg(st, "served", 0)) + " buf=" + str(len(str(_jg(st, "buf", "")))) + "\n"
+        set i = i + 1
+    }
+    return out
+}
+
+# ---------- 现成中间件 ----------
+
+# 访问日志已内置；这个用来手工加（例如只要某些路由记日志时）
+def logger() {
+    def mw(req, nxt) {
+        var r = nxt(req)
+        print(str(req["method"]) + " " + str(req["path"]) + " → " + str(_jg(r, "status", 0)))
+        return r
+    }
+    return mw
+}
+
+# CORS：默认放开所有来源（本地工具/内网用；对外请传具体 origin）
+def cors(origin) {
+    var o = str(origin)
+    if len(o) == 0 {
+        set o = "*"
+    }
+    def mw(req, nxt) {
+        if str(req["method"]) == "OPTIONS" {
+            var r = no_content()
+            header(r, "Access-Control-Allow-Origin", o)
+            header(r, "Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+            header(r, "Access-Control-Allow-Headers", "Content-Type, Authorization")
+            header(r, "Access-Control-Max-Age", "600")
+            return r
+        }
+        var resp2 = nxt(req)
+        header(resp2, "Access-Control-Allow-Origin", o)
+        header(resp2, "Access-Control-Allow-Headers", "Content-Type, Authorization")
+        return resp2
+    }
+    return mw
+}
+
+# 固定窗口限流：每个 IP 在 window_ms 内最多 max 次，超了回 429
+def ratelimit(max, window_ms) {
+    var buckets = { }
+    def mw(req, nxt) {
+        var now = clock()
+        var ip = str(req["ip"])
+        var b = { "n": 0, "t": now }
+        if _z_json.has(buckets, ip) {
+            set b = buckets[ip]
+        }
+        if (now - b["t"]) * 1000 > int(window_ms) {
+            set b = { "n": 0, "t": now }
+        }
+        b["n"] = int(b["n"]) + 1
+        buckets[ip] = b
+        if int(b["n"]) > int(max) {
+            return error(429, "too_many_requests", "请求过于频繁", req)
+        }
+        return nxt(req)
+    }
+    return mw
+}
+
+export VERSION
+export app
+export route
+export get
+export post
+export put
+export patch
+export delete
+export options
+export use
+export mount
+export resp
+export text
+export html
+export json_resp
+export redirect
+export no_content
+export header
+export set_cookie
+export error
+export escape
+export query
+export form_get
+export param
+export cookie
+export header_of
+export bearer
+export json_body
+export require
+export serve
+export serve_ev
+export serve_blocking
+export listen_only
+export stats
+export logger
+export cors
+export ratelimit

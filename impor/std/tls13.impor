@@ -1,0 +1,944 @@
+# std/tls13.impor — 0 依赖 TLS 1.3 客户端（TLS_AES_128_GCM_SHA256 + x25519）
+#
+# 目标：让 Impor 里 https:// 能真的跑起来，不调 openssl / schannel / bcrypt 的加密，
+# 不加载任何第三方 DLL。全部密码学都是本仓库自己实现的：
+#   std/x25519  —— 密钥交换（RFC 7748 向量 7/7 通过）
+#   std/aesgcm  —— AEAD（NIST 三组向量 10/10 通过）
+#   std/hkdf    —— 密钥派生（RFC 5869 用例通过）
+#   std/authzero—— SHA-256 / HMAC
+# 唯一借用的系统能力是 bcrypt.dll 的 BCryptGenRandom（系统随机数发生器），
+# 和 netzero 借 ws2_32 拿 socket 是同一性质：Windows 自带，不随包分发。
+#
+# 本版口径（2026-12-22）：
+#   - 只做客户端，只走 TLS 1.3，只谈 TLS_AES_128_GCM_SHA256 + x25519。
+#   - **默认校验证书链**：握手完成后用 std/chain 走「有效期 / issuer 串联 / 逐张验签
+#     （SHA-256/384/512 × RSA 或 ECDSA）/ 链尾命中内置 222 张根 / SAN 匹配主机名」，
+#     任一项不过就断开并返回 nil；原因用 last_verify_error() 取。
+#     opts 里 "verify": 0 可以关掉（老行为；只加密不认身份，中间人可冒充）。
+#   - 明文在内存里是「字节数组」（元素 0..255 的小整数），位运算只作用在小整数上。
+#
+# 对外：
+#   conn_open(host, port, opts)   → 连接并握手，opts 可给
+#                                   {"timeout": ms, "verify": 0/1, "roots": [...], "now": "..."}
+#   conn_write(c, bytes)          → 发一条应用数据，返回实际发出字节数
+#   conn_read(c, max)             → 读一批明文（可能小于 max），对端关闭返回 []
+#   conn_read_all(c)              → 读到对端关闭为止
+#   conn_close(c)
+#   conn_info(c)                  → {"cipher":.., "sni":.., "hs_msgs":[..], "rx":.., "tx":.., "verified":0/1}
+#   last_verify_error()           → 最近一次链校验失败的原因（成功则为空串）
+
+import std.netzero as _z_nz
+import std.x25519 as _z_x25519
+import std.aesgcm as _z_gcm
+import std.hkdf as _z_hkdf
+import std.authzero as _z_auth
+import std.chain as _z_chain
+import std.roots as _z_roots
+import std.x509 as _z_x509
+var ADV = "C:/Windows/System32/advapi32.dll"
+var TRACE = 0
+# 最近一次证书链校验失败的原因（成功握手时清空）。
+# 为什么用模块级变量：conn_open 失败只能返回 nil，不带上原因调用方就没法分辨
+# 「对端证书有问题」还是「网络断了」。
+var g_vfail = ""
+
+# 失败原因（空串 = 上次是成功的）
+def last_verify_error() {
+    return g_vfail
+}
+
+# 已经验过的叶子证书（DER 的 SHA-256）。链校验一次要几百毫秒到几秒（大数 + AIA 抓取），
+# 同一进程里反复连同一个站点没必要重算：叶子证书字节一模一样，验过一次就够了。
+var g_vcache = []
+
+def _vc_has(fp) {
+    var i = 0
+    while i < len(g_vcache) {
+        if g_vcache[i] == str(fp) {
+            return 1
+        }
+        set i = i + 1
+    }
+    return 0
+}
+
+def _vc_add(fp) {
+    if _vc_has(fp) == 0 {
+        arrappend(g_vcache, str(fp))
+    }
+    return 0
+}
+
+def verify_cache_size() {
+    return len(g_vcache)
+}
+
+def set_trace(v) {
+    set TRACE = int(v)
+    return TRACE
+}
+
+def _trace(s) {
+    if TRACE == 1 {
+        print("  [tls] " + s)
+    }
+    return 0
+}
+
+# ---------------- 字节数组小工具 ----------------
+
+def _zeros(cnt) {
+    var o = []
+    var i = 0
+    while i < int(cnt) {
+        arrappend(o, 0)
+        set i = i + 1
+    }
+    return o
+}
+
+def _cat(p, q) {
+    var o = []
+    var i = 0
+    while i < len(p) {
+        arrappend(o, int(p[i]) % 256)
+        set i = i + 1
+    }
+    set i = 0
+    while i < len(q) {
+        arrappend(o, int(q[i]) % 256)
+        set i = i + 1
+    }
+    return o
+}
+
+def _slice(src, off, cnt) {
+    var o = []
+    var i = 0
+    var st = int(off)
+    while i < int(cnt) {
+        if st + i < len(src) {
+            arrappend(o, int(src[st + i]) % 256)
+        } else {
+            arrappend(o, 0)
+        }
+        set i = i + 1
+    }
+    return o
+}
+
+def _u8(v) {
+    var o = []
+    var t = int(v) % 256
+    if t < 0 {
+        set t = t + 256
+    }
+    arrappend(o, t)
+    return o
+}
+
+def _u16(v) {
+    var o = []
+    var t = int(v) % 65536
+    if t < 0 {
+        set t = t + 65536
+    }
+    arrappend(o, div(t, 256) % 256)
+    arrappend(o, t % 256)
+    return o
+}
+
+def _pow2(e) {
+    var v = 1
+    var i = 0
+    while i < int(e) {
+        set v = v * 2
+        set i = i + 1
+    }
+    return v
+}
+
+def _eq(p, q) {
+    if len(p) != len(q) {
+        return 0
+    }
+    var i = 0
+    var d = 0
+    while i < len(p) {
+        set d = d + (int(p[i]) ^ int(q[i]))
+        set i = i + 1
+    }
+    if d == 0 {
+        return 1
+    }
+    return 0
+}
+
+# 系统随机数：advapi32 的 SystemFunction036（就是 RtlGenRandom），Windows 自带的
+# 密码学随机源。advapi32 本来就在 .impor/ffi_allow.json 的允许清单里，
+# 不需要改清单、不需要额外 DLL。返回 0 表示失败，那就别握手了。
+def _rnd(cnt) {
+    var nb = int(cnt)
+    var o = []
+    var p = _z_nz.buf_new(nb + 1)
+    var ok = int(ffi_call(ADV, "SystemFunction036", [int(p), nb], "int32", ["int64", "int32"]))
+    if ok == 0 {
+        _z_nz.buf_free(p)
+        return nil
+    }
+    var i = 0
+    while i < nb {
+        arrappend(o, mem_get8(int(p) + i))
+        set i = i + 1
+    }
+    _z_nz.buf_free(p)
+    return o
+}
+
+# 字符串 → ASCII 字节（主机名、请求文本都走这条）
+def _str_bytes(s) {
+    var ln = _z_nz.byte_len(s)
+    var o = []
+    var p = _z_nz.buf_new(ln + 2)
+    _z_nz.put_str(p, s)
+    var i = 0
+    while i < ln {
+        arrappend(o, mem_get8(int(p) + i))
+        set i = i + 1
+    }
+    _z_nz.buf_free(p)
+    return o
+}
+
+# ---------------- record 层 ----------------
+
+def _rec_hdr(rtype, len_inner) {
+    var o = _u8(rtype)
+    set o = _cat(o, _u8(3))
+    set o = _cat(o, _u8(3))
+    set o = _cat(o, _u16(int(len_inner) + 0))
+    return o
+}
+
+# 握手消息：1 字节类型 + 3 字节长度 + 正文
+def _hs_msg(t, body) {
+    var ln = len(body)
+    var o = _u8(t)
+    set o = _cat(o, _u8(div(ln, 65536) % 256))
+    set o = _cat(o, _u8(div(ln, 256) % 256))
+    set o = _cat(o, _u8(ln % 256))
+    set o = _cat(o, body)
+    return o
+}
+
+# nonce = 静态 IV 异或 序号（序号放最后 8 字节，大端）
+def _nonce(iv, seq) {
+    var o = _slice(iv, 0, 12)
+    var sv = int(seq)
+    var i = 4
+    while i < 12 {
+        set o[i] = int(o[i]) ^ (div(sv, _pow2((11 - i) * 8)) % 256)
+        set i = i + 1
+    }
+    return o
+}
+
+# 加一条记录：AAD 是「明文长度版」的 5 字节头，正文尾部挂 16 字节 tag
+def _seal(payload, key, iv, seq, rtype) {
+    # 加密记录的外层类型一律是 23(app data)，真实类型作为明文最后一个字节
+    var inner = _cat(payload, [int(rtype) % 256])
+    var ctlen = len(inner)
+    var outer = _rec_hdr(23, ctlen + 16)
+    var nonce = _nonce(iv, seq)
+    var s = _z_gcm.gcm_seal(key, nonce, outer, inner)
+    var body = _cat(s["ct"], s["tag"])
+    return _cat(outer, body)
+}
+
+def _open(body, key, iv, seq, rtype) {
+    var ctlen = len(body) - 16
+    if ctlen < 0 {
+        return nil
+    }
+    var aad = _rec_hdr(rtype, ctlen + 16)
+    var nonce = _nonce(iv, seq)
+    var ct = _slice(body, 0, ctlen)
+    var tag = _slice(body, ctlen, 16)
+    return _z_gcm.gcm_open(key, nonce, aad, ct, tag)
+}
+
+# ---------------- 连接与读写 ----------------
+
+def _send(c, rtype, payload) {
+    var out = []
+    if len(c["wkey"]) == 0 {
+        set out = _cat(_rec_hdr(rtype, len(payload)), payload)
+    } else {
+        set out = _seal(payload, c["wkey"], c["wiv"], int(c["wseq"]), rtype)
+        c["wseq"] = int(c["wseq"]) + 1
+    }
+    var p = _z_nz.buf_new(len(out) + 2)
+    var i = 0
+    while i < len(out) {
+        mem_set8(int(p) + i, int(out[i]) % 256)
+        set i = i + 1
+    }
+    if TRACE == 1 {
+        _trace("发送 rtype=" + str(rtype) + " 明文=" + str(len(payload)) + " 线上=" + hex_hex(out))
+    }
+    var sent = _z_nz.buf_send(c["s"], p, len(out))
+    _z_nz.buf_free(p)
+    c["tx"] = int(c["tx"]) + len(out)
+    return sent
+}
+
+# 保证接收缓冲里至少有 want 字节
+def _fill(c, want) {
+    var rb = c["rbuf"]
+    var rc = 0
+    var i = 0
+    var p = c["buf"]
+    while len(rb) < int(want) {
+        set rc = _z_nz.recv_at(c["s"], p, int(c["cap"]))
+        if rc <= 0 {
+            _trace("recv rc=" + str(rc) + " 已有=" + str(len(rb)) + " 需要=" + str(int(want)) + " err=" + str(_z_nz.last_error()))
+            return 0
+        }
+        set i = 0
+        while i < rc {
+            arrappend(rb, mem_get8(int(p) + i))
+            set i = i + 1
+        }
+        c["rx"] = int(c["rx"]) + rc
+    }
+    return 1
+}
+
+# 读一条完整记录（不解密）
+def _read_rec(c) {
+    var ok = _fill(c, 5)
+    if ok == 0 {
+        return nil
+    }
+    var rb = c["rbuf"]
+    var ty = int(rb[0])
+    var ln = int(rb[3]) * 256 + int(rb[4])
+    var ok2 = _fill(c, 5 + ln)
+    if ok2 == 0 {
+        return nil
+    }
+    var body = _slice(rb, 5, ln)
+    c["rbuf"] = _slice(rb, 5 + ln, len(rb) - 5 - ln)
+    return { "t": ty, "body": body }
+}
+
+# 解密一条记录，返回 { "t": 内层内容类型, "data": 内容 }；失败 nil
+# 注意：TLS1.3 的明文尾部是「若干个 0 填充 + 1 字节真实内容类型」，必须剥掉
+def _rec_plain(c, rec) {
+    var ty = int(rec["t"])
+    if ty == 22 {
+        return { "t": 22, "data": rec["body"] }
+    }
+    if ty != 23 {
+        return { "t": ty, "data": [] }
+    }
+    if len(rec["body"]) > 1000 {
+    }
+    var pt = _open(rec["body"], c["rkey"], c["riv"], int(c["rseq"]), ty)
+    if pt == nil {
+        return nil
+    }
+    c["rseq"] = int(c["rseq"]) + 1
+    var j = len(pt) - 1
+    var cut = -1
+    var go = 1
+    while j >= 0 {
+        if go == 1 {
+            if int(pt[j]) % 256 != 0 {
+                set cut = j
+                set go = 0
+            }
+        }
+        set j = j - 1
+    }
+    if cut < 0 {
+        return { "t": 0, "data": [] }
+    }
+    return { "t": int(pt[cut]) % 256, "data": _slice(pt, 0, cut) }
+}
+
+# 从 hbuf 里切一条完整握手消息
+def _hs_take(c) {
+    var hb = c["hbuf"]
+    if len(hb) < 4 {
+        return nil
+    }
+    var ln = int(hb[1]) * 65536 + int(hb[2]) * 256 + int(hb[3])
+    if len(hb) < 4 + ln {
+        return nil
+    }
+    var raw = _slice(hb, 0, 4 + ln)
+    c["hbuf"] = _slice(hb, 4 + ln, len(hb) - 4 - ln)
+    return { "t": int(hb[0]), "body": _slice(hb, 4, ln), "raw": raw }
+}
+
+# 取下一条握手消息（自动跳过 change_cipher_spec，必要时解密）
+def _next_hs(c) {
+    var m = _hs_take(c)
+    var guard = 0
+    var rec = {}
+    var pt = []
+    while m == nil {
+        if guard > 16 {
+            return nil
+        }
+        set guard = guard + 1
+        set rec = _read_rec(c)
+        if rec == nil {
+            _trace("_read_rec 返回 nil（读不到 5 字节头或体）")
+            return nil
+        }
+        var pl = {}
+        if int(rec["t"]) == 20 {
+            set pl = { "t": 0, "data": [] }
+        } else {
+            set pl = _rec_plain(c, rec)
+        }
+        if pl == nil {
+            _trace("record 解密失败（tag 不匹配）")
+            return nil
+        }
+        _trace("record 类型=" + str(rec["t"]) + " 内层类型=" + str(pl["t"]) + " 明文长度=" + str(len(pl["data"])))
+        if int(pl["t"]) == 22 and len(pl["data"]) > 0 {
+            c["hbuf"] = _cat(c["hbuf"], pl["data"])
+        }
+        set m = _hs_take(c)
+    }
+    return m
+}
+
+# ---------------- ClientHello / ServerHello ----------------
+
+def _ext(etype, body) {
+    return _cat(_cat(_u16(etype), _u16(len(body))), body)
+}
+
+def _client_hello(host, sid, rnd, pub) {
+    var name = _str_bytes(host)
+    # server_name_list 里每条是：1 字节 name_type + 2 字节长度 + 名字
+    var sni = _cat(_u8(0), _cat(_u16(len(name)), name))
+    var exts = _ext(0, _cat(_u16(len(sni)), sni))
+    # x25519(29)
+    set exts = _cat(exts, _ext(10, _cat(_u16(2), _u16(29))))
+    # 签名算法：ecdsa_secp256r1_sha256 / rsa_pss_rsae_sha256 / rsa_pkcs1_sha256 / ed25519
+    var sas = _cat(_cat(_u16(0x0403), _u16(0x0804)), _cat(_u16(0x0401), _u16(0x0807)))
+    set exts = _cat(exts, _ext(13, _cat(_u16(len(sas)), sas)))
+    # supported_versions: 列表长度是 **1 字节**（不是 2 字节），只报 TLS 1.3
+    set exts = _cat(exts, _ext(43, _cat(_u8(2), _u16(0x0304))))
+    # key_share
+    var ks = _cat(_u16(29), _cat(_u16(32), pub))
+    set exts = _cat(exts, _ext(51, _cat(_u16(len(ks)), ks)))
+    var body = _cat(_u16(0x0303), rnd)
+    set body = _cat(body, _u8(len(sid)))
+    set body = _cat(body, sid)
+    set body = _cat(body, _cat(_u16(2), _u16(0x1301)))
+    set body = _cat(body, _u8(1))
+    set body = _cat(body, _u8(0))
+    set body = _cat(body, _cat(_u16(len(exts)), exts))
+    return _hs_msg(1, body)
+}
+
+def _parse_sh(body) {
+    var i = 34
+    var sl = int(body[i])
+    set i = i + 1 + sl
+    var cipher = int(body[i]) * 256 + int(body[i + 1])
+    set i = i + 3
+    var elen = int(body[i]) * 256 + int(body[i + 1])
+    set i = i + 2
+    var end = i + elen
+    var out = { "cipher": cipher, "group": 0, "pub": [], "ver": 0 }
+    var et = 0
+    var ln = 0
+    var p = 0
+    while i + 4 <= end {
+        set et = int(body[i]) * 256 + int(body[i + 1])
+        set ln = int(body[i + 2]) * 256 + int(body[i + 3])
+        set p = i + 4
+        if et == 51 {
+            set out["group"] = int(body[p]) * 256 + int(body[p + 1])
+            set out["pub"] = _slice(body, p + 4, int(body[p + 2]) * 256 + int(body[p + 3]))
+        }
+        if et == 43 {
+            set out["ver"] = int(body[p]) * 256 + int(body[p + 1])
+        }
+        set i = p + ln
+    }
+    return out
+}
+
+# ---------------- 密钥派生 ----------------
+
+def _derive_hs(shared, th) {
+    var z = _zeros(32)
+    _trace("k1 empty hash")
+    var empty_hash = _z_auth.sha256_bytes([])
+    _trace("k2 early secret")
+    var early = _z_hkdf.hkdf_extract(z, z)
+    _trace("k3 derived")
+    var derived = _z_hkdf.hkdf_expand_label(early, _z_hkdf.label_of("derived"), empty_hash, 32)
+    _trace("k4 handshake secret")
+    var hs = _z_hkdf.hkdf_extract(derived, shared)
+    _trace("k5 chts")
+    var chts = _z_hkdf.hkdf_expand_label(hs, _z_hkdf.label_of("c hs traffic"), th, 32)
+    _trace("k6 shts")
+    var shts = _z_hkdf.hkdf_expand_label(hs, _z_hkdf.label_of("s hs traffic"), th, 32)
+    _trace("k7 derived2")
+    var d2 = _z_hkdf.hkdf_expand_label(hs, _z_hkdf.label_of("derived"), empty_hash, 32)
+    _trace("k8 master")
+    var master = _z_hkdf.hkdf_extract(d2, z)
+    _trace("k9 keys")
+    return {
+        "master": master,
+        "s_key": _z_hkdf.hkdf_expand_label(shts, _z_hkdf.label_of("key"), [], 16),
+        "s_iv": _z_hkdf.hkdf_expand_label(shts, _z_hkdf.label_of("iv"), [], 12),
+        "c_key": _z_hkdf.hkdf_expand_label(chts, _z_hkdf.label_of("key"), [], 16),
+        "c_iv": _z_hkdf.hkdf_expand_label(chts, _z_hkdf.label_of("iv"), [], 12),
+        "s_fin": _z_hkdf.hkdf_expand_label(shts, _z_hkdf.label_of("finished"), [], 32),
+        "c_fin": _z_hkdf.hkdf_expand_label(chts, _z_hkdf.label_of("finished"), [], 32)
+    }
+}
+
+def _derive_app(master, th) {
+    var cats = _z_hkdf.hkdf_expand_label(master, _z_hkdf.label_of("c ap traffic"), th, 32)
+    var sats = _z_hkdf.hkdf_expand_label(master, _z_hkdf.label_of("s ap traffic"), th, 32)
+    return {
+        "c_key": _z_hkdf.hkdf_expand_label(cats, _z_hkdf.label_of("key"), [], 16),
+        "c_iv": _z_hkdf.hkdf_expand_label(cats, _z_hkdf.label_of("iv"), [], 12),
+        "s_key": _z_hkdf.hkdf_expand_label(sats, _z_hkdf.label_of("key"), [], 16),
+        "s_iv": _z_hkdf.hkdf_expand_label(sats, _z_hkdf.label_of("iv"), [], 12)
+    }
+}
+
+# ---------------- 握手 ----------------
+
+# 3 字节大端长度
+def _u24(b, off) {
+    return (int(b[off]) % 256) * 65536 + (int(b[off + 1]) % 256) * 256 + (int(b[off + 2]) % 256)
+}
+
+# Certificate 消息体 → 证书 DER 的十六进制串数组（只要 hex，容器里不套数组，踩坑记录里有）
+# 结构：1 字节 ctx 长度 + ctx，3 字节列表长度，然后每张：3 字节长度 + DER + 2 字节扩展长度 + 扩展
+def _certs_hex(body) {
+    var out = []
+    var n = len(body)
+    if n < 5 {
+        return out
+    }
+    var off = 1 + (int(body[0]) % 256)
+    if off + 3 > n {
+        return out
+    }
+    var end = off + 3 + _u24(body, off)
+    set off = off + 3
+    if end > n {
+        set end = n
+    }
+    var ln = 0
+    var elen = 0
+    var der = []
+    while off + 5 <= end {
+        set ln = _u24(body, off)
+        set off = off + 3
+        if off + ln + 2 > end {
+            break
+        }
+        set der = _slice(body, off, ln)
+        arrappend(out, hex_hex(der))
+        set off = off + ln
+        set elen = (int(body[off]) % 256) * 256 + (int(body[off + 1]) % 256)
+        set off = off + 2 + elen
+    }
+    return out
+}
+
+# opts 里取一个键：字典里没有这个键就返回默认值。
+# 注意不能写 `opts["verify"] != nil` —— Impor 读不存在的键直接抛 E1004，不是返回 nil。
+def _opt(opts, key, dflt) {
+    if opts == nil {
+        return dflt
+    }
+    var ks = opts.keys()
+    var i = 0
+    while i < len(ks) {
+        if str(ks[i]) == str(key) {
+            return opts[key]
+        }
+        set i = i + 1
+    }
+    return dflt
+}
+
+def conn_open(host, port, opts) {
+    _z_nz.startup()
+    var timeout = int(_opt(opts, "timeout", 8000))
+    # 默认校验证书链：0 依赖里的「https 能信」就靠这一步；显式 "verify": 0 才关
+    var do_verify = int(_opt(opts, "verify", 1))
+    var v_roots = _opt(opts, "roots", nil)
+    var v_now = str(_opt(opts, "now", ""))
+    var s = _z_nz.connect4(host, port)
+    if int(s) < 0 {
+        return nil
+    }
+    _z_nz.set_timeout_ms(s, timeout)
+    _z_nz.tune(s)
+    var c = {
+        "s": s,
+        "buf": _z_nz.buf_new(20488),   # cap 后多留 8 字节：recv_at 会在末尾补一个 0，不能正好卡在边界
+        "cap": 20480,
+        "rbuf": [],
+        "hbuf": [],
+        "app": [],
+        "wkey": [],
+        "wiv": [],
+        "wseq": 0,
+        "rkey": [],
+        "riv": [],
+        "rseq": 0,
+        "tr": [],
+        "certs": [],
+        "spki": "",
+        "verified": 0,
+        "sni": host,
+        "cipher": 0,
+        "hs_msgs": [],
+        "rx": 0,
+        "tx": 0,
+        "closed": 0
+    }
+
+    # 1) ClientHello
+    var priv = _rnd(32)
+    if priv == nil {
+        _trace("随机数发生器失败")
+        conn_close(c)
+        return nil
+    }
+    var pub = _z_x25519.base(priv)
+    var sid = _rnd(32)
+    var ch = _client_hello(host, sid, _rnd(32), pub)
+    _trace("CH " + str(len(ch)) + " 字节, pub=" + hex_hex(pub))
+    _trace("CH hex=" + hex_hex(ch))
+    var sent = _send(c, 22, ch)
+    if sent <= 0 {
+        _trace("CH 发送失败 sent=" + str(sent))
+        conn_close(c)
+        return nil
+    }
+    c["tr"] = _cat(c["tr"], ch)
+
+    # 2) ServerHello
+    var shm = _next_hs(c)
+    if shm == nil {
+        _trace("没读到 ServerHello")
+        conn_close(c)
+        return nil
+    }
+    _trace("第一条握手消息类型=" + str(int(shm["t"])))
+    if int(shm["t"]) != 2 {
+        conn_close(c)
+        return nil
+    }
+    var sh = _parse_sh(shm["body"])
+    c["cipher"] = int(sh["cipher"])
+    c["tr"] = _cat(c["tr"], shm["raw"])
+    _trace("SH: cipher=0x" + str(int(sh["cipher"])) + " group=" + str(int(sh["group"])) + " ver=0x" + str(int(sh["ver"])) + " pub=" + hex_hex(sh["pub"]))
+    if int(sh["cipher"]) != 0x1301 {
+        conn_close(c)
+        return nil
+    }
+    if int(sh["group"]) != 29 {
+        conn_close(c)
+        return nil
+    }
+    if len(sh["pub"]) != 32 {
+        conn_close(c)
+        return nil
+    }
+
+    # 3) 共享密钥 + 握手密钥
+    var shared = _z_x25519.scalarmult(priv, sh["pub"])
+    var th = _zeros(32)
+    var cp = []
+    var ii = 0
+    while ii < len(c["tr"]) {
+        arrappend(cp, int(c["tr"][ii]) % 256)
+        set ii = ii + 1
+    }
+    set th = _z_auth.sha256_bytes(cp)
+    var ks = _derive_hs(shared, th)
+    c["rkey"] = ks["s_key"]
+    c["riv"] = ks["s_iv"]
+    c["rseq"] = 0
+    c["wkey"] = ks["c_key"]
+    c["wiv"] = ks["c_iv"]
+    c["wseq"] = 0
+
+    # 4) 收服务端加密段，直到并校验 Finished
+    var done = 0
+    var m = {}
+    var t = 0
+    var expect = []
+    var got = []
+    while done == 0 {
+        set m = _next_hs(c)
+        if m == nil {
+            _trace("加密握手段读失败/解密失败")
+            conn_close(c)
+            return nil
+        }
+        set t = int(m["t"])
+        _trace("握手消息类型=" + str(t) + " 长度=" + str(len(m["body"])))
+        arrappend(c["hs_msgs"], t)
+        if t == 11 {
+            # Certificate：把服务端证书链的 DER 存成 hex 串，握手后可以算 SPKI 指纹
+            c["certs"] = _certs_hex(m["body"])
+            _trace("服务端证书 " + str(len(c["certs"])) + " 张")
+        }
+        if t == 20 {
+            set expect = _z_auth.hmac_bytes(ks["s_fin"], _z_auth.sha256_bytes(c["tr"]))
+            set got = m["body"]
+            if _eq(expect, got) == 0 {
+                _trace("服务端 Finished 校验失败")
+                _trace("  期望 " + hex_hex(expect))
+                _trace("  实际 " + hex_hex(got))
+                conn_close(c)
+                return nil
+            }
+            c["tr"] = _cat(c["tr"], m["raw"])
+            set done = 1
+        } else {
+            c["tr"] = _cat(c["tr"], m["raw"])
+        }
+    }
+
+    # 4.5) 身份校验：整链验签 + 有效期 + 链尾命中内置根 + 叶子 SAN 匹配主机名
+    #      放在这里（服务端 Finished 已经验过）而不是收到 Certificate 就查，是为了
+    #      别在明显不合格的对端上白花几百毫秒：只有真正走完握手的才值得算签名。
+    set g_vfail = ""
+    if do_verify == 1 {
+        var leaf_fp = _z_auth.sha256_hex_bytes(_z_x509.hex_bytes(c["certs"][0]))
+        # 缓存只在「用默认信任库 + 当前时间」时生效：调用方自己换了 roots / now，
+        # 说明它要做别的判定（比如测试过期行为），不能拿缓存糊过去。
+        var cache_ok = 0
+        if _vc_has(leaf_fp) == 1 and v_roots == nil and len(v_now) == 0 {
+            set cache_ok = 1
+        }
+        if cache_ok == 1 {
+            c["verified"] = 1
+            _trace("证书链已验过（缓存命中），跳过重算")
+        } else {
+            var roots = _z_roots.anchors()
+            if v_roots != nil {
+                set roots = v_roots
+            }
+            var vr = _z_chain.resolve_chain(c["certs"], host, v_now, roots, 3)
+            if int(vr["ok"]) == 0 {
+                set g_vfail = str(vr["reason"])
+                _trace("证书链校验失败：" + g_vfail)
+                conn_close(c)
+                return nil
+            }
+            c["verified"] = 1
+            c["certs"] = vr["chain"]
+            _vc_add(leaf_fp)
+            _trace("证书链校验通过：深度 " + str(int(vr["depth"])) + "，AIA 补了 " + str(int(vr["fetched"])) + " 张")
+        }
+    }
+
+    # 5) 应用数据密钥（transcript 到服务端 Finished 为止）
+    var app = _derive_app(ks["master"], _z_auth.sha256_bytes(c["tr"]))
+
+    # 6) 客户端 Finished（用握手密钥）
+    var cv = _z_auth.hmac_bytes(ks["c_fin"], _z_auth.sha256_bytes(c["tr"]))
+    var cfin = _hs_msg(20, cv)
+    sent = _send(c, 22, cfin)
+    if sent <= 0 {
+        conn_close(c)
+        return nil
+    }
+    c["tr"] = _cat(c["tr"], cfin)
+
+    # 7) 换成应用数据密钥
+    c["wkey"] = app["c_key"]
+    c["wiv"] = app["c_iv"]
+    c["wseq"] = 0
+    c["rkey"] = app["s_key"]
+    c["riv"] = app["s_iv"]
+    c["rseq"] = 0
+    return c
+}
+
+def conn_info(c) {
+    # 叶子证书公钥的 SHA-256（第一次问的时候算，之后缓存）
+    if len(str(c["spki"])) == 0 and len(c["certs"]) > 0 {
+        c["spki"] = _z_x509.spki_pin(c["certs"][0])
+    }
+    return {
+        "cipher": int(c["cipher"]),
+        "sni": c["sni"],
+        "hs_msgs": c["hs_msgs"],
+        "rx": int(c["rx"]),
+        "tx": int(c["tx"]),
+        "certs": len(c["certs"]),
+        "verified": int(c["verified"]),
+        "spki": c["spki"]
+    }
+}
+
+# 这条连接还活着吗（用 MSG_PEEK 偷看，不会吃掉数据）——连接池靠它判断能不能复用
+def conn_alive(c) {
+    if c == nil {
+        return 0
+    }
+    if int(c["closed"]) == 1 {
+        return 0
+    }
+    return _z_nz.alive(c["s"])
+}
+
+# 服务端证书链（hex 串数组，第 0 张是叶子）
+def conn_certs(c) {
+    return c["certs"]
+}
+
+def conn_write(c, bytes) {
+    if int(c["closed"]) == 1 {
+        return -1
+    }
+    return _send(c, 23, bytes)
+}
+
+# 读一批明文：有数据就返回（可能不足 max）；对端关闭返回 []
+def conn_read(c, max) {
+    var out = []
+    var rec = {}
+    var pl = {}
+    var guard = 0
+    while len(out) == 0 {
+        if int(c["closed"]) == 1 {
+            return out
+        }
+        if guard > 64 {
+            return out
+        }
+        set guard = guard + 1
+        set rec = _read_rec(c)
+        if rec == nil {
+            _trace("conn_read: _read_rec 返回 nil")
+            c["closed"] = 1
+            return out
+        }
+        if int(rec["t"]) == 20 {
+            set pl = { "t": 0, "data": [] }
+        } else {
+            set pl = _rec_plain(c, rec)
+        }
+        if pl == nil {
+            _trace("conn_read: 解密失败")
+            c["closed"] = 1
+            return out
+        }
+        if TRACE == 1 {
+            _trace("conn_read: 记录类型=" + str(rec["t"]) + " 内层=" + str(pl["t"]) + " 长度=" + str(len(pl["data"])) + " 内容=" + hex_hex(pl["data"]))
+        }
+        if int(pl["t"]) == 23 {
+            set out = _cat(out, pl["data"])
+        }
+        # 内层是 22 的消息（NewSessionTicket / KeyUpdate 之类）先丢掉，不影响取正文
+    }
+    return out
+}
+
+def conn_read_all(c) {
+    var all = []
+    var chunk = []
+    while int(c["closed"]) == 0 {
+        set chunk = conn_read(c, 16384)
+        if len(chunk) > 0 {
+            set all = _cat(all, chunk)
+        }
+    }
+    return all
+}
+
+def conn_close(c) {
+    if c == nil {
+        return 0
+    }
+    if int(c["closed"]) == 0 {
+        _send(c, 23, [])
+        set c["closed"] = 1
+    }
+    # 幂等：已经释放过的缓冲/已关的 socket 不能再 free/close 一次
+    # （重复 close 会 double free，症状是"之后任意一次分配随机崩"，极难定位）
+    if int(c["buf"]) != 0 {
+        _z_nz.buf_free(c["buf"])
+        set c["buf"] = 0
+    }
+    if int(c["s"]) >= 0 {
+        _z_nz.close_conn(c["s"])
+        set c["s"] = -1
+    }
+    return 0
+}
+
+# 调试用：字节数组转十六进制串（测试脚本要它）
+def hex_hex(bs) {
+    var D = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+    var s = ""
+    var i = 0
+    var v = 0
+    while i < len(bs) {
+        set v = int(bs[i]) % 256
+        set s = s + D[div(v, 16)] + D[v % 16]
+        set i = i + 1
+    }
+    return s
+}
+
+# 字符串 → 字节（ASCII/拉丁一区，HTTP 头够用）
+def text_bytes(s) {
+    var o = []
+    var i = 0
+    while i < len(s) {
+        arrappend(o, ord(s[i]) % 256)
+        set i = i + 1
+    }
+    return o
+}
+
+# 字节 → 字符串（同上）
+def bytes_text(bs) {
+    var s = ""
+    var i = 0
+    while i < len(bs) {
+        set s = s + chr(int(bs[i]) % 256)
+        set i = i + 1
+    }
+    return s
+}
+
+export conn_open
+export conn_write
+export conn_read
+export conn_read_all
+export conn_close
+export conn_info
+export conn_alive
+export conn_certs
+export last_verify_error
+export verify_cache_size
+export hex_hex
+export text_bytes
+export bytes_text

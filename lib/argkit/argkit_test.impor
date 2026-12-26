@@ -1,0 +1,25 @@
+import argkit as ak
+
+var args = ["--port", "8848", "--dir=examples/app", "extra.impor", "--verbose"]
+
+var fails = 0
+def eq(name, got, want) {
+    if got == want {
+        print("[PASS] " + name)
+    } else {
+        print("[FAIL] " + name + "  得到=" + to_str(got) + "  期望=" + to_str(want))
+    }
+}
+
+eq("有无空格形式", ak.has_flag(args, "port"), true)
+eq("有等号形式", ak.has_flag(args, "dir"), true)
+eq("无 flag", ak.has_flag(args, "host"), false)
+eq("取空格值", ak.value_of(args, "port", "0"), "8848")
+eq("取等号值", ak.value_of(args, "dir", ""), "examples/app")
+eq("取默认值", ak.value_of(args, "host", "127.0.0.1"), "127.0.0.1")
+var pos = ak.positionals(args)
+eq("位置参数个数", len(pos), 1)
+eq("位置参数", pos[0], "extra.impor")
+
+print("")
+print("argkit 断言完成")

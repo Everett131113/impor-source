@@ -132,9 +132,12 @@ static void test_arith(void)
     ok(run_int("var r = 0\nif 1 == 1.0 { r = 1 }\nr") == 1, "int 与 double 相等",
        run_int("var r = 0\nif 1 == 1.0 { r = 1 }\nr"), 1);
     {
-        /* 整数溢出必须自动升级，不能回绕 */
+        /* 整数溢出必须自动升级，不能回绕（立即数 47 位，边界在 2^46） */
         ImpV v = run_src("var a = 2147483647\nvar b = a + 1\nb");
-        ok(imp_v_tag(v) == (int)IMP_TAG_BIG, "int 溢出升到大整数", imp_v_tag(v), (long)IMP_TAG_BIG);
+        ok(imp_v_tag(v) == (int)IMP_TAG_INT && imp_v_as_int(v) == 2147483648LL,
+           "2^31 不再回绕，留在立即数里", imp_v_tag(v), (long)IMP_TAG_INT);
+        v = run_src("var a = 70368744177663\nvar b = a + 1\nb");
+        ok(imp_v_tag(v) == (int)IMP_TAG_BIG, "2^46 溢出升到大整数", imp_v_tag(v), (long)IMP_TAG_BIG);
         v = run_src("0.5 + 1");
         ok(imp_v_tag(v) == -1 && imp_v_as_double(v) == 1.5, "double 与 int 混算", 0, 0);
     }

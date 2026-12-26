@@ -1,0 +1,61 @@
+# Linux 可移植性探针 —— 只为拿报错清单，不阻塞任何东西
+# 用法：把这个文件放到仓库根目录的 .github/workflows/ 下，push 之后在 Actions 里手动点 Run workflow。
+# 目的：让 ubuntu-latest 真的编一次 VM，把 gcc 的 error 清单变成"待修列表"。
+# 说明：本机没有 Linux、没有 git，所以这一步只能在 GitHub 上跑；公开仓库免费、不限时长。
+
+name: linux-portability
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'imporc_core/src/**'
+      - '.github/workflows/linux-portability.yml'
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 取代码
+        uses: actions/checkout@v4
+
+      - name: 装 gcc
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq gcc
+
+      - name: 试编 C 虚拟机（允许失败，只为拿报错）
+        continue-on-error: true
+        run: |
+          set +e
+          mkdir -p /tmp/out
+          gcc -std=gnu11 -O1 -w -c imporc_core/src/core/imp_vm.c -o /tmp/out/imp_vm.o > /tmp/vm.log 2>&1
+          echo "rc=$?" > /tmp/rc.txt
+          echo "errors=$(grep -c 'error:' /tmp/vm.log)" > /tmp/count.txt
+          cat /tmp/rc.txt /tmp/count.txt
+          head -80 /tmp/vm.log || true
+
+      - name: 试编运行时头（拿第二份报错）
+        continue-on-error: true
+        run: |
+          set +e
+          gcc -std=gnu11 -O1 -w -fsyntax-only impor/c_runtime.c > /tmp/rt.log 2>&1
+          echo "rt_errors=$(grep -c 'error:' /tmp/rt.log)" >> /tmp/count.txt
+          head -80 /tmp/rt.log || true
+
+      - name: 写进作业摘要
+        if: always()
+        run: |
+          {
+            echo "## Linux 编译报错清单"
+            echo ""
+            echo '```'
+            cat /tmp/count.txt 2>/dev/null || echo '（未产生计数）'
+            echo '```'
+            echo "### 虚拟机 imp_vm.c"
+            echo '```'
+            head -80 /tmp/vm.log 2>/dev/null || echo '（无日志）'
+            echo '```'
+            echo "### 运行时 c_runtime.c"
+            echo '```'
+            head -80 /tmp/rt.log 2>/dev/null || echo '（无日志）'
+            echo '```'
+          } >> $GITHUB_STEP_SUMMARY

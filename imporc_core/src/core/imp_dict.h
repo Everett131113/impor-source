@@ -48,6 +48,10 @@ void     imp_dict_release(ImpDict *d);   /* 只放 items/index，不 free 结构
 int    imp_dict_set(ImpDict *d, const void *key, size_t klen, int64_t val);
 /* 找到返回 1 并写 *out；没有返回 0。 */
 int    imp_dict_get(const ImpDict *d, const void *key, size_t klen, int64_t *out);
+/* 同 imp_dict_get，但额外给出 items 下标与键哈希——给解释器的全局名内联缓存校验用。
+ * 命中返回 1；未命中返回 0。校验不靠「下标没变」这种假设，靠 hash+klen+key 三件套。 */
+int    imp_dict_lookup(const ImpDict *d, const void *key, size_t klen,
+                       size_t *item_index, uint64_t *hash, int64_t *out);
 /* 删除，删掉了返回 1，原本没有返回 0。 */
 int    imp_dict_del(ImpDict *d, const void *key, size_t klen);
 size_t imp_dict_size(const ImpDict *d);

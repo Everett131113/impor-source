@@ -1,0 +1,6 @@
+{
+  "title": "Impor 前端 · 组件 / 状态 / 路由",
+  "template": "template_app.html",
+  "body": "body.html",
+  "srcs": ["pkg:webkit", "state.impor", "ui.impor", "pages.impor", "app.impor"]
+}

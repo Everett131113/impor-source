@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Impor 内建全量清单 · 243 个内建名 + 56 个方法</title>
+<style>
+  :root{--bg:#080b11;--panel:#0d121b;--panel-2:#111826;--line:#1c2532;--fg:#e7edf6;--muted:#8b9ab1;--accent:#59d2c0;--accent-2:#f0b46a;--err:#ff6b6b}
+  *{box-sizing:border-box}
+  body{margin:0;color:var(--fg);background:radial-gradient(1200px 600px at 78% -10%,rgba(89,210,192,.10),transparent 60%),radial-gradient(900px 500px at -10% 110%,rgba(240,180,106,.08),transparent 60%),var(--bg);
+    font:15px/1.7 -apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans SC",system-ui,sans-serif}
+  header{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:14px 22px;border-bottom:1px solid var(--line);background:rgba(8,11,17,.72);backdrop-filter:blur(10px);position:sticky;top:0;z-index:5}
+  .brand{display:flex;align-items:center;gap:10px;font-weight:700}
+  .dot{width:10px;height:10px;border-radius:3px;background:linear-gradient(140deg,var(--accent),#2f7f76)}
+  header .sp{flex:1}
+  a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+  .tag{font-size:12px;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:2px 10px}
+  main{max-width:1020px;margin:0 auto;padding:26px 22px 60px}
+  h1{font-size:24px;margin:0 0 8px}
+  .sub{color:var(--muted);margin:0 0 18px;max-width:72ch}
+  h2{font-size:16px;margin:34px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--line);color:#c9d7e8}
+  table{width:100%;border-collapse:collapse;font-size:13.6px;background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+  th,td{padding:8px 11px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
+  th{background:var(--panel-2);font-weight:600;color:var(--muted);font-size:12.5px}
+  tr:last-child td{border-bottom:0}
+  td.n{font-family:ui-monospace,Consolas,monospace;font-size:13px;color:#cfe6e1;white-space:nowrap}
+  td.a{font-family:ui-monospace,Consolas,monospace;font-size:12.3px;color:var(--muted);white-space:nowrap}
+  td.d{color:#cfd8e5}
+  .b{display:inline-block;font-size:10.5px;line-height:1.5;padding:0 6px;border-radius:999px;margin-left:6px;vertical-align:1px;border:1px solid}
+  .b.core,.b.syn{color:#8fd4c6;border-color:#2c5b53}
+  .b.pack{color:var(--accent-2);border-color:#5c4526}
+  .search{display:flex;gap:10px;align-items:center;margin:16px 0 6px;flex-wrap:wrap}
+  input#q{flex:1;min-width:240px;background:var(--panel-2);border:1px solid var(--line);border-radius:10px;color:var(--fg);padding:9px 12px;font:14px ui-monospace,Consolas,monospace;outline:none}
+  input#q:focus{border-color:#2c5b53}
+  .cnt{font-size:12.5px;color:var(--muted)}
+  .callout{border:1px solid rgba(255,107,107,.35);background:rgba(255,107,107,.06);border-radius:12px;padding:12px 14px;margin:16px 0;font-size:13.5px}
+  .callout b{color:#ffb4b4}
+  .box{border:1px solid var(--line);background:var(--panel);border-radius:12px;padding:12px 14px;margin:12px 0;font-size:13.6px;color:var(--muted)}
+  code{font-family:ui-monospace,Consolas,monospace;font-size:12.8px;color:#cfe6e1}
+  pre{background:#0a1420;border:1px solid var(--line);border-radius:10px;padding:11px 13px;overflow:auto;font:12.5px/1.65 ui-monospace,Consolas,monospace;color:#b9cbde}
+  .hide{display:none}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="dot"></span>Impor</div>
+  <span class="tag">内建 243 · 方法 56</span>
+  <div class="sp"></div>
+  <a href="./bench.html">基准</a>
+  <a href="./playground/audit.html">AI 审计</a>
+  <a href="./playground/live.html">在线运行器</a>
+  <a href="./">官网</a>
+</header>
+<main>
+  <h1>内建全量清单：243 个内建名 + 56 个方法</h1>
+  <p class="sub">这一页存在的唯一原因：Impor 的能力大多在，但没人知道它们叫什么。主表 128 个、扩展包 115 个、别名 9 个、方法 56 个——下面全部列出，按"我要做什么"分组。表里带 <span class="b core">主</span> 的是主表，带 <span class="b pack">包</span> 的在扩展包里（同样是内建，直接调用，不用 import）。</p>
+
+  <div class="search">
+    <input id="q" placeholder="搜名字或用途，例如 sort / 时间 / 哈希">
+    <span class="cnt" id="cnt">正在统计…</span>
+  </div>
+
+  <div class="callout">
+    <b>先看这三条，能省半小时。</b>① 字典的键值操作是<b>方法</b>：<code>d.keys()</code>、<code>d.has("a")</code>；写成 <code>keys(d)</code> 会报名字未定义——数组和字符串同理，<code>a.append(1)</code>、<code>s.upper()</code>，都挂在值上；② 拼接大量字符串别用 <code>+</code>（O(n²)），用 <code>sbadd</code>；③ 字符串里的 <code>\n</code> 是转义，Windows 路径写成 <code>C:/a/b</code> 或 <code>C:\\a\\b</code>，否则 <code>\new-chat</code> 会被吃成换行。
+  </div>
+
+  <h2>1 · 输出、输入、程序控制</h2>
+  <table><thead><tr><th>名字</th><th>参数</th><th>做什么</th></tr></thead><tbody>
+    <tr data-n="print 输出"><td class="n">print<span class="b core">主</span></td><td class="a">print(v)</td><td class="d">打印并换行</td></tr>
+    <tr data-n="writeln 输出"><td class="n">writeln<span class="b core">主</span></td><td class="a">writeln(v)</td><td class="d">写一行（同 print，给自举侧对齐用）</td></tr>
+    <tr data-n="readln 输入"><td class="n">readln<span class="b core">主</span></td><td class="a">readln()</td><td class="d">读一行标准输入</td></tr>
+    <tr data-n="wait 等待输入"><td class="n">wait<span class="b core">主</span></td><td class="a">wait()</td><td class="d">等一个按键（做命令行小工具时用）</td></tr>
+    <tr data-n="exit 退出码"><td class="n">exit<span class="b core">主</span></td><td class="a">exit(code)</td><td class="d">以退出码结束进程</td></tr>
+    <tr data-n="args 命令行参数"><td class="n">args<span class="b core">主</span></td><td class="a">args()</td><td class="d">命令行参数列表，实测无参数时为 <code>[]</code></td></tr>
+    <tr data-n="system 执行外部命令"><td class="n">system<span class="b pack">包</span></td><td class="a">system(cmd)</td><td class="d">执行系统命令，输出直接进终端，返回退出码（实测 <code>system("cmd /c echo hi")</code> → 打印 hi、返回 0）</td></tr>
+    <tr data-n="host_call 宿主回调"><td class="n">host_call<span class="b core">主</span></td><td class="a">host_call(name, …)</td><td class="d">调宿主注册的函数（嵌入场景用，普通脚本用不到）</td></tr>
+  </tbody></table>
+
+  <h2>2 · 字符串</h2>
+  <table><thead><tr><th>名字</th><th>参数</th><th>做什么</th></tr></thead><tbody>
+    <tr data-n="len 长度"><td class="n">len<span class="b core">主</span></td><td class="a">len(x)</td><td class="d">长度。按<b>码位</b>算：<code>len("😀")</code> = 1，不是 4</td></tr>
+    <tr data-n="str 转字符串"><td class="n">str<span class="b core">主</span></td><td class="a">str(v)</td><td class="d">转成字符串（打印、拼接前用）</td></tr>
+    <tr data-n="下标 切片"><td class="n">s[i] · s[a:b]<span class="b core">语法</span></td><td class="a">—</td><td class="d">取字符、切片。实测 2 万次 36 ms / 53 ms</td></tr>
+    <tr data-n="strcut 截取"><td class="n">strcut<span class="b core">主</span></td><td class="a">strcut(s, begin, end)</td><td class="d">左闭右开截取：<code>strcut("hello",1,3)</code> → <code>"el"</code></td></tr>
+    <tr data-n="strbyte 字节"><td class="n">strbyte<span class="b core">主</span></td><td class="a">strbyte(s, i)</td><td class="d">第 i 个<b>字节</b>的值：<code>strbyte("A",0)</code> → 65</td></tr>
+    <tr data-n="strbytes 字节串"><td class="n">strbytes<span class="b core">主</span></td><td class="a">strbytes(s)</td><td class="d">转成字节缓冲（喂 FFI / 写二进制时用）</td></tr>
+    <tr data-n="chr ord 码位"><td class="n">chr / ord<span class="b core">主</span></td><td class="a">chr(n) / ord(s)</td><td class="d">码位互转，同样按码位：<code>ord("😀")</code> → 128512</td></tr>
+    <tr data-n="str_is_ascii 判断"><td class="n">str_is_ascii<span class="b core">主</span></td><td class="a">str_is_ascii(s)</td><td class="d">是否纯 ASCII</td></tr>
+    <tr data-n="strsplit 切分"><td class="n">strsplit<span class="b pack">包</span></td><td class="a">strsplit(s, sep?)</td><td class="d"><code>strsplit("a,b,c", ",")</code> → <code>['a','b','c']</code>；不给 sep 时整串一个元素</td></tr>
+    <tr data-n="split 切分"><td class="n">split<span class="b pack">包</span></td><td class="a">split(s, sep)</td><td class="d">同上，名字更短的那个</td></tr>
+    <tr data-n="strjoin 拼接"><td class="n">strjoin<span class="b pack">包</span></td><td class="a">strjoin(list, sep?)</td><td class="d"><code>strjoin(["a","b","c"], "-")</code> → <code>"a-b-c"</code></td></tr>
+    <tr data-n="strfind 查找"><td class="n">strfind<span class="b pack">包</span></td><td class="a">strfind(s, sub)</td><td class="d">首次出现位置，找不到 -1</td></tr>
+    <tr data-n="strcount 计数"><td class="n">strcount<span class="b pack">包</span></td><td class="a">strcount(s, sub)</td><td class="d">出现几次：<code>strcount("banana","na")</code> → 2</td></tr>
+    <tr data-n="count_sub 计数"><td class="n">count_sub<span class="b pack">包</span></td><td class="a">count_sub(s, sub)</td><td class="d">同 strcount</td></tr>
+    <tr data-n="strstart strend 前后缀"><td class="n">strstart / strend<span class="b pack">包</span></td><td class="a">f(s, prefix)</td><td class="d">是否以…开头 / 结尾，返回 True/False</td></tr>
+    <tr data-n="strreplace 替换"><td class="n">strreplace<span class="b pack">包</span></td><td class="a">strreplace(s, old, new)</td><td class="d"><code>strreplace("a-b-c","-","+")</code> → <code>"a+b+c"</code></td></tr>
+    <tr data-n="lower upper 大小写"><td class="n">lower / upper<span class="b pack">包</span></td><td class="a">f(s)</td><td class="d">转小写 / 大写</td></tr>
+    <tr data-n="trim 去空白"><td class="n">trim<span class="b pack">包</span></td><td class="a">trim(s)</td><td class="d">去掉首尾空白</td></tr>
+    <tr data-n="strpad pad_left pad_right 补位"><td class="n">strpad / pad_left / pad_right<span class="b pack">包</span></td><td class="a">f(s, width, ch?)</td><td class="d">补到指定宽度：<code>strpad("7",3,"0")</code> → <code>"007"</code>，<code>pad_right("7",3,"0")</code> → <code>"700"</code>；不给 ch 补空格</td></tr>
+    <tr data-n="strlines split_lines 分行"><td class="n">strlines / split_lines<span class="b pack">包</span></td><td class="a">f(s)</td><td class="d">按行切成数组</td></tr>
+    <tr data-n="list_has"><td class="n">list_has<span class="b pack">包</span></td><td class="a">list_has(a, b)</td><td class="d">名字有误导：参数要字符串，实测返回数字，用途未定型——查子串用 <code>strfind</code>，查数组元素用 <code>index_of</code></td></tr>
+  </tbody></table>
+
+  <h2>3 · 字符串构建器（拼接的正确姿势）</h2>
+  <table><thead><tr><th>名字</th><th>参数</th><th>做什么</th></tr></thead><tbody>
+    <tr data-n="sbadd 追加"><td class="n">sbadd<span class="b pack">包</span></td><td class="a">sbadd(buf, s)</td><td class="d">往 0 号缓冲追加，返回新长度。2 万次 94 ms，而 <code>s = s + "x"</code> 是 1,389 ms</td></tr>
+    <tr data-n="sbtext 取出"><td class="n">sbtext<span class="b pack">包</span></td><td class="a">sbtext(buf)</td><td class="d">把缓冲变成字符串</td></tr>
+    <tr data-n="sblen 长度"><td class="n">sblen<span class="b pack">包</span></td><td class="a">sblen(buf)</td><td class="d">当前长度</td></tr>
+    <tr data-n="sbtrunc 截断"><td class="n">sbtrunc<span class="b pack">包</span></td><td class="a">sbtrunc(buf, n)</td><td class="d">保留前 n 个字符</td></tr>
+    <tr data-n="sbcut 删除区间"><td class="n">sbcut<span class="b pack">包</span></td><td class="a">sbcut(buf, a, b)</td><td class="d">删掉 [a,b) 这一段</td></tr>
+    <tr data-n="sbins 插入"><td class="n">sbins<span class="b pack">包</span></td><td class="a">sbins(buf, at, s)</td><td class="d">在 at 处插入</td></tr>
+    <tr data-n="sbset 重设"><td class="n">sbset<span class="b pack">包</span></td><td class="a">sbset(buf, s)</td><td class="d">整体替换成 s</td></tr>
+  </tbody></table>
+
+  <h2>4 · 数组与集合</h2>
+  <table><thead><tr><th>名字</th><th>参数</th><th>做什么</th></tr></thead><tbody>
+    <tr data-n="range 区间"><td class="n">range<span class="b core">主</span></td><td class="a">range(n) / (a,b)</td><td class="d">数字序列，<code>for i in range(5)</code></td></tr>
+    <tr data-n="map filter 变换"><td class="n">map / filter<span class="b core">主</span></td><td class="a">f(list, fn)</td><td class="d">映射 / 过滤，fn 用 <code>lambda</code></td></tr>
+    <tr data-n="min max 最值"><td class="n">min / max<span class="b core">主</span></td><td class="a">f(a, b)</td><td class="d">两个值取小 / 大；整组用 <code>min_arr</code>/<code>max_arr</code></td></tr>
+    <tr data-n="arrappend 追加"><td class="n">arrappend<span class="b pack">包</span></td><td class="a">arrappend(list, v)</td><td class="d">返回追加后的新数组 <code>[1] → [1,2]</code></td></tr>
+    <tr data-n="arrpop 弹出"><td class="n">arrpop<span class="b pack">包</span></td><td class="a">arrpop(list)</td><td class="d">弹出末尾元素（返回元素）</td></tr>
+    <tr data-n="arrinsert 插入"><td class="n">arrinsert<span class="b pack">包</span></td><td class="a">arrinsert(list, at, v)</td><td class="d"><code>arrinsert([1,3],1,2)</code> → <code>[1,2,3]</code></td></tr>
+    <tr data-n="arrremove 删除"><td class="n">arrremove<span class="b pack">包</span></td><td class="a">arrremove(list, v)</td><td class="d"><code>arrremove([1,2,3],2)</code> → <code>[1,3]</code></td></tr>
+    <tr data-n="arrfind 查找"><td class="n">arrfind<span class="b pack">包</span></td><td class="a">arrfind(list, v)</td><td class="d">返回下标，找不到 -1（不是 bool）</td></tr>
+    <tr data-n="index_of 查找"><td class="n">index_of<span class="b pack">包</span></td><td class="a">index_of(list, v)</td><td class="d">同上；对字符串也成立（<code>index_of("banana","na")</code> → 2）</td></tr>
+    <tr data-n="arrcount 计数"><td class="n">arrcount<span class="b pack">包</span></td><td class="a">arrcount(list, v)</td><td class="d">值出现次数：<code>arrcount([1,1,2],1)</code> → 2；只给一个参数时返回 0，别当长度用</td></tr>
+    <tr data-n="arrsort 排序"><td class="n">arrsort<span class="b pack">包</span></td><td class="a">arrsort(list)</td><td class="d"><b>原地</b>排序，返回 nil</td></tr>
+    <tr data-n="sorted 排序"><td class="n">sorted / sorted_desc<span class="b pack">包</span></td><td class="a">f(list, asc)</td><td class="d">返回新数组，<code>sorted([3,1,2],true)</code> → <code>[1,2,3]</code></td></tr>
+    <tr data-n="arrrev 反转"><td class="n">arrrev<span class="b pack">包</span></td><td class="a">arrrev(list)</td><td class="d">返回反转后的新数组</td></tr>
+    <tr data-n="arrdup arrfill 复制填充"><td class="n">arrdup / arrfill<span class="b pack">包</span></td><td class="a">arrdup(l) / arrfill(n,v)</td><td class="d">浅复制 / 造 n 个 v：<code>arrfill(3,0)</code> → <code>[0,0,0]</code></td></tr>
+    <tr data-n="enumerate 带下标"><td class="n">enumerate<span class="b pack">包</span></td><td class="a">enumerate(list)</td><td class="d"><code>[[0,'a'],[1,'b']]</code></td></tr>
+    <tr data-n="take drop 取放"><td class="n">take / drop<span class="b pack">包</span></td><td class="a">f(list, n)</td><td class="d">前 n 个 / 第 n 个之后</td></tr>
+    <tr data-n="any all 判断"><td class="n">any / all<span class="b pack">包</span></td><td class="a">f(list)</td><td class="d">有真值 / 全真值</td></tr>
+    <tr data-n="sum_arr 求和"><td class="n">sum_arr<span class="b pack">包</span></td><td class="a">sum_arr(list)</td><td class="d">求和</td></tr>
+    <tr data-n="min_arr max_arr 最值"><td class="n">min_arr / max_arr<span class="b pack">包</span></td><td class="a">f(list)</td><td class="d">整组最值</td></tr>
+    <tr data-n="max_index min_index 下标"><td class="n">max_index / min_index<span class="b pack">包</span></td><td class="a">f(list)</td><td class="d">最值所在下标</td></tr>
+    <tr data-n="zip 拉链"><td class="n">zip<span class="b core">主</span></td><td class="a">zip(a, b)</td><td class="d"><code>zip([1,2],['a','b'])</code> → <code>[[1,'a'],[2,'b']]</code></td></tr>
+    <tr data-n="copy 复制"><td class="n">copy<span class="b core">主</span></td><td class="a">copy(v)</td><td class="d">浅拷贝数组/字典</td></tr>
+    <tr data-n="hash 摘要"><td class="n">hash<span class="b pack">包</span></td><td class="a">hash(s)</td><td class="d"><b>是 MD5</b>，不是稳定整数哈希：<code>hash("abc")</code> → <code>90015098…f72</code></td></tr>
+  </tbody></table>
+
+  <h2>5 · 字典、数组、字符串：方法（最常用）</h2>
+  <p class="sub" style="margin-bottom:10px">这一节是上一轮实测里最容易踩空的地方：键值操作、数组增删、字符串处理<b>不是函数，是方法</b>，挂在值后面点出来。写成 <code>keys(d)</code> 会得到「名字未定义：keys」。</p>
+  <table><thead><tr><th>对象</th><th>方法</th><th>实测</th></tr></thead><tbody>
+    <tr data-n="字典 keys values items has"><td class="n">字典</td><td class="a">d.keys() / d.values() / d.items() / d.has(k) / d.len() / d.get(k) / d.set(k,v) / d.remove(k) / d.clear()</td><td class="d"><code>{"b":2,"a":1,"c":3}.keys()</code> → <code>['b','a','c']</code>（<b>插入序</b>）；<code>items()</code> → <code>[['b',2],['a',1],['c',3]]</code>；<code>has("a")</code> → True</td></tr>
+    <tr data-n="数组 append sort pop index contains"><td class="n">数组</td><td class="a">a.append(v) / a.sort() / a.pop() / a.index(v) / a.contains(v) / a.first() / a.last() / a.len() / a.sum() / a.reverse() / a.insert(i,v) / a.remove(v) / a.get(i) / a.set(i,v) / a.slice(a,b) / a.extend(l) / a.copy() / a.clear() / a.count(v)</td><td class="d"><code>a.append(9)</code> 原地改；<code>a.sort()</code> 原地排并**返回**排好的数组；<code>contains(3)</code> → True；<code>index(2)</code> → 下标；<code>sum()</code> 求和</td></tr>
+    <tr data-n="字符串 upper lower strip split join replace find"><td class="n">字符串</td><td class="a">s.upper() / s.lower() / s.strip() / s.lstrip() / s.rstrip() / s.split(sep) / s.join(list) / s.replace(a,b) / s.find(t) / s.rfind(t) / s.count(t) / s.startswith(t) / s.endswith(t) / s.contains(t) / s.repeat(n) / s.zfill(n) / s.center(n) / s.ljust(n) / s.rjust(n) / s.slice(a,b) / s.capitalize() / s.isalpha() / s.isdigit() / s.isalnum() / s.isspace() / s.get(i) / s.cp_at(i)</td><td class="d"><code>"7".zfill(3)</code> → <code>007</code>；<code>"-".join(["x","y"])</code> → <code>x-y</code>；<code>"a,b,c".split(",")</code> → <code>['a','b','c']</code>；<code>s.slice(1,3)</code> 左闭右开；<code>cp_at(i)</code> 取码位</td></tr>
+  </tbody></table>
+  <div class="box" style="margin-top:12px">
+    <p style="margin:0 0 6px"><b style="color:#e7edf6">勘误，写在这里当教训：</b>上一版这一页写着「字典没有 keys()」。错了——方法一直都在（<code>imp_vm.c</code> 的 <code>M_D_KEYS</code> 分支）。我当时按函数形态 <code>keys(d)</code> 试了一次，报名字未定义，就下了结论。这也正是这一页存在的理由：<b>能力在，但入口找不到，就等于没有。</b></p>
+    <p style="margin:0">遍历仍然用 <code>for k in d</code>；判断键在不在，<code>k in d</code> 和方法 <code>d.has(k)</code> 都行。</p>
+  </div>
+  <h2>6 · 数字与数学</h2>
+  <table><thead><tr><th>名字</th><th>参数</th><th>做什么</th></tr></thead><tbody>
+    <tr data-n="int float 转换"><td class="n">int / float / to_num / num / to_float<span class="b core">主</span></td><td class="a">f(v)</td><td class="d">转整数 / 浮点；<code>num("42")</code> → 42，<code>to_float("1.5")</code> → 1.5</td></tr>
+    <tr data-n="abs 绝对值"><td class="n">abs<span class="b core">主</span></td><td class="a">abs(x)</td><td class="d">绝对值</td></tr>
+    <tr data-n="div 整除"><td class="n">div<span class="b core">主</span></td><td class="a">div(a, b)</td><td class="d">整除：<code>div(7,2)</code> → 3（取余用 <code>%</code>）</td></tr>
+    <tr data-n="floor ceil round 取整"><td class="n">floor / ceil / round<span class="b core">主</span></td><td class="a">f(x)</td><td class="d">下取整 / 上取整 / 四舍五入</td></tr>
+    <tr data-n="sqrt pow hypot 幂根"><td class="n">sqrt / pow / hypot<span class="b core">主</span></td><td class="a">f(x[,y])</td><td class="d">开方 / 乘幂 / 斜边</td></tr>
+    <tr data-n="三角函数"><td class="n">sin cos tan asin acos atan atan2<span class="b core">主</span></td><td class="a">f(x)</td><td class="d">三角函数（弧度）</td></tr>
+    <tr data-n="exp log 指数对数"><td class="n">exp / log / log2 / log10<span class="b core">主</span></td><td class="a">f(x)</td><td class="d">指数与对数</td></tr>
+    <tr data-n="位运算"><td class="n">band bor bxor bnot shl shr<span class="b core">主</span></td><td class="a">f(a,b)</td><td class="d">与或异或取反、左移右移（位运算用名字，不用符号）</td></tr>
+    <tr data-n="u32hex 十六进制"><td class="n">u32hex<span class="b core">主</span></td><td class="a">u32hex(n)</td><td class="d">32 位十六进制：<code>u32hex(255)</code> → <code>"000000ff"</code></td></tr>
+    <tr data-n="remap 映射区间"><td class="n">remap<span class="b core">主</span></td><td class="a">remap(v,a,b,c,d)</td><td class="d">把 v 从 [a,b] 线性映射到 [c,d]：<code>remap(5,0,10,0,100)</code> → 50.0</td></tr>
+    <tr data-n="clamp 夹取"><td class="n">clamp<span class="b pack">包</span></td><td class="a">clamp(v,lo,hi)</td><td class="d"><code>clamp(12,0,10)</code> → 10</td></tr>
+    <tr data-n="lerp 插值"><td class="n">lerp<span class="b pack">包</span></td><td class="a">lerp(a,b,t)</td><td class="d"><code>lerp(0,10,0.25)</code> → 2.5</td></tr>
+    <tr data-n="sign 符号"><td class="n">sign<span class="b pack">包</span></td><td class="a">sign(x)</td><td class="d">-1 / 0 / 1</td></tr>
+    <tr data-n="gcd lcm 最大公约"><td class="n">gcd / lcm<span class="b pack">包</span></td><td class="a">f(a,b)</td><td class="d"><code>gcd(12,18)</code> → 6，<code>lcm(4,6)</code> → 12</td></tr>
+    <tr data-n="factorial isqrt 阶乘"><td class="n">factorial / isqrt / comb / perm<span class="b pack">包</span></td><td class="a">f(n[,k])</td><td class="d"><code>factorial(5)</code> → 120，<code>isqrt(17)</code> → 4</td></tr>
+    <tr data-n="prod fsum 累乘累加"><td class="n">prod / fsum<span class="b pack">包</span></td><td class="a">f(list)</td><td class="d">累乘 / 浮点求和（<code>fsum([0.1,0.2])</code> = 0.30000000000000004，和 CPython 一致）</td></tr>
+    <tr data-n="三方函数"><td class="n">fabs fmod trunc copysign degrees radians modf frexp ldexp nextafter remainder ulp log1p expm1<span class="b pack">包</span></td><td class="a">—</td><td class="d">C99 数学库同义函数，一对一对齐标准库</td></tr>
+    <tr data-n="双曲函数"><td class="n">sinh cosh tanh asinh acosh atanh<span class="b pack">包</span></td><td class="a">f(x)</td><td class="d">双曲函数</td></tr>
+    <tr data-n="判断有限"><td class="n">isfinite isinf isnan isclose<span class="b pack">包</span></td><td class="a">f(x[,y])</td><td class="d">有限 / 无穷 / NaN / 近似相等</td></tr>
+    <tr data-n="距离"><td class="n">distance / dist<span class="b pack">包</span></td><td class="a">distance(x1,y1,x2,y2)<br>dist(A,B)</td><td class="d">欧氏距离，两种写法都行：<code>distance(0,0,3,4)</code> → 5.0</td></tr>
+  </tbody></table>
+
+  <h2>7 · 文件与路径</h2>
+  <table><thead><tr><th>名字</th><th>参数</th><th>做什么</th></tr></thead><tbody>
+    <tr data-n="read_file 读文件"><td class="n">read_file<span class="b core">主</span></td><td class="a">read_file(path)</td><td class="d">读整个文本。<b>路径用 <code>/</code></b>：反斜杠会被当转义</td></tr>
+    <tr data-n="write_file 写文件"><td class="n">write_file<span class="b core">主</span></td><td class="a">write_file(path, s)</td><td class="d">覆盖写</td></tr>
+    <tr data-n="append_file 追加"><td class="n">append_file<span class="b core">主</span></td><td class="a">append_file(path, s)</td><td class="d">追加写</td></tr>
+    <tr data-n="file_exists 存在"><td class="n">file_exists<span class="b core">主</span></td><td class="a">file_exists(path)</td><td class="d">是否存在（别名 <code>fileexists</code>）</td></tr>
+    <tr data-n="file_size 大小"><td class="n">file_size<span class="b core">主</span></td><td class="a">file_size(path)</td><td class="d">字节大小，不存在为 -1</td></tr>
+    <tr data-n="remove_file 删除"><td class="n">remove_file<span class="b core">主</span></td><td class="a">remove_file(path)</td><td class="d">删文件（别名 <code>remove</code>）</td></tr>
+    <tr data-n="getenv 环境变量"><td class="n">getenv<span class="b core">主</span></td><td class="a">getenv(name)</td><td class="d">读环境变量</td></tr>
+    <tr data-n="filecat 直接打印文件"><td class="n">filecat<span class="b pack">包</span></td><td class="a">filecat(path)</td><td class="d">把文件内容直接打到终端（不是"拼接两个文件"）</td></tr>
+    <tr data-n="filelines 按行"><td class="n">filelines<span class="b pack">包</span></td><td class="a">filelines(path)</td><td class="d">按行读成数组</td></tr>
+    <tr data-n="filelist 列目录"><td class="n">filelist<span class="b pack">包</span></td><td class="a">filelist(dir)</td><td class="d">列目录内容</td></tr>
+    <tr data-n="filemkdir 建目录"><td class="n">filemkdir<span class="b pack">包</span></td><td class="a">filemkdir(dir)</td><td class="d">建目录</td></tr>
+    <tr data-n="filemv 移动"><td class="n">filemv<span class="b pack">包</span></td><td class="a">filemv(a, b)</td><td class="d">移动 / 改名</td></tr>
+    <tr data-n="filereadb 读二进制"><td class="n">filereadb<span class="b pack">包</span></td><td class="a">filereadb(path)</td><td class="d">按字节读</td></tr>
+    <tr data-n="filewriteb 写二进制"><td class="n">filewriteb / filewritebytes<span class="b pack">包</span></td><td class="a">f(path, buf)</td><td class="d">按字节写</td></tr>
+    <tr data-n="exedir 程序目录"><td class="n">exedir<span class="b pack">包</span></td><td class="a">exedir()</td><td class="d">imp.exe 所在目录（找同目录资源用）</td></tr>
+  </tbody></table>
+
+  <h2>8 · 时间</h2>
+  <table><thead><tr><th>名字</th><th>参数</th><th>做什么</th></tr></thead><tbody>
+    <tr data-n="now_ms 毫秒"><td class="n">now_ms / now_us / now_s / wall_s<span class="b core">主</span></td><td class="a">f()</td><td class="d">毫秒 / 微秒 / 秒 / 墙钟秒——<b>计时就用 now_ms</b>，差两次即可</td></tr>
+    <tr data-n="sleep_ms 睡"><td class="n">sleep_ms<span class="b core">主</span></td><td class="a">sleep_ms(n)</td><td class="d">睡 n 毫秒</td></tr>
+    <tr data-n="sleep 睡"><td class="n">sleep<span class="b pack">包</span></td><td class="a">sleep(s)</td><td class="d">睡 s <b>秒</b>（单位不同，别和 sleep_ms 混）</td></tr>
+    <tr data-n="strftime 格式化"><td class="n">strftime<span class="b pack">包</span></td><td class="a">strftime(fmt)</td><td class="d"><code>strftime("%Y-%m-%d %H:%M")</code> → <code>"2026-12-20 14:27"</code></td></tr>
+    <tr data-n="now ctime 日期字符串"><td class="n">now / ctime<span class="b pack">包</span></td><td class="a">now() / ctime(sec)</td><td class="d">当前日期字符串 / 秒数转日期字符串</td></tr>
+    <tr data-n="clock monotonic 单调"><td class="n">clock / monotonic / time<span class="b pack">包</span></td><td class="a">f()</td><td class="d">单调计时（不受系统改时间影响）</td></tr>
+  </tbody></table>
+
+  <h2>9 · 随机</h2>
+  <table><thead><tr><th>名字</th><th>参数</th><th>做什么</th></tr></thead><tbody>
+    <tr data-n="randint 整数随机"><td class="n">randint / randi<span class="b pack">包</span></td><td class="a">f(a, b)</td><td class="d">[a,b] 内的整数</td></tr>
+    <tr data-n="randrange"><td class="n">randrange<span class="b pack">包</span></td><td class="a">randrange(n)</td><td class="d">[0,n) 内的整数</td></tr>
+    <tr data-n="random 浮点"><td class="n">random<span class="b pack">包</span></td><td class="a">random()</td><td class="d">[0,1) 浮点</td></tr>
+    <tr data-n="choice 选择"><td class="n">choice / choices / sample<span class="b pack">包</span></td><td class="a">—</td><td class="d">从数组里挑一个 / 挑若干个 / 不放回抽样</td></tr>
+    <tr data-n="shuffle 洗牌"><td class="n">shuffle<span class="b pack">包</span></td><td class="a">shuffle(list)</td><td class="d"><b>原地</b>打乱，返回 nil</td></tr>
+    <tr data-n="randstr 随机串"><td class="n">randstr<span class="b pack">包</span></td><td class="a">randstr(n)</td><td class="d">n 位随机字符</td></tr>
+    <tr data-n="seed 种子"><td class="n">seed<span class="b pack">包</span></td><td class="a">seed(n)</td><td class="d">固定种子，结果可复现</td></tr>
+    <tr data-n="gauss 正态"><td class="n">gauss<span class="b pack">包</span></td><td class="a">gauss(mu, sigma)</td><td class="d">正态分布取样</td></tr>
+  </tbody></table>
+
+  <h2>10 · JSON 与正则</h2>
+  <table><thead><tr><th>名字</th><th>参数</th><th>做什么</th></tr></thead><tbody>
+    <tr data-n="json_parse 解析"><td class="n">json_parse<span class="b core">主</span></td><td class="a">json_parse(s)</td><td class="d">解析成字典/数组（别名 <code>json_decode</code>）；238 KB 实测 28–47 ms</td></tr>
+    <tr data-n="json_dump 序列化"><td class="n">json_dump<span class="b core">主</span></td><td class="a">json_dump(v)</td><td class="d">序列化成文本（别名 <code>json_encode</code>）</td></tr>
+    <tr data-n="regex_find 正则查找"><td class="n">regex_find<span class="b core">主</span></td><td class="a">regex_find(s, pat)</td><td class="d">首个匹配</td></tr>
+    <tr data-n="regex_match 正则匹配"><td class="n">regex_match<span class="b core">主</span></td><td class="a">regex_match(s, pat)</td><td class="d">整串是否匹配</td></tr>
+    <tr data-n="regex_find_all 全部匹配"><td class="n">regex_find_all<span class="b core">主</span></td><td class="a">regex_find_all(s, pat)</td><td class="d">全部匹配</td></tr>
+    <tr data-n="regex_split replace spans"><td class="n">regex_split / regex_replace / regex_spans<span class="b core">主</span></td><td class="a">—</td><td class="d">按正则切、替换、取匹配区间</td></tr>
+  </tbody></table>
+
+  <h2>11 · 类型、内省、GC</h2>
+  <table><thead><tr><th>名字</th><th>参数</th><th>做什么</th></tr></thead><tbody>
+    <tr data-n="type 类型"><td class="n">type<span class="b core">主</span></td><td class="a">type(v)</td><td class="d">类型名（别名 <code>type_of</code>）</td></tr>
+    <tr data-n="__dict__ __list__"><td class="n">__dict__ / __list__<span class="b core">主</span></td><td class="a">f(v)</td><td class="d">取对象字段表 / 列表底层数组（自举编译器依赖，别乱改其内容）</td></tr>
+    <tr data-n="__import__ 导入"><td class="n">__import__<span class="b core">主</span></td><td class="a">__import__(name)</td><td class="d">按名加载模块（<code>import</code> 语句的底层）</td></tr>
+    <tr data-n="gc 垃圾回收"><td class="n">gc_collect / gc_live_objects / gc_live_bytes / gc_check / gc_disable / gc_enable / gc_pending<span class="b core">主</span></td><td class="a">—</td><td class="d">强制回收、查活对象数、查占用、开关 GC；实测本页跑完活对象 513</td></tr>
+    <tr data-n="ffi 外部函数"><td class="n">ffi_alloc / ffi_call / ffi_open / mem_get8 / mem_put8 …<span class="b core">主</span></td><td class="a">—</td><td class="d">调 DLL / C 函数、读写裸内存（实验性，文档另开）</td></tr>
+    <tr data-n="thread mutex atomic 并发"><td class="n">thread_spawn / thread_join / mutex_* / cond_* / atomic_*<span class="b core">主</span></td><td class="a">—</td><td class="d">线程、互斥、条件变量、原子量（实验性）</td></tr>
+  </tbody></table>
+
+  <h2>12 · 别名（两边名字都认）</h2>
+  <table><thead><tr><th>别名</th><th>等价于</th><th>为什么有</th></tr></thead><tbody>
+    <tr><td class="n">fileexists</td><td class="n">file_exists</td><td class="d">自举编译器沿用旧名</td></tr>
+    <tr><td class="n">fileread</td><td class="n">read_file</td><td class="d">同上</td></tr>
+    <tr><td class="n">filewrite</td><td class="n">write_file</td><td class="d">同上</td></tr>
+    <tr><td class="n">filesize</td><td class="n">file_size</td><td class="d">同上</td></tr>
+    <tr><td class="n">json_decode</td><td class="n">json_parse</td><td class="d">两边命名习惯不同</td></tr>
+    <tr><td class="n">json_encode</td><td class="n">json_dump</td><td class="d">同上</td></tr>
+    <tr><td class="n">type_of</td><td class="n">type</td><td class="d">同上</td></tr>
+    <tr><td class="n">remove</td><td class="n">remove_file</td><td class="d">同上</td></tr>
+    <tr><td class="n">gc</td><td class="n">gc_collect</td><td class="d">同上</td></tr>
+  </tbody></table>
+
+  <h2>13 · 三段实跑代码</h2>
+  <p class="sub" style="margin-bottom:8px">下面三段的输出是在这台机器上真跑出来的，不是示意。</p>
+<pre># ① 按行读文件并统计（自己造一份日志，复制即可跑）
+write_file("C:/tmp/t.log", "INFO a\nERROR b\nINFO c\n")
+var lines = filelines("C:/tmp/t.log")
+var errs = 0
+for ln in lines
+    if strcount(ln, "ERROR") > 0
+        set errs = errs + 1
+print("共 " + str(len(lines)) + " 行，ERROR " + str(errs) + " 行")
+# 实跑输出：共 3 行，ERROR 1 行
+
+# ② 用构建器拼一整个 JSON（别用 + ）
+sbadd(0, "{")
+sbadd(0, "\"n\":")
+sbadd(0, str(42))
+sbadd(0, "}")
+print(sbtext(0))
+# 实跑输出：{"n":42}
+
+# ③ 计时一件事
+var txt = read_file("sample.json")
+var t0 = now_ms()
+var o = json_parse(txt)
+print(str(now_ms() - t0) + " ms")
+# 实跑输出：27 ms（238 KB 文件，本轮 5 次为 28–47 ms）</pre>
+
+  <div class="box">
+    <p style="margin:0 0 6px"><b style="color:#e7edf6">这一页怎么来的：</b>主表名字从 <code>imp_vm.c</code> 的 <code>g_bi_names</code> 直接导出，扩展包从 <code>imp_bi_pack.c</code> 的 <code>g_pk_names</code> 导出，别名表同源。表里标了实测输出的条目，都是本轮真跑过的；没标实跑的名字只写了源码里的形态，等你跑出不一样的结果，那就是文档错了，按 issue 提。</p>
+    <p style="margin:0"><b style="color:#e7edf6">方法为什么不单列成"内建名"：</b>它们不是全局名字，<code>keys(d)</code> 永远找不到，只能 <code>d.keys()</code>。所以第 5 节单独成表——这也是最容易误判"语言缺东西"的地方。</p>
+  </div>
+</main>
+<script>
+(function(){
+  var q = document.getElementById('q'), cnt = document.getElementById('cnt');
+  var rows = Array.prototype.slice.call(document.querySelectorAll('tr[data-n]'));
+  var total = rows.length;
+  function apply(){
+    var k = q.value.trim().toLowerCase();
+    var n = 0;
+    rows.forEach(function(tr){
+      var hay = (tr.getAttribute('data-n') + ' ' + tr.textContent).toLowerCase();
+      var hit = !k || hay.indexOf(k) >= 0;
+      tr.classList.toggle('hide', !hit);
+      if (hit) n++;
+    });
+    cnt.textContent = k ? ('命中 ' + n + ' / ' + total + ' 行') : (total + ' 行 · 覆盖 243 个内建名，别名 9 条单列');
+  }
+  q.addEventListener('input', apply);
+  apply();
+})();
+</script>
+</body>
+</html>

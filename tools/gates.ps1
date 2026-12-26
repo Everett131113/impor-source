@@ -15,7 +15,9 @@ param(
   [string]$Json = "",
   # 5.31：编译后端。auto = 探到 w64devkit 的 gcc 就用 gcc -O2，探不到回落 tcc。
   # 回归跑语义用 tcc（0.5s/例），跑性能用 gcc（4~7s/例），两种读数都要能复现。
-  [ValidateSet('auto', 'gcc', 'tcc')][string]$Compiler = 'auto'
+  [ValidateSet('auto', 'gcc', 'tcc')][string]$Compiler = 'auto',
+  # 5.18：G8 conformance 账本闸门要真跑一遍 184 项（约 6 分钟），默认跳过只报基线数字。
+  [switch]$Conformance
 )
 
 $ErrorActionPreference = 'Continue'
@@ -73,6 +75,15 @@ function MinT([scriptblock]$b, [int]$n = 3) {
   }
   return [math]::Round($best, 1)
 }
+
+Write-Host "`n=== G0 版本同源 ===" -ForegroundColor Cyan
+# 5.18：先钉住"整个仓库说的是同一个版本"。否则后面所有读数都说不清测的是哪一版
+# （2026-12-26 就出过一次：VERSION 改了 5.18，imporc.exe 里还硬编码 5.17）。
+$verScript = Join-Path $Root 'tools\check-versions.ps1'
+$verOut = (& $verScript 2>&1 | Out-String)
+$verOk = ($LASTEXITCODE -eq 0)
+Row 'G0' '版本同源' (Get-Content -LiteralPath (Join-Path $Root 'VERSION') -Raw).Trim() '-' '全部同底' $verOk
+if (-not $verOk) { $verOut.TrimEnd() | Write-Host }
 
 Write-Host "`n=== G1 语义闭包 ===" -ForegroundColor Cyan
 
@@ -403,6 +414,24 @@ $hasSbom = Test-Path -LiteralPath (Join-Path $Root 'SBOM.json')
 $hasVerify = Test-Path -LiteralPath (Join-Path $Root 'tools\verify_all.ps1')
 Row 'G5' '审计资产' ("{0}+{1}" -f $(if($hasSbom){'SBOM'}else{'-'}), $(if($hasVerify){'verify_all'}else{'-'})) '-' '齐全' ($hasSbom -and $hasVerify)
 Row 'G5' '能力文档' $(if ($capNet) { '有' } else { '无' }) '-' '有' $capNet
+
+Write-Host "`n=== G8 conformance 账本（开口项必须在账） ===" -ForegroundColor Cyan
+$basePath = Join-Path $Root 'conformance\baseline.json'
+if (Test-Path -LiteralPath $basePath) {
+  $base = Get-Content -LiteralPath $basePath -Raw | ConvertFrom-Json
+  $known = @($base.known_fail)
+  $ledgerOk = ($known.Count -eq 0) -or (@($known | Where-Object { $_.ledger -and $_.due }).Count -eq $known.Count)
+  if (-not $Conformance) {
+    Row 'G8' 'conformance 基线' ("pass {0}/{1}，开口 {2}" -f $base.pass, $base.total, $known.Count) '项' '未跑（-Conformance）' $null
+  } else {
+    & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'conformance_baseline.ps1') *> $null
+    $ok = ($LASTEXITCODE -eq 0)
+    Row 'G8' 'conformance 对账' $(if ($ok) { '失败项全部在账' } else { '有未登记失败/未销账' }) '-' '在账' $ok
+  }
+  Row 'G8' '开口项账目齐全' ("{0}/{1}" -f @($known | Where-Object { $_.ledger -and $_.due }).Count, $known.Count) '项' '=100%' $ledgerOk
+} else {
+  Row 'G8' 'conformance 基线' '无 baseline.json' '-' '有' $false
+}
 
 Write-Host ""
 # 5.31：分母不再只数「有判定的行」。参考值行（进程地板）本来没有门限，排除；

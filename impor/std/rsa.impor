@@ -1,0 +1,167 @@
+// std/rsa.impor — RSA 公钥解析 + PKCS#1 v1.5 (SHA-256) 验签（0 依赖，纯 Impor）
+//
+// 用途：TLS 证书链校验里，根/中间/叶子证书上的签名绝大多数是
+//   sha256WithRSAEncryption（1.2.840.113549.1.1.11）→ 就是本模块干的活。
+//
+// 只做"验签"需要的两件事：
+//   1) 从 SubjectPublicKeyInfo(DER) 取出 (n, e)
+//   2) s^e mod n → 按 EMSA-PKCS1-v1_5 的定长串 严格逐字节比对
+//      （不做"宽松解析"，格式不合规就判失败）
+//
+// 依赖：std/bignum（大整数乘模/模幂）、std/x509（DER 解析）、std/authzero（SHA-256）
+//
+// 语义坑（写 Impor 必读）：模块里被外部调用的函数必须 export；
+// 函数必须先定义后使用（单趟编译，写反顺序会静默返回 0）。
+
+import std.bignum as _z_bn
+import std.x509 as _z_x5
+import std.authzero as _z_az
+
+# RSA 公钥 OID
+def oid_rsa() {
+    return "1.2.840.113549.1.1.1"
+}
+
+# SHA-256 / SHA-384 / SHA-512 的 DigestInfo 前缀（各 19 字节 / 38 hex）
+# 结构：SEQUENCE{ SEQUENCE{ OID <hash>, NULL }, OCTET STRING(n) }
+def digestinfo_prefix() {
+    return "3031300d060960864801650304020105000420"
+}
+
+def prefix_sha384() {
+    return "3041300d060960864801650304020205000430"
+}
+
+def prefix_sha512() {
+    return "3051300d060960864801650304020305000440"
+}
+
+# 按签名算法 OID 给前缀；不认识就返回空串
+def prefix_of(oid) {
+    if oid == "1.2.840.113549.1.1.11" {
+        return digestinfo_prefix()
+    }
+    if oid == "1.2.840.113549.1.1.12" {
+        return prefix_sha384()
+    }
+    if oid == "1.2.840.113549.1.1.13" {
+        return prefix_sha512()
+    }
+    return ""
+}
+
+# SPKI(DER hex) -> { ok, n_hex, e_hex, k }
+#   k = 模长字节数（EMSA 的定长长度，2048 位就是 256）
+def parse_spki(spki_hex) {
+    var o = { "ok": 0, "n_hex": "", "e_hex": "", "k": 0 }
+    var b = _z_x5.hex_bytes(spki_hex)
+    var top = _z_x5.der_node(b, 0)
+    if int(top["ok"]) == 0 {
+        return o
+    }
+    if int(top["tag"]) != 48 {
+        return o
+    }
+    var kids = _z_x5.der_kids(b, top)
+    if len(kids) < 2 {
+        return o
+    }
+    var alg = _z_x5.der_kids(b, kids[0])
+    if len(alg) < 1 {
+        return o
+    }
+    if _z_x5.oid_text(b, alg[0]) != oid_rsa() {
+        return o
+    }
+    # 第二个孩子是 BIT STRING：内容首字节是"未用位数"(应为 0)，RSAPublicKey 紧随其后
+    if int(kids[1]["tag"]) != 3 {
+        return o
+    }
+    var inner = _z_x5.der_node(b, int(kids[1]["voff"]) + 1)
+    if int(inner["ok"]) == 0 {
+        return o
+    }
+    var f = _z_x5.der_kids(b, inner)
+    if len(f) < 2 {
+        return o
+    }
+    var nh = _z_x5.hex_of(b, f[0]["voff"], f[0]["len"])
+    var eh = _z_x5.hex_of(b, f[1]["voff"], f[1]["len"])
+    if len(nh) == 0 or len(eh) == 0 {
+        return o
+    }
+    var N = _z_bn.from_hex(nh)
+    var k = div(_z_bn.bitlen(N) + 7, 8)
+    set o["ok"] = 1
+    set o["n_hex"] = nh
+    set o["e_hex"] = eh
+    set o["k"] = k
+    return o
+}
+
+# 核心：n/e + 消息 + 签名(hex) -> 0/1
+def verify_sha256(n_hex, e_hex, msg, sig_hex) {
+    return verify_hash(n_hex, e_hex, _z_az.sha256_hex(msg), sig_hex)
+}
+
+# 核心（对摘要验签）：n/e + SHA-256 摘要(hex) + 签名(hex) -> 0/1
+# 证书签名是对 tbsCertificate 的**原始字节**做哈希，不是对字符串，
+# 所以链校验走这个入口（摘要由调用方用 sha256_hex_bytes 算好）。
+def verify_hash(n_hex, e_hex, hash_hex, sig_hex) {
+    return verify_hash_prefix(n_hex, e_hex, hash_hex, digestinfo_prefix(), sig_hex)
+}
+
+# 核心（通用）：摘要 + 对应的 DigestInfo 前缀
+def verify_hash_prefix(n_hex, e_hex, hash_hex, prefix_hex, sig_hex) {
+    var N = _z_bn.from_hex(n_hex)
+    var E = _z_bn.from_hex(e_hex)
+    var k = div(_z_bn.bitlen(N) + 7, 8)
+    var sb = _z_x5.hex_bytes(sig_hex)
+    if len(sb) != int(k) {
+        return 0
+    }
+    var S = _z_bn.from_bytes(sb)
+    # 签名必须 0 <= s < n
+    if _z_bn.cmpv(S, N) >= 0 {
+        return 0
+    }
+    var M = _z_bn.powm(S, E, N)
+    var got = _z_bn.to_hex(M, k)
+    # 期望：00 || 01 || ff*(k-3-19-len(hash)/2) || 00 || DigestInfo || 摘要
+    var tlen = 19 + div(len(hash_hex), 2)
+    var need = int(k) - 3 - tlen
+    if need < 8 {
+        return 0
+    }
+    var pad = ""
+    var i = 0
+    while i < need {
+        set pad = pad + "ff"
+        set i = i + 1
+    }
+    var want = "0001" + pad + "00" + prefix_hex + hash_hex
+    if got != want {
+        return 0
+    }
+    return 1
+}
+
+# 一步到位：SPKI + 消息 + 签名(hex)
+def verify_spki_sha256(spki_hex, msg, sig_hex) {
+    var pub = parse_spki(spki_hex)
+    if int(pub["ok"]) == 0 {
+        return 0
+    }
+    return verify_sha256(pub["n_hex"], pub["e_hex"], msg, sig_hex)
+}
+
+export oid_rsa
+export digestinfo_prefix
+export prefix_sha384
+export prefix_sha512
+export prefix_of
+export parse_spki
+export verify_sha256
+export verify_hash
+export verify_hash_prefix
+export verify_spki_sha256

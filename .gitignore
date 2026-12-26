@@ -154,3 +154,16 @@ examples/**/*.exe
 _build_tmp/
 # 原生 VM 的探针临时目录（每次跑 build.ps1 会重建）
 imporc_core/_lab/
+
+# ---- 5.18.0-beta：备份/对比留档不进库 ----
+# 这些是改代码时留的 .bak_/.prev_/.ok_/.snap_/.restored_ 副本，和同名的正式文件
+# 内容差几行，混进库只会让 diff 噪音变大、让人误改错文件。
+*.bak_*
+*.prev_*
+*.ok_*
+*.snap_*
+*.restored_*
+*_imporc.exe
+bootstrap/_rebuild.exe
+# 由同名 .impor 编出的自带工具产物（源码入库，exe 不入库）
+imporc_core/tools/*.exe

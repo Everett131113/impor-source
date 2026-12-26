@@ -468,9 +468,15 @@ typedef struct RtTls {
     int with_n, with_cap;
 } RtTls;
 
+/* 5.24：本线程 RtTls 句柄走 thread-local 直取。
+   原来 rt_tls() 每次都进函数、再走 TlsGetValue（一次间接调用）。热循环里
+   trace push/pop 各要两次，实测这笔固定税占 fib 类调用开销的 ~22%
+   （去掉追踪记账 85.7ms → 67.0ms）。改成 thread-local 指针 + 宏之后，
+   快路径就是一次线程局部寻址，连函数调用都没有了。 */
+static RT_TLSINT RtTls *g_rt_tls_cur = NULL;
 #if defined(_WIN32)
 static DWORD g_rt_tls_idx = TLS_OUT_OF_INDEXES;
-static RtTls *rt_tls(void) {
+static RtTls *rt_tls_slow(void) {
     RtTls *p;
     if (g_rt_tls_idx == TLS_OUT_OF_INDEXES) {
         DWORD idx = TlsAlloc();
@@ -486,13 +492,14 @@ static RtTls *rt_tls(void) {
         p->jmp = (jmp_buf *)calloc(64, sizeof(jmp_buf));
         if (!p->jmp) rt_abort("线程局部存储内存不足");
         TlsSetValue(g_rt_tls_idx, p);
+        g_rt_tls_cur = p;
     }
     return p;
 }
 #else
 static pthread_key_t g_rt_tls_key;
 static int g_rt_tls_ready = 0;
-static RtTls *rt_tls(void) {
+static RtTls *rt_tls_slow(void) {
     RtTls *p;
     if (!g_rt_tls_ready) {
         pthread_key_create(&g_rt_tls_key, NULL);
@@ -505,10 +512,13 @@ static RtTls *rt_tls(void) {
         p->jmp = (jmp_buf *)calloc(64, sizeof(jmp_buf));
         if (!p->jmp) rt_abort("线程局部存储内存不足");
         pthread_setspecific(g_rt_tls_key, p);
+        g_rt_tls_cur = p;
     }
     return p;
 }
 #endif
+static RtTls *rt_tls_slow(void);
+#define rt_tls() (g_rt_tls_cur ? g_rt_tls_cur : rt_tls_slow())
 
 static long long rt_next_tid(void) {
     long long t;
@@ -647,6 +657,40 @@ static void gc_note_stack(void) {
 static void rt_gc_stack_init(void) {
     char probe;
     g_gc_stack_top = &probe;
+}
+/* v5.20：专用"薄探针"。上界必须在最浅的帧里取：
+   rt_args_init 的帧里有 8 KB 的 wpath 缓冲，在它内部取探针会落在比 main 低
+   7.7 KB 的地方，比第一次 gc 自己帧里的探针还低 —— 上界于是永远停在 gc 自己
+   的帧顶，扫栈区间只剩 200 字节，活帧的局部变量一个都扫不到。
+   所以单独开这个只有几字节栈的函数，由 rt_args_init 的第一条语句调用。 */
+static void rt_gc_top_probe(void) {
+    volatile char probe = 0;
+    if (!g_gc_stack_top || (uintptr_t)&probe > (uintptr_t)g_gc_stack_top)
+        g_gc_stack_top = (char *)(uintptr_t)&probe;
+    (void)probe;
+}
+/* v5.20：上界不能只靠探针猜 —— 探针本身就在某个帧里，帧一大就猜偏（实测偏 7.7 KB，
+   扫栈区间只剩 200 字节）。Windows 上直接问系统的线程栈上界（Win8+ 的
+   GetCurrentThreadStackLimits；动态取地址，老系统上退回探针），区间就永远是对的。
+   非 Windows 仍用探针（pthread 栈上界要另取，这里不做，写清楚）。 */
+static uintptr_t rt_gc_stack_high(void) {
+    uintptr_t hi = (uintptr_t)g_gc_stack_top;
+#ifdef _WIN32
+    typedef void (WINAPI *rt_gtsl_fn)(PULONG_PTR, PULONG_PTR);
+    static rt_gtsl_fn fn = NULL;
+    static int looked = 0;
+    if (!looked) {
+        HMODULE k = GetModuleHandleA("kernel32.dll");
+        if (k) fn = (rt_gtsl_fn)(void *)GetProcAddress(k, "GetCurrentThreadStackLimits");
+        looked = 1;
+    }
+    if (fn) {
+        ULONG_PTR lo = 0, top = 0;
+        fn(&lo, &top);
+        if (top && top > hi) hi = (uintptr_t)top;
+    }
+#endif
+    return hi;
 }
 static int g_rt_shutdown_ready = 0;
 static void rt_shutdown(void);
@@ -872,7 +916,6 @@ static char *rt_intern(const char *s) {
 }
 
 /* ---- mem()/gc()：由 ctrans 内建映射调用（实现见 v_str 之后的函数区） ---- */
-
 
 /* ---- 异常运行时（try / raise）：setjmp 跳转栈，由编译器生成的 try 语句使用 ----
    v4.2：这些状态全部改成线程局部（宏指向 rt_tls()），否则两个线程各自 try
@@ -1230,13 +1273,17 @@ static void gc_mark_mod(Mod *m) {
     m->gc_mark = 1;
     gc_mark_val(m->attrs);
 }
+static void rt_box_mark_live(Val *p);   /* v5.21：箱子回收器（定义在箱池区） */
 static void gc_mark_fn(Fn *f) {
     int i; Val **caps;
     if (!f || f->gc_mark) return;
     f->gc_mark = 1;
     caps = (Val **)f->env;
     for (i = 0; i < f->ncap; i++)
-        if (caps && caps[i]) gc_mark_val(*caps[i]);
+        if (caps && caps[i]) {
+            rt_box_mark_live(caps[i]);   /* v5.21：闭包抓住的箱子不能被回收 */
+            gc_mark_val(*caps[i]);
+        }
 }
 static void gc_mark_val(Val v) {
     switch (v.t) {
@@ -1248,13 +1295,26 @@ static void gc_mark_val(Val v) {
         default: break;
     }
 }
+/* v5.20：箱子（局部变量槽）的用量。bump 池只 malloc 不释放，是常驻增长的嫌疑犯。
+   v5.21：回收器把它们放进空闲表复用，这几个计数在箱池区定义，这里先声明。 */
+static long long g_box_total = 0;   /* 累计发出去的箱子数 */
+static long long g_box_chunks = 0;  /* 已申请的大块数 */
+static long long g_box_reused;      /* 从空闲表复用的次数 */
+static long long g_box_recycled;    /* 收进空闲表的累计数 */
+static long long g_box_free_n;      /* 空闲表现有数量 */
+static Val **g_box_free;
 static Val rt_mem(void) {
     char b[640];
     snprintf(b, sizeof(b),
              "C 运行时内存: 分配 %lld 次 / 累计 %lld 字节 / 峰值 %lld 字节 / 存活数组 %lld 个 / 存活字符串 %lld 条 / 对象 %lld 个 / 闭包 %lld 个 / 模块 %lld 个 / 驻留常量 %lld 条"
+             "\n  箱子: 累计 %lld 个 / 大块 %lld 个 / 占 %lld KB / 空闲表 %lld 个 / 复用 %lld 次 / 已回收 %lld 个 / 串表容量 %lld"
              "\n  说明: 这里的存活数按分配/释放记账，容器由引用计数即时释放；gc() 只回收循环引用与解释器缓存。",
              g_rt_allocs, g_rt_bytes, g_rt_peak, g_rt_arr_n, g_rt_str_n,
-             g_rt_obj_n, g_rt_fn_n, g_rt_mod_n, g_rt_intern_n);
+             g_rt_obj_n, g_rt_fn_n, g_rt_mod_n, g_rt_intern_n,
+             g_box_total, g_box_chunks,
+             (long long)((g_box_total - g_box_reused) * (long long)sizeof(Val) / 1024),
+             g_box_free_n, g_box_reused, g_box_recycled,
+             (long long)g_sh_cap);
     printf("%s\n", b);
     return v_str(b);
 }
@@ -1333,6 +1393,157 @@ static RtGcStr *gc_str_lookup(const char *s) {
     if (gc_tab_find(s, &node) == GCK_STR) return (RtGcStr *)node;
     return NULL;
 }
+
+/* ================= v5.20：局部变量盒子（box）当根 =================
+   现象：gc() 在函数中途跑会把还在用的局部数组/字符串收掉（_lab/gcsafe.impor
+   跑 1000 次次次崩），于是框架层不敢开 gc_every，服务就按每请求 60 KB 漏水。
+
+   原因：生成的代码把每个局部变量装箱在堆上（`Val *l_x = rt_box_new(...)`），
+   箱子地址只保存在 C 栈里的 `Val *l_x` 上。而保守扫栈只认"指向已登记对象的
+   指针"，`l_x` 指向的是箱子本身，于是扫到也没人认领，箱子里的那个 Val 就永远
+   不算根 —— 活帧的局部变量对 GC 不可见。
+
+   做法：记住每个 box 池区块的地址区间；扫栈时遇到落在区间内、按 16 字节对齐的
+   指针，就把它当成"活帧的局部变量槽"，标记里面那个 Val。死帧的 `l_x` 早就随
+   栈帧退掉了，箱子自然不再被算作根。箱子里的指针可能早已失效（上一轮回收过），
+   所以这里走 gc_mark_val_live：先查索引，只标真正还活着的对象，绝不 deref 野指针。 */
+#define RT_BOX_MAXCHUNK 512
+static Val *g_box_chunk_base[RT_BOX_MAXCHUNK];
+static long long g_box_chunk_len[RT_BOX_MAXCHUNK];
+static int g_box_chunk_n;
+static long long g_gc_box_hits;
+/* v5.21：箱子回收。箱子就是"局部变量槽"，绝大多数在函数返回那一刻就死了，可 bump 池
+   只 malloc 不释放 —— 实测服务端每个请求发 1080 个箱子（16 B）＝约 17 KB/请求，
+   跑得越久越涨，这是 gc_every 开着也压不住的那条斜率。
+   判据（保守，宁留勿错）：一个箱子连续两轮 gc 都没被任何根碰到，才清空内容进空闲表。
+   每块一张字节位图：a=本轮命中，b=上一轮命中。命中来源＝扫栈命中的活帧槽＋闭包捕获。 */
+static unsigned char *g_box_mark_a[RT_BOX_MAXCHUNK];
+static unsigned char *g_box_mark_b[RT_BOX_MAXCHUNK];
+static int g_box_cur_ci = -1;              /* 当前正在发号的那一块 */
+static long long g_box_free_cap = 0;
+/* 5.23：与空闲表平行的块号。复用一个回收箱时，块号现成就不用再扫块表定位。 */
+static int *g_box_free_ci = NULL;
+static void rt_box_reg_chunk(Val *base, long long len) {
+    if (g_box_chunk_n < RT_BOX_MAXCHUNK) {
+        int ci = g_box_chunk_n;
+        g_box_chunk_base[ci] = base;
+        g_box_chunk_len[ci] = len;
+        g_box_mark_a[ci] = (unsigned char *)calloc((size_t)len, 1);
+        g_box_mark_b[ci] = (unsigned char *)calloc((size_t)len, 1);
+        g_box_chunk_n++;
+        g_box_cur_ci = ci;
+    }
+}
+/* 命中的话把槽里的值写进 *slot，同时回填块号与块内下标 */
+static int rt_box_locate(const void *p, Val **slot, int *ci_out, long long *idx_out) {
+    int i;
+    uintptr_t x = (uintptr_t)p;
+    for (i = 0; i < g_box_chunk_n; i++) {
+        uintptr_t b = (uintptr_t)g_box_chunk_base[i];
+        if (x < b || x >= b + (uintptr_t)g_box_chunk_len[i] * sizeof(Val)) continue;
+        if ((x - b) % sizeof(Val) != 0) return 0;      /* 不是槽边界，纯属巧合 */
+        if (slot) *slot = (Val *)p;
+        if (ci_out) *ci_out = i;
+        if (idx_out) *idx_out = (long long)((x - b) / sizeof(Val));
+        return 1;
+    }
+    return 0;
+}
+/* 兼容旧调用点：只要槽 */
+static int rt_box_slot_of(const void *p, Val **out) {
+    return rt_box_locate(p, out, NULL, NULL);
+}
+/* 把某个箱子记成"本轮活着"（扫栈命中、闭包捕获、刚发出去） */
+static int rt_boxrec_enabled(void);   /* 定义在 sweep 之前 */
+static void rt_box_mark_live(Val *p) {
+    int ci = -1; long long idx = -1;
+    if (!p) return;
+    if (!rt_boxrec_enabled()) return;      /* 回收器关着：位图不用维护 */
+    if (!rt_box_locate(p, NULL, &ci, &idx)) return;
+    if (ci >= 0 && idx >= 0 && g_box_mark_a[ci]) g_box_mark_a[ci][idx] = 1;
+}
+static Val *g_box_pool_head(void);   /* 定义在 rt_box_new 旁：当前 bump 池的游标 */
+static void rt_box_free_push(Val *slot, int ci) {
+    if (g_box_free_n >= g_box_free_cap) {
+        long long nc = g_box_free_cap ? g_box_free_cap * 2 : 4096;
+        Val **nf = (Val **)realloc(g_box_free, sizeof(Val *) * (size_t)nc);
+        int *nci;
+        if (!nf) return;                /* 记不住就先不复用，绝不崩 */
+        nci = (int *)realloc(g_box_free_ci, sizeof(int) * (size_t)nc);
+        if (!nci) { g_box_free = nf; return; }
+        g_box_free = nf; g_box_free_ci = nci; g_box_free_cap = nc;
+    }
+    g_box_free[g_box_free_n] = slot;
+    g_box_free_ci[g_box_free_n] = ci;
+    g_box_free_n++;
+}
+/* 由 gc 末尾调用（已持 rt_lock_mem 之外，单独加锁无关紧要：这里只动箱池） */
+/* 5.23：canary 宏原本定义在文件后段（gc 扫描处），可 sweep 里先用了一步。
+   挪到使用点之前，避免「implicit declaration」直接编译失败。 */
+#define RT_BOX_CANARY (-987654321LL)
+/* 5.24：回收器默认**关**。实测（gc_every=16，32 条连接、每组 400–500 请求）：
+   开着时 700–1200 个请求内必崩（报 E1002「下标访问需要数组」/ E1005 / E1099，
+   崩在 webzero__drain、write_response 里，读到的箱子里是别人变量的值 —— 有活帧的
+   箱子没被扫到就被回收复用了）；关着时 3000–4000 个请求零失败、零崩溃。
+   保守扫栈没有"证明活着的箱子一定被看见"的保证，所以身份复用不成立。
+   要试可以 IMPOR_BOXREC=1 打开（只用于排障，不要上生产）。 */
+static int rt_boxrec_enabled(void) {
+    static int on = -1;
+    if (on < 0) on = (getenv("IMPOR_BOXREC") != NULL) ? 1 : 0;
+    return on;
+}
+static void rt_box_sweep(void) {
+    int ci;
+    if (g_box_cur_ci < 0) return;
+    if (!rt_boxrec_enabled()) return;    /* 默认关：一位图都不动，零开销 */
+    for (ci = 0; ci < g_box_chunk_n; ci++) {
+        unsigned char *a = g_box_mark_a[ci], *b = g_box_mark_b[ci];
+        long long i, used;
+        if (!a || !b) continue;
+        used = (ci == g_box_cur_ci)
+                 ? (long long)(g_box_pool_head() - g_box_chunk_base[ci])
+                 : g_box_chunk_len[ci];
+        if (used > g_box_chunk_len[ci]) used = g_box_chunk_len[ci];
+        for (i = 0; i < used; i++) {
+            if (a[i] || b[i]) continue;            /* 两轮里露过面：留着 */
+            {
+                Val *slot = g_box_chunk_base[ci] + i;
+                /* 清空内容：残值会白留一堆堆对象，也让下一轮的扫栈不再误认 */
+                if (getenv("IMPOR_BOXCANARY")) { slot->t = V_INT; slot->i = RT_BOX_CANARY; }
+                else *slot = v_null();
+                rt_box_free_push(slot, ci);
+                a[i] = 1;                          /* 同一轮别重复回收 */
+                g_box_recycled++;
+            }
+        }
+        memcpy(b, a, (size_t)used);
+        memset(a, 0, (size_t)used);
+    }
+}
+/* 只标"索引里还活着"的对象：箱子里的残值可能指向上一轮已回收的内存 */
+static void gc_mark_val_live(Val v) {
+    void *node = NULL;
+    switch (v.t) {
+        case V_ARR: case V_DICT:
+            if (v.a && gc_tab_find(v.a, &node) == GCK_ARR) gc_mark_arr((Arr *)node);
+            break;
+        case V_STR: {
+            RtGcStr *sn = gc_str_lookup(v.s);
+            if (sn) sn->mark = 1;
+            break;
+        }
+        case V_OBJ:
+            if (v.o && gc_tab_find(v.o, &node) == GCK_OBJ) gc_mark_obj((Obj *)node);
+            break;
+        case V_MODULE:
+            if (v.o && gc_tab_find(v.o, &node) == GCK_MOD) gc_mark_mod((Mod *)node);
+            break;
+        case V_FUNC:
+            if (v.fn && gc_tab_find(v.fn, &node) == GCK_FN) gc_mark_fn((Fn *)node);
+            break;
+        default: break;
+    }
+}
 static void gc_tab_build(void) {
     Arr *a; RtGcStr *n; Obj *o; Mod *m; Fn *f;
     if (g_gc_tab) {
@@ -1351,7 +1562,17 @@ static void gc_scan_stack(void) {
     uintptr_t p, lo, hi;
     if (!g_gc_stack_top) return;
     lo = (uintptr_t)&probe;
-    hi = (uintptr_t)g_gc_stack_top;
+    /* v5.20：上界优先用"薄探针"（几乎是 main 的栈顶）。整条线程栈（1 MB）当上界
+       会把栈上早已死掉的旧槽位全扫进来（实测每次命中 2000+ 个死箱子），
+       垃圾被永久留住、gc 越来越慢（实测请求/秒从 800 掉到 20）。
+       只有探针缺失（比如从别的线程进来）才退回系统的栈上界。 */
+    hi = g_gc_stack_top ? (uintptr_t)g_gc_stack_top : rt_gc_stack_high();
+    {   /* 排障开关：IMPOR_GC_FULLSTACK=1 时用整条线程栈当上界（慢，但绝不漏帧） */
+        static int full_scan = -1;
+        if (full_scan < 0) full_scan = (getenv("IMPOR_GC_FULLSTACK") != NULL) ? 1 : 0;
+        if (full_scan) hi = rt_gc_stack_high();
+    }
+    if (hi > lo + (uintptr_t)(1u << 20)) hi = lo + (uintptr_t)(1u << 20);   /* 上限 1 MB，防误判 */
     if (hi <= lo) return;
     lo &= ~(uintptr_t)(sizeof(void *) - 1);
     for (p = lo; p + sizeof(void *) <= hi; p += sizeof(void *)) {
@@ -1360,7 +1581,17 @@ static void gc_scan_stack(void) {
         int kind;
         if (!cand) continue;
         kind = gc_tab_find(cand, &node);
-        if (!kind) continue;
+        if (!kind) {
+            /* v5.20：不是登记对象，但可能是"活帧的局部变量箱子" */
+            Val *slot = NULL;
+            int bci = -1; long long bidx = -1;
+            if (g_box_chunk_n && rt_box_locate(cand, &slot, &bci, &bidx) && slot) {
+                g_gc_box_hits++;
+                if (bci >= 0 && bidx >= 0 && g_box_mark_a[bci]) g_box_mark_a[bci][bidx] = 1;
+                gc_mark_val_live(*slot);
+            }
+            continue;
+        }
         switch (kind) {
             case GCK_ARR: gc_mark_arr((Arr *)node); break;
             case GCK_STR: ((RtGcStr *)node)->mark = 1; break;
@@ -1473,6 +1704,7 @@ static Val rt_gc_impl(int verbose) {
     }
     rt_unlock_mem();
     g_gc_tab_active = 0;    /* 表里的地址已经失效（清扫过了），别留着急用 */
+    rt_box_sweep();         /* v5.21：把两轮都没露面的箱子收回空闲表 */
     {
         long long freed = freed_arr + freed_str + freed_obj + freed_fn + freed_mod;
         g_rt_since_gc = 0;
@@ -1481,9 +1713,9 @@ static Val rt_gc_impl(int verbose) {
         g_rt_last_freed = freed;
         g_rt_freed_total += freed;
         if (verbose) {
-            printf("gc(): 回收数组 %lld / 字符串 %lld / 对象 %lld / 闭包 %lld / 模块 %lld，存活数组 %lld / 字符串 %lld / 对象 %lld / 闭包 %lld / 模块 %lld\n",
+            printf("gc(): 回收数组 %lld / 字符串 %lld / 对象 %lld / 闭包 %lld / 模块 %lld，存活数组 %lld / 字符串 %lld / 对象 %lld / 闭包 %lld / 模块 %lld / box 命中 %lld\n",
                    freed_arr, freed_str, freed_obj, freed_fn, freed_mod,
-                   g_rt_arr_n, g_rt_str_n, g_rt_obj_n, g_rt_fn_n, g_rt_mod_n);
+                   g_rt_arr_n, g_rt_str_n, g_rt_obj_n, g_rt_fn_n, g_rt_mod_n, g_gc_box_hits);
         }
         return v_int(freed);
     }
@@ -1514,16 +1746,57 @@ static Val v_fn(Fn *f) { Val v; v.t = V_FUNC; v.fn = f; return v; }
 #define RT_BOX_CHUNK 65536
 static Val *g_box_pool = NULL;
 static long g_box_left = 0;
+static Val *g_box_pool_head(void) { return g_box_pool; }
+/* v5.21：发箱子时先看空闲表（gc 收回来复用），没有再走 bump 池。
+   新发的箱子当场记成"本轮活着"，免得它在第一次 gc 就被当死槽收走。 */
+/* 5.23：新发箱子的 O(1) 标记。rt_box_mark_live 要为每个箱子扫一遍块表
+   （locate 循环 + 对齐判定），而 bump 发出来的箱子一定在"当前块"里、下标现成，
+   直接写位图即可。fib 这种一次调用一枚箱子的场景，每个箱子省掉一次块表扫描。 */
+static void rt_box_mark_new(Val *b) {
+    int ci = g_box_cur_ci;
+    if (ci < 0) return;
+    if (!rt_boxrec_enabled()) return;      /* 回收器关着：不维护位图 */
+    {
+        Val *base = g_box_chunk_base[ci];
+        unsigned char *a = g_box_mark_a[ci];
+        long long idx = (long long)(b - base);
+        if (a && idx >= 0 && idx < g_box_chunk_len[ci]) a[idx] = 1;
+    }
+}
 static Val *rt_box_new(Val v) {
+    if (g_box_free_n > 0) {
+        Val *b = g_box_free[--g_box_free_n];
+        int ci = g_box_free_ci[g_box_free_n];
+        *b = v;
+        g_box_reused++;
+        g_box_total++;
+        /* 5.23：块号是回收时记下的，直接算下标写位图，不必扫块表 */
+        if (ci >= 0 && ci < g_box_chunk_n && g_box_mark_a[ci]) {
+            long long idx = (long long)(b - g_box_chunk_base[ci]);
+            if (idx >= 0 && idx < g_box_chunk_len[ci]) g_box_mark_a[ci][idx] = 1;
+        }
+        return b;
+    }
     if (g_box_left <= 0) {
         g_box_pool = (Val *)malloc(sizeof(Val) * (size_t)RT_BOX_CHUNK);
         if (!g_box_pool) rt_abort("内存不足");
-        g_box_left = RT_BOX_CHUNK;
+        g_box_left = RT_BOX_CHUNK - 1;
+        rt_box_reg_chunk(g_box_pool, RT_BOX_CHUNK);   /* v5.20：让扫栈认得箱子 */
+        g_box_chunks++;
+        g_box_total++;
+        {
+            Val *b = g_box_pool++;
+            *b = v;
+            rt_box_mark_new(b);
+            return b;
+        }
     }
     {
         Val *b = g_box_pool++;
         g_box_left--;
+        g_box_total++;
         *b = v;
+        rt_box_mark_new(b);
         return b;
     }
 }
@@ -1852,7 +2125,9 @@ static Big *big_sub(Big *a, Big *b) { return big_add(a, big_negv(b)); }
 static Big *big_mul(Big *a, Big *b) {
     int n = a->n + b->n + 1, i, j;
     Big *r = big_alloc(n);
-    if (big_is_zero(a) || big_is_zero(b)) return r;
+    /* 零不要把"未 trim 的零"（n>1 全是 0）交出去：big_is_zero 只认 n==1，
+       否则 0*大数 会被后来的加法当成巨大的非零数，静默算出 -999999… 这种垃圾。 */
+    if (big_is_zero(a) || big_is_zero(b)) return big_trim(r);
     for (i = 0; i < a->n; i++) {
         unsigned long long carry = 0;
         for (j = 0; j < b->n; j++) {
@@ -2040,13 +2315,27 @@ static Val rt_int_sub2(long long a, long long b) {
 static Val rt_int_mul2(long long a, long long b) {
     long long r;
     if (a == 0 || b == 0) return v_int(0);
-    if ((a == -1 && b == (-9223372036854775807LL - 1)) || (b == -1 && a == (-9223372036854775807LL - 1)))
-        return v_big(big_mul(big_from_ll(a), big_from_ll(b)));
+    /* 5.28：改成"先比后乘"判溢出。
+       旧写法是 unsigned 回乘（(unsigned)r / (unsigned)b != (unsigned)a），
+       它只能发现**无符号** 64 位溢出：2^62 * 2 = 2^63 正好装得进 unsigned，
+       回乘又能还原，于是被判成"没溢出"，直接返回 (long long)2^63 = LLONG_MIN。
+       表现是 2^63 之后整条链上的正数凭空变负数（本机实测 2^63..2^75 全带负号，
+       2^75 的两位数字都对、只有符号错）。RSA / 大数链路一踩就废。
+       现在按 rt_ck_mul 的口径先做区间比较，越界就升大整数。 */
+    if (a > 0) {
+        if (b > 0) {
+            if (a > 9223372036854775807LL / b) return v_big(big_mul(big_from_ll(a), big_from_ll(b)));
+        } else {
+            if (b < (-9223372036854775807LL - 1) / a) return v_big(big_mul(big_from_ll(a), big_from_ll(b)));
+        }
+    } else {
+        if (b > 0) {
+            if (a < (-9223372036854775807LL - 1) / b) return v_big(big_mul(big_from_ll(a), big_from_ll(b)));
+        } else {
+            if (a < 9223372036854775807LL / b) return v_big(big_mul(big_from_ll(a), big_from_ll(b)));
+        }
+    }
     r = a * b;
-    /* gcc 会依据「有符号溢出是 UB」把 r / b != a 直接折叠成假，溢出就检不出来。
-       改成无符号回乘：模 2^64 的乘积再除回去不等于原数，才是真溢出。 */
-    if ((unsigned long long)r / (unsigned long long)b != (unsigned long long)a)
-        return v_big(big_mul(big_from_ll(a), big_from_ll(b)));
     return v_int(r);
 }
 static Big *big_of_val(Val v) {
@@ -2082,6 +2371,15 @@ static int rt_big_cmp_int(Val a, Val b) {
     return big_cmp(big_of_val(a), big_of_val(b));
 }
 static int rt_isnum(Val v) { return v.t == V_INT || v.t == V_FLOAT || v.t == V_BOOL; }
+/* v5.21 排障哨兵：回收掉的箱子盖上这个整数；谁把它当结果读出来，说明有活引用
+   没被扫到却被回收了。只在开 IMPOR_BOXCANARY 时才盖（默认关，不影响常态）。 */
+static void rt_box_trap(Val v) {
+    if (v.t == V_INT && v.i == RT_BOX_CANARY) {
+        fprintf(stderr, "[box-dbg] 读到已回收的箱子（Impor 行 %d）\n", g_cur_line);
+        fflush(stderr);
+        abort();
+    }
+}
 static double rt_num(Val v) {
     if (v.t == V_INT) return (double)v.i;
     if (v.t == V_FLOAT) return v.f;
@@ -2548,7 +2846,6 @@ static Val rt_tostr(Val v) {
 static Arr *arr_new(long long cap);
 static void arr_push(Arr *a, Val v);
 static Val rt_str_share(const char *s);   /* 5.18.14：短串缓存要在 rt_add 里用，先声明 */
-
 
 /* 5.18.14：短串缓存（词法 token 与小拼接的「免分配」快路径）。
    词法器每取一个 token 就切一次字符串（一次自举约 10 万次），生成的 C 里
@@ -4170,7 +4467,22 @@ static Val rt_method(Val self, const char *name, Val *args, int n) {
             hit = strstr(s, rt_str_of(args[0]));
             return v_int(hit ? rt_u8len_prefix(s, hit) : -1);
         }
-        if (strcmp(m, "split") == 0) {
+        if (strcmp(m, "join") == 0) {
+            /* v5.17.x：sep.join(arr)。与上面的 split 成对，补齐 C 后端缺的
+               字符串 join 方法；只接受字符串数组，别的类型给明确报错而不是静默乱拼。 */
+            Val r = v_str("");
+            size_t k;
+            if (n < 1 || args[0].t != V_ARR) return r;
+            for (k = 0; k < (size_t)args[0].a->n; k++) {
+                if (args[0].a->items[k].t != V_STR) {
+                    rt_throw("TypeError", "join 只接受字符串数组");
+                    return r;
+                }
+                if (k > 0) r = rt_add(r, self);
+                r = rt_add(r, args[0].a->items[k]);
+            }
+            return r;
+        }        if (strcmp(m, "split") == 0) {
             /* v4.3.2：此前字符串 split 完全缺失，`use std.text` 的程序编 exe
                必抛 E1006。这里补上与解释器一致的语义：带分隔符按分隔符切；
                不带参数按连续空白切并丢弃空段；第二参数是 maxsplit。 */
@@ -4422,7 +4734,39 @@ static Val rt_cls_ref(Val namev) {
 static int g_argc = 0;
 static char **g_argv = NULL;
 static char g_exedir[4096] = ".";
+static void rt_exedir_init(int argc, char **argv) {
+    int have_dir = 0;
+#ifdef _WIN32
+    /* Windows 的 argv[0] 是 ANSI 代码页字节，含中文路径会与 UTF-8 字符串混用；
+       直接取宽字符模块路径再转 UTF-8，exedir() 在任何代码页下都可用。 */
+    wchar_t wpath[4096];
+    if (GetModuleFileNameW(NULL, wpath, (DWORD)(sizeof(wpath) / sizeof(wpath[0]))) > 0
+        && WideCharToMultiByte(CP_UTF8, 0, wpath, -1, g_exedir,
+                               (int)sizeof(g_exedir), NULL, NULL) > 0) {
+        have_dir = 1;
+    }
+#endif
+    if (!have_dir && argc > 0 && argv && argv[0] && argv[0][0]) {
+        size_t n = strlen(argv[0]);
+        if (n >= sizeof(g_exedir)) n = sizeof(g_exedir) - 1;
+        memcpy(g_exedir, argv[0], n);
+        g_exedir[n] = '\0';
+        have_dir = 1;
+    }
+    if (have_dir) {
+        char *s1 = strrchr(g_exedir, '\\');
+        char *s2 = strrchr(g_exedir, '/');
+        char *s = NULL;
+        if (s1 && s2) s = s1 > s2 ? s1 : s2;
+        else s = s1 ? s1 : s2;
+        if (s) *s = '\0';
+        else strcpy(g_exedir, ".");
+    } else {
+        strcpy(g_exedir, ".");
+    }
+}
 static void rt_args_init(int argc, char **argv) {
+    rt_gc_top_probe();   /* v5.20：本函数帧很薄，这里取的探针几乎就是 main 的栈顶 */
     /* v5.20：预算开关先摘掉再交给脚本；args() 只看得到真正的脚本参数 */
     argc = rt_bg_parse(argc, argv);
     g_argc = argc;
@@ -4430,40 +4774,8 @@ static void rt_args_init(int argc, char **argv) {
     /* 5.17.5：宿主 stdlib 兼容层的常量/句柄在这里就位（pi、字母表、datetime） */
     rt_host_init();
     rt_host_init2();
-    /* v5.19：这里只抬高上界，不能覆盖——main 已经用 rt_gc_stack_init() 记过更靠栈底的探针，
-       而本函数有 8KB 的 wpath 缓冲，探针位置很深，覆盖会把上界打回内层。 */
     gc_note_stack();
-    {
-        int have_dir = 0;
-#ifdef _WIN32
-        /* Windows 的 argv[0] 是 ANSI 代码页字节，含中文路径会与 UTF-8 字符串混用；
-           直接取宽字符模块路径再转 UTF-8，exedir() 在任何代码页下都可用。 */
-        wchar_t wpath[4096];
-        if (GetModuleFileNameW(NULL, wpath, (DWORD)(sizeof(wpath) / sizeof(wpath[0]))) > 0
-            && WideCharToMultiByte(CP_UTF8, 0, wpath, -1, g_exedir,
-                                   (int)sizeof(g_exedir), NULL, NULL) > 0) {
-            have_dir = 1;
-        }
-#endif
-        if (!have_dir && argc > 0 && argv && argv[0] && argv[0][0]) {
-            size_t n = strlen(argv[0]);
-            if (n >= sizeof(g_exedir)) n = sizeof(g_exedir) - 1;
-            memcpy(g_exedir, argv[0], n);
-            g_exedir[n] = '\0';
-            have_dir = 1;
-        }
-        if (have_dir) {
-            char *s1 = strrchr(g_exedir, '\\');
-            char *s2 = strrchr(g_exedir, '/');
-            char *s = NULL;
-            if (s1 && s2) s = s1 > s2 ? s1 : s2;
-            else s = s1 ? s1 : s2;
-            if (s) *s = '\0';
-            else strcpy(g_exedir, ".");
-        } else {
-            strcpy(g_exedir, ".");
-        }
-    }
+    rt_exedir_init(argc, argv);
 }
 static Val rt_args(void) {
     Val r = v_arr();
@@ -4499,28 +4811,81 @@ static Val rt_len(Val v) {
 }
 
 /* v3.3：统一下标访问——字符串取字符（UTF-8），数组取元素 */
+/* ASCII 单字符常驻表：解释器第二轮就做了这件事（s[i] 里 128 个 ASCII 字符常驻，
+ * 不再每次新建字符串）。C 后端一直没跟进 —— 每个字符 malloc 一次再拷 1 字节，
+ * 200k 次字符串下标实测 84 ms，比解释器自己的 16 ms 还慢 5 倍。
+ * 这里用同一口径：首次用到时把 128 个单字符内部化（intern，运行期不回收），之后直接返回同一个 Val。 */
+static Val g_ascii1[128];
+static int g_ascii1_ready = 0;
+static Val rt_ascii1(unsigned char c) {
+    if (!g_ascii1_ready) {
+        char tmp[2];
+        int i;
+        tmp[1] = '\0';
+        for (i = 0; i < 128; i++) { tmp[0] = (char)i; g_ascii1[i] = v_str_lit(tmp); }
+        g_ascii1_ready = 1;
+    }
+    return g_ascii1[c];
+}
+
+/* 刀十二（2026-12-23）：字符串下标的长度/ASCII 缓存。
+   热循环里 s[i] 反复访问同一个字符串，而 rt_u8len 每次都要把整串走一遍、
+   rt_u8_at 还要从串首走到第 k 个字符。这里对「同一个字符串指针」缓存
+   （字符数, 是否纯 ASCII），命中时下标退化成一次指针比较 + 一次字节取。
+   字符串在运行时一律 intern、不回收，所以指针可以安全当键。
+   纯 ASCII 时直接走 g_ascii1 常驻表，不 malloc、不 memcpy。 */
+static const char *g_idx_s = NULL;
+static long long g_idx_n = 0;
+static int g_idx_ascii = 0;
+
+static Val rt_str_index(Val c, long long k) {
+    const char *s = c.s ? c.s : "";
+    long long n;
+    const char *p;
+    size_t w;
+    char *buf;
+    if (s == g_idx_s) {
+        n = g_idx_n;
+    } else {
+        const unsigned char *q = (const unsigned char *)s;
+        int ascii = 1;
+        n = rt_u8len(s);
+        for (; *q; q++) if (*q >= 0x80) { ascii = 0; break; }
+        g_idx_n = n;
+        g_idx_ascii = ascii;
+        g_idx_s = s;   /* 指针最后发布，读方看到 s 时 n/ascii 一定已写好 */
+    }
+    if (k < 0) k += n;
+    if (k < 0 || k >= n) rt_abort("string index out of range");
+    if (g_idx_ascii) return rt_ascii1((unsigned char)s[k]);   /* 刀十二快路 */
+    p = rt_u8_at(s, k, &w);
+    if (!p) rt_abort("string index out of range");
+    if (w == 1 && (unsigned char)*p < 128) return rt_ascii1((unsigned char)*p);
+    buf = (char *)malloc(w + 1);
+    if (!buf) rt_abort("内存不足");
+    memcpy(buf, p, w);
+    buf[w] = '\0';
+    return rt_str_own(buf);
+}
+
 static Val rt_index(Val c, Val i) {
     if (tn_is(c)) return rt_ai_index(c.o, i);
     if (c.t == V_DICT) return rt_dict_get(c, i);
-    if (c.t == V_STR) {
-        const char *s = c.s ? c.s : "";
-        long long k = rt_int(i);
-        long long n = rt_u8len(s);
-        const char *p;
-        size_t w;
-        char *buf;
-        Val r;
-        if (k < 0) k += n;
-        if (k < 0 || k >= n) rt_abort("string index out of range");
-        p = rt_u8_at(s, k, &w);
-        if (!p) rt_abort("string index out of range");
-        buf = (char *)malloc(w + 1);
-        if (!buf) rt_abort("内存不足");
-        memcpy(buf, p, w);
-        buf[w] = '\0';
-        return rt_str_own(buf);
-    }
+    if (c.t == V_STR) return rt_str_index(c, rt_int(i));
     return rt_arr_get(c, i);
+}
+
+/* 刀十三：裸整数下标的入口。整数快循环把 i % k 保持在 int64 里，
+   这里直接吃裸 k，省掉一次装箱 + 一次 rt_int 类型判定。
+   语义与 rt_index(c, v_int(k)) 完全一致；数组与字符串走直路，其它形状退回 Val 版。 */
+static Val rt_index_i(Val c, long long k) {
+    if (c.t == V_STR) return rt_str_index(c, k);
+    if (c.t == V_ARR) {
+        if (!c.a) rt_throw("TypeError", "下标访问需要数组");
+        if (k < 0 || k >= c.a->n) rt_throw("IndexError", "list index out of range");
+        return c.a->items[k];
+    }
+    return rt_index(c, v_int(k));
 }
 
 /* ================= v4.2 切片 =================
@@ -4916,7 +5281,15 @@ static Val rt_cmp_fn(Val a, Val b, const char *op) { return rt_cmp(a, b, op); }
    所以这里在无符号域里回乘。做成函数而不是宏，纯粹是为了不再数括号。 */
 static int mi_mul_ovf(long long x, long long y) {
     if (x == 0 || y == 0) return 0;
-    return (unsigned long long)((unsigned long long)x * (unsigned long long)y) / (unsigned long long)y != (unsigned long long)x;
+    /* 5.28：旧实现只在无符号域回乘，漏掉了 [2^63, 2^64) 这一段
+       （2^62 * 2 能被无符号 64 位装下、回乘也能还原，于是判成"没溢出"，
+       结果写成 LLONG_MIN，正数变负数）。改成按符号分区做区间比较。 */
+    if (x > 0) {
+        if (y > 0) return x > 9223372036854775807LL / y;
+        return y < (-9223372036854775807LL - 1) / x;
+    }
+    if (y > 0) return x < (-9223372036854775807LL - 1) / y;
+    return x < 9223372036854775807LL / y;
 }
 
 #define MI_VINT(x) ({ Val _mq; _mq.t = V_INT; _mq.i = (x); _mq; })
@@ -5204,7 +5577,6 @@ static void rt_one_init(void) {
 }
 static Val rt_str_share(const char *s) { Val v; v.t = V_STR; v.s = (char *)s; return v; }
 
-
 static Val rt_strcut(Val v, Val st, Val ed) {
     const char *s = rt_str_of(v);
     long long a = rt_int(st), b = rt_int(ed);
@@ -5253,7 +5625,6 @@ static Val rt_strbyte(Val v, Val iv) {
     if (i < 0 || i >= cs->n) return v_int(0);
     return v_int((long long)(unsigned char)s[rt_u8c_at_slot(cs, i)]);
 }
-
 
 /* 5.18.17：竖线列表成员判断。转译器里到处是
    `strfind("|" + 列表, "|" + 名字 + "|") >= 0` 这种写法：每判一次就要把整份
@@ -5754,6 +6125,50 @@ static Val rt_fileread(Val path) {
         free(buf);
         return out;
     }
+}
+/* 按字节读文件：不剥 BOM、不折叠 CRLF、不裁剪结尾换行。
+   为什么必须有它：fileread 走 universal newline（CRLF→LF），读进来的长度和
+   磁盘上的字节数对不上，"读→改→写回"就永远不可能逐字节还原。需要保真的工具
+   （fix_implicit_var 这类改写源码的）一律用这一层。 */
+static Val rt_filereadbytes(Val path) {
+    FILE *fp = rt_fopen_utf8(rt_str_of(path), "rb");
+    long n;
+    size_t got;
+    char *buf;
+    Val out;
+    if (!fp) rt_abort(rt_fio_msgf("read_bytes", "打开", rt_str_of(path)));
+    fseek(fp, 0, SEEK_END);
+    n = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    if (n < 0) { fclose(fp); rt_abort("read_bytes: 无法取得文件大小"); }
+    buf = (char *)malloc((size_t)n + 1);
+    if (!buf) { fclose(fp); rt_abort("read_bytes: 内存不足"); }
+    got = fread(buf, 1, (size_t)n, fp);
+    fclose(fp);
+    buf[got] = '\0';
+    out = v_str(buf);
+    free(buf);
+    return out;
+}
+/* 把整个文件按字节读进调用方给的原生内存（跟 mem_get8 / mem_set8 配套）。
+   为什么必须有它：fileread 返回字符串，而字符串在第一个 0x00 处就断了 ——
+   zip、png、任何二进制都读不进来。这一层只做 fread，不经过字符串。
+   返回：写入的字节数；-1 = 地址/容量非法、打开失败、或文件比容量大。 */
+static Val rt_mem_load_file(Val path, Val addr, Val cap) {
+    FILE *fp;
+    long n;
+    size_t got;
+    if (addr.t != V_INT || addr.i == 0) return v_int(-1);
+    if (cap.t != V_INT || cap.i <= 0) return v_int(-1);
+    fp = rt_fopen_utf8(rt_str_of(path), "rb");
+    if (!fp) return v_int(-1);
+    fseek(fp, 0, SEEK_END);
+    n = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    if (n < 0 || (long long)n > cap.i) { fclose(fp); return v_int(-1); }
+    got = fread((void *)(intptr_t)addr.i, 1, (size_t)n, fp);
+    fclose(fp);
+    return v_int((long long)got);
 }
 static Val rt_filelines(Val path) {
     Val text = rt_fileread(path);
@@ -6260,7 +6675,7 @@ static void rt_json_dp(Val v, RtBuf *b) {
         case V_ARR:
             rt_buf_addc(b, '[');
             for (long long i = 0; i < (v.a ? v.a->n : 0); i++) {
-                if (i) rt_buf_add(b, ", ");
+                if (i) rt_buf_add(b, ",");   /* 5.18.19：解释器 json_dump 不带空格，这里对齐 */
                 rt_json_dp(v.a->items[i], b);
             }
             rt_buf_addc(b, ']');
@@ -6269,9 +6684,9 @@ static void rt_json_dp(Val v, RtBuf *b) {
             rt_buf_addc(b, '{');
             for (long long i = 0; i + 1 < (v.a ? v.a->n : 0); i += 2) {
                 Val k = rt_tostr(v.a->items[i]);
-                if (i) rt_buf_add(b, ", ");
+                if (i) rt_buf_add(b, ",");
                 rt_json_dp_str(b, k.s ? k.s : "");
-                rt_buf_add(b, ": ");
+                rt_buf_add(b, ":");
                 rt_json_dp(v.a->items[i + 1], b);
             }
             rt_buf_addc(b, '}');
@@ -6489,10 +6904,23 @@ static int rt_re_full(const char *text, const char *pat) {
     const char *end = rt_re_here(pat, text, &ok);
     return ok && end && *end == '\0';
 }
-static Val rt_regex_match(Val text, Val pattern) {
+static Val rt_regex_match(Val pattern, Val text) {
     return v_bool(rt_re_full(rt_str_of(text), rt_str_of(pattern)));
 }
-static Val rt_regex_find(Val text, Val pattern) {
+/* 5.18.19：regex_find 对齐解释器 imp_cregex_find —— 返回首个匹配的字节下标，
+   没命中返回 -1。以前这里返回「全部匹配串的数组」，与解释器同名不同义，属静默算错；
+   要数组请用 regex_find_all。 */
+static Val rt_regex_find(Val pattern, Val text) {
+    const char *s = rt_str_of(text), *p = rt_str_of(pattern);
+    int n = (int)strlen(s), i;
+    for (i = 0; i <= n; i++) {
+        int ok = 0;
+        const char *end = rt_re_here(p, s + i, &ok);
+        if (ok && end) return v_int(i);
+    }
+    return v_int(-1);
+}
+static Val rt_regex_find_all_list(Val pattern, Val text) {
     const char *s = rt_str_of(text), *p = rt_str_of(pattern);
     Val out = v_arr(); out.a = arr_new(4);
     int n = (int)strlen(s);
@@ -6510,7 +6938,7 @@ static Val rt_regex_find(Val text, Val pattern) {
     }
     return out;
 }
-static Val rt_regex_replace(Val text, Val pattern, Val repl) {
+static Val rt_regex_replace(Val pattern, Val text, Val repl) {
     const char *s = rt_str_of(text), *p = rt_str_of(pattern), *r = rt_str_of(repl);
     RtBuf b; rt_buf_init(&b); rt_buf_need(&b, 0);
     int n = (int)strlen(s);
@@ -7152,7 +7580,6 @@ static Val rt_ffi_call(Val lib, Val func, Val args, Val ret, Val argtypes) {
     }
 }
 
-
 /* ================= v4.2 并发：线程 / 互斥锁 / 原子量 =================
    与 impor/rt_concurrency.py 一一对应：句柄是整数、atomic_* 返回旧值、
    thread_join 返回线程函数结果。改一侧必须同步另一侧。
@@ -7597,7 +8024,6 @@ static Val rt_atomic_cas(Val a, Val expect, Val nv) {
     return v_bool(ok);
 }
 
-
 /* ===== 4.5.0：IR 下降后端通用助手 =====
  * `impor/cir.py` 把 IR 的三地址码指令映射到这些函数上。放在文件末尾，
  * 保证引用的 rt_* 都已定义；ctrans 不调用它们，静态函数未使用不影响编译。
@@ -7665,7 +8091,6 @@ static Val rt_iter_at(Val c, long long i) {
     }
     return rt_index(c, v_int(i));
 }
-
 
 /* range(start, stop[, step])：IR 里 range 是普通调用，需要多参数版本 */
 static Val rt_range3(Val s, Val e, Val st) {
@@ -9551,6 +9976,7 @@ static int rt_low_builtin(const char *name, Val *a, int n, Val *out) {
     if (!strcmp(name, "mem_set64")) { *out = rt_low_set(rt_ex_arg(a, n, 0), rt_ex_arg(a, n, 1), 64); return 1; }
     if (!strcmp(name, "mem_bytes")) { *out = rt_low_bytes(rt_ex_arg(a, n, 0), rt_ex_arg(a, n, 1)); return 1; }
     if (!strcmp(name, "mem_set_bytes")) { *out = rt_low_set_bytes(rt_ex_arg(a, n, 0), rt_ex_arg(a, n, 1)); return 1; }
+    if (!strcmp(name, "mem_load_file")) { *out = rt_mem_load_file(rt_ex_arg(a, n, 0), rt_ex_arg(a, n, 1), rt_ex_arg(a, n, 2)); return 1; }
     if (!strcmp(name, "machine_run")) { *out = rt_low_machine_run(rt_ex_arg(a, n, 0), rt_ex_arg(a, n, 1)); return 1; }
     if (!strcmp(name, "phys_read")) { *out = rt_low_phys_read(rt_ex_arg(a, n, 0), rt_ex_arg(a, n, 1), rt_ex_arg(a, n, 2)); return 1; }
     if (!strcmp(name, "is_admin"))  { *out = rt_low_is_admin(); return 1; }
@@ -9626,7 +10052,6 @@ static int rt_std_extra(const char *name, Val *a, int n, Val *out) {
 
 static Val rt_ba(Val *a, int n, int i) { return i < n ? a[i] : v_null(); }
 static int rt_bi_nargs = 0;   /* 仅供 rt_builtin_call 内部用，避免逐函数传参 */
-
 
 /* ============ 5.30：CPython 生态桥 ============
    这一段的立场：不假装「语法兼容 Python」，而是把 CPython 当成一个可选后端接进来。
@@ -10740,6 +11165,62 @@ static Val h_os_makedirs(Val p) {
 
 /* ---------- 裸名字派发 ---------- */
 
+/* ============ 5.18.19：解释器独有内建在 C 后端的补齐 ============ */
+/* 以前这 39 个名字只有解释器有，AOT 产物跑到就 E1099，只能靠 ImporAuto.ps1 回落。
+   这里按 imp_vm.c 的同一套语义逐条实现（参数顺序也照着解释器，见正则那三条）。 */
+
+/* 终端显示宽度：组合字符 0 列、东亚宽字与 emoji 2 列、其余 1 列。
+   表格/进度条/框线对齐全靠它；与 imp_vm.c 的 dwidth_cp 同口径（近似区间版）。 */
+static int rt_cp_width(unsigned cp) {
+    if (cp < 0x20) return 0;
+    if ((cp >= 0x0300 && cp <= 0x036F) || (cp >= 0x1AB0 && cp <= 0x1AFF) ||
+        (cp >= 0x1DC0 && cp <= 0x1DFF) || (cp >= 0x20D0 && cp <= 0x20FF) ||
+        (cp >= 0xFE20 && cp <= 0xFE2F)) return 0;
+    if (cp >= 0x1100 && cp <= 0x115F) return 2;
+    if (cp >= 0x2E80 && cp <= 0x303E) return 2;
+    if (cp >= 0x3041 && cp <= 0x33FF) return 2;
+    if (cp >= 0x3400 && cp <= 0x4DBF) return 2;
+    if (cp >= 0x4E00 && cp <= 0x9FFF) return 2;
+    if (cp >= 0xA000 && cp <= 0xA4CF) return 2;
+    if (cp >= 0xA960 && cp <= 0xA97F) return 2;
+    if (cp >= 0xAC00 && cp <= 0xD7A3) return 2;
+    if (cp >= 0xF900 && cp <= 0xFAFF) return 2;
+    if (cp >= 0xFE10 && cp <= 0xFE19) return 2;
+    if (cp >= 0xFE30 && cp <= 0xFE6F) return 2;
+    if (cp >= 0xFF00 && cp <= 0xFF60) return 2;
+    if (cp >= 0xFFE0 && cp <= 0xFFE6) return 2;
+    if (cp >= 0x1F300 && cp <= 0x1F64F) return 2;
+    if (cp >= 0x1F900 && cp <= 0x1F9FF) return 2;
+    if (cp >= 0x20000 && cp <= 0x3FFFD) return 2;
+    return 1;
+}
+
+static void rt_buf_add_n(RtBuf *b, const char *s, long long n) {
+    if (n <= 0) return;
+    rt_buf_need(b, n);
+    memcpy(b->s + b->n, s, (size_t)n);
+    b->n += n;
+    b->s[b->n] = '\0';
+}
+
+static long long rt_disp_width(const char *s) {
+    long long w = 0;
+    const unsigned char *p = (const unsigned char *)(s ? s : "");
+    while (*p) {
+        unsigned cp = 0;
+        int extra = 0;
+        if (*p < 0x80) { cp = *p; extra = 0; }
+        else if ((*p & 0xE0) == 0xC0) { cp = (unsigned)(*p & 0x1F); extra = 1; }
+        else if ((*p & 0xF0) == 0xE0) { cp = (unsigned)(*p & 0x0F); extra = 2; }
+        else if ((*p & 0xF8) == 0xF0) { cp = (unsigned)(*p & 0x07); extra = 3; }
+        else { p++; continue; }
+        p++;
+        while (extra-- > 0 && (*p & 0xC0) == 0x80) { cp = (cp << 6) | (unsigned)(*p & 0x3F); p++; }
+        w += rt_cp_width(cp);
+    }
+    return w;
+}
+
 static int rt_host_std(const char *name, Val *a, int n, Val *out) {
     Val x0 = rt_ba(a, n, 0), x1 = rt_ba(a, n, 1), x2 = rt_ba(a, n, 2);
 
@@ -10809,6 +11290,14 @@ static int rt_host_std(const char *name, Val *a, int n, Val *out) {
     if (!strcmp(name, "dumps")) { *out = rt_json_dumps(x0); return 1; }
     if (!strcmp(name, "getcwd")) { *out = rt_bi_getcwd(); return 1; }
 
+    /* 计时内建：解释器一直有 now_us / perf_counter，C 后端以前没有 ——
+       结果是 AOT 产物**没法给自己的脚本计时**，写性能测试只能靠外部墙钟。
+       口径与 imp_ctime.c 的 imp_now_us 一致：单调时钟微秒（开机起算），
+       所以两套后端的 now_us 差值可以直接对比。 */
+    if (!strcmp(name, "now_us")) { *out = v_int((long long)(h_monotonic() * 1000000.0)); return 1; }
+    if (!strcmp(name, "now_ms")) { *out = v_int((long long)(h_monotonic() * 1000.0)); return 1; }
+    if (!strcmp(name, "perf_counter")) { *out = v_float(h_monotonic()); return 1; }
+
     if (!strcmp(name, "random")) { *out = v_float(h_rand01()); return 1; }
     if (!strcmp(name, "uniform")) {
         double lo = rt_num(x0), hi = rt_num(x1);
@@ -10860,6 +11349,184 @@ static int rt_host_std(const char *name, Val *a, int n, Val *out) {
     if (!strcmp(name, "getenv")) { *out = h_os_getenv(x0, x1); return 1; }
 
     if (!strcmp(name, "loads")) { *out = rt_json_decode(x0); return 1; }
+
+    /* ---- 5.18.19：解释器独有的内建补齐 ----
+       文件/JSON 族：解释器叫 read_file / json_parse，C 后端原名 fileread / json_decode。
+       两套名字都登记，语义共用同一实现。 */
+    if (!strcmp(name, "read_file")) { *out = rt_fileread(x0); return 1; }
+    if (!strcmp(name, "write_file")) { *out = rt_filewrite(x0, x1); return 1; }
+    /* 按字节读写：不折叠换行、不剥 BOM，写侧原样落盘。改写源码的工具用这一对。 */
+    if (!strcmp(name, "read_bytes")) { *out = rt_filereadbytes(x0); return 1; }
+    if (!strcmp(name, "write_bytes")) { *out = rt_filewrite(x0, x1); return 1; }
+    if (!strcmp(name, "append_file")) { *out = rt_fileappend(x0, x1); return 1; }
+    if (!strcmp(name, "file_exists")) { *out = rt_fileexists(x0); return 1; }
+    if (!strcmp(name, "file_size")) { *out = rt_filesize(x0); return 1; }
+    if (!strcmp(name, "remove_file")) { h_os_remove(x0); *out = v_bool(1); return 1; }
+    if (!strcmp(name, "json_parse")) { *out = rt_json_decode(x0); return 1; }
+    if (!strcmp(name, "json_dump")) { *out = rt_json_dumps(x0); return 1; }
+    if (!strcmp(name, "mem_put8")) { *out = rt_low_set(rt_ex_arg(a, n, 0), rt_ex_arg(a, n, 1), 8); return 1; }
+
+    if (!strcmp(name, "float")) {
+        if (x0.t == V_STR) { *out = v_float(strtod(rt_str_of(x0), NULL)); return 1; }
+        *out = v_float(rt_num(x0));
+        return 1;
+    }
+    if (!strcmp(name, "u32hex")) {
+        static const char *hx32 = "0123456789abcdef";
+        unsigned int v32 = (unsigned int)h_i64(x0);
+        char hb[9];
+        int k;
+        for (k = 7; k >= 0; k--) { hb[k] = hx32[v32 & 15u]; v32 >>= 4; }
+        hb[8] = '\0';
+        *out = v_str(hb);
+        return 1;
+    }
+
+    /* 位运算：直接 int64；<< 在 uint64 上移（计数按 &63，避免未定义行为），>> 取算术右移。
+       与 imp_vm.c 的 imp_int_shl / imp_int_shr 同口径。 */
+    if (!strcmp(name, "band")) { *out = rt_bit_and(x0, x1); return 1; }
+    if (!strcmp(name, "bor")) { *out = rt_bit_or(x0, x1); return 1; }
+    if (!strcmp(name, "bxor")) { *out = rt_bit_xor(x0, x1); return 1; }
+    if (!strcmp(name, "bnot")) { *out = rt_bit_not(x0); return 1; }
+    if (!strcmp(name, "shl")) { *out = rt_bit_shl(x0, x1); return 1; }
+    if (!strcmp(name, "shr")) { *out = rt_bit_shr(x0, x1); return 1; }
+
+    if (!strcmp(name, "str_is_ascii")) {
+        const char *sa = rt_str_of(x0);
+        int pure = (x0.t == V_STR) ? 1 : 0;
+        if (pure) { for (; *sa; sa++) if ((unsigned char)*sa & 0x80) { pure = 0; break; } }
+        *out = v_bool(pure);
+        return 1;
+    }
+    if (!strcmp(name, "dwidth")) { *out = v_int(rt_disp_width(rt_str_of(x0))); return 1; }
+    if (!strcmp(name, "dpad")) {
+        const char *sd = rt_str_of(x0);
+        long long want = n >= 2 ? h_i64(x1) : 0;
+        long long have = rt_disp_width(sd);
+        if (have >= want) { *out = v_str(sd); return 1; }
+        {
+            RtBuf db;
+            long long fill = want - have;
+            rt_buf_init(&db);
+            rt_buf_need(&db, 0);
+            rt_buf_add(&db, sd);
+            while (fill-- > 0) rt_buf_addc(&db, ' ');
+            *out = v_str(db.s ? db.s : "");
+            free(db.s);
+        }
+        return 1;
+    }
+
+    /* 计时：now_s 是单调秒（与解释器 imp_now_seconds 同源），wall_s 是墙钟秒（epoch）。 */
+    if (!strcmp(name, "now_s")) { *out = v_float(h_monotonic()); return 1; }
+    if (!strcmp(name, "wall_s")) { *out = v_float((double)time(NULL)); return 1; }
+    if (!strcmp(name, "sleep_ms")) {
+        long long ms = h_i64(x0);
+        if (ms > 0) {
+#ifdef _WIN32
+            Sleep((DWORD)ms);
+#else
+            usleep((useconds_t)(ms * 1000));
+#endif
+        }
+        *out = v_null();
+        return 1;
+    }
+
+    /* zip(a, b, ...)：按位置组合，长度取最短，每组是新数组。 */
+    if (!strcmp(name, "zip")) {
+        Val outz = v_arr();
+        long long m = -1, j;
+        int i;
+        if (n < 1) { *out = outz; return 1; }
+        for (i = 0; i < n; i++) {
+            if (a[i].t != V_ARR || !a[i].a) rt_throw("TypeError", "zip 的参数必须是数组。");
+            if (m < 0 || a[i].a->n < m) m = a[i].a->n;
+        }
+        if (m < 0) m = 0;
+        outz.a = arr_new(m > 0 ? m : 1);
+        for (j = 0; j < m; j++) {
+            Val row = v_arr();
+            int k;
+            row.a = arr_new(n);
+            for (k = 0; k < n; k++) arr_push(row.a, a[k].a->items[j]);
+            arr_push(outz.a, row);
+        }
+        *out = outz;
+        return 1;
+    }
+
+    /* 正则（pattern 在前，与解释器一致）：find_all 给匹配串，spans 给字符下标对，split 按匹配切。
+       limit 参数沿用解释器口径：0 表示不限。 */
+    if (!strcmp(name, "regex_find_all")) {
+        *out = rt_regex_find_all_list(x0, x1);
+        return 1;
+    }
+    if (!strcmp(name, "regex_spans")) {
+        const char *sp = rt_str_of(x0), *ss = rt_str_of(x1);
+        long long lim = (n >= 3) ? h_i64(x2) : 0;
+        Val outs = v_arr();
+        int nsp = (int)strlen(ss), i;
+        long long got = 0;
+        outs.a = arr_new(4);
+        for (i = 0; i <= nsp; i++) {
+            int ok = 0;
+            const char *beg = ss + i;
+            const char *end = rt_re_here(sp, beg, &ok);
+            if (ok && end && end > beg) {
+                Val pair = v_arr();
+                pair.a = arr_new(2);
+                /* 与 imp_cregex_spans 同口径：给字节下标，不是字符下标 */
+                arr_push(pair.a, v_int((long long)(beg - ss)));
+                arr_push(pair.a, v_int((long long)(end - ss)));
+                arr_push(outs.a, pair);
+                got++;
+                if (lim > 0 && got >= lim) break;
+                i = (int)(end - ss) - 1;
+            }
+        }
+        *out = outs;
+        return 1;
+    }
+    if (!strcmp(name, "regex_split")) {
+        const char *sp = rt_str_of(x0), *ss = rt_str_of(x1);
+        long long lim = (n >= 3) ? h_i64(x2) : 0;
+        RtBuf sb;
+        Val outl = v_arr();
+        int nss = (int)strlen(ss), i;
+        int last = 0;
+        long long pieces = 0;
+        outl.a = arr_new(4);
+        rt_buf_init(&sb);
+        for (i = 0; i <= nss; i++) {
+            int ok = 0;
+            const char *beg = ss + i;
+            const char *end = rt_re_here(sp, beg, &ok);
+            if (ok && end && end > beg) {
+                sb.n = 0;
+                rt_buf_add_n(&sb, ss + last, (long long)(beg - (ss + last)));
+                arr_push(outl.a, v_str(sb.s ? sb.s : ""));
+                pieces++;
+                last = (int)(end - ss);
+                i = last - 1;
+                if (lim > 0 && pieces >= lim) break;
+            }
+        }
+        sb.n = 0;
+        rt_buf_add_n(&sb, ss + last, (long long)(nss - last));
+        arr_push(outl.a, v_str(sb.s ? sb.s : ""));
+        free(sb.s);
+        *out = outl;
+        return 1;
+    }
+
+    /* GC / 宿主回调：AOT 产物没有解释器那套增量 GC，也不接受宿主回调。
+       这里给语义等价的常量返回，让脚本在 AOT 下能跑完而不是 E1099。 */
+    if (!strcmp(name, "gc_collect") || !strcmp(name, "gc_disable") ||
+        !strcmp(name, "gc_enable") || !strcmp(name, "host_call")) { *out = v_null(); return 1; }
+    if (!strcmp(name, "gc_check")) { *out = v_bool(1); return 1; }
+    if (!strcmp(name, "gc_pending") || !strcmp(name, "gc_live_objects") ||
+        !strcmp(name, "gc_live_bytes")) { *out = v_int(0); return 1; }
 
     return 0;
 }

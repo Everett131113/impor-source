@@ -1,0 +1,1585 @@
+// std/httpcli.impor — 0 依赖 HTTP 客户端（后端要调别人的接口，这一步少不了）
+//
+// 依赖：只有 std/netzero（它再调系统自带的 ws2_32.dll），不随包发 DLL、不需要 Python。
+//
+// 为什么单独一个模块：一个后端不只是"被调用"，还要"调别人"——支付回调、第三方 API、
+// 服务间调用、健康检查探针。Java 那边这是 HttpClient/RestTemplate，我们这里是这个文件。
+//
+// 用法：
+//   import std.httpcli as hc
+//   var r = hc.get("http://127.0.0.1:8090/healthz")
+//   print(str(r["status"]) + " " + r["body"])
+//   var r2 = hc.post_json("http://127.0.0.1:8090/api/login", { "username": "a", "password": "b" })
+//   var obj = hc.json_of(r2)
+//
+// 返回的字典固定形状（ok=false 时也保证有这些键，调用方不用到处判空）：
+//   { "ok": true/false, "status": 200, "headers": {...}, "body": "...",
+//     "error": "", "ms": 12, "reused": false, "retried": false, "redirects": 0 }
+//   "reused"    = 这次用的是连接池里的旧连接（想验证复用有没有生效就看它）
+//   "retried"   = 旧连接已死，自动换新连接重试过一次（只对 GET/HEAD/OPTIONS 重试）
+//   "redirects" = 跟了几次跳（默认最多 5 跳；"status" 是最后一跳的真实状态）
+//
+// 这一版能做的（2026-12-22 起）：
+//   - https:// 走 std/tls13（TLS 1.3：x25519 + AES-128-GCM + HKDF-SHA256），
+//     同样是 0 依赖：不调 openssl / schannel / bcrypt，全在 Impor 里算。
+//     实测 example.com 945 ms、www.cloudflare.com 1,373,430 字节正文 8.2 s。
+//   - 自动跟随 301/302/303/307/308（最多 5 跳），跨主机丢自定义头；
+//     跨协议也跟（http→https 实测 1 跳后拿到 1.37 MB 正文）。
+//   - 要 gzip 就真解（自写 DEFLATE 解压在 std/inflate），chunked 也解。
+//
+// 这一版仍然刻意不做的事（写清楚，别假装有）：
+//   - 不校验证书链（先只保证"加密和能连"，MITM 防护要等 std/x509 做出来）。
+//   - TLS 连接不进 keep-alive 池：每个 https 请求都会重新握手（省事、先保证对）。
+//   - 只谈 TLS_AES_128_GCM_SHA256 这一套；服务端只支持别的套件时会握手失败。
+//   - 不发现 TLS 的 ALPN/HTTP2；服务端若强推 h2 会拒（目前主流站点都还留 http/1.1）。
+//   - 连接池每个 host:port 只留 1 条（单线程客户端够用；多线程/异步要改成队列）。
+//
+// 默认走 keep-alive + 连接池（2026-12-21 加）：
+//   hc.request("GET", url, { "keepalive": false })   单次请求用完就关
+//   hc.pool_stats()   → { "idle": 1, "new": 3, "reuse": 997, "dead": 0 }
+//   hc.pool_clear()   → 主动关掉池里的空闲连接
+
+import std.netzero as _z_nz
+import std.json as _z_json
+import std.inflate as _z_inflate
+import std.tls13 as _z_tls
+# ---------- 连接池 ----------
+#
+# 为什么池子里只存整数：模块级容器一旦被带出函数、再丢掉，引用计数会多减一次
+# 直接把堆搞坏（docs 踩坑 23 那条 550~1500 崩）。fd 和毫秒时间戳都是整数，
+# 放进模块级字典里最安全；需要数组就现造一个、用完即弃（keys() 每次返回新数组）。
+
+var __pool = { }        # "host:port" → fd
+var __pool_at = { }     # "host:port" → 放进去的时刻（毫秒）
+var __pool_cap = 1      # 每个 host:port 最多留几条空闲连接
+var __pool_idle_ms = 15000   # 空闲超过这么久就丢掉（比大多数服务端的 keep-alive 超时短）
+var __s_new = 0
+var __s_reuse = 0
+var __s_dead = 0
+
+def _now_ms() {
+    return floor(clock() * 1000.0)
+}
+
+def _key_of(u) {
+    return str(u["host"]) + ":" + str(u["port"])
+}
+
+# 取一条空闲连接；没有/过期就返回 -1（过期的那条顺手关掉）
+def _pool_take(key) {
+    if !__pool.has(key) {
+        return -1
+    }
+    var fd = int(__pool[key])
+    var at = 0
+    if __pool_at.has(key) {
+        set at = int(__pool_at[key])
+    }
+    __pool.remove(key)
+    __pool_at.remove(key)
+    if _now_ms() - at > __pool_idle_ms {
+        _z_nz.close_conn(fd)
+        return -1
+    }
+    set __s_reuse = __s_reuse + 1
+    return fd
+}
+
+# 归还连接；池子满了（同一个 key 已有空闲连接）就把这条关掉，返回 0
+def _pool_put(key, fd) {
+    if __pool.has(key) {
+        _z_nz.close_conn(fd)
+        return 0
+    }
+    var n = __pool.keys()
+    if len(n) >= __pool_cap {
+        _z_nz.close_conn(fd)
+        return 0
+    }
+    __pool[key] = int(fd)
+    __pool_at[key] = _now_ms()
+    return 1
+}
+
+def pool_stats() {
+    var keys = __pool.keys()
+    return { "idle": len(keys), "new": __s_new, "reuse": __s_reuse, "dead": __s_dead }
+}
+
+def pool_clear() {
+    var keys = __pool.keys()
+    var i = 0
+    while i < len(keys) {
+        var k = str(keys[i])
+        if __pool.has(k) {
+            _z_nz.close_conn(int(__pool[k]))
+            __pool.remove(k)
+        }
+        if __pool_at.has(k) {
+            __pool_at.remove(k)
+        }
+        set i = i + 1
+    }
+    return 0
+}
+
+# ---------- URL ----------
+
+# "http://host:port/path?q=1" → { scheme, host, port, path }
+def parse_url(url) {
+    var u = trim(str(url))
+    var out = { "scheme": "http", "host": "127.0.0.1", "port": 80, "path": "/" }
+    var p = strfind(u, "://")
+    var rest = u
+    if p > 0 {
+        out["scheme"] = lower(strcut(u, 0, p))
+        set rest = strcut(u, p + 3, len(u))
+    }
+    if out["scheme"] == "https" {
+        out["port"] = 443
+    }
+    var hi = strfind(rest, "/")
+    var hostport = rest
+    if hi >= 0 {
+        set hostport = strcut(rest, 0, hi)
+        out["path"] = strcut(rest, hi, len(rest))
+    }
+    if len(hostport) == 0 {
+        return out
+    }
+    var ci = strfind(hostport, ":")
+    if ci > 0 {
+        out["host"] = strcut(hostport, 0, ci)
+        out["port"] = int(strcut(hostport, ci + 1, len(hostport)))
+    } else {
+        out["host"] = hostport
+    }
+    return out
+}
+
+# 把字典拼成 query string（值转成字符串，键和值做最小限度的百分号转义）
+def encode_query(d) {
+    var parts = []
+    for k in d {
+        arrappend(parts, _pct(str(k)) + "=" + _pct(str(d[k])))
+    }
+    return strjoin(parts, "&")
+}
+
+def _pct(s) {
+    var t = str(s)
+    var out = ""
+    var i = 0
+    while i < len(t) {
+        var ch = strcut(t, i, i + 1)
+        var c = ord(ch)
+        if (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 45 or c == 46 or c == 95 or c == 126 {
+            set out = out + ch
+        } else if c == 32 {
+            set out = out + "%20"
+        } else {
+            set out = out + "%" + _hex2(c)
+        }
+        set i = i + 1
+    }
+    return out
+}
+
+def _hex2(c) {
+    var digits = "0123456789ABCDEF"
+    var hi = div(int(c), 16) % 16
+    var lo = int(c) % 16
+    return strcut(digits, hi, hi + 1) + strcut(digits, lo, lo + 1)
+}
+
+# ---------- 响应解析 ----------
+
+def _header_get(head, name) {
+    var want = lower(str(name))
+    var pos = 0
+    var n = len(head)
+    var first = true
+    while pos < n {
+        var e = strfind(head, "\r\n", pos)
+        if e < 0 {
+            set e = n
+        }
+        if !first {
+            var ci = strfind(head, ":", pos)
+            if ci > pos and ci < e {
+                var k = lower(trim(strcut(head, pos, ci)))
+                if k == want {
+                    return trim(strcut(head, ci + 1, e))
+                }
+            }
+        }
+        set first = false
+        set pos = e + 2
+    }
+    return ""
+}
+
+# "1a\r\n....\r\n0\r\n\r\n" → 解码后的字符串
+def _dechunk(raw) {
+    var out = ""
+    var pos = 0
+    var n = len(raw)
+    while pos < n {
+        var e = strfind(raw, "\r\n", pos)
+        if e < 0 {
+            break
+        }
+        var sizeText = trim(strcut(raw, pos, e))
+        # 分块长度后面可能跟 ";ext"，切掉
+        var sc = strfind(sizeText, ";")
+        if sc >= 0 {
+            set sizeText = strcut(sizeText, 0, sc)
+        }
+        var size = _hexval(sizeText)
+        if size <= 0 {
+            break
+        }
+        var s = e + 2
+        if s + size > n {
+            set size = n - s
+        }
+        set out = out + strcut(raw, s, s + size)
+        set pos = s + size + 2
+    }
+    return out
+}
+
+def _hexval(s) {
+    var t = lower(trim(str(s)))
+    var v = 0
+    var i = 0
+    while i < len(t) {
+        var c = ord(strcut(t, i, i + 1))
+        var d = -1
+        if c >= 48 and c <= 57 {
+            set d = c - 48
+        } else if c >= 97 and c <= 102 {
+            set d = c - 87
+        }
+        if d < 0 {
+            break
+        }
+        set v = v * 16 + d
+        set i = i + 1
+    }
+    return v
+}
+
+# chunked 收齐了没有？
+# 大响应上"每条记录都从头扫一遍 chunk 链"是 O(n²)：1.37 MB 要扫 84 次、平均每次 700 KB，
+# 实测把 cloudflare 首页从 7.5 s 拖到 11.8 s。所以先看尾巴 5 个字节是不是 0,13,10,13,10；
+# 不是的话，小响应（< 256 KB）再退回完整扫描兜底（带 trailer 的怪响应）。
+def _chunk_done(addr, start, total) {
+    var a = int(addr)
+    var t = int(total)
+    if t - int(start) < 5 {
+        return 0
+    }
+    if mem_get8(a + t - 5) == 48 and mem_get8(a + t - 4) == 13 and mem_get8(a + t - 3) == 10 and mem_get8(a + t - 2) == 13 and mem_get8(a + t - 1) == 10 {
+        return 1
+    }
+    if t < 262144 {
+        if _scan_chunk_end(a, int(start), t) >= 0 {
+            return 1
+        }
+    }
+    return 0
+}
+
+# 从 socket 上读完一个响应（Content-Length / chunked / 读到关闭 三种情况都处理）
+#
+# head_only = true 时（HEAD 请求），响应头读完就停 —— HEAD 有 Content-Length 但没有 body，
+# 以前会一直等到超时。204/304 同理：状态码本身就说明没有 body。
+# 复用读缓冲 + 解压输出缓冲（都是原生地址，不是 Impor 容器，没有引用计数问题）
+var __rb = 0
+var __rb_cap = 0
+var __ob = 0
+var __ob_cap = 0
+
+def _rbuf_need(need) {
+    if __rb != 0 and __rb_cap >= int(need) {
+        return __rb
+    }
+    var cap = 262144
+    while cap < int(need) {
+        set cap = cap * 2
+    }
+    if __rb != 0 {
+        _z_nz.buf_free(__rb)
+    }
+    set __rb = _z_nz.buf_new(cap + 1024)
+    set __rb_cap = cap
+    return __rb
+}
+
+# 缓冲放大一倍，把已有数据搬过去（不经过字符串）
+def _rbuf_grow(total) {
+    var ncap = __rb_cap * 2
+    var nb = _z_nz.buf_new(ncap + 1024)
+    _z_nz.buf_copy(nb, __rb, total)
+    _z_nz.buf_free(__rb)
+    set __rb = nb
+    set __rb_cap = ncap
+    return nb
+}
+
+def _obuf_need(need) {
+    if __ob != 0 and __ob_cap >= int(need) {
+        return __ob
+    }
+    var cap = 1048576
+    while cap < int(need) {
+        set cap = cap * 2
+    }
+    if __ob != 0 {
+        _z_nz.buf_free(__ob)
+    }
+    set __ob = _z_nz.buf_new(cap + 1024)
+    set __ob_cap = cap
+    return __ob
+}
+
+# 在原生缓冲里找 \r\n\r\n，返回偏移；-1 = 还没收全
+def _scan_head(addr, at, total) {
+    var i = int(at)
+    while i + 3 < int(total) {
+        if mem_get8(int(addr) + i) == 13 and mem_get8(int(addr) + i + 1) == 10 and mem_get8(int(addr) + i + 2) == 13 and mem_get8(int(addr) + i + 3) == 10 {
+            return i
+        }
+        set i = i + 1
+    }
+    return -1
+}
+
+# 找 chunked 的收尾 "\r\n0\r\n\r\n"（对齐到块边界的话足够用）
+def _scan_chunk_end(addr, at, total) {
+    var i = int(at) - 2
+    if i < 0 {
+        set i = 0
+    }
+    while i + 4 < int(total) {
+        if mem_get8(int(addr) + i) == 13 and mem_get8(int(addr) + i + 1) == 10 and mem_get8(int(addr) + i + 2) == 48 and mem_get8(int(addr) + i + 3) == 13 and mem_get8(int(addr) + i + 4) == 10 {
+            return i + 5
+        }
+        set i = i + 1
+    }
+    return -1
+}
+
+# ---------- HTTPS：走 std/tls13（同样是 0 依赖，不加 openssl/schannel） ----------
+# ---------- HTTPS：走 std/tls13（同样是 0 依赖，不加 openssl/schannel） ----------
+# 2026-12-22：TLS 连接现在也进池子（第二轮），一个 https 请求从"每次重握手 0.9 s"
+# 变成"复用已有连接 ~0.1 s"。池子的规矩和明文那条一模一样：
+#   - 只有响应能被 Content-Length / chunked 定界、且服务端没说 Connection: close 才留；
+#   - 复用的连接如果已经死了（服务端悄悄关了），自动换新连接重试一次（GET/HEAD）。
+# 指纹 pin：request(..., { "pins": ["<spki-sha256-hex>", ...] }) —— 只认这些公钥，
+# 其余一律失败。注意这仍然**不是证书链校验**，见 docs 第十一步 11.5。
+var __tpool = { "new": 0, "reuse": 0, "dead": 0, "bad": 0 }
+
+def _tls_key(host, port) {
+    return "c:" + str(host) + ":" + str(port)
+}
+
+def _tls_keys() {
+    var ks = []
+    for k in __tpool {
+        if strfind(str(k), "c:") == 0 {
+            arrappend(ks, str(k))
+        }
+    }
+    return ks
+}
+
+def tls_pool_stats() {
+    var idle = 0
+    var ks = _tls_keys()
+    var i = 0
+    var tc = nil
+    while i < len(ks) {
+        set tc = __tpool[ks[i]]
+        if tc != nil {
+            set idle = idle + 1
+        }
+        set i = i + 1
+    }
+    return { "idle": idle, "new": int(__tpool["new"]), "reuse": int(__tpool["reuse"]), "dead": int(__tpool["dead"]), "bad": int(__tpool["bad"]) }
+}
+
+def tls_pool_clear() {
+    var ks = _tls_keys()
+    var i = 0
+    var tc = nil
+    while i < len(ks) {
+        set tc = __tpool[ks[i]]
+        if tc != nil {
+            _z_tls.conn_close(tc)
+        }
+        set __tpool[ks[i]] = nil
+        set i = i + 1
+    }
+    return 1
+}
+
+def _tls_pool_take(key) {
+    if !_z_json.has(__tpool, key) {
+        return nil
+    }
+    var tc = __tpool[key]
+    set __tpool[key] = nil
+    if tc == nil {
+        return nil
+    }
+    if _z_tls.conn_alive(tc) == 0 {
+        _z_tls.conn_close(tc)
+        set __tpool["dead"] = int(__tpool["dead"]) + 1
+        return nil
+    }
+    set __tpool["reuse"] = int(__tpool["reuse"]) + 1
+    return tc
+}
+
+def _tls_pool_put(key, tc) {
+    # 注意：字典直接下标读不存在的键会抛 E1004，必须先 has 再取
+    if _z_json.has(__tpool, key) {
+        var old = __tpool[key]
+        if old != nil {
+            _z_tls.conn_close(old)
+        }
+    }
+    set __tpool[key] = tc
+    return 1
+}
+
+# 在 TLS 通道上读一个响应：和明文路径同一个状态机（头 → 定界 → 收齐），
+# 区别只是"取字节"从 recv_at 换成 _z_tls.conn_read（每次一条记录，最多 ~16 KB 明文）。
+def _tls_read(tc, m0, timeout_ms) {
+    var got = { "head": "", "body": "", "err": "", "total": 0, "head_end": -1, "body_len": -1, "chunked": false, "closed": 0 }
+    var head_end = -1
+    var body_len = -1
+    var chunked = false
+    var no_body = m0 == "HEAD"
+    var total = 0
+    var head = ""
+    var chunk = []
+    var k = 0
+    var guard = 0
+    var stop = 0
+    _rbuf_need(262144)
+    while guard < 16384 {
+        set guard = guard + 1
+        if head_end >= 0 {
+            if no_body {
+                set stop = 1
+            } else if chunked {
+                if _chunk_done(int(__rb), head_end + 4, total) == 1 {
+                    set stop = 1
+                }
+            } else if body_len >= 0 {
+                if total - (head_end + 4) >= body_len {
+                    set stop = 1
+                }
+            }
+        }
+        if stop == 1 {
+            break
+        }
+        set chunk = _z_tls.conn_read(tc, 16384)
+        if len(chunk) == 0 {
+            set got["closed"] = 1
+            break
+        }
+        if total + len(chunk) + 8 >= __rb_cap {
+            if __rb_cap >= 8388608 {
+                break
+            }
+            _rbuf_grow(total)
+        }
+        set k = 0
+        while k < len(chunk) {
+            mem_set8(int(__rb) + total + k, int(chunk[k]) % 256)
+            set k = k + 1
+        }
+        set total = total + len(chunk)
+        if head_end < 0 {
+            var he0 = _scan_head(int(__rb), 0, total)
+            if he0 >= 0 {
+                set head_end = he0
+                mem_set8(int(__rb) + he0, 0)
+                set head = ffi_read_str_at(__rb)
+                var cl = _header_get(head, "content-length")
+                if len(cl) > 0 {
+                    set body_len = int(cl)
+                }
+                if strfind(lower(_header_get(head, "transfer-encoding")), "chunked") >= 0 {
+                    set chunked = true
+                }
+                var st = _status_of(head)
+                if st == 204 or st == 304 or st < 200 {
+                    set no_body = true
+                }
+            }
+        }
+    }
+    set got["total"] = total
+    set got["head_end"] = head_end
+    set got["body_len"] = body_len
+    set got["chunked"] = chunked
+    if head_end < 0 {
+        set got["err"] = "响应头不完整（收到 " + str(total) + " 字节）"
+        return got
+    }
+    var fin = _finish(__rb, total, head_end, body_len, chunked)
+    set got["head"] = fin["head"]
+    set got["body"] = fin["body"]
+    set got["err"] = fin["err"]
+    return got
+}
+
+# 一次"发 + 收"，不碰池子。返回 { status, headers, body, err, keep }
+def _tls_once(tc, m0, u, headers, body, want_gzip, want_keep, timeout_ms) {
+    var out = { "status": 0, "headers": { }, "body": "", "err": "", "keep": 0, "total": 0 }
+    var host = str(u["host"])
+    var port = int(u["port"])
+    var hh = host
+    if port != 443 {
+        set hh = host + ":" + str(port)
+    }
+    var reqText = _build(m0, str(u["path"]), hh, headers, body, want_keep, want_gzip)
+    var nw = _z_tls.conn_write(tc, _z_tls.text_bytes(reqText))
+    if nw <= 0 {
+        set out["err"] = "请求没发出去（TLS send 返回 " + str(nw) + "）"
+        return out
+    }
+    var got = _tls_read(tc, m0, timeout_ms)
+    set out["total"] = int(got["total"])
+    if int(got["head_end"]) < 0 {
+        set out["err"] = got["err"]
+        return out
+    }
+    set out["status"] = _status_of(got["head"])
+    set out["headers"] = _headers_of(got["head"])
+    set out["body"] = got["body"]
+    set out["err"] = got["err"]
+    if len(str(got["err"])) > 0 or int(got["closed"]) == 1 {
+        return out
+    }
+    if want_keep and _can_keep(got, got["head"]) {
+        set out["keep"] = 1
+    }
+    return out
+}
+
+def _pin_ok(tc, pins) {
+    if pins == nil {
+        return { "ok": 1, "pin": "" }
+    }
+    if len(pins) == 0 {
+        return { "ok": 1, "pin": "" }
+    }
+    var pin = lower(str(_z_tls.conn_info(tc)["spki"]))
+    var i = 0
+    while i < len(pins) {
+        if lower(str(pins[i])) == pin and len(pin) > 0 {
+            return { "ok": 1, "pin": pin }
+        }
+        set i = i + 1
+    }
+    return { "ok": 0, "pin": pin }
+}
+
+def _exchange_tls(m0, u, headers, body, timeout_ms, want_gzip, want_keep, pins) {
+    var res = _new_res()
+    var host = str(u["host"])
+    var port = int(u["port"])
+    var key = _tls_key(host, port)
+    var tc = nil
+    if want_keep {
+        set tc = _tls_pool_take(key)
+        if tc != nil {
+            set res["reused"] = true
+        }
+    }
+    var fresh = 0
+    if tc == nil {
+        set tc = _z_tls.conn_open(host, port, { "timeout": int(timeout_ms) })
+        if tc == nil {
+            var why = str(_z_tls.last_verify_error())
+            if len(why) > 0 {
+                res["error"] = "证书校验失败（" + host + "）：" + why
+            } else {
+                res["error"] = "TLS 握手失败（" + host + ":" + str(port) + "）"
+            }
+            return res
+        }
+        set __tpool["new"] = int(__tpool["new"]) + 1
+        set fresh = 1
+    }
+    var pk = _pin_ok(tc, pins)
+    if int(pk["ok"]) == 0 {
+        _z_tls.conn_close(tc)
+        set __tpool["bad"] = int(__tpool["bad"]) + 1
+        res["error"] = "证书公钥指纹不匹配（拿到 " + str(pk["pin"]) + "）"
+        return res
+    }
+    var out = _tls_once(tc, m0, u, headers, body, want_gzip, want_keep, timeout_ms)
+    if int(out["status"]) == 0 and fresh == 0 {
+        # 池里那条其实已经死了（服务端悄悄关掉）：丢池、换新连接再来一次
+        _z_tls.conn_close(tc)
+        set __tpool["dead"] = int(__tpool["dead"]) + 1
+        set res["retried"] = true
+        set res["reused"] = false
+        set tc = _z_tls.conn_open(host, port, { "timeout": int(timeout_ms) })
+        if tc == nil {
+            var why2 = str(_z_tls.last_verify_error())
+            if len(why2) > 0 {
+                res["error"] = "证书校验失败（" + host + "）：" + why2
+            } else {
+                res["error"] = "TLS 重连失败（" + host + ":" + str(port) + "）"
+            }
+            return res
+        }
+        set __tpool["new"] = int(__tpool["new"]) + 1
+        set out = _tls_once(tc, m0, u, headers, body, want_gzip, want_keep, timeout_ms)
+    }
+    if int(out["keep"]) == 1 {
+        _tls_pool_put(key, tc)
+    } else {
+        _z_tls.conn_close(tc)
+    }
+    set res["status"] = int(out["status"])
+    set res["headers"] = out["headers"]
+    set res["body"] = out["body"]
+    if len(str(out["err"])) > 0 {
+        set res["error"] = out["err"]
+    }
+    if int(out["status"]) == 0 and len(str(out["err"])) == 0 {
+        set res["error"] = "对端没给任何数据"
+    }
+    set res["ok"] = int(out["status"]) >= 200 and int(out["status"]) < 400 and len(str(out["err"])) == 0
+    return res
+}
+# 字节层解 chunked：原地压缩（输出只会比输入短），返回新长度
+def _dechunk_bytes(addr, st, ln) {
+    var a = int(addr) + int(st)
+    var n = int(ln)
+    var rd = 0
+    var wr = 0
+    while rd < n {
+        # 读块长那一行的十六进制
+        var size = 0
+        var digits = 0
+        while rd < n {
+            var b = mem_get8(a + rd)
+            var d = -1
+            if b >= 48 and b <= 57 {
+                set d = b - 48
+            } else if b >= 97 and b <= 102 {
+                set d = b - 87
+            } else if b >= 65 and b <= 70 {
+                set d = b - 55
+            }
+            if d < 0 {
+                break
+            }
+            set size = size * 16 + d
+            set digits = digits + 1
+            set rd = rd + 1
+        }
+        # 跳过块长行剩下的内容（;ext 和 CRLF）
+        while rd < n {
+            var b2 = mem_get8(a + rd)
+            set rd = rd + 1
+            if b2 == 10 {
+                break
+            }
+        }
+        if digits == 0 or size <= 0 {
+            break
+        }
+        if rd + size > n {
+            set size = n - rd
+            set rd = n
+        } else {
+            _z_nz.buf_copy(a + wr, a + rd, size)
+            set rd = rd + size
+            set wr = wr + size
+            # 块尾 CRLF
+            if rd + 1 < n and mem_get8(a + rd) == 13 and mem_get8(a + rd + 1) == 10 {
+                set rd = rd + 2
+            }
+        }
+        if wr >= n {
+            break
+        }
+    }
+    return wr
+}
+
+# 从 socket 上读完一个响应（Content-Length / chunked / 读到关闭 三种情况都处理）
+#
+# 2026-12-21 改成**字节层**读：gzip 的 body 里全是 0x00，走字符串会在第一个 0 处断掉。
+# 现在整条响应先落到原生缓冲，头拷成字符串解析，body 按需解压后再变成字符串。
+#
+# head_only = true 时（HEAD 请求），响应头读完就停 —— HEAD 有 Content-Length 但没有 body，
+# 以前会一直等到超时。204/304 同理：状态码本身就说明没有 body。
+def _read_response(c, timeout_ms, head_only) {
+    _z_nz.set_timeout_ms(c, int(timeout_ms))
+    var head_end = -1
+    var body_len = -1
+    var chunked = false
+    var no_body = head_only
+    var total = 0
+    var head = ""
+    _rbuf_need(262144)
+    while true {
+        if total + 4 >= __rb_cap {
+            if __rb_cap >= 8388608 {
+                break
+            }
+            _rbuf_grow(total)
+        }
+        var n = _z_nz.recv_at(c, int(__rb) + total, __rb_cap - total)
+        if n <= 0 {
+            break
+        }
+        set total = total + n
+        if head_end < 0 {
+            var i = _scan_head(__rb, 0, total)
+            if i >= 0 {
+                set head_end = i
+                mem_set8(int(__rb) + i, 0)
+                set head = ffi_read_str_at(__rb)
+                var cl = _header_get(head, "content-length")
+                if len(cl) > 0 {
+                    set body_len = int(cl)
+                }
+                if strfind(lower(_header_get(head, "transfer-encoding")), "chunked") >= 0 {
+                    set chunked = true
+                }
+                var st = _status_of(head)
+                if st == 204 or st == 304 or st < 200 {
+                    set no_body = true
+                }
+            }
+        }
+        if head_end >= 0 {
+            if no_body {
+                break
+            }
+            if chunked {
+                if _chunk_done(__rb, head_end + 4, total) == 1 {
+                    break
+                }
+            } else if body_len >= 0 {
+                if total - (head_end + 4) >= body_len {
+                    break
+                }
+            }
+        }
+    }
+    var body = ""
+    var err = ""
+    if head_end < 0 {
+        return { "head": "", "body": "", "head_end": -1, "body_len": -1, "chunked": false, "total": total, "err": "" }
+    }
+    var fin = _finish(__rb, total, head_end, body_len, chunked)
+    return { "head": fin["head"], "body": fin["body"], "head_end": head_end, "body_len": body_len, "chunked": chunked, "total": total, "err": fin["err"] }
+}
+
+# 把"已经落在缓冲里的整条响应"变成 { head, body, err }：
+# 头 → 字符串；body → 需要时先字节层 dechunk，再按 Content-Encoding 解压，最后才转字符串。
+# 串行请求和并发请求共用这一段，免得两份实现慢慢走偏。
+def _finish(addr, total, he, body_len, chunked) {
+    var a = int(addr)
+    mem_set8(a + int(he), 0)
+    var head = ffi_read_str_at(a)
+    var start = int(he) + 4
+    var blen = int(total) - start
+    if blen < 0 {
+        set blen = 0
+    }
+    if chunked {
+        set blen = _dechunk_bytes(a, start, blen)
+    } else if int(body_len) >= 0 and blen > int(body_len) {
+        set blen = int(body_len)
+    }
+    var body = ""
+    var err = ""
+    var enc = lower(_header_get(head, "content-encoding"))
+    if strfind(enc, "gzip") >= 0 and blen > 0 {
+        # 输出缓冲按需放大：先按 "压缩体积 ×8" 猜（网页一般 3–6 倍），不够就翻倍重试，
+        # 上限 32 MB。以前固定 1 MB，cloudflare 首页（解压 1.38 MB）直接报"输出缓冲不够"。
+        var want = blen * 8
+        if want < 1048576 {
+            set want = 1048576
+        }
+        while want <= 33554432 {
+            _obuf_need(want)
+            var m = _z_inflate.gzip_inflate(a + start, blen, int(__ob), __ob_cap)
+            if m >= 0 {
+                mem_set8(int(__ob) + m, 0)
+                set body = ffi_read_str_at(__ob)
+                set err = ""
+                break
+            }
+            var le = _z_inflate.last_error()
+            set err = "gzip 解压失败：" + le
+            if strfind(le, "缓冲") < 0 {
+                break
+            }
+            set want = want * 2
+        }
+    } else {
+        mem_set8(a + start + blen, 0)
+        set body = ffi_read_str_at(a + start)
+    }
+    return { "head": head, "body": body, "err": err }
+}
+
+# 这条连接能不能留着下次用
+def _can_keep(got, hd) {
+    if got["body_len"] < 0 and !got["chunked"] {
+        return false
+    }
+    var conn = lower(_header_get(hd, "connection"))
+    if strfind(conn, "close") >= 0 {
+        return false
+    }
+    if strfind(hd, "HTTP/1.0") == 0 and strfind(conn, "keep-alive") < 0 {
+        return false
+    }
+    return true
+}
+
+# ---------- 发请求 ----------
+
+def _build(method, path, host, headers, body, keep, want_gzip) {
+    var hs = { }
+    if headers != nil {
+        for k in headers {
+            hs[str(k)] = str(headers[k])
+        }
+    }
+    hs["Host"] = host
+    if keep {
+        hs["Connection"] = "keep-alive"
+    } else {
+        hs["Connection"] = "close"
+    }
+    hs["Accept"] = "*/*"
+    if want_gzip {
+        hs["Accept-Encoding"] = "gzip"
+    }
+    hs["User-Agent"] = "Impor-httpcli/0.3"
+    var b = str(body)
+    hs["Content-Length"] = str(_z_nz.byte_len(b))
+    var lines = [ upper(str(method)) + " " + str(path) + " HTTP/1.1" ]
+    for k in hs {
+        arrappend(lines, str(k) + ": " + str(hs[k]))
+    }
+    return strjoin(lines, "\r\n") + "\r\n\r\n" + b
+}
+
+# 把 Location 变成绝对 URL（服务端很爱发 "/login" 这种相对值）
+def _abs_url(u, loc) {
+    var l = trim(str(loc))
+    if strfind(l, "://") > 0 {
+        return l
+    }
+    var base = str(u["scheme"]) + "://" + str(u["host"])
+    if u["port"] != 80 {
+        set base = base + ":" + str(u["port"])
+    }
+    if len(l) == 0 {
+        return base + str(u["path"])
+    }
+    if strcut(l, 0, 1) == "/" {
+        return base + l
+    }
+    # 相对路径：以当前 path 的目录为基准
+    var p = str(u["path"])
+    var slash = -1
+    var i = 0
+    while i < len(p) {
+        if strcut(p, i, i + 1) == "/" {
+            set slash = i
+        }
+        set i = i + 1
+    }
+    if slash >= 0 {
+        set p = strcut(p, 0, slash + 1)
+    } else {
+        set p = "/"
+    }
+    return base + p + l
+}
+
+# 一次"发一个请求、收一个响应"的完整交换（只管一跳：不跟重定向、不计总耗时）
+#
+# 复用规则（2026-12-21）：
+#   1. 有池就用池，复用前先 _z_nz.alive() 体检（对端悄悄关掉的连接不能硬用）；
+#   2. 旧连接发出去拿不到任何响应字节时，GET/HEAD/OPTIONS 换新连接重试一次
+#      —— POST 不重试，避免对端"其实已经处理了"变成重复下单；
+#   3. 响应头里 Connection: close、或 body 靠断开连接来定界，就关掉不入池。
+def _exchange(m0, u, headers, body, timeout_ms, want_keep, want_gzip) {
+    var res = { "ok": false, "status": 0, "headers": { }, "body": "", "error": "", "ms": 0, "reused": false, "retried": false, "redirects": 0 }
+    var key = _key_of(u)
+    var hostHeader = str(u["host"])
+    if u["port"] != 80 {
+        set hostHeader = hostHeader + ":" + str(u["port"])
+    }
+    var round = 0
+    while round < 2 {
+        set round = round + 1
+        var reused = false
+        var fd = -1
+        if want_keep {
+            set fd = _pool_take(key)
+        }
+        if fd >= 0 {
+            set reused = true
+            if !_z_nz.alive(fd) {
+                _z_nz.close_conn(fd)
+                set __s_dead = __s_dead + 1
+                set fd = -1
+                set reused = false
+            }
+        }
+        if fd < 0 {
+            set fd = _z_nz.connect4(u["host"], u["port"])
+            if fd < 0 {
+                res["error"] = "连不上 " + str(u["host"]) + ":" + str(u["port"]) + "（域名解析不出来、端口没开，或被防火墙拦了）"
+                break
+            }
+            set __s_new = __s_new + 1
+        }
+        set res["reused"] = reused
+        var reqText = _build(m0, u["path"], hostHeader, headers, body, want_keep, want_gzip)
+        var sent = _z_nz.send_str(fd, reqText)
+        var got = { "head": "", "body": "", "head_end": -1, "body_len": -1, "chunked": false, "total": 0, "err": "" }
+        if sent > 0 {
+            set got = _read_response(fd, timeout_ms, m0 == "HEAD")
+        }
+        var he = got["head_end"]
+        if he < 0 {
+            _z_nz.close_conn(fd)
+            var canRetry = reused and round < 2 and (m0 == "GET" or m0 == "HEAD" or m0 == "OPTIONS")
+            if canRetry {
+                set res["retried"] = true
+                set __s_dead = __s_dead + 1
+            } else {
+                if sent <= 0 {
+                    res["error"] = "请求没发出去（send 返回 " + str(sent) + "）"
+                } else {
+                    res["error"] = "对端没给完整响应头（收到 " + str(got["total"]) + " 字节）"
+                }
+                break
+            }
+        } else {
+            var hd = got["head"]
+            res["status"] = _status_of(hd)
+            res["headers"] = _headers_of(hd)
+            res["body"] = got["body"]
+            if len(got["err"]) > 0 {
+                res["error"] = got["err"]
+            }
+            res["ok"] = res["status"] >= 200 and res["status"] < 400 and len(got["err"]) == 0
+            # HEAD 不入池：万一服务端不合规地发了 body，那段字节还躺在 socket 里，
+            # 复用后会被当成下一个响应的开头。宁可多握一次手，也不要读串。
+            if want_keep and m0 != "HEAD" and _can_keep(got, hd) {
+                _pool_put(key, fd)
+            } else {
+                _z_nz.close_conn(fd)
+            }
+            break
+        }
+    }
+    return res
+}
+
+# 通用入口：hc.request("POST", url, { "json": {...}, "headers": {...},
+#                                    "timeout_ms": 3000, "keepalive": true,
+#                                    "follow": true, "max_redirects": 5 })
+#
+# 重定向规则（2026-12-21 加）：
+#   - 默认跟随 301/302/303/307/308，最多 5 跳（opts["follow"]=false 可关）；
+#   - 303、以及 301/302 上的非 GET/HEAD 请求，按浏览器口径改成 GET 且丢掉 body；
+#   - 307/308 保留原方法和 body；
+#   - 跨主机时丢掉调用方的自定义头（不把 Authorization 泄漏给下一个域名）。
+def request(method, url, opts) {
+    var res = { "ok": false, "status": 0, "headers": { }, "body": "", "error": "", "ms": 0, "reused": false, "retried": false, "redirects": 0 }
+    var t0 = _now_ms()
+    var m0 = upper(str(method))
+    var timeout_ms = 5000
+    var headers = nil
+    var body = ""
+    var want_keep = true
+    var follow = true
+    var max_hop = 5
+    var want_gzip = true
+    var pins = nil
+    if opts != nil {
+        if _z_json.has(opts, "timeout_ms") {
+            set timeout_ms = int(opts["timeout_ms"])
+        }
+        if _z_json.has(opts, "headers") {
+            set headers = opts["headers"]
+        }
+        if _z_json.has(opts, "json") {
+            set body = _z_json.stringify(opts["json"])
+        } else if _z_json.has(opts, "body") {
+            set body = str(opts["body"])
+        }
+        if _z_json.has(opts, "keepalive") {
+            set want_keep = opts["keepalive"]
+        }
+        if _z_json.has(opts, "follow") {
+            set follow = opts["follow"]
+        }
+        if _z_json.has(opts, "max_redirects") {
+            set max_hop = int(opts["max_redirects"])
+        }
+        if _z_json.has(opts, "gzip") {
+            set want_gzip = opts["gzip"]
+        }
+        if _z_json.has(opts, "pins") {
+            set pins = opts["pins"]
+        }
+    }
+    var cur = str(url)
+    var hop = 0
+    var prevKey = ""
+    var stop = false
+    while !stop {
+        var u = parse_url(cur)
+        if u["scheme"] == "https" {
+            set res = _exchange_tls(m0, u, headers, body, timeout_ms, want_gzip, want_keep, pins)
+        } else {
+            set res = _exchange(m0, u, headers, body, timeout_ms, want_keep, want_gzip)
+        }
+        set res["redirects"] = hop
+        if !follow or hop >= max_hop {
+            set stop = true
+        } else {
+            var st = res["status"]
+            var isRedir = st == 301 or st == 302 or st == 303 or st == 307 or st == 308
+            if !isRedir or !_z_json.has(res["headers"], "location") {
+                set stop = true
+            } else {
+                var loc = res["headers"]["location"]
+                var nextUrl = _abs_url(u, loc)
+                var nu = parse_url(nextUrl)
+                if _key_of(nu) != _key_of(u) {
+                    set headers = nil
+                }
+                set cur = nextUrl
+                set hop = hop + 1
+                if st == 303 or ((st == 301 or st == 302) and m0 != "GET" and m0 != "HEAD") {
+                    set m0 = "GET"
+                    set body = ""
+                    set headers = nil
+                }
+            }
+        }
+    }
+    res["ms"] = _now_ms() - t0
+    return res
+}
+
+def _status_of(hd) {
+    var e = strfind(hd, "\r\n")
+    var line = hd
+    if e > 0 {
+        set line = strcut(hd, 0, e)
+    }
+    var a = strfind(line, " ")
+    if a < 0 {
+        return 0
+    }
+    var b = strfind(line, " ", a + 1)
+    if b < 0 {
+        return 0
+    }
+    return int(strcut(line, a + 1, b))
+}
+
+def _headers_of(hd) {
+    var out = { }
+    var pos = 0
+    var n = len(hd)
+    var first = true
+    while pos < n {
+        var e = strfind(hd, "\r\n", pos)
+        if e < 0 {
+            set e = n
+        }
+        if !first {
+            var ci = strfind(hd, ":", pos)
+            if ci > pos and ci < e {
+                out[lower(trim(strcut(hd, pos, ci)))] = trim(strcut(hd, ci + 1, e))
+            }
+        }
+        set first = false
+        set pos = e + 2
+    }
+    return out
+}
+
+# ---------- 常用简写 ----------
+#
+# 注意：Impor 没有默认参数（docs/3.13 明确拒绝），函数调用必须参数个数完全一致。
+# 所以"要不要带 opts"只能靠两个名字区分，不能靠 `opts = nil`。
+#   hc.get(url)                  ← 不带选项
+#   hc.get_opt(url, { ... })     ← 带选项
+
+def get(url) {
+    return request("GET", url, nil)
+}
+
+def get_opt(url, opts) {
+    return request("GET", url, opts)
+}
+
+def post(url, body) {
+    var o = { "body": body }
+    return request("POST", url, o)
+}
+
+def post_opt(url, body, opts) {
+    var o = _opts_plus(opts)
+    o["body"] = body
+    return request("POST", url, o)
+}
+
+def post_json(url, value) {
+    var o = { "json": value }
+    return request("POST", url, o)
+}
+
+def post_json_opt(url, value, opts) {
+    var o = _opts_plus(opts)
+    o["json"] = value
+    return request("POST", url, o)
+}
+
+def put_json(url, value) {
+    var o = { "json": value }
+    return request("PUT", url, o)
+}
+
+def put_json_opt(url, value, opts) {
+    var o = _opts_plus(opts)
+    o["json"] = value
+    return request("PUT", url, o)
+}
+
+def del(url) {
+    return request("DELETE", url, nil)
+}
+
+def del_opt(url, opts) {
+    return request("DELETE", url, opts)
+}
+
+# 复制一份调用方给的 opts 再改，避免"事后改别人的字典"（那是引用计数雷区，见 docs 踩坑 23）
+def _opts_plus(opts) {
+    var out = { }
+    if opts != nil and type_of(opts) == "dict" {
+        for k in opts {
+            out[k] = opts[k]
+        }
+    }
+    return out
+}
+
+# 响应体当 JSON 解析；不是 JSON 就返回 nil（不抛异常）
+def json_of(res) {
+    return _z_json.try_parse(res["body"])
+}
+
+# ---------- 并发请求（2026-12-21 下午） ----------
+#
+# 为什么需要：后端之间互相调用经常是"一次要问三个服务"。串行的话总耗时是三者之和，
+# 并发才是最大值。浏览器就是这么干的（每域名 6 条连接）。
+#
+# 做法：窗口式并发 + 一个 WSAPoll 小循环，全程单线程。
+#   阶段一：所有 URL 一起发非阻塞 connect（相等握手的 RTT 叠在一起）；
+#   阶段二：都连上之后各发一个请求（请求头很小，阻塞发没问题）；
+#   阶段三：poll 可读 → 收数据 → 按 Content-Length / chunked 判断收齐 → 收口。
+#
+# 口径（写清楚）：
+#   - 只发 GET，返回数组**顺序与入参一致**（不是"谁先回来谁在前"）；
+#   - 每个槽 256 KB 响应上限，超了报"响应太大"（要下大文件走 request）；
+#   - 不跟重定向（并发场景里跟跳会打乱窗口节奏，要看跳转就用 request）；
+#   - 不复用连接池：并发连接是临时拉起来的，请求完就关，不污染池子。
+#
+#   var rs = hc.get_many(urls)                                  # 默认 4 并发
+#   var rs = hc.get_many_opt(urls, { "concurrency": 8, "timeout_ms": 5000 })
+
+def _new_res() {
+    return { "ok": false, "status": 0, "headers": { }, "body": "", "error": "", "ms": 0, "reused": false, "retried": false, "redirects": 0 }
+}
+
+def get_many(urls) {
+    return get_many_opt(urls, nil)
+}
+
+def get_many_opt(urls, opts) {
+    var conc = 4
+    var timeout_ms = 8000
+    var headers = nil
+    var pins = nil
+    var keep_tls = true
+    if opts != nil {
+        if _z_json.has(opts, "concurrency") {
+            set conc = int(opts["concurrency"])
+        }
+        if _z_json.has(opts, "timeout_ms") {
+            set timeout_ms = int(opts["timeout_ms"])
+        }
+        if _z_json.has(opts, "headers") {
+            set headers = opts["headers"]
+        }
+        if _z_json.has(opts, "pins") {
+            set pins = opts["pins"]
+        }
+        if _z_json.has(opts, "keepalive") {
+            set keep_tls = opts["keepalive"]
+        }
+    }
+    if conc < 1 {
+        set conc = 1
+    }
+    var out = []
+    var all = len(urls)
+    var i = 0
+    while i < all {
+        var batch = []
+        var j = 0
+        while j < conc and i < all {
+            arrappend(batch, str(urls[i]))
+            set i = i + 1
+            set j = j + 1
+        }
+        var rs = _many_batch(batch, timeout_ms, headers, pins, keep_tls)
+        var k = 0
+        while k < len(rs) {
+            arrappend(out, rs[k])
+            set k = k + 1
+        }
+    }
+    return out
+}
+
+def _many_batch(batch, timeout_ms, headers, pins, keep_tls) {
+    var t0 = _now_ms()
+    var n = len(batch)
+    var fds = []
+    var sts = []
+    var bufs = []
+    var tots = []
+    var hes = []
+    var blens = []
+    var chs = []
+    var nobs = []
+    var paths = []
+    var hosts = []
+    var ports = []
+    var rl = []
+    var i = 0
+    while i < n {
+        var u = parse_url(batch[i])
+        var r = _new_res()
+        arrappend(fds, -1)
+        arrappend(bufs, 0)
+        arrappend(tots, 0)
+        arrappend(hes, -1)
+        arrappend(blens, -1)
+        arrappend(chs, false)
+        arrappend(nobs, false)
+        arrappend(paths, str(u["path"]))
+        arrappend(hosts, str(u["host"]))
+        arrappend(ports, int(u["port"]))
+        arrappend(rl, r)
+        # 注意：arrappend 进数组的是**副本**（2026-12-21 探针实测：append 再改原变量，数组里那份不变），
+        # 所以这里一律写 rl[i][...]，不要改上面的局部 r。
+        if u["scheme"] == "https" {
+            # https 先挂起（sts=8），等 poll 那几段跑完再串行走 TLS：
+            # 握手是同步阻塞的，没法塞进 WSAPoll 事件循环里和别人并行。
+            arrappend(sts, 8)
+        } else {
+            var cn = _z_nz.connect4_nb(u["host"], u["port"])
+            if int(cn["fd"]) < 0 {
+                rl[i]["error"] = "连不上 " + str(u["host"]) + ":" + str(u["port"]) + "（域名解析不出来、端口没开，或被防火墙拦了）"
+                arrappend(sts, 9)
+            } else {
+                set fds[i] = int(cn["fd"])
+                if cn["pending"] {
+                    arrappend(sts, 1)
+                } else {
+                    arrappend(sts, 2)
+                }
+            }
+        }
+        set i = i + 1
+    }
+    var pbuf = _z_nz.poll_open(n + 1)
+
+    # ---- 阶段一：等握手（poll 可写 + SO_ERROR 确认）----
+    var guard = 0
+    while guard < 4000 {
+        set guard = guard + 1
+        var cnt = 0
+        var imap = []
+        var m = 0
+        while m < n {
+            if int(sts[m]) == 1 {
+                _z_nz.poll_put(pbuf, cnt, int(fds[m]), 2)
+                arrappend(imap, m)
+                set cnt = cnt + 1
+            }
+            set m = m + 1
+        }
+        if cnt == 0 {
+            break
+        }
+        if _now_ms() - t0 > int(timeout_ms) {
+            var m2 = 0
+            while m2 < n {
+                if int(sts[m2]) == 1 {
+                    _z_nz.close_conn(int(fds[m2]))
+                    set sts[m2] = 9
+                    rl[m2]["error"] = "连接超时"
+                }
+                set m2 = m2 + 1
+            }
+            break
+        }
+        var got = _z_nz.poll_wait(pbuf, cnt, 50)
+        var q = 0
+        while q < cnt {
+            if _z_nz.poll_events(pbuf, q) != 0 {
+                var si = int(imap[q])
+                var e = _z_nz.so_error(int(fds[si]))
+                if e == 0 {
+                    set sts[si] = 2
+                } else {
+                    _z_nz.close_conn(int(fds[si]))
+                    set sts[si] = 9
+                    rl[si]["error"] = "连接失败（SO_ERROR=" + str(e) + "）"
+                }
+            }
+            set q = q + 1
+        }
+    }
+
+    # ---- 阶段二：各发一个 GET，然后切非阻塞等回包 ----
+    var p = 0
+    while p < n {
+        if int(sts[p]) == 2 {
+            var hh = str(hosts[p])
+            if int(ports[p]) != 80 {
+                set hh = hh + ":" + str(ports[p])
+            }
+            var req = _build("GET", str(paths[p]), hh, headers, "", false, true)
+            _z_nz.set_block(int(fds[p]))
+            var sent = _z_nz.send_str(int(fds[p]), req)
+            _z_nz.set_nonblock(int(fds[p]))
+            if sent <= 0 {
+                _z_nz.close_conn(int(fds[p]))
+                set sts[p] = 9
+                rl[p]["error"] = "请求没发出去"
+            } else {
+                set bufs[p] = _z_nz.buf_new(262144)
+                set sts[p] = 3
+            }
+        }
+        set p = p + 1
+    }
+
+    # ---- 阶段三：poll 可读 → 收 → 判断收齐 ----
+    guard = 0
+    while guard < 20000 {
+        set guard = guard + 1
+        var cnt2 = 0
+        var imap2 = []
+        var m3 = 0
+        while m3 < n {
+            if int(sts[m3]) == 3 {
+                _z_nz.poll_put(pbuf, cnt2, int(fds[m3]), 1)
+                arrappend(imap2, m3)
+                set cnt2 = cnt2 + 1
+            }
+            set m3 = m3 + 1
+        }
+        if cnt2 == 0 {
+            break
+        }
+        if _now_ms() - t0 > int(timeout_ms) {
+            var m4 = 0
+            while m4 < n {
+                if int(sts[m4]) == 3 {
+                    _z_nz.close_conn(int(fds[m4]))
+                    set sts[m4] = 9
+                    rl[m4]["error"] = "等待响应超时"
+                }
+                set m4 = m4 + 1
+            }
+            break
+        }
+        var got2 = _z_nz.poll_wait(pbuf, cnt2, 50)
+        var q2 = 0
+        while q2 < cnt2 {
+            if _z_nz.poll_events(pbuf, q2) != 0 {
+                var si2 = int(imap2[q2])
+                if int(sts[si2]) == 3 {
+                    var rec = _z_nz.recv_at(int(fds[si2]), int(bufs[si2]) + int(tots[si2]), 262144 - int(tots[si2]))
+                    if rec > 0 {
+                        set tots[si2] = int(tots[si2]) + rec
+                        if int(hes[si2]) < 0 {
+                            var x = _scan_head(int(bufs[si2]), 0, int(tots[si2]))
+                            if x >= 0 {
+                                set hes[si2] = x
+                                mem_set8(int(bufs[si2]) + x, 0)
+                                var h = ffi_read_str_at(int(bufs[si2]))
+                                var cl = _header_get(h, "content-length")
+                                if len(cl) > 0 {
+                                    set blens[si2] = int(cl)
+                                }
+                                if strfind(lower(_header_get(h, "transfer-encoding")), "chunked") >= 0 {
+                                    set chs[si2] = true
+                                }
+                                var stc = _status_of(h)
+                                if stc == 204 or stc == 304 or stc < 200 {
+                                    set nobs[si2] = true
+                                }
+                            }
+                        }
+                        var complete = false
+                        if int(hes[si2]) >= 0 {
+                            if nobs[si2] == true {
+                                set complete = true
+                            } else if chs[si2] == true {
+                                if _scan_chunk_end(int(bufs[si2]), int(hes[si2]) + 4, int(tots[si2])) >= 0 {
+                                    set complete = true
+                                }
+                            } else if int(blens[si2]) >= 0 {
+                                if int(tots[si2]) - (int(hes[si2]) + 4) >= int(blens[si2]) {
+                                    set complete = true
+                                }
+                            }
+                        }
+                        if complete {
+                            var fin = _finish(int(bufs[si2]), int(tots[si2]), int(hes[si2]), int(blens[si2]), chs[si2])
+                            var rr = rl[si2]
+                            set rr["status"] = _status_of(fin["head"])
+                            set rr["headers"] = _headers_of(fin["head"])
+                            set rr["body"] = fin["body"]
+                            if len(fin["err"]) > 0 {
+                                set rr["error"] = fin["err"]
+                            }
+                            set rr["ok"] = rr["status"] >= 200 and rr["status"] < 400 and len(fin["err"]) == 0
+                            _z_nz.close_conn(int(fds[si2]))
+                            _z_nz.buf_free(int(bufs[si2]))
+                            set bufs[si2] = 0
+                            set sts[si2] = 9
+                        } else if int(tots[si2]) >= 262000 {
+                            _z_nz.close_conn(int(fds[si2]))
+                            _z_nz.buf_free(int(bufs[si2]))
+                            set bufs[si2] = 0
+                            set sts[si2] = 9
+                            rl[si2]["error"] = "响应太大（并发模式每槽上限 256 KB）"
+                        }
+                    } else if rec == 0 {
+                        # 对端关闭：要么已经收全（body 靠断开定界），要么就是断在半路
+                        if int(hes[si2]) >= 0 {
+                            var fin2 = _finish(int(bufs[si2]), int(tots[si2]), int(hes[si2]), int(blens[si2]), chs[si2])
+                            var rr2 = rl[si2]
+                            set rr2["status"] = _status_of(fin2["head"])
+                            set rr2["headers"] = _headers_of(fin2["head"])
+                            set rr2["body"] = fin2["body"]
+                            if len(fin2["err"]) > 0 {
+                                set rr2["error"] = fin2["err"]
+                            }
+                            set rr2["ok"] = rr2["status"] >= 200 and rr2["status"] < 400 and len(fin2["err"]) == 0
+                        } else {
+                            rl[si2]["error"] = "对端没给完整响应头"
+                        }
+                        _z_nz.close_conn(int(fds[si2]))
+                        _z_nz.buf_free(int(bufs[si2]))
+                        set bufs[si2] = 0
+                        set sts[si2] = 9
+                    } else {
+                        # -1：非阻塞下"还没有数据"是常态（10035），其余才算错
+                        if _z_nz.last_error() != 10035 {
+                            _z_nz.close_conn(int(fds[si2]))
+                            _z_nz.buf_free(int(bufs[si2]))
+                            set bufs[si2] = 0
+                            set sts[si2] = 9
+                            rl[si2]["error"] = "读响应出错（err=" + str(_z_nz.last_error()) + "）"
+                        }
+                    }
+                }
+            }
+            set q2 = q2 + 1
+        }
+    }
+
+    # ---- 阶段四：https 那几条串行补上（sts==8） ----
+    # 明知道这样没有并行收益，但 HTTPS 走的是同步 TLS，塞不进 poll；
+    # 结果仍然按入参顺序排，调用方看不出区别。
+    var hq = 0
+    while hq < n {
+        if int(sts[hq]) == 8 {
+            var rq = request("GET", str(batch[hq]), { "timeout_ms": int(timeout_ms), "headers": headers, "keepalive": keep_tls, "pins": pins })
+            var rq2 = rl[hq]
+            set rq2["ok"] = rq["ok"]
+            set rq2["status"] = rq["status"]
+            set rq2["headers"] = rq["headers"]
+            set rq2["body"] = rq["body"]
+            set rq2["error"] = rq["error"]
+            set rq2["redirects"] = rq["redirects"]
+            set sts[hq] = 9
+        }
+        set hq = hq + 1
+    }
+
+    # ---- 收尾：还挂着的一律判失败，缓冲全部释放 ----
+    var z = 0
+    while z < n {
+        if int(sts[z]) == 3 {
+            _z_nz.close_conn(int(fds[z]))
+            set sts[z] = 9
+            rl[z]["error"] = "没有收到完整响应"
+        }
+        if int(bufs[z]) != 0 {
+            _z_nz.buf_free(int(bufs[z]))
+            set bufs[z] = 0
+        }
+        set z = z + 1
+    }
+    _z_nz.poll_close(pbuf)
+    var msAll = _now_ms() - t0
+    var out = []
+    var y = 0
+    while y < n {
+        var rz = rl[y]
+        set rz["ms"] = msAll
+        arrappend(out, rz)
+        set y = y + 1
+    }
+    return out
+}
+
+# 是 2xx/3xx 且 body 能解析成 JSON 时返回对象，否则 nil —— 一行拿结果的常见写法
+def ok_json(res) {
+    if !res["ok"] {
+        return nil
+    }
+    return _z_json.try_parse(res["body"])
+}

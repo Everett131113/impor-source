@@ -1,0 +1,542 @@
+// state.impor —— ImporOffice 的文档模型与全部动作
+//
+// 两条硬规矩：
+//  1. cell(...) 只在顶层建一次，写进页面函数里就会每次重建、状态归零。
+//  2. 正在编辑的文字只在 DOM 里，凡是「换结构 / 存盘 / 切文档」之前，
+//     先用 grab() 把 DOM 里的 innerText 收回来，否则会丢字。
+
+var KEY = "impor_office_v1"
+
+var CNT = {"n": 1}
+var UNDO = {"stk": []}
+
+var docs = cell([])
+var cur = cell(0)
+var rail = cell("outline")
+var HINT = {"s": "尚未保存"}
+
+// ── 基本构造 ─────────────────────────────────────────
+
+def nid() {
+    var v = CNT["n"]
+    CNT["n"] = v + 1
+    return v
+}
+
+def mkp(style, text) {
+    return dict("id", nid(), "style", style, "text", text, "html", "")
+}
+
+def clone_paras(xs) {
+    var out = []
+    for p in xs {
+        arrappend(out, dict("id", p["id"], "style", p["style"], "text", p["text"], "html", p.get("html", ""), "src", p.get("src", "")))
+    }
+    return out
+}
+
+def clone_docs(xs) {
+    var out = []
+    for d in xs {
+        arrappend(out, dict("id", d["id"], "title", d["title"], "paras", clone_paras(d["paras"])))
+    }
+    return out
+}
+
+// ── 初始文档 ─────────────────────────────────────────
+
+def welcome() {
+    var ps = []
+    arrappend(ps, mkp("h1", "ImporOffice"))
+    arrappend(ps, mkp("p", "这是用 Impor 写的文档编辑器。编译器、运行时、样式、逻辑全部打在同一个 HTML 文件里，双击就开，不联网、不装任何东西。"))
+    arrappend(ps, mkp("h2", "能做什么"))
+    arrappend(ps, mkp("li", "七种段落样式：正文、标题一、标题二、标题三、引用、列表、代码"))
+    arrappend(ps, mkp("li", "左栏大纲随标题自动生成，点一下就跳到那一段"))
+    arrappend(ps, mkp("li", "多文档：可以同时开好几篇，随时切换"))
+    arrappend(ps, mkp("li", "自动存进浏览器本地，关掉再开还在"))
+    arrappend(ps, mkp("li", "Ctrl+Z 撤销，Ctrl+S 保存，Ctrl+P 打印成 PDF"))
+    arrappend(ps, mkp("h2", "怎么用"))
+    arrappend(ps, mkp("p", "直接点下面任何一段就能改字。改完按回车会在后面新起一段，空段落按退格会并到上一段。上方那排按钮管样式和顺序，右上角管文件和打印机。"))
+    arrappend(ps, mkp("quote", "写东西这件事，工具越少打扰越好——所以这里没有弹窗、没有向导、没有登录。"))
+    arrappend(ps, mkp("p", "把这几行删掉，就是你的第一篇。"))
+    return dict("id", nid(), "title", "未命名文档", "paras", ps)
+}
+
+// ── 读当前文档 ───────────────────────────────────────
+
+def cur_doc() {
+    var xs = val(docs)
+    var i = val(cur)
+    if i < 0 or i >= len(xs) {
+        return none
+    }
+    return xs[i]
+}
+
+def replace_doc(d) {
+    var xs = val(docs)
+    var i = val(cur)
+    var out = []
+    var k = 0
+    while k < len(xs) {
+        if k == i {
+            arrappend(out, d)
+        } else {
+            arrappend(out, xs[k])
+        }
+        set k = k + 1
+    }
+    put(docs, out)
+}
+
+// 把 DOM 里的最新文字收成一份文档对象（纯读，不动状态、不重渲染）
+// 同时收 innerHTML —— 段内的粗体 / 斜体 / 下划线 / 删除线都活在这里
+def grab() {
+    var d = cur_doc()
+    if d == none {
+        return none
+    }
+    var out = []
+    for p in d["paras"] {
+        // 图片段落不读 DOM：它的图在 src 里，读 innerHTML 会把整个 base64 再存一份
+        if p["style"] == "img" {
+            arrappend(out, dict("id", p["id"], "style", "img", "text", "", "html", "", "src", p.get("src", "")))
+            continue
+        }
+        var t = p["text"]
+        var h = p.get("html", "")
+        var el = doc("#p" + str(p["id"]))
+        if el != none {
+            set t = el.innerText
+            set h = el.innerHTML
+        }
+        arrappend(out, dict("id", p["id"], "style", p["style"], "text", t, "html", h, "src", ""))
+    }
+    return dict("id", d["id"], "title", d["title"], "paras", out)
+}
+
+// ── 撤销 ─────────────────────────────────────────────
+
+def push_undo(d) {
+    var xs = val(docs)
+    var snap = []
+    var i = 0
+    while i < len(xs) {
+        if i == val(cur) and d != none {
+            arrappend(snap, d)
+        } else {
+            arrappend(snap, xs[i])
+        }
+        set i = i + 1
+    }
+    arrappend(UNDO["stk"], clone_docs(snap))
+    if len(UNDO["stk"]) > 40 {
+        var keep = []
+        var j = len(UNDO["stk"]) - 40
+        while j < len(UNDO["stk"]) {
+            arrappend(keep, UNDO["stk"][j])
+            set j = j + 1
+        }
+        UNDO["stk"] = keep
+    }
+}
+
+def undo() {
+    var st = UNDO["stk"]
+    if len(st) == 0 {
+        say("没有可撤销的步骤")
+        return
+    }
+    var last = st[len(st) - 1]
+    var keep = []
+    var i = 0
+    while i < len(st) - 1 {
+        arrappend(keep, st[i])
+        set i = i + 1
+    }
+    UNDO["stk"] = keep
+    put(docs, last)
+    if val(cur) >= len(last) {
+        put(cur, 0)
+    }
+    save_do("撤销", true)
+}
+
+// ── 结构性操作 ───────────────────────────────────────
+
+def set_style(pid, style) {
+    var d = grab()
+    if d == none { return }
+    push_undo(d)
+    var out = []
+    for p in d["paras"] {
+        if p["id"] == pid {
+            arrappend(out, dict("id", p["id"], "style", style, "text", p["text"], "html", p.get("html", ""), "src", p.get("src", "")))
+        } else {
+            arrappend(out, p)
+        }
+    }
+    replace_doc(dict("id", d["id"], "title", d["title"], "paras", out))
+    save_all("改样式")
+}
+
+// ── 插图 ─────────────────────────────────────────────
+//
+// 图片走独立段落（style = "img"）：base64 只存在 src 一个字段里，
+// 不混进 html，不然同一条 base64 会存两份、体积翻倍。
+
+def mkimg(src) {
+    return dict("id", nid(), "style", "img", "text", "", "html", "", "src", src)
+}
+
+def add_img(src) {
+    if len(src) == 0 {
+        say("没读到图片")
+        return
+    }
+    if len(src) > 900000 {
+        say("这张图还是太大（" + str(len(src)) + " 字节），换个小的")
+        return
+    }
+    var d = grab()
+    if d == none { return }
+    push_undo(d)
+    var np = mkimg(src)
+    var pid = ACT["pid"]
+    var out = []
+    var hit = false
+    for p in d["paras"] {
+        arrappend(out, p)
+        if pid != 0 and p["id"] == pid {
+            arrappend(out, np)
+            set hit = true
+        }
+    }
+    if not hit {
+        arrappend(out, np)
+    }
+    replace_doc(dict("id", d["id"], "title", d["title"], "paras", out))
+    save_all("插图")
+    focus_soon(np["id"])
+}
+
+// 外壳把压缩后的 dataURL 放进 #img-data，然后喊一声 impor_img
+def on_img_ready() {
+    var box = doc("#img-data")
+    if box == none {
+        return
+    }
+    add_img(el_value(box))
+}
+
+// 段内格式：加粗 / 斜体 / 下划线 / 删除线 / 字号 / 字色 / 高亮 / 清除
+// 用 execCommand 而不是自己拼 DOM —— 选区、跨节点拆分这些它都处理了。
+//
+// css 决定要不要先打开 styleWithCSS：开了以后颜色和字号写成 span 的 style，
+// 关着则写成 <font color size>。两种都能存进 innerHTML，但 span style 覆盖性强、
+// 打印也稳，所以带值的命令（字色/高亮/字号）一律走 css 这条路。
+def do_inline(cmd, v, css) {
+    var pid = ACT["pid"]
+    if pid == 0 {
+        say("先点进一段，选中文字再改格式")
+        return
+    }
+    var el = doc("#p" + str(pid))
+    if el == none {
+        say("先点进一段，选中文字再改格式")
+        return
+    }
+    // 图片段落不可编辑，别让它把选区抢走
+    var d = grab()
+    if d == none { return }
+    for p in d["paras"] {
+        if p["id"] == pid and p["style"] == "img" {
+            say("图片段落没有文字")
+            return
+        }
+    }
+    push_undo(d)
+    if css {
+        el.ownerDocument.execCommand("styleWithCSS", false, true)
+    } else {
+        el.ownerDocument.execCommand("styleWithCSS", false, false)
+    }
+    el.ownerDocument.execCommand(cmd, false, v)
+    save_all("格式")
+}
+
+def inline_cmd(cmd) {
+    do_inline(cmd, "", false)
+}
+
+def inline_fmt(cmd, v) {
+    do_inline(cmd, v, true)
+}
+
+def add_after(pid) {
+    var d = grab()
+    if d == none { return }
+    push_undo(d)
+    var np = mkp("p", "")
+    var out = []
+    var hit = false
+    for p in d["paras"] {
+        arrappend(out, p)
+        if p["id"] == pid {
+            arrappend(out, np)
+            set hit = true
+        }
+    }
+    if not hit {
+        arrappend(out, np)
+    }
+    replace_doc(dict("id", d["id"], "title", d["title"], "paras", out))
+    save_all("加段落")
+    focus_soon(np["id"])
+}
+
+def del_para(pid) {
+    var d = grab()
+    if d == none { return }
+    if len(d["paras"]) <= 1 { return }
+    push_undo(d)
+    var out = []
+    for p in d["paras"] {
+        if p["id"] != pid {
+            arrappend(out, p)
+        }
+    }
+    replace_doc(dict("id", d["id"], "title", d["title"], "paras", out))
+    save_all("删段落")
+}
+
+def move_para(pid, dir) {
+    var d = grab()
+    if d == none { return }
+    var ps = d["paras"]
+    var at = -1
+    var i = 0
+    while i < len(ps) {
+        if ps[i]["id"] == pid {
+            set at = i
+        }
+        set i = i + 1
+    }
+    if at < 0 { return }
+    var to = at + dir
+    if to < 0 or to >= len(ps) { return }
+    push_undo(d)
+    var out = []
+    var k = 0
+    while k < len(ps) {
+        if k == at {
+            arrappend(out, ps[to])
+        } elif k == to {
+            arrappend(out, ps[at])
+        } else {
+            arrappend(out, ps[k])
+        }
+        set k = k + 1
+    }
+    replace_doc(dict("id", d["id"], "title", d["title"], "paras", out))
+    save_all("移动段落")
+}
+
+def set_title(s) {
+    var d = grab()
+    if d == none { return }
+    if d["title"] == s { return }
+    replace_doc(dict("id", d["id"], "title", s, "paras", d["paras"]))
+    save_all("改标题")
+}
+
+// ── 文档管理 ─────────────────────────────────────────
+
+def open_doc(id) {
+    ACT["pid"] = 0
+    var d = grab()
+    if d != none {
+        replace_doc(d)
+    }
+    save_all("切换")
+    var xs = val(docs)
+    var i = 0
+    while i < len(xs) {
+        if xs[i]["id"] == id {
+            put(cur, i)
+        }
+        set i = i + 1
+    }
+}
+
+def new_doc() {
+    ACT["pid"] = 0
+    var d = grab()
+    if d != none {
+        replace_doc(d)
+    }
+    push_undo(d)
+    var xs = clone_docs(val(docs))
+    var doc0 = dict("id", nid(), "title", "未命名文档 " + str(len(xs) + 1),
+                    "paras", [mkp("h1", ""), mkp("p", "")])
+    arrappend(xs, doc0)
+    put(docs, xs)
+    put(cur, len(xs) - 1)
+    save_all("新建")
+}
+
+def del_doc(id) {
+    ACT["pid"] = 0
+    var d = grab()
+    if d != none {
+        replace_doc(d)
+    }
+    var xs = val(docs)
+    if len(xs) <= 1 { return }
+    push_undo(d)
+    var out = []
+    for x in xs {
+        if x["id"] != id {
+            arrappend(out, x)
+        }
+    }
+    put(docs, out)
+    put(cur, 0)
+    save_all("删除文档")
+}
+
+// ── 统计 ─────────────────────────────────────────────
+
+def stats(d) {
+    var ch = 0
+    var np = 0
+    if d != none {
+        for p in d["paras"] {
+            set ch = ch + len(p["text"])
+            set np = np + 1
+        }
+    }
+    var read = 1
+    while ch > read * 400 {
+        set read = read + 1
+    }
+    return dict("ch", ch, "np", np, "read", read)
+}
+
+def outline() {
+    var d = cur_doc()
+    var out = []
+    if d == none {
+        return out
+    }
+    for p in d["paras"] {
+        if p["style"] == "h1" or p["style"] == "h2" or p["style"] == "h3" {
+            arrappend(out, p)
+        }
+    }
+    return out
+}
+
+// ── 存取 ─────────────────────────────────────────────
+
+// 改提示文字走 DOM，不 put —— put 会重渲染整棵树，正在打字的段落会丢焦点
+def say(msg) {
+    HINT["s"] = msg
+    var he = doc("#hint")
+    if he != none {
+        el_text(he, msg)
+    }
+}
+
+def save_all(why) {
+    save_do(why, false)
+}
+
+// trust = true：数据已经是准的，别再从 DOM 抓一遍。
+// 撤销必须走这条：undo 先把 docs 换成快照，可是段落内容要等 after_render 里 fill_paras
+// 才回填，此刻 grab() 读到的是旧 DOM，会把刚恢复的快照当场覆盖掉 ——
+// 表现就是"撤销行内格式完全没反应"。结构操作（增删段）因为段落节点整个重建，不踩这个坑。
+def save_do(why, trust) {
+    var d = none
+    if not trust {
+        set d = grab()
+    }
+    var xs = val(docs)
+    if d != none {
+        var out = []
+        var i = 0
+        while i < len(xs) {
+            if i == val(cur) {
+                arrappend(out, d)
+            } else {
+                arrappend(out, xs[i])
+            }
+            set i = i + 1
+        }
+        set xs = out
+    }
+    store_set(KEY, {"docs": xs, "cur": val(cur), "n": CNT["n"]})
+    var h = "已保存"
+    if why != "" {
+        set h = "已保存 · " + why
+    }
+    say(h)
+    // 底部数字自己刷。after_render 那条链在插入图片这类"结构又变又存盘"的动作里
+    // 容易漏一拍，#footmeta 就停在旧段落数上，所以存盘时顺手写一遍（不碰编辑区，光标安全）。
+    var dd = d
+    if dd == none {
+        set dd = cur_doc()
+    }
+    var s = stats(dd)
+    var wc = doc("#wc")
+    if wc != none {
+        el_text(wc, "字数 " + str(s["ch"]))
+    }
+    var fm = doc("#footmeta")
+    if fm != none {
+        el_text(fm, "段落 " + str(s["np"]) + " · 约 " + str(s["read"]) + " 分钟 · 文档 " + str(len(xs)))
+    }
+    var de = doc("#dot")
+    if de != none {
+        el_rm_class(de, "wait")
+    }
+    // trust 路径（撤销）的段落节点是旧的、不会自己重建，得手动按数据回填一次，
+    // 否则数据换了、屏幕上还是老样子 —— 用户看到的"撤销没反应"就是这么来的。
+    if trust {
+        fill_paras(true)
+    }
+}
+
+def load_all() {
+    var got = store_get(KEY, none)
+    if got == none {
+        put(docs, [welcome()])
+        put(cur, 0)
+        return
+    }
+    var xs = got.get("docs", [])
+    if len(xs) == 0 {
+        put(docs, [welcome()])
+        put(cur, 0)
+        return
+    }
+    put(docs, xs)
+    var c = got.get("cur", 0)
+    if c >= len(xs) {
+        set c = 0
+    }
+    put(cur, c)
+    var n = got.get("n", 1)
+    if n > CNT["n"] {
+        CNT["n"] = n
+    }
+    var maxid = 0
+    for x in xs {
+        for p in x["paras"] {
+            if p["id"] > maxid { set maxid = p["id"] }
+        }
+        if x["id"] > maxid { set maxid = x["id"] }
+    }
+    CNT["n"] = maxid + 1
+    HINT["s"] = "已载入 " + str(len(xs)) + " 篇"
+}

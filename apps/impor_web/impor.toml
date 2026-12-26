@@ -1,0 +1,26 @@
+name = "impor_web"
+version = "0.1.0"
+entry = "examples/app/app.impor"
+sandbox_default = false
+
+[module_search_paths]
+paths = ["examples/app"]
+
+# dev_server 与页面构建都 import 这两个包（见 build/dev_server.impor 的
+# `import webkit as wk` / `import filekit as fk`）。包本身在 SDK 的 lib 里，
+# 项目自己的 ./lib 是空的，pkg check 会按「项目 lib → SDK lib」的顺序找。
+[dependencies]
+webkit = ">=1.0.0"
+filekit = ">=1.0.0"
+
+# 开发期工具：测试与 dev server 重编只要在本地跑，不随包下发。
+[dev-dependencies]
+argkit = ">=1.0.0"
+
+# npm scripts 的对应物：cwd 固定在本目录，退出码原样返回。
+# 跑法：impor pkg run dev / impor pkg run test / impor pkg run check
+[scripts]
+test = "node test/selftest.js"
+parity = "node test/pkg_parity.js"
+check = "impor pkg check"
+build-dev = "impor build build/dev_server.impor -o build/dev_server.exe"

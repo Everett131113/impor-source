@@ -42,6 +42,15 @@ typedef uint64_t ImpV;
 #define IMP_TAG_BITS    0x7ULL
 #define IMP_PAYLOAD     0x00007FFFFFFFFFFFULL   /* 47 位 */
 
+/* 47 位全用上：1 位符号 + 46 位数值，范围 ±7.03e13
+ * 以前只用了低 32 位，累加器一过 2^31 就升大整数（约 530 ns/次），
+ * 而 payload 本来就摆得下 47 位，纯属浪费。 */
+#define IMP_INT_MIN     (-70368744177664LL)               /* -2^46 */
+#define IMP_INT_MAX     ( 70368744177663LL)               /*  2^46-1 */
+#define IMP_INT_BIAS    ( 70368744177664LL)               /*  2^46：payload 存「值 + 偏置」 */
+#define IMP_INT_BIAS2   (140737488355328LL)               /*  2^47 = 2×偏置，两个偏置相加后要减掉这么多 */
+#define IMP_IVAL(v)     ((int64_t)((((ImpV)(v)) & IMP_PAYLOAD)) - IMP_INT_BIAS)
+
 #define IMP_TAG_PTR     0u
 #define IMP_TAG_INT     1u
 #define IMP_TAG_BOOL    2u
@@ -83,10 +92,10 @@ static ImpV imp_v_double(double d)
     return c.u;
 }
 
-static ImpV imp_v_int(int32_t i)
+static ImpV imp_v_int(int64_t i)
 {
     return IMP_NAN_SPACE | ((ImpV)IMP_TAG_INT << IMP_TAG_SHIFT)
-           | ((ImpV)(uint32_t)i & IMP_PAYLOAD);
+           | ((ImpV)(i + IMP_INT_BIAS) & IMP_PAYLOAD);
 }
 
 static ImpV imp_v_bool(int b)
@@ -152,27 +161,33 @@ static double imp_v_as_double(ImpV v)
 {
     ImpVConv c;
     if (imp_v_is_double(v)) { c.u = v; return c.d; }
-    if (imp_v_is_int(v)) return (double)(int32_t)(uint32_t)(v & IMP_PAYLOAD);
+    if (imp_v_is_int(v)) return (double)IMP_IVAL(v);
     if (imp_v_is_big(v)) return imp_num_hooks.to_double ? imp_num_hooks.to_double(v) : 0.0;
     if (imp_v_is_bool(v)) return (double)(v & 1u);
     return 0.0;
 }
 
-/* 注意：对大整数会截断（溢出未定义），需要精确值时用 imp_int_fits_i64 */
-static int32_t imp_v_as_int(ImpV v)
+/* 现在返回 64 位：立即数本身就是 47 位，再截成 int32 会把大值悄悄改小。
+ * 真的要 int32 时用 imp_int_fits_i32（它会明确回答「塞不下」）。 */
+static int64_t imp_v_as_int(ImpV v)
 {
-    if (imp_v_is_int(v)) return (int32_t)(uint32_t)(v & IMP_PAYLOAD);
+    if (imp_v_is_int(v)) return IMP_IVAL(v);
     if (imp_v_is_double(v)) {
         ImpVConv c;
+        double d;
         c.u = v;
-        return (int32_t)c.d;
+        d = c.d;
+        /* double -> int64 越界是未定义行为，先在边界上夹住 */
+        if (d >= 9223372036854775808.0) return INT64_MAX;
+        if (d <= -9223372036854775808.0) return INT64_MIN;
+        return (int64_t)d;
     }
     if (imp_v_is_big(v)) {
         int64_t x = 0;
-        if (imp_num_hooks.to_i64 && imp_num_hooks.to_i64(v, &x)) return (int32_t)x;
+        if (imp_num_hooks.to_i64 && imp_num_hooks.to_i64(v, &x)) return x;
         return 0;
     }
-    if (imp_v_is_bool(v)) return (int32_t)(v & 1u);
+    if (imp_v_is_bool(v)) return (int64_t)(v & 1u);
     return 0;
 }
 
@@ -186,7 +201,7 @@ static int imp_v_truthy(ImpV v)
 {
     if (imp_v_is_double(v)) { ImpVConv c; c.u = v; return c.d != 0.0; }
     switch (imp_v_tag(v)) {
-    case (int)IMP_TAG_INT:   return (v & IMP_PAYLOAD) != 0;
+    case (int)IMP_TAG_INT:   return (v & IMP_PAYLOAD) != (ImpV)IMP_INT_BIAS;
     case (int)IMP_TAG_BOOL:  return (v & 1u) != 0;
     case (int)IMP_TAG_NIL:
     case (int)IMP_TAG_UNDEF: return 0;
@@ -204,9 +219,9 @@ static ImpV imp_v_add(ImpV a, ImpV b)
 {
     int ta = imp_v_tag(a), tb = imp_v_tag(b);
     if (ta == (int)IMP_TAG_INT && tb == (int)IMP_TAG_INT) {
-        int64_t r = (int64_t)(int32_t)(uint32_t)(a & IMP_PAYLOAD)
-                  + (int64_t)(int32_t)(uint32_t)(b & IMP_PAYLOAD);
-        if (r >= -2147483648LL && r <= 2147483647LL) return imp_v_int((int32_t)r);
+        /* 两个操作数各带一个偏置，相加后要减掉 2×2^46；最大 2^48，int64 装得下 */
+        int64_t r = (int64_t)(((ImpV)a & IMP_PAYLOAD) + ((ImpV)b & IMP_PAYLOAD)) - IMP_INT_BIAS2;
+        if (r >= IMP_INT_MIN && r <= IMP_INT_MAX) return imp_v_int(r);
     } else if (ta == -1 && tb == -1) {
         return imp_v_double(imp_v_as_double(a) + imp_v_as_double(b));
     }
@@ -218,9 +233,9 @@ static ImpV imp_v_sub(ImpV a, ImpV b)
 {
     int ta = imp_v_tag(a), tb = imp_v_tag(b);
     if (ta == (int)IMP_TAG_INT && tb == (int)IMP_TAG_INT) {
-        int64_t r = (int64_t)(int32_t)(uint32_t)(a & IMP_PAYLOAD)
-                  - (int64_t)(int32_t)(uint32_t)(b & IMP_PAYLOAD);
-        if (r >= -2147483648LL && r <= 2147483647LL) return imp_v_int((int32_t)r);
+        /* 两个偏置相减，偏置自己抵消，不用修正 */
+        int64_t r = (int64_t)(((ImpV)a & IMP_PAYLOAD) - ((ImpV)b & IMP_PAYLOAD));
+        if (r >= IMP_INT_MIN && r <= IMP_INT_MAX) return imp_v_int(r);
     } else if (ta == -1 && tb == -1) {
         return imp_v_double(imp_v_as_double(a) - imp_v_as_double(b));
     }
@@ -232,9 +247,26 @@ static ImpV imp_v_mul(ImpV a, ImpV b)
 {
     int ta = imp_v_tag(a), tb = imp_v_tag(b);
     if (ta == (int)IMP_TAG_INT && tb == (int)IMP_TAG_INT) {
-        int64_t r = (int64_t)(int32_t)(uint32_t)(a & IMP_PAYLOAD)
-                  * (int64_t)(int32_t)(uint32_t)(b & IMP_PAYLOAD);
-        if (r >= -2147483648LL && r <= 2147483647LL) return imp_v_int((int32_t)r);
+        int64_t x = IMP_IVAL(a), y = IMP_IVAL(b);
+#if defined(__SIZEOF_INT128__)
+        {
+            __int128 r = (__int128)x * (__int128)y;   /* 47 位 × 47 位 = 94 位，int64 装不下 */
+            if (r >= (__int128)IMP_INT_MIN && r <= (__int128)IMP_INT_MAX) return imp_v_int((int64_t)r);
+        }
+#else
+        if (x == 0 || y == 0) return imp_v_int(0);
+        if (x == 1) return imp_v_int(y);
+        if (y == 1) return imp_v_int(x);
+        if (x == -1) { if (y != IMP_INT_MIN) return imp_v_int(-y); }
+        else if (y == -1) { if (x != IMP_INT_MIN) return imp_v_int(-x); }
+        else {
+            int64_t ax = x < 0 ? -x : x, ay = y < 0 ? -y : y;
+            if (ax <= IMP_INT_MAX / ay) {
+                int64_t r2 = x * y;
+                if (r2 >= IMP_INT_MIN && r2 <= IMP_INT_MAX) return imp_v_int(r2);
+            }
+        }
+#endif
     } else if (ta == -1 && tb == -1) {
         return imp_v_double(imp_v_as_double(a) * imp_v_as_double(b));
     }
@@ -252,8 +284,8 @@ static ImpV imp_v_div(ImpV a, ImpV b)
 static ImpV imp_v_floordiv(ImpV a, ImpV b)
 {
     if (imp_v_tag(a) == (int)IMP_TAG_INT && imp_v_tag(b) == (int)IMP_TAG_INT) {
-        int32_t x = imp_v_as_int(a), y = imp_v_as_int(b);
-        int32_t q;
+        int64_t x = imp_v_as_int(a), y = imp_v_as_int(b);
+        int64_t q;
         if (y == 0) return imp_v_nil();          /* 调用方应抛异常 */
         q = x / y;
         if ((x % y) != 0 && ((x < 0) != (y < 0))) q--;
@@ -277,8 +309,8 @@ static ImpV imp_v_floordiv(ImpV a, ImpV b)
 static ImpV imp_v_mod(ImpV a, ImpV b)
 {
     if (imp_v_tag(a) == (int)IMP_TAG_INT && imp_v_tag(b) == (int)IMP_TAG_INT) {
-        int32_t x = imp_v_as_int(a), y = imp_v_as_int(b);
-        int32_t r;
+        int64_t x = imp_v_as_int(a), y = imp_v_as_int(b);
+        int64_t r;
         if (y == 0) return imp_v_nil();
         r = x % y;
         if (r != 0 && ((r < 0) != (y < 0))) r += y;
@@ -299,8 +331,8 @@ static ImpV imp_v_mod(ImpV a, ImpV b)
 static ImpV imp_v_neg(ImpV a)
 {
     if (imp_v_tag(a) == (int)IMP_TAG_INT) {
-        int32_t x = imp_v_as_int(a);
-        if (x != (-2147483647 - 1)) return imp_v_int(-x);
+        int64_t x = imp_v_as_int(a);
+        if (x != IMP_INT_MIN) return imp_v_int(-x);
     } else if (imp_v_tag(a) == -1) {
         return imp_v_double(-imp_v_as_double(a));
     }
@@ -326,8 +358,9 @@ static int imp_v_cmp(ImpV a, ImpV b)
 {
     int ta = imp_v_tag(a), tb = imp_v_tag(b);
     if (ta == (int)IMP_TAG_INT && tb == (int)IMP_TAG_INT) {
-        int32_t x = (int32_t)(uint32_t)(a & IMP_PAYLOAD);
-        int32_t y = (int32_t)(uint32_t)(b & IMP_PAYLOAD);
+        /* 偏置是无符号单调映射，直接比 payload 就是比大小 */
+        ImpV x = (ImpV)a & IMP_PAYLOAD;
+        ImpV y = (ImpV)b & IMP_PAYLOAD;
         return x < y ? -1 : (x > y ? 1 : 0);
     }
     if (ta == -1 && tb == -1) {

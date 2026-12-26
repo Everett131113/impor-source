@@ -1,0 +1,162 @@
+# conformance_sweep.impor —— 用 imp.exe -c 扫 conformance\cases 与 tests\sys，统计 C 前端能编过多少
+# 原版：imporc_core/tools/conformance_sweep.py（本文件为 1:1 改写，输出口径一致）
+# 注：这里一律用 while 循环而不是「空数组字面量紧跟 for」，见 _lab 里记的 E2003 误报
+#     （`var xs = []` 下一行就是 `for` 时，解析器把它当列表推导式，报 token=]）
+
+var ROOT = "C:/Users/41482/Desktop/Impor_Master_Files/About_Impor/Impor 5.17.0"
+var EXE = ROOT + "/imporc_core/build/imp.exe"
+var TMPOUT = getenv("TEMP") + "/impor_cf_sweep.txt"
+
+
+def basename(p)
+    var i = len(p) - 1
+    while i >= 0
+        if p[i] == "/"
+            return strcut(p, i + 1, len(p))
+        set i = i - 1
+    return p
+
+
+def sortstr(a)
+    var b = []
+    var i = 0
+    while i < len(a)
+        set b = b + [a[i]]
+        set i = i + 1
+    var p = 1
+    while p < len(b)
+        var v = b[p]
+        var q = p - 1
+        while q >= 0 and b[q] > v
+            b[q + 1] = b[q]
+            set q = q - 1
+        b[q + 1] = v
+        set p = p + 1
+    return b
+
+
+# 一个目录下的 *.impor 文件名（已按字典序排好）
+def collect(dir)
+    var out = []
+    var names = filelist(dir)
+    var i = 0
+    while i < len(names)
+        var n = names[i]
+        if n.endswith(".impor")
+            set out = out + [n]
+        set i = i + 1
+    return sortstr(out)
+
+
+# 把「第 12 行」归一成「第 N 行」，等价 Python 的 re.sub(r"第 \d+ 行", "第 N 行", msg)
+def norm(msg)
+    var out = ""
+    var i = 0
+    while i < len(msg)
+        if msg[i] == "第" and i + 1 < len(msg) and msg[i + 1] == " "
+            var j = i + 2
+            while j < len(msg) and ord(msg[j]) >= 48 and ord(msg[j]) <= 57
+                set j = j + 1
+            if j > i + 2 and j < len(msg) and msg[j] == " "
+                set out = out + "第 N"
+                set i = j - 1
+        else
+            set out = out + msg[i]
+        set i = i + 1
+    return out
+
+
+
+def pad3(n)
+    var s = str(n)
+    while len(s) < 3
+        set s = " " + s
+    return s
+
+
+# 跑一次 imp.exe -c，返回 [退出码, 合并后的输出]
+def runone(exe, f, tmp)
+    var code = system("\"" + exe + "\" -c \"" + f + "\" > \"" + tmp + "\" 2>&1")
+    var txt = ""
+    if file_size(tmp) > 0
+        set txt = read_file(tmp)
+    return [code, txt]
+
+
+def main()
+    var dirs = [ROOT + "/conformance/cases", ROOT + "/tests/sys"]
+    var files = []
+    var di = 0
+    while di < len(dirs)
+        var d = dirs[di]
+        var ns = collect(d)
+        var k = 0
+        while k < len(ns)
+            set files = files + [d + "/" + ns[k]]
+            set k = k + 1
+        set di = di + 1
+
+    var ok = 0
+    var failn = []
+    var failm = []
+    var fi = 0
+    while fi < len(files)
+        var f = files[fi]
+        var r = runone(EXE, f, TMPOUT)
+        if r[0] == 0
+            set ok = ok + 1
+        else
+            var msg = r[1].strip()
+            set msg = msg.replace("\n", " ")
+            if len(msg) > 90
+                set msg = strcut(msg, 0, 90)
+            set failn = failn + [basename(f)]
+            set failm = failm + [norm(msg)]
+        set fi = fi + 1
+
+    print("总计 " + str(len(files)) + " 个，编过 " + str(ok) + " 个，失败 " + str(len(failm)) + " 个")
+
+    var kinds = {}
+    var i = 0
+    while i < len(failm)
+        var m = failm[i]
+        if kinds.get(m, 0) == 0
+            kinds[m] = 1
+        else
+            kinds[m] = kinds[m] + 1
+        set i = i + 1
+
+    # 按次数降序，稳定插入排序（与 Counter.most_common 同序）
+    var ks = kinds.keys()
+    var p = 1
+    while p < len(ks)
+        var v = ks[p]
+        var q = p - 1
+        while q >= 0 and kinds[ks[q]] < kinds[v]
+            ks[q + 1] = ks[q]
+            set q = q - 1
+        ks[q + 1] = v
+        set p = p + 1
+
+    print("")
+    print("失败原因分布：")
+    var top = 20
+    if len(ks) < top
+        set top = len(ks)
+    var t = 0
+    while t < top
+        print("  " + pad3(kinds[ks[t]]) + "  " + ks[t])
+        set t = t + 1
+
+    print("")
+    print("前 40 个失败明细：")
+    var lim = 40
+    if len(failn) < lim
+        set lim = len(failn)
+    var x = 0
+    while x < lim
+        print("  " + failn[x] + ": " + failm[x])
+        set x = x + 1
+
+
+main()

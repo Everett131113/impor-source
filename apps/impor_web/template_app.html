@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{TITLE}}</title>
+<style>
+:root{
+  --bg:#0e1014; --panel:#151922; --panel2:#1a1f2a; --line:#232a36; --txt:#e9edf5;
+  --dim:#8b95a7; --acc:#5b8cff; --ok:#35d07f; --warn:#ffb648; --err:#ff6b7d;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{background:var(--bg);color:var(--txt);font:15px/1.6 "Segoe UI","Microsoft YaHei",system-ui,sans-serif;
+  -webkit-font-smoothing:antialiased}
+a{color:inherit;text-decoration:none}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
+
+#impor-errors{display:none;position:fixed;left:0;right:0;top:0;z-index:99;
+  margin:0;padding:16px 20px;background:#2a1518;border-bottom:1px solid #5c2530;
+  color:#ffb3bd;white-space:pre-wrap;font:13px/1.6 ui-monospace,Consolas,monospace;
+  max-height:46vh;overflow:auto}
+#impor-errors b{color:#ff8494}
+
+#impor-console{display:none}
+#impor-console.has{margin:24px auto 40px;max-width:1080px;padding:14px 18px;border:1px dashed var(--line);
+  border-radius:12px;font:12.5px/1.55 ui-monospace,Consolas,monospace;color:var(--dim);
+  white-space:pre-wrap;max-height:160px;overflow:auto}
+#impor-console .ln::before{content:"› ";color:var(--acc)}
+</style>
+{{HEAD}}
+</head>
+<body>
+<div id="impor-errors"></div>
+{{BODY}}
+<div id="impor-console"></div>
+
+<script type="text/impor" id="impor-src">{{SRC}}</script>
+<script>{{RT}}</script>
+<script>{{COMPILER}}</script>
+<script>
+(function () {
+  var box = document.getElementById("impor-errors");
+  var src = document.getElementById("impor-src").textContent;
+
+  /* 打包时每个源文件前面有一行 //@@file 名字，用它把合并后的行号翻译回 文件:行 */
+  function fileMap(text) {
+    var ls = text.split("\n"), out = [];
+    for (var i = 0; i < ls.length; i++) {
+      var m = /^\/\/@@file\s+(.+?)\s*$/.exec(ls[i]);
+      if (m) out.push({ file: m[1], start: i + 1 });
+    }
+    return out;
+  }
+  var FM = fileMap(src);
+  function at(line) {
+    if (typeof line !== "number" || !isFinite(line) || line <= 0) return "（无行号）";
+    var best = null;
+    for (var i = 0; i < FM.length; i++) if (FM[i].start <= line) best = FM[i];
+    if (!best) return "合并后第 " + line + " 行";
+    return best.file + ":" + (line - best.start);
+  }
+  function show(title, lines) {
+    box.style.display = "block";
+    box.innerHTML = "<b>" + title + "</b>\n" + lines.join("\n");
+  }
+
+  var t0 = performance.now();
+  var out;
+  try { out = ImporCompiler.compile(src); }
+  catch (e) { show("编译器自己崩了", [String(e && e.message || e)]); return; }
+  var cms = performance.now() - t0;
+  document.documentElement.setAttribute("data-compile-ms", cms.toFixed(2));
+
+  if (out.errors.length) {
+    show("编译没过（" + out.errors.length + " 条）", out.errors.map(function (e) {
+      return at(e.line) + "  " + e.msg;
+    }));
+    return;
+  }
+
+  /* 运行时出错：JS 行号 → 生成映射 → Impor 行号 → 文件:行 */
+  function jsLine(stack) {
+    if (!stack) return 0;
+    var m = /<anonymous>:(\d+):\d+/.exec(stack);
+    if (!m) m = /:(\d+):\d+\)/.exec(stack);
+    return m ? parseInt(m[1], 10) : 0;
+  }
+  function toImpor(gl) {
+    var best = 0;
+    for (var i = 0; i < out.map.length; i++) if (out.map[i].g <= gl) best = out.map[i].s;
+    return best;
+  }
+  window.__impor_report = function (e) {
+    var gl = jsLine(e && e.stack);
+    var sl = gl ? toImpor(gl) : 0;
+    var msg = (e && e.msg) ? e.msg : (e && e.message ? e.message : String(e));
+    var lines = [(sl ? at(sl) : "位置不明") + "  " + msg];
+    var st = String((e && e.stack) || "").split("\n").slice(1, 9);
+    if (st.length && window.__impor_debug !== false) lines = lines.concat(st.map(function (s) { return "    " + s.trim(); }));
+    show("运行时出错", lines);
+    if (window.console) console.error(e);
+  };
+
+  try { new Function(out.js)(); }
+  catch (e) { window.__impor_report(e); }
+})();
+</script>
+</body>
+</html>

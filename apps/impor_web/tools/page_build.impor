@@ -1,0 +1,31 @@
+import webkit as wk
+import filekit as fk
+import std.nstr as ns
+
+var dir = "apps/impor_web/examples/app"
+var names = ["body.html", "manifest.json", "app.impor", "ui.impor", "pages.impor", "state.impor"]
+
+var rows = ""
+var i = 0
+while i < len(names) {
+    var nm = names[i]
+    var path = fk.join(dir, nm)
+    var size = filesize(path)
+    var mime = wk.mime_of(nm)
+    var ext = fk.ext(nm)
+    rows = rows + "<tr><td>" + wk.html_escape(nm) + "</td><td>" + to_str(size) + "</td><td>" + wk.html_escape(mime) + "</td><td>" + wk.html_escape(ext) + "</td></tr>\n"
+    set i = i + 1
+}
+
+var page = "<!doctype html>\n<html lang=\"zh\"><head><meta charset=\"utf-8\"><title>Impor 包清单</title>\n"
+page = page + "<style>body{font-family:system-ui;margin:32px}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:6px 10px}</style></head>\n"
+page = page + "<body><h1>" + wk.html_escape("Impor 生态包生成的前端页面") + "</h1>\n"
+page = page + "<p>由 webkit + filekit 在运行时拼装，共 " + to_str(len(names)) + " 个文件。</p>\n"
+page = page + "<table><tr><th>文件</th><th>字节</th><th>MIME</th><th>扩展名</th></tr>\n" + rows + "</table>\n"
+page = page + "<p>" + wk.html_escape("<script> 被转义成实体，不会当代码执行") + "</p>\n"
+page = page + "<p>状态码 404 → " + wk.html_escape(wk.status_text(404)) + "</p></body></html>\n"
+
+var outpath = "apps/impor_web/examples/app/packages_demo.html"
+filewrite(outpath, page)
+print("写出 " + outpath + "，" + to_str(filesize(outpath)) + " 字节")
+print("query 解码：" + wk.query_parse("q=%E4%B8%AD%E6%96%87&n=42")["q"])

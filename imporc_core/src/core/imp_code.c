@@ -12,13 +12,19 @@
 static const int8_t g_op_size[OP_COUNT] = {
     0, 0, 4, 4, 0, 0, 0, 2, 2, 4, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 4, 4, 4, 2, 2, 4, 4, 2, 4, 4, 4, 4, 2, 0, 0, 0, 0, 2, 0, 4,
     2, 2, 8, 4, 0, 0, 0,
-    0, 0, 0
+    0, 0, 0, 0,
+    15, 15, 11,
+    13, 10, 16, 3, 11, 10
 };
 
 static const char *g_op_names[OP_COUNT] = {
     "NOP", "HALT", "CONST", "INT", "NIL", "TRUE", "FALSE", "LOAD_LOCAL", "STORE_LOCAL", "LOAD_GLOBAL", "STORE_GLOBAL", "POP", "DUP", "SWAP", "ADD", "SUB", "MUL", "DIV", "MOD", "FLOORDIV", "POW", "NEG", "NOT", "BAND", "BOR", "BXOR", "BNOT", "SHL", "SHR", "EQ", "NE", "LT", "LE", "GT", "GE", "JUMP", "JUMP_IF_FALSE", "JUMP_IF_FALSE_KEEP", "JUMP_IF_TRUE_KEEP", "BUILD_LIST", "BUILD_DICT", "BUILD_CLASS", "BUILD_CLASS_EXT", "NEW", "GET_ATTR", "SET_ATTR", "CALL_METHOD", "CALL_SUPER", "BUILD_SET", "SUBSCR", "STORE_SUBSCR", "IN", "LEN", "CALL", "RET", "BUILD_FUNC",
     "LOAD_UPVAL", "STORE_UPVAL", "CLOSURE", "TRY", "END_TRY", "THROW", "INSTANCE_OF",
-    "WITH_ENTER", "WITH_EXIT", "SLICE"
+    "WITH_ENTER", "WITH_EXIT", "SLICE", "ITERKEYS",
+    "SUPER_INC_G", "SUPER_LT_JIF", "SUPER_INC_L",
+    "SUPER_LCMP_JIF", "SUPER_CALLG_L1", "SUPER_CALLG_LS1", "SUPER_RET_L",
+    "SUPER_LCMPL_JIF",
+    "SUPER_LABIN_L"
 };
 
 int imp_op_operand_size(uint8_t op) { return op < OP_COUNT ? g_op_size[op] : 0; }
@@ -212,6 +218,156 @@ ImpFunc *imp_v_as_func(ImpV v)
     if (o->type != IMP_OT_FUNC) return NULL;
     return (ImpFunc *)imp_v_as_ptr(v);
 }
+
+/* ---------------- 超指令融合 ---------------- */
+
+static uint16_t so_u16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
+static uint32_t so_u32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+static void so_w32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+}
+
+/* 只改写操作码字节（以及 SUB 的立即数取反），指令总长一个字节都不动。
+ * 这样所有相对跳转、TRY 的绝对位置、反汇编偏移全部仍然成立。 */
+void imp_chunk_superopt(ImpChunk *c)
+{
+    uint32_t ip = 0;
+    int changed = 0;
+    if (!c || !c->code || !c->len) return;
+    while (ip < c->len) {
+        uint8_t op = c->code[ip];
+        uint8_t *p = c->code + ip;
+
+        /* A：global[name] += imm —— [LOAD_GLOBAL n4][INT imm4][ADD|SUB][STORE_GLOBAL n4]，16 字节 */
+        if (op == OP_LOAD_GLOBAL && ip + 16 <= c->len
+            && p[5] == OP_INT && (p[10] == OP_ADD || p[10] == OP_SUB)
+            && p[11] == OP_STORE_GLOBAL
+            && so_u32(p + 1) == so_u32(p + 12)) {
+            int32_t imm = (int32_t)so_u32(p + 6);
+            if (p[10] == OP_SUB) {
+                if (imm == (-2147483647 - 1)) { ip += 16; continue; }   /* -INT32_MIN 溢出，别动 */
+                imm = -imm;
+                so_w32(p + 6, (uint32_t)imm);
+            }
+            p[0] = OP_SUPER_INC_G;
+            changed = 1;
+            ip += 16;
+            continue;
+        }
+
+        /* B：if !(global[name] < imm) 跳 —— [LOAD_GLOBAL n4][INT imm4][LT][JUMP_IF_FALSE r4]，16 字节 */
+        if (op == OP_LOAD_GLOBAL && ip + 16 <= c->len
+            && p[5] == OP_INT && p[10] == OP_LT && p[11] == OP_JUMP_IF_FALSE) {
+            p[0] = OP_SUPER_LT_JIF;
+            changed = 1;
+            ip += 16;
+            continue;
+        }
+
+        /* C：base[slot] += imm —— [LOAD_LOCAL s2][INT imm4][ADD|SUB][STORE_LOCAL s2]，12 字节 */
+        if (op == OP_LOAD_LOCAL && ip + 12 <= c->len
+            && p[3] == OP_INT && (p[8] == OP_ADD || p[8] == OP_SUB)
+            && p[9] == OP_STORE_LOCAL
+            && so_u16(p + 1) == so_u16(p + 10)) {
+            int32_t imm = (int32_t)so_u32(p + 4);
+            if (p[8] == OP_SUB) {
+                if (imm == (-2147483647 - 1)) { ip += 12; continue; }
+                imm = -imm;
+                so_w32(p + 4, (uint32_t)imm);
+            }
+            p[0] = OP_SUPER_INC_L;
+            changed = 1;
+            ip += 12;
+            continue;
+        }
+
+        /* H：base[dst] = base[dst] ADD|SUB base[src] ——
+         * [LOAD_LOCAL d2][LOAD_LOCAL s2][ADD|SUB][STORE_LOCAL d2]，10 字节。
+         * `total = total + x` 这种累加器写法：热循环每轮省 3 次派发。 */
+        if (op == OP_LOAD_LOCAL && ip + 10 <= c->len
+            && p[3] == OP_LOAD_LOCAL && (p[6] == OP_ADD || p[6] == OP_SUB)
+            && p[7] == OP_STORE_LOCAL
+            && so_u16(p + 1) == so_u16(p + 8)) {
+            p[0] = OP_SUPER_LABIN_L;
+            changed = 1;
+            ip += 10;
+            continue;
+        }
+
+        /* D：if !(base[slot] CMP imm) 跳 —— [LOAD_LOCAL s2][INT imm4][LT|LE|GT|GE][JUMP_IF_FALSE r4]，14 字节。
+         * 递归的第一句 `if n < 2` 就是这条。 */
+        if (op == OP_LOAD_LOCAL && ip + 14 <= c->len
+            && p[3] == OP_INT
+            && (p[8] == OP_LT || p[8] == OP_LE || p[8] == OP_GT || p[8] == OP_GE)
+            && p[9] == OP_JUMP_IF_FALSE) {
+            p[0] = OP_SUPER_LCMP_JIF;
+            changed = 1;
+            ip += 14;
+            continue;
+        }
+
+        /* E：f(base[slot] - imm) —— [LOAD_GLOBAL f4][LOAD_LOCAL s2][INT imm4][SUB][CALL 1]，17 字节。
+         * `return fib(n - 1)` 里的调用点。实参个数固定 1，其它个数不融合。 */
+        if (op == OP_LOAD_GLOBAL && ip + 17 <= c->len
+            && p[5] == OP_LOAD_LOCAL && p[8] == OP_INT && p[13] == OP_SUB
+            && p[14] == OP_CALL && so_u16(p + 15) == 1) {
+            p[0] = OP_SUPER_CALLG_LS1;
+            changed = 1;
+            ip += 17;
+            continue;
+        }
+
+        /* F：f(base[slot]) —— [LOAD_GLOBAL f4][LOAD_LOCAL s2][CALL 1]，11 字节 */
+        if (op == OP_LOAD_GLOBAL && ip + 11 <= c->len
+            && p[5] == OP_LOAD_LOCAL && p[8] == OP_CALL && so_u16(p + 9) == 1) {
+            p[0] = OP_SUPER_CALLG_L1;
+            changed = 1;
+            ip += 11;
+            continue;
+        }
+
+        /* D2：if !(base[a] CMP base[b]) 跳 —— [LOAD_LOCAL][s2][LOAD_LOCAL][t2][CMP][JIF][rel4]，12 字节。
+         * `while i < n` 这种「局部变量互相比较」的循环头。 */
+        if (op == OP_LOAD_LOCAL && ip + 12 <= c->len
+            && p[3] == OP_LOAD_LOCAL
+            && (p[6] == OP_LT || p[6] == OP_LE || p[6] == OP_GT || p[6] == OP_GE)
+            && p[7] == OP_JUMP_IF_FALSE) {
+            p[0] = OP_SUPER_LCMPL_JIF;
+            changed = 1;
+            ip += 12;
+            continue;
+        }
+
+        /* G：return base[slot] —— [LOAD_LOCAL s2][RET]，4 字节 */
+        if (op == OP_LOAD_LOCAL && ip + 4 <= c->len && p[3] == OP_RET) {
+            p[0] = OP_SUPER_RET_L;
+            changed = 1;
+            ip += 4;
+            continue;
+        }
+
+        ip += 1 + (uint32_t)imp_op_operand_size(op);
+    }
+    (void)changed;
+}
+
+/* 递归到常量池里的每个函数对象，一个模块的字节码只扫一遍（带深度上限防环）。 */
+static void superopt_deep(ImpFunc *f, int depth)
+{
+    uint32_t i;
+    if (!f || depth > 64) return;
+    imp_chunk_superopt(&f->chunk);
+    for (i = 0; i < f->chunk.nconst; i++) {
+        ImpFunc *g = imp_v_as_func(f->chunk.consts[i]);
+        if (g && g != f) superopt_deep(g, depth + 1);
+    }
+}
+
+void imp_chunk_superopt_deep(ImpFunc *f) { superopt_deep(f, 0); }
 
 /* ---------------- 反汇编 ---------------- */
 

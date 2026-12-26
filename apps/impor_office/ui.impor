@@ -1,0 +1,480 @@
+// ui.impor —— 组件：每个都是「参数进、节点出」的普通函数
+//
+// 一个必须守的规矩：不要在 for 循环里内联 lambda 捕获循环变量。
+// Impor 编成 JS 后循环变量是函数级的，闭包全指向最后一个值。
+// 所以列表项一律写成独立函数，参数传进去。
+
+var ACT = {"pid": 0}
+
+def mark_active(pid) {
+    // 只记位置，高亮交给 :focus 的 CSS
+    ACT["pid"] = pid
+}
+
+// 节点刚重建，立刻 focus 会落空，等这一帧渲染完再落
+def focus_soon(pid) {
+    after_render(lambda x: focus_now(pid))
+}
+
+def focus_now(pid) {
+    var el = doc("#p" + str(pid))
+    if el != none {
+        el.focus()
+    }
+}
+
+// ── 顶栏 ─────────────────────────────────────────────
+
+def tb(label, onclick, cls) {
+    return h("button", {"class": "tb " + cls, "onclick": onclick}, [txt(label)])
+}
+
+def top_bar() {
+    var d = cur_doc()
+    var tval = ""
+    if d != none {
+        set tval = d["title"]
+    }
+    var dotcls = "dot"
+    if strfind(HINT["s"], "已保存") < 0 {
+        set dotcls = "dot wait"
+    }
+    return h("header", {"class": "bar"}, [
+        h("div", {"class": "logo"}, [
+            h("i", {}, []),
+            h("b", {}, [txt("ImporOffice")]),
+            h("span", {}, [txt("writer")])
+        ]),
+        h("div", {"class": "tbox"}, [
+            h("input", {
+                "value": tval,
+                "spellcheck": "false",
+                "placeholder": "文档名",
+                "onchange": lambda e: set_title(e.target.value)
+            }, [])
+        ]),
+        h("div", {"class": "tools"}, [
+            h("span", {"class": dotcls, "id": "dot"}, []),
+            h("span", {"class": "fbhint", "id": "hint"}, []),
+            h("div", {"class": "sep"}, []),
+            tb("新建", lambda e: new_doc(), ""),
+            tb("保存", lambda e: save_all("手动"), ""),
+            tb("撤销", lambda e: undo(), ""),
+            h("div", {"class": "sep"}, []),
+            tb("打印 / PDF", lambda e: do_print(), "pri")
+        ])
+    ])
+}
+
+def do_print() {
+    var b = doc("#print-btn")
+    if b != none {
+        b.click()
+    }
+}
+
+// ── 格式栏 ───────────────────────────────────────────
+
+def fb(label, onclick, cls) {
+    return h("button", {"class": "fb " + cls, "onclick": onclick}, [txt(label)])
+}
+
+// 字重按钮走 mousedown：click 会先把焦点抢走，选区就没了，execCommand 会落空
+def inline_md(e, cmd) {
+    e.preventDefault()
+    inline_cmd(cmd)
+}
+
+// 带值的内联命令（字色 / 高亮 / 字号），同样要挡住默认行为，否则焦点跑了选区就没了
+def inline_fv(e, cmd, v) {
+    e.preventDefault()
+    inline_fmt(cmd, v)
+}
+
+// 小色块按钮：只显示颜色，不写字
+def sw(cmd, v, tip) {
+    return h("button", {
+        "class": "fb sw",
+        "title": tip,
+        "style": "background:" + v,
+        "onmousedown": lambda e: inline_fv(e, cmd, v)
+    }, [])
+}
+
+def fbi(label, cmd, cls) {
+    return h("button", {"class": "fb " + cls, "onmousedown": lambda e: inline_md(e, cmd)}, [txt(label)])
+}
+
+// 插图入口：点隐藏的 file input，选完由外壳压缩再喊我们
+def pick_img() {
+    var f = doc("#img-file")
+    if f != none {
+        f.click()
+    }
+}
+
+// 字号档：execCommand 的 fontSize 只认 1–7，开了 styleWithCSS 会写成 font-size 的
+// 关键字（2→small、3→medium、5→x-large、6→xx-large），打印和存盘都稳
+def fsz(label, v) {
+    return h("button", {
+        "class": "fb",
+        "title": label,
+        "onmousedown": lambda e: inline_fv(e, "fontSize", v)
+    }, [txt(label)])
+}
+
+def fmt_bar() {
+    return h("div", {"class": "fmtbar"}, [
+        h("div", {"class": "fbrow"}, [
+            fb("正文", lambda e: apply_style("p"), ""),
+            fb("标题一", lambda e: apply_style("h1"), ""),
+            fb("标题二", lambda e: apply_style("h2"), ""),
+            fb("标题三", lambda e: apply_style("h3"), ""),
+            fb("引用", lambda e: apply_style("quote"), ""),
+            fb("列表", lambda e: apply_style("li"), ""),
+            fb("代码", lambda e: apply_style("code"), ""),
+            h("span", {"class": "fbhint"}, [txt("整段样式")])
+        ]),
+        h("div", {"class": "fbrow"}, [
+            fbi("B", "bold", "b"),
+            fbi("I", "italic", "i"),
+            fbi("U", "underline", "u"),
+            fbi("S", "strikeThrough", "s"),
+            h("div", {"class": "sep"}, []),
+            fsz("小", "2"),
+            fsz("常", "3"),
+            fsz("大", "5"),
+            fsz("特大", "6"),
+            h("div", {"class": "sep"}, []),
+            sw("foreColor", "#c0392b", "红字"),
+            sw("foreColor", "#2f6fd0", "蓝字"),
+            sw("foreColor", "#1e7a4f", "绿字"),
+            sw("foreColor", "#5b6472", "灰字"),
+            h("div", {"class": "sep"}, []),
+            sw("hiliteColor", "#fff2a8", "黄色高亮"),
+            sw("hiliteColor", "#c9eed6", "绿色高亮"),
+            sw("hiliteColor", "#cfe3ff", "蓝色高亮"),
+            fbi("清", "removeFormat", ""),
+            h("div", {"class": "sep"}, []),
+            fb("图", lambda e: pick_img(), ""),
+            fb("↑", lambda e: do_move(-1), ""),
+            fb("↓", lambda e: do_move(1), ""),
+            fb("＋段", lambda e: do_add(), ""),
+            fb("删段", lambda e: do_del(), "warn"),
+            h("span", {"class": "fbhint"}, [txt("Ctrl+V 贴图")])
+        ])
+    ])
+}
+
+def need_active() -> bool {
+    if ACT["pid"] == 0 {
+        say("先点进某一段，再点样式")
+        return false
+    }
+    return true
+}
+
+def apply_style(style) {
+    if not need_active() { return }
+    set_style(ACT["pid"], style)
+}
+
+def do_move(dir) {
+    if not need_active() { return }
+    move_para(ACT["pid"], dir)
+}
+
+def do_add() {
+    if not need_active() { return }
+    add_after(ACT["pid"])
+}
+
+def do_del() {
+    if not need_active() { return }
+    var pid = ACT["pid"]
+    del_para(pid)
+    ACT["pid"] = 0
+}
+
+// ── 左栏 ─────────────────────────────────────────────
+
+def tabcls(k) {
+    if val(rail) == k {
+        return "rtab on"
+    }
+    return "rtab"
+}
+
+def rstat_view() {
+    var d = cur_doc()
+    if d == none {
+        return h("div", {"class": "rstat"}, [])
+    }
+    var n = len(d["paras"])
+    var ch = 0
+    for p in d["paras"] {
+        set ch = ch + len(trim(p["text"]))
+    }
+    var read = 1
+    while ch > read * 400 {
+        set read = read + 1
+    }
+    return h("div", {"class": "rstat"}, [
+        h("div", {"class": "row"}, [
+            h("span", {"class": "k"}, [txt("标题")]),
+            h("b", {"class": "v"}, [txt(str(len(outline())))])
+        ]),
+        h("div", {"class": "row"}, [
+            h("span", {"class": "k"}, [txt("段落")]),
+            h("b", {"class": "v"}, [txt(str(n))])
+        ]),
+        h("div", {"class": "row"}, [
+            h("span", {"class": "k"}, [txt("阅读")]),
+            h("b", {"class": "v"}, [txt(str(read) + " 分")])
+        ])
+    ])
+}
+
+def rail_view() {
+    return h("aside", {"class": "rail"}, [
+        h("div", {"class": "rtabs"}, [
+            h("button", {"class": tabcls("outline"), "onclick": lambda e: put(rail, "outline")}, [txt("大纲")]),
+            h("button", {"class": tabcls("docs"), "onclick": lambda e: put(rail, "docs")}, [txt("文档")])
+        ]),
+        h("div", {"class": "rbody"}, rail_body()),
+        rstat_view()
+    ])
+}
+
+def rail_body() {
+    if val(rail) == "docs" {
+        return doc_list()
+    }
+    return outline_list()
+}
+
+def ol_item(p) {
+    var t = trim(p["text"])
+    if len(t) == 0 {
+        set t = "（空标题）"
+    }
+    var cls = "ol " + p["style"]
+    return h("button", {"class": cls, "onclick": lambda e: goto_para(p["id"])}, [txt(t)])
+}
+
+def outline_list() {
+    var os = outline()
+    var nodes = []
+    arrappend(nodes, h("div", {"class": "rlabel"}, [txt("本文 " + str(len(os)) + " 个标题")]))
+    if len(os) == 0 {
+        arrappend(nodes, h("button", {"class": "ol empty"}, [txt("还没有标题。把某段设成「标题一」就会出现在这里。")]))
+        return nodes
+    }
+    for p in os {
+        arrappend(nodes, ol_item(p))
+    }
+    return nodes
+}
+
+def open_doc_click(e, id) {
+    e.stopPropagation()
+    open_doc(id)
+}
+
+def del_doc_click(e, id) {
+    e.stopPropagation()
+    del_doc(id)
+}
+
+def doc_item(d) {
+    var cls = "doc"
+    if d["id"] == cur_id() {
+        set cls = "doc on"
+    }
+    var n = len(d["paras"])
+    // 整行都能点，× 自己拦住冒泡
+    return h("div", {"class": cls, "onclick": lambda e: open_doc_click(e, d["id"])}, [
+        h("span", {"class": "nm"}, [txt(d["title"])]),
+        h("span", {"class": "meta"}, [txt(str(n) + " 段")]),
+        h("button", {"class": "x", "onclick": lambda e: del_doc_click(e, d["id"])}, [txt("×")])
+    ])
+}
+
+def cur_id() -> int {
+    var d = cur_doc()
+    if d == none {
+        return 0
+    }
+    return d["id"]
+}
+
+def doc_list() {
+    var xs = val(docs)
+    var nodes = []
+    arrappend(nodes, h("div", {"class": "rlabel"}, [txt("共 " + str(len(xs)) + " 篇")]))
+    for d in xs {
+        arrappend(nodes, doc_item(d))
+    }
+    arrappend(nodes, h("button", {"class": "doc", "onclick": lambda e: new_doc()}, [
+        h("span", {"class": "nm", "style": "color:#5b8cff"}, [txt("＋ 新建文档")])
+    ]))
+    return nodes
+}
+
+def goto_para(pid) {
+    var el = doc("#p" + str(pid))
+    if el != none {
+        el.scrollIntoView()
+        el.focus()
+        mark_active(pid)
+    }
+}
+
+// ── 纸张与段落 ───────────────────────────────────────
+
+def para_view(p) {
+    // 图片段落：img 直接交给 diff，不参与文字回填
+    if p["style"] == "img" {
+        return h("div", {
+            "class": "p s-img",
+            "id": "p" + str(p["id"]),
+            "contenteditable": "false",
+            "tabindex": "0",
+            "key": p["id"],
+            "onfocus": lambda e: mark_active(p["id"])
+        }, [h("img", {"src": p.get("src", ""), "alt": "插图", "draggable": "false"}, [])])
+    }
+    var cls = "p s-" + p["style"]
+    // 段落内容不给 diff 管：这里永远空，文字由 fill_paras() 在渲染后按数据填。
+    // 混着来会出现「文本插两遍」——diff 插一个、el_text 又写一个。
+    return h("div", {
+        "class": cls,
+        "id": "p" + str(p["id"]),
+        "contenteditable": "true",
+        "spellcheck": "false",
+        "key": p["id"],
+        "onfocus": lambda e: mark_active(p["id"]),
+        "oninput": lambda e: on_edit(p["id"]),
+        "onkeydown": lambda e: on_key(e, p["id"])
+    }, [])
+}
+
+def fill_paras(force) {
+    var d = cur_doc()
+    if d == none { return }
+    for p in d["paras"] {
+        if p["style"] == "img" {
+            continue
+        }
+        var el = doc("#p" + str(p["id"]))
+        if el == none {
+            continue
+        }
+        // 正在编辑的那段：节点刚重建时是空的，得补上；已经有字就别碰，否则光标会跳回开头。
+        // force 是给撤销用的 —— 撤销的语义就是"把数据倒回去"，焦点段落也得跟着倒，
+        // 不然数据已经撤了、屏幕上还留着旧格式，看着像没生效。
+        if p["id"] == ACT["pid"] and not force and el.textContent != "" {
+            continue
+        }
+        var h = p.get("html", "")
+        if len(h) > 0 {
+            if el.innerHTML != h {
+                el_html(el, h)
+            }
+        } else {
+            if el.textContent != p["text"] {
+                el_text(el, p["text"])
+            }
+        }
+    }
+}
+
+def on_edit(pid) {
+    var d = cur_doc()
+    if d == none { return }
+    var ch = 0
+    for p in d["paras"] {
+        var el = doc("#p" + str(p["id"]))
+        if el != none {
+            set ch = ch + len(el.innerText)
+        }
+    }
+    var wc = doc("#wc")
+    if wc != none {
+        el_text(wc, "字数 " + str(ch))
+    }
+    HINT["s"] = "未保存的改动"
+    var he = doc("#hint")
+    if he != none {
+        el_text(he, HINT["s"])
+    }
+    var dot = doc("#dot")
+    if dot != none {
+        el_add_class(dot, "wait")
+    }
+}
+
+// 这几个数字由 diff 之外的地方写，容器都不给子节点；
+// 每次重渲染后统一回填一遍，再把自己续订到下一次渲染之后。
+def sync_chrome() {
+    fill_paras(false)
+    var d = cur_doc()
+    var s = stats(d)
+    var wc = doc("#wc")
+    if wc != none {
+        el_text(wc, "字数 " + str(s["ch"]))
+    }
+    var fm = doc("#footmeta")
+    if fm != none {
+        el_text(fm, "段落 " + str(s["np"]) + " · 约 " + str(s["read"]) + " 分钟 · 文档 " + str(len(val(docs))))
+    }
+    var he = doc("#hint")
+    if he != none {
+        el_text(he, HINT["s"])
+    }
+}
+
+def chrome_tick(x) {
+    sync_chrome()
+    after_render(lambda y: chrome_tick(0))
+}
+
+def on_key(e, pid) {
+    if e.key == "Enter" and not e.shiftKey {
+        e.preventDefault()
+        add_after(pid)
+        return
+    }
+    if e.key == "Backspace" {
+        var el = doc("#p" + str(pid))
+        if el != none and len(trim(el.innerText)) == 0 {
+            var d = cur_doc()
+            if d != none and len(d["paras"]) > 1 {
+                e.preventDefault()
+                del_para(pid)
+                ACT["pid"] = 0
+            }
+        }
+    }
+}
+
+def paper_view() {
+    var d = cur_doc()
+    if d == none {
+        return h("div", {"class": "empty-tip"}, [txt("还没有文档。点右上角「新建」。")])
+    }
+    var rows = each(d["paras"], lambda p: para_view(p), lambda p: p["id"])
+    return h("div", {"class": "paper", "id": "paper"}, rows)
+}
+
+// ── 底栏 ─────────────────────────────────────────────
+
+def foot_view() {
+    return h("footer", {"class": "foot"}, [
+        h("span", {}, [h("b", {}, [txt("ImporOffice")]), txt("  0 依赖 · 浏览器现编现跑")]),
+        h("span", {"class": "sp"}, []),
+        h("span", {"id": "wc"}, []),
+        h("span", {"id": "footmeta"}, []),
+        h("span", {}, [txt("Ctrl+Z 撤销 · Ctrl+S 保存 · Ctrl+P 打印")])
+    ])
+}

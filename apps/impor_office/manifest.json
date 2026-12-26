@@ -1,0 +1,6 @@
+{
+  "title": "ImporOffice · 用 Impor 写的文档编辑器",
+  "template": "template_app.html",
+  "body": "body.html",
+  "srcs": ["state.impor", "ui.impor", "pages.impor", "app.impor"]
+}

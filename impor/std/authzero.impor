@@ -1,0 +1,608 @@
+# std/authzero.impor — 零依赖鉴权：SHA-256 / HMAC / PBKDF2 / 签名 token（v0.1.0）
+#
+# 为什么自己写：后端绕不开「密码怎么存」「接口怎么证明调用者是谁」。
+# 这两件事如果靠第三方库，就把 0 依赖破了。所以这一层的全部密码学
+# **在 Impor 里实现**，只用到位运算和整数算术，不调任何加密库。
+#
+# 提供：
+#   sha256_hex(s)                     ← 标准 SHA-256，UTF-8 输入
+#   hmac_hex(key, msg)                ← HMAC-SHA256
+#   pbkdf2_hex(pw, salt, iters)       ← PBKDF2-HMAC-SHA256，32 字节
+#   password_hash(pw) / password_check(pw, stored)
+#   token_sign(payload, secret, ttl)  / token_verify(token, secret)
+#   b64url_encode(s) / b64url_decode(s)
+#   rand_secret(n) / rand_hex(n) / const_eq(a, b)
+#
+# 实测口径（2026-12-20）：
+#   sha256("abc") = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+#   与 RFC 6234 / FIPS 180-4 向量逐字节一致（见 apps/backend_zero/selftest.impor）。
+#
+# 边界：这是「够用的后端鉴权」，不是经审计的密码库；不与 OpenSSL 做常数时间对抗级别保证。
+
+import std.json as _z_json
+var K256 = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+]
+
+var B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+var MIME_LIB = "C:/Windows/System32/msvcrt.dll"
+
+# ---------- 32 位算术 ----------
+
+def _u32(x) {
+    return int(x) & 0xFFFFFFFF
+}
+
+def _p2(n) {
+    var v = 1
+    var i = 0
+    while i < int(n) {
+        set v = v * 2
+        set i = i + 1
+    }
+    return v
+}
+
+def _rotr(x, n) {
+    var a = _u32(x)
+    return _u32((a >> int(n)) | (a << (32 - int(n))))
+}
+
+# ---------- 字节 / 字符串 ----------
+
+def _utf8_bytes(s) {
+    var t = str(s)
+    var out = []
+    var i = 0
+    while i < len(t) {
+        var c = ord(t[i])
+        if c < 128 {
+            arrappend(out, c)
+        } else {
+            if c < 2048 {
+                arrappend(out, 192 + div(c, 64))
+                arrappend(out, 128 + c % 64)
+            } else {
+                if c < 65536 {
+                    arrappend(out, 224 + div(c, 4096))
+                    arrappend(out, 128 + div(c % 4096, 64))
+                    arrappend(out, 128 + c % 64)
+                } else {
+                    arrappend(out, 240 + div(c, 262144))
+                    arrappend(out, 128 + div(c % 262144, 4096))
+                    arrappend(out, 128 + div(c % 4096, 64))
+                    arrappend(out, 128 + c % 64)
+                }
+            }
+        }
+        set i = i + 1
+    }
+    return out
+}
+
+def _utf8_str(bs) {
+    var out = ""
+    var i = 0
+    var n = len(bs)
+    while i < n {
+        var b0 = int(bs[i])
+        if b0 < 128 {
+            out += chr(b0)
+            set i = i + 1
+        } else {
+            if b0 >= 240 and i + 3 < n {
+                out += chr((b0 - 240) * 262144 + (int(bs[i + 1]) - 128) * 4096 + (int(bs[i + 2]) - 128) * 64 + (int(bs[i + 3]) - 128))
+                set i = i + 4
+            } else {
+                if b0 >= 224 and i + 2 < n {
+                    out += chr((b0 - 224) * 4096 + (int(bs[i + 1]) - 128) * 64 + (int(bs[i + 2]) - 128))
+                    set i = i + 3
+                } else {
+                    if b0 >= 192 and i + 1 < n {
+                        out += chr((b0 - 192) * 64 + (int(bs[i + 1]) - 128))
+                        set i = i + 2
+                    } else {
+                        out += chr(b0)
+                        set i = i + 1
+                    }
+                }
+            }
+        }
+    }
+    return out
+}
+
+def _cat(a, b) {
+    var out = []
+    var i = 0
+    while i < len(a) {
+        arrappend(out, a[i])
+        set i = i + 1
+    }
+    set i = 0
+    while i < len(b) {
+        arrappend(out, b[i])
+        set i = i + 1
+    }
+    return out
+}
+
+def _hexd(n) {
+    var d = "0123456789abcdef"
+    return strcut(d, int(n) % 16, int(n) % 16 + 1)
+}
+
+def _hex_of(bs) {
+    var out = ""
+    var i = 0
+    while i < len(bs) {
+        out += _hexd(div(int(bs[i]), 16)) + _hexd(int(bs[i]))
+        set i = i + 1
+    }
+    return out
+}
+
+def _hv(ch) {
+    var c = ord(ch)
+    if c >= 48 and c <= 57 {
+        return c - 48
+    }
+    if c >= 97 and c <= 102 {
+        return c - 87
+    }
+    if c >= 65 and c <= 70 {
+        return c - 55
+    }
+    return 0
+}
+
+def _bytes_of_hex(h) {
+    var out = []
+    var i = 0
+    while i + 1 < len(h) {
+        arrappend(out, _hv(strcut(h, i, i + 1)) * 16 + _hv(strcut(h, i + 1, i + 2)))
+        set i = i + 2
+    }
+    return out
+}
+
+# ---------- SHA-256 ----------
+
+def _pad(bs) {
+    var out = []
+    var i0 = 0
+    while i0 < len(bs) {
+        arrappend(out, int(bs[i0]) % 256)
+        set i0 = i0 + 1
+    }
+    arrappend(out, 128)
+    while len(out) % 64 != 56 {
+        arrappend(out, 0)
+    }
+    var bits = len(bs) * 8
+    var i = 7
+    while i >= 0 {
+        arrappend(out, div(bits, _p2(8 * i)) % 256)
+        set i = i - 1
+    }
+    return out
+}
+
+def sha256_bytes(bs) {
+    var H = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]
+    var data = _pad(bs)
+    var W = []
+    var k = 0
+    while k < 64 {
+        arrappend(W, 0)
+        set k = k + 1
+    }
+    var V = [0, 0, 0, 0, 0, 0, 0, 0]
+    var off = 0
+    while off < len(data) {
+        var t = 0
+        while t < 16 {
+            var bp = off + t * 4
+            W[t] = _u32(int(data[bp]) * 16777216 + int(data[bp + 1]) * 65536 + int(data[bp + 2]) * 256 + int(data[bp + 3]))
+            set t = t + 1
+        }
+        while t < 64 {
+            var y15 = W[t - 15]
+            var y2 = W[t - 2]
+            var ws0 = (_rotr(y15, 7) ^ _rotr(y15, 18) ^ (y15 >> 3)) & 0xFFFFFFFF
+            var ws1 = (_rotr(y2, 17) ^ _rotr(y2, 19) ^ (y2 >> 10)) & 0xFFFFFFFF
+            W[t] = _u32(W[t - 16] + ws0 + W[t - 7] + ws1)
+            set t = t + 1
+        }
+        var i8 = 0
+        while i8 < 8 {
+            V[i8] = H[i8]
+            set i8 = i8 + 1
+        }
+        var j = 0
+        while j < 64 {
+            var v0 = V[0]
+            var v1 = V[1]
+            var v2 = V[2]
+            var v3 = V[3]
+            var v4 = V[4]
+            var v5 = V[5]
+            var v6 = V[6]
+            var v7 = V[7]
+            var rs1 = (_rotr(v4, 6) ^ _rotr(v4, 11) ^ _rotr(v4, 25)) & 0xFFFFFFFF
+            var chv = ((v4 & v5) ^ ((~v4 & 0xFFFFFFFF) & v6)) & 0xFFFFFFFF
+            var rt1 = _u32(v7 + rs1 + chv + K256[j] + W[j])
+            var rs0 = (_rotr(v0, 2) ^ _rotr(v0, 13) ^ _rotr(v0, 22)) & 0xFFFFFFFF
+            var mjv = ((v0 & v1) ^ (v0 & v2) ^ (v1 & v2)) & 0xFFFFFFFF
+            var rt2 = _u32(rs0 + mjv)
+            V[7] = v6
+            V[6] = v5
+            V[5] = v4
+            V[4] = _u32(v3 + rt1)
+            V[3] = v2
+            V[2] = v1
+            V[1] = v0
+            V[0] = _u32(rt1 + rt2)
+            set j = j + 1
+        }
+        set i8 = 0
+        while i8 < 8 {
+            H[i8] = _u32(H[i8] + V[i8])
+            set i8 = i8 + 1
+        }
+        set off = off + 64
+    }
+    var out = []
+    var q = 0
+    while q < 8 {
+        var hv = int(H[q])
+        arrappend(out, div(hv, 16777216) % 256)
+        arrappend(out, div(hv, 65536) % 256)
+        arrappend(out, div(hv, 256) % 256)
+        arrappend(out, hv % 256)
+        set q = q + 1
+    }
+    return out
+}
+
+def sha256_hex(s) {
+    return _hex_of(sha256_bytes(_utf8_bytes(str(s))))
+}
+
+def sha256_hex_bytes(bs) {
+    return _hex_of(sha256_bytes(bs))
+}
+
+# ---------- HMAC-SHA256 ----------
+
+def hmac_bytes(key_bytes, msg_bytes) {
+    # 注意：Impor 的容器赋值是引用。这里必须显式拷贝一份 key，
+    # 否则下面的「补零到 64 字节」会把调用方传进来的 key 数组就地改掉
+    # （如果 key 和 msg 是同一个数组，补零还会污染消息，HMAC 就全错了）。
+    var kb = []
+    var c = 0
+    while c < len(key_bytes) {
+        arrappend(kb, int(key_bytes[c]) % 256)
+        set c = c + 1
+    }
+    if len(kb) > 64 {
+        set kb = sha256_bytes(kb)
+    }
+    while len(kb) < 64 {
+        arrappend(kb, 0)
+    }
+    var ipad = []
+    var opad = []
+    var i = 0
+    while i < 64 {
+        arrappend(ipad, int(kb[i]) ^ 54)
+        arrappend(opad, int(kb[i]) ^ 92)
+        set i = i + 1
+    }
+    var inner = sha256_bytes(_cat(ipad, msg_bytes))
+    return sha256_bytes(_cat(opad, inner))
+}
+
+def hmac_hex(key, msg) {
+    return _hex_of(hmac_bytes(_utf8_bytes(str(key)), _utf8_bytes(str(msg))))
+}
+
+def hmac_hex_bytes(key, msg_bytes) {
+    return _hex_of(hmac_bytes(key, msg_bytes))
+}
+
+# ---------- PBKDF2-HMAC-SHA256（取前 32 字节，够口令哈希用） ----------
+
+def pbkdf2_bytes(pw, salt, iters) {
+    var base = _cat(_utf8_bytes(str(salt)), [0, 0, 0, 1])
+    var u = hmac_bytes(_utf8_bytes(str(pw)), base)
+    var acc = []
+    var i0 = 0
+    while i0 < len(u) {
+        arrappend(acc, int(u[i0]))
+        set i0 = i0 + 1
+    }
+    var n = int(iters)
+    if n < 1 {
+        set n = 1
+    }
+    var i = 1
+    while i < n {
+        set u = hmac_bytes(_utf8_bytes(str(pw)), u)
+        var j = 0
+        while j < len(acc) {
+            acc[j] = int(acc[j]) ^ int(u[j])
+            set j = j + 1
+        }
+        set i = i + 1
+    }
+    return acc
+}
+
+def pbkdf2_hex(pw, salt, iters) {
+    return _hex_of(pbkdf2_bytes(pw, salt, iters))
+}
+
+# ---------- 口令哈希 ----------
+
+def password_hash(pw) {
+    var salt = rand_str(16)
+    return "pbkdf2$1000$" + salt + "$" + pbkdf2_hex(pw, salt, 1000)
+}
+
+def password_check(pw, stored) {
+    var parts = _split(str(stored), "$")
+    if len(parts) != 4 {
+        return false
+    }
+    var iters = int(parts[1])
+    var salt = str(parts[2])
+    var want = str(parts[3])
+    var got = pbkdf2_hex(pw, salt, iters)
+    return const_eq(got, want)
+}
+
+# ---------- 小工具 ----------
+
+def _split(s, sep) {
+    var out = []
+    var m = len(sep)
+    if m == 0 {
+        return out
+    }
+    var start = 0
+    var i = 0
+    while i <= len(s) - m {
+        if strcut(s, i, i + m) == sep {
+            arrappend(out, strcut(s, start, i))
+            set start = i + m
+            set i = start
+        } else {
+            set i = i + 1
+        }
+    }
+    arrappend(out, strcut(s, start, len(s)))
+    return out
+}
+
+# 常数时间比较（长度不同直接 false，不早退逐字节）
+def const_eq(a, b) {
+    var x = str(a)
+    var y = str(b)
+    if len(x) != len(y) {
+        return false
+    }
+    var diff = 0
+    var i = 0
+    while i < len(x) {
+        set diff = diff | (ord(x[i]) ^ ord(y[i]))
+        set i = i + 1
+    }
+    return diff == 0
+}
+
+def rand_str(n) {
+    var k = int(n)
+    if k <= 0 {
+        set k = 16
+    }
+    var out = ""
+    while len(out) < k {
+        set out = out + randstr(8)
+    }
+    return strcut(out, 0, k)
+}
+
+def rand_hex(n) {
+    var k = int(n)
+    if k <= 0 {
+        set k = 16
+    }
+    return strcut(sha256_hex(rand_str(16) + "-" + str(randi(1, 1000000)) + "-" + str(clock())), 0, k)
+}
+
+def rand_secret(n) {
+    return rand_hex(n)
+}
+
+# ---------- base64url ----------
+
+def b64url_encode_bytes(bs) {
+    var out = ""
+    var i = 0
+    var n = len(bs)
+    while i < n {
+        var b0 = int(bs[i])
+        var b1 = 0
+        var b2 = 0
+        if i + 1 < n {
+            set b1 = int(bs[i + 1])
+        }
+        if i + 2 < n {
+            set b2 = int(bs[i + 2])
+        }
+        var triple = b0 * 65536 + b1 * 256 + b2
+        out += strcut(B64, div(triple, 262144) % 64, div(triple, 262144) % 64 + 1)
+        out += strcut(B64, div(triple, 4096) % 64, div(triple, 4096) % 64 + 1)
+        if i + 1 < n {
+            out += strcut(B64, div(triple, 64) % 64, div(triple, 64) % 64 + 1)
+        }
+        if i + 2 < n {
+            out += strcut(B64, triple % 64, triple % 64 + 1)
+        }
+        set i = i + 3
+    }
+    return out
+}
+
+def b64url_encode(s) {
+    return b64url_encode_bytes(_utf8_bytes(str(s)))
+}
+
+def _b64v(ch) {
+    var c = ord(ch)
+    var i = 0
+    while i < 64 {
+        if ord(strcut(B64, i, i + 1)) == c {
+            return i
+        }
+        set i = i + 1
+    }
+    return 0
+}
+
+def b64url_decode_bytes(s) {
+    var t = str(s)
+    var out = []
+    var i = 0
+    var n = len(t)
+    while i + 1 < n {
+        var c0 = _b64v(strcut(t, i, i + 1))
+        var c1 = _b64v(strcut(t, i + 1, i + 2))
+        var c2 = 0
+        var c3 = 0
+        var has2 = false
+        var has3 = false
+        if i + 2 < n {
+            set c2 = _b64v(strcut(t, i + 2, i + 3))
+            set has2 = true
+        }
+        if i + 3 < n {
+            set c3 = _b64v(strcut(t, i + 3, i + 4))
+            set has3 = true
+        }
+        var triple = c0 * 262144 + c1 * 4096 + c2 * 64 + c3
+        arrappend(out, div(triple, 65536) % 256)
+        if has2 {
+            arrappend(out, div(triple, 256) % 256)
+        }
+        if has3 {
+            arrappend(out, triple % 256)
+        }
+        set i = i + 4
+    }
+    return out
+}
+
+def b64url_decode(s) {
+    return _utf8_str(b64url_decode_bytes(str(s)))
+}
+
+# ---------- 签名 token（JWT 结构：payload.sig） ----------
+
+def _unix_now() {
+    return int(ffi_call(MIME_LIB, "time", [0], "int64", ["int64"]))
+}
+
+# 给证书有效期比用：当前 UNIX 秒（公开版）
+def unix_now() {
+    return _unix_now()
+}
+
+# payload 是字典；ttl 秒（<=0 表示不过期）。返回 "b64payload.b64sig"
+def token_sign(payload, secret, ttl) {
+    var p = { }
+    if payload != nil {
+        var ks = payload.keys()
+        var ki = 0
+        while ki < len(ks) {
+            p[str(ks[ki])] = payload[ks[ki]]
+            set ki = ki + 1
+        }
+    }
+    p["iat"] = _unix_now()
+    var exp = int(ttl)
+    if exp > 0 {
+        p["exp"] = _unix_now() + exp
+    }
+    var body = b64url_encode(_z_json.stringify(p))
+    var sig = hmac_hex(str(secret), body)
+    return body + "." + sig
+}
+
+# 返回 payload 字典；签名不对 / 过期 / 结构不对都返回 nil
+def token_verify(token, secret) {
+    var t = str(token)
+    var dot = -1
+    var i = len(t) - 1
+    while i >= 0 {
+        if strcut(t, i, i + 1) == "." {
+            set dot = i
+            break
+        }
+        set i = i - 1
+    }
+    if dot <= 0 {
+        return nil
+    }
+    var body = strcut(t, 0, dot)
+    var sig = strcut(t, dot + 1, len(t))
+    var want = hmac_hex(str(secret), body)
+    if !const_eq(sig, want) {
+        return nil
+    }
+    var p = nil
+    try {
+        set p = _z_json.parse(b64url_decode(body))
+    } catch e {
+        return nil
+    }
+    if p == nil {
+        return nil
+    }
+    if _z_json.has(p, "exp") {
+        if _unix_now() > int(p["exp"]) {
+            return nil
+        }
+    }
+    return p
+}
+
+export sha256_hex
+export sha256_hex_bytes
+export sha256_bytes
+export hmac_hex
+export hmac_hex_bytes
+export hmac_bytes
+export pbkdf2_hex
+export pbkdf2_bytes
+export password_hash
+export password_check
+export const_eq
+export rand_str
+export rand_hex
+export rand_secret
+export b64url_encode
+export b64url_decode
+export b64url_encode_bytes
+export b64url_decode_bytes
+export token_sign
+export token_verify
+export unix_now

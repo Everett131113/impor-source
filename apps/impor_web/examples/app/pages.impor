@@ -1,0 +1,117 @@
+// pages.impor —— 三个页面，每个页面就是一个返回节点的函数
+
+def echo_text() {
+    var n = trim(val(who))
+    if n == "" {
+        return "你好，陌生人。"
+    }
+    return "你好，" + n + "！这段不是拼 innerHTML，是重渲染出来的。"
+}
+
+def page_list() {
+    var xs = visible()
+    var total = len(val(items))
+    var shown = len(xs)
+    var done = count_done(val(items))
+    var rows = each(xs, lambda it: row_item(it), lambda it: it["id"])
+
+    return shell(h("div", {"class": "page"}, [
+        page_head("1000 行，改一行只动一行", "搜索、勾选、重置都写在 Impor 里；DOM 由运行时按 key 做最小改动。"),
+        h("div", {"class": "toolbar"}, [
+            h("input", merge(field(q), {
+                "class": "inp",
+                "placeholder": "按编号搜，例如 77",
+                "oninput": lambda e: timed("筛选", lambda y: put(q, e.target.value))
+            }), []),
+            h("span", {"class": "stat"}, [txt("共 " + str(total) + " · 筛出 " + str(shown) + " · 完成 " + str(done))]),
+            btn("重置", lambda e: timed("重置 1000 行", lambda y: reload_all()), "ghost"),
+            h("span", {"class": "stat ms"}, [txt(val(last_op) + " · " + str(val(last_ms)) + " ms · DOM " + str(val(last_ops)) + " 次")])
+        ]),
+        h("div", {"class": "rows"}, rows)
+    ]))
+}
+
+def page_demo() {
+    return shell(h("div", {"class": "page"}, [
+        page_head("组件、状态、双向绑定", "全部是普通函数和普通字典，没有装饰器、没有编译期魔法。"),
+        h("div", {"class": "grid"}, [
+            card("状态驱动", [
+                h("p", {"class": "dim"}, [txt("点一下只改一个 cell，界面自己跟上，没写一行 DOM 代码。")]),
+                h("div", {"class": "counter"}, [
+                    btn("-", lambda e: put(tick, val(tick) - 1), "ghost"),
+                    h("span", {"class": "num"}, [txt(val(tick))]),
+                    btn("+", lambda e: put(tick, val(tick) + 1), "")
+                ])
+            ]),
+            card("双向绑定", [
+                h("p", {"class": "dim"}, [txt("field(cell) 绑输入框，value 和 oninput 都不用自己接。")]),
+                h("input", merge({"class": "inp", "placeholder": "写个名字"}, field(who)), []),
+                h("p", {"class": "echo"}, [txt(echo_text())])
+            ]),
+            card("组件就是函数", [
+                h("p", {"class": "dim"}, [txt("按钮、卡片、标签都是普通函数，传参就出新节点。")]),
+                h("div", {}, [
+                    pill("普通函数", "ok"),
+                    pill("没引框架", ""),
+                    pill("0 依赖", "warn")
+                ]),
+                h("div", {"style": {"margin-top": "14px"}}, [
+                    btn("去列表页", lambda e: go("/"), ""),
+                    txt(" "),
+                    btn("去说明", lambda e: go("/about"), "ghost")
+                ])
+            ])
+        ])
+    ]))
+}
+
+def page_about() {
+    var kv1 = [
+        h("b", {}, [txt("编译器")]), h("span", {}, [txt("compiler/imporc.js，词法 + 语法 + 代码生成全自己写")]),
+        h("b", {}, [txt("运行时")]), h("span", {}, [txt("rt/impor_rt.js，Impor 的语义 + 这套组件层")]),
+        h("b", {}, [txt("产物")]), h("span", {}, [txt("一个 HTML 文件，双击就跑，不用服务器")]),
+        h("b", {}, [txt("依赖")]), h("span", {}, [txt("0 个。没有 Node、没有 npm、没有第三方包")])
+    ]
+    var kv2 = [
+        h("b", {}, [txt("cell")]), h("span", {}, [txt("状态单元，put 之后自动重渲染")]),
+        h("b", {}, [txt("h / txt")]), h("span", {}, [txt("建节点。h(标签, 属性, 子节点)")]),
+        h("b", {}, [txt("each")]), h("span", {}, [txt("列表渲染，第三个参数给 key")]),
+        h("b", {}, [txt("mount_app")]), h("span", {}, [txt("挂载。第二个参数给路由表就是多页面")])
+    ]
+
+    return shell(h("div", {"class": "page"}, [
+        page_head("这套东西是怎么跑的", "一份 Impor 源码 → 浏览器里的 JS → 单文件 HTML。"),
+        h("div", {"class": "grid"}, [
+            card("全貌", [h("div", {"class": "kv"}, kv1)]),
+            card("写页面用的东西", [h("div", {"class": "kv"}, kv2)]),
+            card("一个页面长这样", [
+                h("div", {"class": "code"}, [
+                    h("div", {}, [txt('def page() {')]),
+                    h("div", {}, [txt('    return h("div", {}, [')]),
+                    h("div", {}, [txt('        txt("你好"),')]),
+                    h("div", {}, [txt('        btn("+1", lambda e: put(n, val(n) + 1), "")')]),
+                    h("div", {}, [txt('    ])')]),
+                    h("div", {}, [txt('}')])
+                ])
+            ]),
+            card("lib 里的包（webkit，真拼进来了）", [
+                h("p", {"class": "dim"}, [txt("这张卡里的值都是运行时算出来的，不是写死的。")]),
+                h("div", {"class": "code"}, [
+                    h("div", {}, [txt('html_escape("<b>") → ' + html_escape("<b>"))]),
+                    h("div", {}, [txt('mime_of("app.js") → ' + mime_of("app.js"))]),
+                    h("div", {}, [txt('status_text(404) → ' + status_text(404))]),
+                    h("div", {}, [txt('url_decode("%E4%B8%AD%E6%96%87") → ' + url_decode("%E4%B8%AD%E6%96%87"))])
+                ])
+            ]),
+            card("还差的", [
+                h("p", {"class": "dim"}, [txt("说清楚边界，比吹功能有用。")]),
+                pill("生态：lib 下的包能用了（webkit 就在这个 bundle 里）", ""),
+                pill("生态：像 npm 那样远程装包还没有", "warn"),
+                pill("类型：只查语法，不查类型", ""),
+                pill("异步：只有回调，没有 await", "warn"),
+                pill("WASM：整数能直出，字符串/浮点还不行", "warn")
+            ])
+        ]),
+        h("div", {"class": "foot"}, [txt("Impor 5.17.0 · apps/impor_web · 浏览器现编现跑")])
+    ]))
+}

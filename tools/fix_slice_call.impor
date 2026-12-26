@@ -1,0 +1,188 @@
+# fix_slice_call.impor —— 把 x.slice(a, b) 换成 x[a:b]
+# 由 tools/fix_slice_call.py 移植（2026-12-23）。不用正则，手工字符扫描，
+# 判定规则与 Python 版逐字一致：只转「标识符或点链开头 + 恰好两个参数 + 本处括号能配对」。
+# 用法: fix_slice_call.exe <文件...> [--apply]
+
+var IDENT = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
+var g_end = -1
+
+def pad24(s)
+    var r = s
+    while len(r) < 24
+        set r = r + " "
+    return r
+
+def is_ident(c)
+    if len(c) != 1
+        return false
+    return strfind(IDENT, c) >= 0
+
+# 从 cut（点号位置）往前扫点链，返回起点；紧邻不是标识符字符则返回 -1
+def chain_start(s, cut)
+    var i = cut
+    while i > 0
+        var c = strcut(s, i - 1, i)
+        if is_ident(c) == false and c != "."
+            break
+        set i = i - 1
+    if i == cut
+        return -1
+    return i
+
+# s[start] 是 "(" 之后的位置。返回参数数组；end 写进 g_end。括号不配对返回 nil
+def split_args(s, start)
+    var depth = 0
+    var out = []
+    var cur = ""
+    var i = start
+    var n = len(s)
+    set g_end = -1
+    while i < n
+        var c = strcut(s, i, i + 1)
+        if c == "(" or c == "[" or c == "{"
+            set depth = depth + 1
+            set cur = cur + c
+        else
+            if c == ")" or c == "]" or c == "}"
+                if depth == 0
+                    set out = out + [cur]
+                    set g_end = i
+                    return out
+                set depth = depth - 1
+                set cur = cur + c
+            else
+                if c == "," and depth == 0
+                    set out = out + [cur]
+                    set cur = ""
+                else
+                    if c == "\""
+                        var j = i + 1
+                        var buf = c
+                        while j < n
+                            set buf = buf + strcut(s, j, j + 1)
+                            if strcut(s, j, j + 1) == "\\"
+                                set j = j + 1
+                                if j < n
+                                    set buf = buf + strcut(s, j, j + 1)
+                            else
+                                if strcut(s, j, j + 1) == "\""
+                                    break
+                            set j = j + 1
+                        set cur = cur + buf
+                        set i = j
+                    else
+                        set cur = cur + c
+        set i = i + 1
+    return nil
+
+def fix_text(src)
+    var out = ""
+    var pos = 0
+    var changed = 0
+    var skipped = []
+    var n = len(src)
+    var scan = 0
+    while scan < n
+        var off = strfind(strcut(src, scan, n), ".slice(")
+        if off < 0
+            break
+        var dot = scan + off
+        var st = chain_start(src, dot)
+        if st < 0
+            set scan = dot + 1
+        else
+            var base = strcut(src, st, dot)
+            var a = split_args(src, dot + 7)
+            if a == nil or len(a) != 2
+                set skipped = skipped + [[base, "参数不是两个或括号不配对"]]
+                set scan = dot + 7
+            else
+                set out = out + strcut(src, pos, st) + base + "[" + a[0].strip() + ":" + a[1].strip() + "]"
+                set pos = g_end + 1
+                set changed = changed + 1
+                set scan = pos
+    set out = out + strcut(src, pos, n)
+    return [out, changed, skipped]
+
+# 只支持 * 的通配（够 tools/*.py 这类用法）：按 * 切段，依次找
+def wild_match(pat, name)
+    var parts = split(pat, "*")
+    if len(parts) == 1
+        return pat == name
+    var head = parts[0]
+    if strcut(name, 0, len(head)) != head
+        return false
+    var rest = strcut(name, len(head), len(name))
+    var k = 1
+    while k < len(parts) - 1
+        var seg = parts[k]
+        if len(seg) > 0
+            var at = strfind(rest, seg)
+            if at < 0
+                return false
+            set rest = strcut(rest, at + len(seg), len(rest))
+        set k = k + 1
+    var tail = parts[len(parts) - 1]
+    return strcut(rest, len(rest) - len(tail), len(rest)) == tail
+
+def expand_arg(a)
+    var star = strfind(a, "*")
+    if star < 0
+        return [a]
+    var cut = -1
+    var i = len(a) - 1
+    while i > 0
+        var c = strcut(a, i, i + 1)
+        if c == "/" or c == "\\"
+            set cut = i
+            break
+        set i = i - 1
+    var dir = "."
+    var pat = a
+    if cut > 0
+        set dir = strcut(a, 0, cut)
+        set pat = strcut(a, cut + 1, len(a))
+    var names = listdir(dir)
+    var out = []
+    for nm in names
+        if wild_match(pat, nm)
+            if dir == "."
+                set out = out + [nm]
+            else
+                set out = out + [dir + "/" + nm]
+    return out
+
+def main()
+    var av = args()
+    var apply_ = false
+    var paths = []
+    for a in av
+        if a == "--apply"
+            set apply_ = true
+        else
+            set paths = paths + expand_arg(a)
+    if len(paths) == 0
+        print("用法: python -X utf8 tools/fix_slice_call.py <文件...> [--apply]")
+        return 2
+    set paths = sorted(paths)
+    var total = 0
+    for p in paths
+        var src = read_file(p)
+        var r = fix_text(src)
+        var nw = r[0]
+        var cnt = r[1]
+        var skipped = r[2]
+        set total = total + cnt
+        if cnt > 0
+            print(pad24(p) + " 换 " + to_str(cnt) + " 处切片")
+            if apply_
+                write_file(p, nw)
+        else
+            print(pad24(p) + " 无")
+        for it in skipped
+            print("    跳过 " + it[0] + ".slice(...)：" + it[1])
+    print("")
+    print("合计 " + to_str(total) + " 处")
+    return 0
+
+exit(main())

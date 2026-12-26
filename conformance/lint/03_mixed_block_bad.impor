@@ -1,0 +1,9 @@
+// 反例：同一个文件里既用 {} 又用缩进块
+def add(a, b) {
+    return a + b
+}
+
+def mul(a, b)
+    return a * b
+
+print(add(1, 2), mul(2, 3))

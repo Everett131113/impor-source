@@ -17,6 +17,12 @@ setlocal
 set "IMPOR_HOME=%~dp0"
 
 if not exist "%IMPOR_HOME%impor_native.exe" goto no_native
+rem --- pkg aliases: native CLI only knows "pkg <sub>", map the common spellings.
+rem     keeps install/installed/remove working on machines without CPython.
+if /i "%~1"=="installed" ( "%IMPOR_HOME%impor_native.exe" pkg list & exit /b %errorlevel% )
+if /i "%~1"=="install"   ( "%IMPOR_HOME%impor_native.exe" pkg install %2 & exit /b %errorlevel% )
+if /i "%~1"=="remove"    ( "%IMPOR_HOME%impor_native.exe" pkg remove %2 & exit /b %errorlevel% )
+if /i "%~1"=="uninstall" ( "%IMPOR_HOME%impor_native.exe" pkg remove %2 & exit /b %errorlevel% )
 "%IMPOR_HOME%impor_native.exe" %*
 exit /b %errorlevel%
 

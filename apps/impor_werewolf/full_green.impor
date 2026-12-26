@@ -1,0 +1,1718 @@
+// ============================================================
+//  全绿 · Impor 狼人杀
+//  世界观来自《全绿》——Impor 5.17.0 自举成功之后
+//  纯 Impor 编写 · 零依赖 · 终端绿字构建日志
+//
+//  跑：  impor run apps/impor_werewolf/full_green.impor
+//  编：  impor build apps/impor_werewolf/full_green.impor -o 全绿.exe
+//  测：  impor run apps/impor_werewolf/full_green.impor --selftest 50
+// ============================================================
+
+var ESC = chr(27)
+var CRST = ESC + "[0m"
+var CGREEN = ESC + "[32m"
+var CBRIGHT = ESC + "[1;32m"
+var CDIM = ESC + "[2;32m"
+var CWARN = ESC + "[33m"
+var CRED = ESC + "[31m"
+var CCYAN = ESC + "[36m"
+var CBOLD = ESC + "[1m"
+
+var COLOR_ON = true
+var SELFTEST = 0
+var AUTO_SEQ = 0
+
+// ---------------- 全局对局状态 ----------------
+var G = {}
+
+// ============================================================
+//  一、基础工具
+// ============================================================
+def paint(s: str, code: str) -> str
+    if not COLOR_ON
+        return s
+    return code + s + CRST
+
+def bar(v: float, full: int) -> str
+    // 0..10 的可疑度画成方块进度
+    var n = int(v)
+    if n < 0
+        n = 0
+    if n > full
+        n = full
+    var s = ""
+    var i = 0
+    while i < full
+        if i < n
+            s = s + "█"
+        else
+            s = s + "░"
+        i += 1
+    return s
+
+def pad(s: str, w: int) -> str
+    return dpad(s, w)
+
+def stamp() -> str
+    // now() 形如 "Wed Dec 23 16:33:35 2026"，取时分秒
+    var parts = to_str(now()).split(" ")
+    if len(parts) >= 4
+        return parts[3]
+    return "00:00:00"
+
+def logline(tag: str, msg: str) -> str
+    return paint("[" + stamp() + "]", CDIM) + " " + paint(tag, CCYAN) + " " + msg
+
+def out(tag: str, msg: str)
+    var line = logline(tag, msg)
+    G["log"].append(line)
+    print(line)
+
+def hrline(c: str, w: int)
+    var s = ""
+    var i = 0
+    while i < w
+        s = s + c
+        i += 1
+    print(paint(s, CDIM))
+
+def banner(title: str)
+    print("")
+    hrline("─", 74)
+    print(paint("  " + title, CBRIGHT))
+    hrline("─", 74)
+
+def title_box(title: str, sub: str, w: int)
+    var t = "  " + title + "    " + sub
+    var have = dwidth(t)
+    var fill = w - have
+    if fill < 0
+        fill = 0
+    var sp = ""
+    var i = 0
+    while i < fill
+        sp = sp + " "
+        i += 1
+    var line = ""
+    i = 0
+    while i < w
+        line = line + "─"
+        i += 1
+    print(paint("┌" + line + "┐", CDIM))
+    print(paint("│", CDIM) + paint(t + sp, CBRIGHT) + paint("│", CDIM))
+    print(paint("└" + line + "┘", CDIM))
+
+def para(s: str)
+    print("  " + s)
+
+def ask(prompt: str) -> str
+    if SELFTEST > 0
+        AUTO_SEQ += 1
+        if AUTO_SEQ % 3 == 0
+            var pool = ["我怀疑 typeck 有问题，我投他。", "我保 parser，他是好人。", "我是自举编译器，查杀了 linker。", "我过。"]
+            var s2 = pool[randi(0, len(pool) - 1)]
+            print(prompt + paint(s2, CDIM) + paint("   (自测)", CDIM))
+            return s2
+        print(prompt + "0" + paint("   (自测)", CDIM))
+        return "0"
+    var raw = input(prompt)
+    if raw == null
+        return ""
+    return to_str(raw).strip()
+
+def ask_choice(prompt: str, lo: int, hi: int, allow0: bool) -> int
+    if SELFTEST > 0
+        var v0 = lo
+        if allow0 and randi(0, 2) == 0
+            v0 = 0
+        if v0 > hi
+            v0 = hi
+        print(prompt + to_str(v0) + paint("   (自测)", CDIM))
+        return v0
+    var t = ask(prompt)
+    var v = to_num(t)
+    if v < 0
+        if allow0 and (t == "0" or t == "退" or t == "返回")
+            return 0
+        print(paint("  输入不是数字，重新来。", CWARN))
+        return -1
+    v = int(v)
+    if allow0 and v == 0
+        return 0
+    if v < lo or v > hi
+        print(paint("  序号越界，只能 " + to_str(lo) + "-" + to_str(hi) + "。", CWARN))
+        return -1
+    return v
+
+def to_num(s: str) -> int
+    // 返回 -1 表示不是数字
+    var t = s.strip()
+    if len(t) == 0
+        return -1
+    var i = 0
+    while i < len(t)
+        var c = t[i:i + 1]
+        if c < "0" or c > "9"
+            return -1
+        i += 1
+    return int(t)
+
+// ============================================================
+//  二、世界数据：模块、角色、板子
+// ============================================================
+var MODS = ["lexer", "parser", "symtab", "typeck", "irgen", "optfuse", "gc_arena", "codegen", "linker", "bench_fib", "testkit", "pkg_bridge"]
+var MOD_CN = ["词法分析", "语法分析", "符号表", "类型检查", "IR 生成", "优化融合", "内存回收", "机器码", "链接器", "fib 基准", "回归测试", "ImPI 桥"]
+// 五域：0 语义圣殿 G1 / 1 生态桥 G2 / 2 性能高原 G3 / 3 工程堡垒 G4 / 4 圣所 G5
+var MOD_DOM = [1, 0, 0, 0, 1, 3, 3, 2, 3, 2, 0, 1]
+var DOM_NAME = ["语义圣殿", "生态桥", "性能高原", "工程堡垒", "圣所"]
+var DOM_G = ["G1 语义闭包", "G2 生态桥", "G3 性能", "G4 工程", "G5 不可替代性"]
+var DOM_DESC = ["所有断言的源头，conformance 用例住在这里，说话最有分量", "ImPI 港，外面来的包从这里上岸，伪装者也从这里混进来", "bench 之地，时间按微秒计，说话慢的人会被当成跑不动", "build-cache、回滚点、CI 主进程驻守", "只有 final 版本才准入，全场只有一条通道"]
+
+def dom_index(sym: str) -> int
+    var i = 0
+    while i < len(MODS)
+        if MODS[i] == sym
+            return MOD_DOM[i]
+        i += 1
+    return 3
+
+def domain_members(di: int) -> list
+    var out2 = []
+    for p in G["players"]
+        if dom_index(p["sym"]) == di
+            out2.append(p)
+    return out2
+
+var ROLES = {}
+
+def init_roles()
+    ROLES["compiler"] = {"name": "自举编译器", "short": "自举", "camp": "build", "skill": "每晚自举校验一人：编译不过即 UB", "real": "编译器自举"}
+    ROLES["conf"] = {"name": "Conformance 断言集", "short": "断言", "camp": "build", "skill": "一瓶「断言通过」救人、一瓶「断言失败」毒人，各一次", "real": "conformance 用例"}
+    ROLES["callfuse"] = {"name": "调用点融合", "short": "融合", "camp": "build", "skill": "每晚融合两人调用点，被融合者当晚免疫一次改写", "real": "调用点融合优化"}
+    ROLES["superins"] = {"name": "超指令", "short": "超指", "camp": "build", "skill": "被剔除时展开成多条指令，带走一个模块", "real": "超指令融合"}
+    ROLES["gc"] = {"name": "GC 垃圾回收", "short": "GC", "camp": "build", "skill": "被投票剔除时不真的出局，但永久失去投票权", "real": "垃圾回收器"}
+    ROLES["villager"] = {"name": "村民", "short": "村民", "camp": "build", "skill": "无技能，只有投票和一张嘴", "real": "类型检查器 / fib 基准 / 回归测试"}
+    ROLES["e2110"] = {"name": "别名遮蔽 E2110", "short": "E2110", "camp": "ub", "skill": "每晚遮蔽一人别名，使其指错方向", "real": "E2110 AliasShadow 校验"}
+    ROLES["memleak"] = {"name": "内存泄漏", "short": "泄漏", "camp": "ub", "skill": "每晚占住一人资源，那人次日发言被压到最后", "real": "内存泄漏"}
+    ROLES["nullptr"] = {"name": "空指针解引用", "short": "空指", "camp": "ub", "skill": "每晚让一个人的技能空转，失效一晚", "real": "空指针"}
+    ROLES["cachepoison"] = {"name": "缓存污染", "short": "污染", "camp": "ub", "skill": "一晚可伪造一份全绿假报告，或让已出局者回来发言一次", "real": "build-cache 投毒"}
+    ROLES["pyrewrite"] = {"name": "--py 源码重写层", "short": "--py", "camp": "third", "skill": "每晚把自己登记为 Python 模块，自举校验显示为好人", "real": "--py 源码重写层"}
+
+def make_board(key: str) -> list
+    if key == "9"
+        return ["e2110", "memleak", "nullptr", "compiler", "conf", "callfuse", "superins", "villager", "villager"]
+    return ["e2110", "memleak", "nullptr", "cachepoison", "compiler", "conf", "callfuse", "superins", "gc", "villager", "villager", "pyrewrite"]
+
+// ============================================================
+//  三、开局
+// ============================================================
+def new_game(board_key: str)
+    var roles = make_board(board_key)
+    shuffle(roles)
+    var n = len(roles)
+    var ps = []
+    var i = 0
+    while i < n
+        var role = roles[i]
+        ps.append({"id": i + 1, "sym": MODS[i], "cn": MOD_CN[i], "role": role, "camp": ROLES[role]["camp"], "alive": true, "can_vote": true, "debt": false, "bel": {}, "claim": "", "checked": false})
+        i += 1
+    // 每个 AI 对其他人的初始怀疑：小随机噪声
+    i = 0
+    while i < n
+        var tid = 1
+        while tid <= n
+            if tid != i + 1
+                ps[i]["bel"][to_str(tid)] = randi(0, 2) * 0.5
+            tid += 1
+        i += 1
+    // --py 从生态桥上岸：让伪装者落在生态桥的模块上
+    var py_i = -1
+    var bridge = []
+    i = 0
+    while i < n
+        if ps[i]["role"] == "pyrewrite"
+            py_i = i
+        elif MOD_DOM[i] == 1
+            bridge.append(i)
+        i += 1
+    if py_i >= 0 and len(bridge) > 0
+        var bi = bridge[randi(0, len(bridge) - 1)]
+        var ts = ps[bi]["sym"]
+        var tc = ps[bi]["cn"]
+        ps[bi]["sym"] = ps[py_i]["sym"]
+        ps[bi]["cn"] = ps[py_i]["cn"]
+        ps[py_i]["sym"] = ts
+        ps[py_i]["cn"] = tc
+    var mid = randi(1, n)
+    G = {"board": board_key, "n": n, "players": ps, "ver_t": 1, "round": 1, "log": [], "me": mid, "over": false, "result": "", "reason": "", "assert_pts": 0, "rollback_used": false, "snap_ok": false, "snap": {}, "debt_id": 0, "poison_revive": 0, "unused_speech": "", "asserts": [], "save_used": false, "poison_used": false, "claim_seer": 0, "counter_seer": 0, "last_kill": [], "checks": [], "priority": 0, "night": {}, "seer_claims": [], "checked_ids": [], "vote_history": [], "revealed": {}}
+
+def alive_list() -> list
+    var out2 = []
+    for p in G["players"]
+        if p["alive"]
+            out2.append(p)
+    return out2
+
+def alive_of(camp: str) -> list
+    var out2 = []
+    for p in G["players"]
+        if p["alive"] and p["camp"] == camp
+            out2.append(p)
+    return out2
+
+def by_id(pid: int) -> dict
+    for p in G["players"]
+        if p["id"] == pid
+            return p
+    return G["players"][0]
+
+def me() -> dict
+    return by_id(G["me"])
+
+def ver_text() -> str
+    var t = G["ver_t"]
+    if t >= 10
+        return "v1.0"
+    return "v0." + to_str(t)
+
+def camp_name(c: str) -> str
+    if c == "build"
+        return "构建方"
+    if c == "ub"
+        return "缺陷方"
+    return "第三方"
+
+def who(p: dict) -> str
+    return "#" + to_str(p["id"]) + " " + p["sym"]
+
+// ============================================================
+//  四、视图
+// ============================================================
+def avg_sus(pid: int) -> float
+    var sum2 = 0.0
+    var cnt = 0
+    for p in G["players"]
+        if p["alive"] and p["id"] != pid and p["camp"] != "third"
+            if to_str(pid) in p["bel"]
+                sum2 = sum2 + p["bel"][to_str(pid)]
+                cnt += 1
+    if cnt == 0
+        return 0.0
+    return sum2 / cnt
+
+def show_symbol_table()
+    banner("符号表 · " + ver_text() + " · 第 " + to_str(G["round"]) + " 轮迭代")
+    print(paint("   #  模块            子系统        状态        可疑度", CDIM))
+    for p in G["players"]
+        var tag = "参与构建"
+        var col = CGREEN
+        if not p["alive"]
+            tag = "[unused]"
+            col = CDIM
+        elif not p["can_vote"]
+            tag = "只读"
+            col = CDIM
+        var mark = ""
+        if p["id"] == G["me"]
+            mark = paint(" ←你", CBRIGHT)
+        var s = "  " + pad("#" + to_str(p["id"]), 4) + pad(p["sym"], 16) + pad(p["cn"], 14) + pad(tag, 12)
+        if p["alive"]
+            s = s + bar(avg_sus(p["id"]), 6)
+        print(paint(s, col) + mark)
+    print("")
+
+def show_role_card()
+    var m = me()
+    var r = ROLES[m["role"]]
+    banner("你的身份 · " + who(m))
+    var nm = r["name"]
+    if r["short"] != r["name"]
+        nm = r["name"] + "（" + r["short"] + "）"
+    para(paint("身份：" + nm, CBRIGHT))
+    para("阵营：" + camp_name(m["camp"]))
+    para("技能：" + r["skill"])
+    para(paint("真实概念：" + r["real"], CDIM))
+    if m["camp"] == "ub"
+        var mates = []
+        for p in G["players"]
+            if p["camp"] == "ub" and p["id"] != m["id"]
+                mates.append(who(p))
+        para(paint("同伙：" + ", ".join(mates), CRED))
+    if m["camp"] == "build"
+        para("目标：在版本号涨到 1.0 之前，剔除全部 UB，交出全绿产物。")
+    elif m["camp"] == "ub"
+        para(paint("目标：让 UB 数量 ≥ 剩余构建方，构建变红。", CRED))
+    else
+        para("目标：活到最后，且至少一个 Python 模块进入发布版。")
+    para(paint("所有数字都是构建日志的一部分，别信手感，信记录。", CDIM))
+    print("")
+
+def show_map_preview()
+    // 还没开局时看地图：只按出身地列 12 个模块，不涉及任何身份
+    banner("五域地图 · 出厂布局")
+    para(paint("还没开局，这是 12 个模块的固有出身地；开了局才会有人落座、有人被标 unused。", CDIM))
+    para(paint("白天发言顺序固定按 圣殿 → 桥 → 高原 → 堡垒 走，跟席位无关。", CDIM))
+    print("")
+    var di = 0
+    while di < 5
+        print(paint("┌─ " + DOM_NAME[di] + " ─ " + DOM_G[di], CBRIGHT))
+        print(paint("│  " + DOM_DESC[di], CDIM))
+        var cnt = 0
+        var i = 0
+        while i < len(MODS)
+            if MOD_DOM[i] == di
+                print(paint("│  #" + padl(to_str(i + 1), 2) + " " + pad(MODS[i], 14) + pad(MOD_CN[i], 12) + "待分配", CGREEN))
+                cnt += 1
+            i += 1
+        if cnt == 0
+            print(paint("│  （本局没有模块驻留，交付那一刻才打开）", CDIM))
+        di += 1
+    print(paint("└──── 圣所通道：v1.0 时开启 ────────────────────────────────", CDIM))
+    para(paint("12 人局里，--py 源码重写层固定从生态桥上岸——桥上有人的时候，多看两眼。", CWARN))
+    print("")
+
+def show_map()
+    if (not ("players" in G)) or len(G["players"]) == 0
+        show_map_preview()
+        return
+    banner("五域地图 · " + ver_text())
+    para(paint("每个域对应一个 G 阶段，也是模块的出身地。白天按 圣殿 → 桥 → 高原 → 堡垒 的顺序发言。", CDIM))
+    print("")
+    var di = 0
+    while di < 5
+        var mem = domain_members(di)
+        var head = "  " + pad(DOM_NAME[di], 10) + paint(pad(DOM_G[di], 16), CDIM)
+        print(paint("┌─ " + DOM_NAME[di] + " ─ " + DOM_G[di], CBRIGHT))
+        print(paint("│  " + DOM_DESC[di], CDIM))
+        if len(mem) == 0
+            print(paint("│  （本局没有模块驻留，交付那一刻才打开）", CDIM))
+        for p in mem
+            var tag = "参与构建"
+            var col = CGREEN
+            if not p["alive"]
+                tag = "[unused]"
+                col = CDIM
+            var own = ""
+            if p["id"] == G["me"]
+                own = paint(" ←你", CBRIGHT)
+            print(paint("│  #" + padl(to_str(p["id"]), 2) + " " + pad(p["sym"], 14) + pad(p["cn"], 12) + tag, col) + own)
+        di += 1
+    print(paint("└──── 圣所通道：v1.0 时开启 ────────────────────────────────", CDIM))
+    print("")
+
+def show_intro()
+    banner("全绿 · Impor 狼人杀")
+    para("Impor 5.17.0 自举成功的那一夜，编译器第一次读自己的源码。")
+    para("一条从没被 conformance 用例覆盖的分支，在被读到的瞬间获得了执行权。")
+    para("它没有实现、没有断言、没有测试，却拥有合法的符号名。")
+    para("于是它学会了伪装——天亮时它是一个正常模块，混在符号表里安静参与构建；")
+    para("天黑了就伸手去改别人的语义。")
+    print("")
+    para(paint("一局游戏 = 一次完整迭代，从 v0.1 走到 v1.0。", CBRIGHT))
+    para("白天叫构建期：全体模块在同一张符号表里辩论，投票把可疑者剔除出构建。")
+    para("夜晚叫链接期：缺陷方行动，篡改符号、污染缓存。")
+    para("天亮叫增量编译：版本号 +0.1，公布昨夜结果。")
+    para(paint("没有人会死。出局叫「被标为 unused」，进 build-cache 静静躺着。", CDIM))
+    print("")
+
+// ============================================================
+//  五、信念与 AI 判断
+// ============================================================
+def bump(ai: dict, tid: int, dv: float)
+    var k = to_str(tid)
+    if k in ai["bel"]
+        ai["bel"][k] = ai["bel"][k] + dv
+        if ai["bel"][k] < 0.0
+            ai["bel"][k] = 0.0
+        if ai["bel"][k] > 9.0
+            ai["bel"][k] = 9.0
+
+def sus_of(ai: dict, tid: int) -> float
+    var k = to_str(tid)
+    if k in ai["bel"]
+        return ai["bel"][k]
+    return 0.0
+
+def top_sus(ai: dict, only_alive: bool) -> int
+    var best = 0
+    var bestv = -1.0
+    for p in G["players"]
+        if p["id"] != ai["id"]
+            if (not only_alive) or p["alive"]
+                var v = sus_of(ai, p["id"])
+                if v > bestv
+                    bestv = v
+                    best = p["id"]
+    return best
+
+def ai_believes_claim(ai: dict, claimant: dict) -> float
+    // 一个 AI 对「某人自称自举」的采信度：0 不信，1 信
+    var trust = 1.0
+    if ai["camp"] == "ub"
+        trust = 0.15
+    if claimant["camp"] == "ub"
+        trust = trust * 0.3
+    // 已经被别人对跳过：先信先说的
+    if G["claim_seer"] > 0 and G["claim_seer"] != claimant["id"]
+        trust = trust * 0.5
+    return trust
+
+// ============================================================
+//  六、链接期（夜）
+// ============================================================
+def show_night_menu(exclude: list, allow_self: bool, tip: str)
+    print(paint("  " + tip, CDIM))
+    for p in G["players"]
+        if p["alive"] and (allow_self or p["id"] != G["me"])
+            if not (p["id"] in exclude)
+                print(paint("   #" + to_str(p["id"]) + " " + pad(p["sym"], 14) + p["cn"], CGREEN))
+
+def pick_target(prompt: str, allow_self: bool, exclude: list) -> int
+    if SELFTEST > 0
+        var cands0 = []
+        for p in alive_list()
+            if (allow_self or p["id"] != G["me"]) and not (p["id"] in exclude)
+                cands0.append(p["id"])
+        if len(cands0) == 0
+            return 0
+        var v0 = cands0[randi(0, len(cands0) - 1)]
+        print(prompt + to_str(v0) + paint("   (自测)", CDIM))
+        return v0
+    show_night_menu(exclude, allow_self, "可选目标：")
+    var guard = 0
+    while guard < 5
+        var v = ask_choice(prompt, 1, G["n"], false)
+        if v > 0
+            var p = by_id(v)
+            if not p["alive"]
+                print(paint("  这个模块已经 #[unused] 了。", CWARN))
+            elif (not allow_self) and v == G["me"]
+                print(paint("  这一项不能指向你自己。", CWARN))
+            elif v in exclude
+                print(paint("  这个目标昨晚刚用过，换一个。", CWARN))
+            else
+                return v
+        guard += 1
+    return 0
+
+def wolves_alive() -> list
+    return alive_of("ub")
+
+def is_me_role(rk: str) -> bool
+    var m = me()
+    return m["role"] == rk and m["alive"]
+
+def sees_ub() -> bool
+    return me()["camp"] == "ub"
+
+def blind_line()
+    // 给没有夜间动作的模块一点链接期的实感
+    if SELFTEST == 0
+        print(paint("  · cc: 正在收敛符号表 ……", CDIM))
+
+def wolves_kill_choice() -> int
+    // 狼队的改写目标：优先干掉已跳自举/断言的人，其次随机
+    var cands = alive_of("build")
+    if G["round"] == 1
+        // 第一夜不碰玩家：给人类一次看清符号表的机会
+        var safe = []
+        for p in cands
+            if p["id"] != G["me"]
+                safe.append(p)
+        if len(safe) > 0
+            cands = safe
+    if len(cands) == 0
+        return 0
+    var claimed = []
+    for p in cands
+        if p["claim"] == "compiler" or p["claim"] == "conf"
+            claimed.append(p)
+    if len(claimed) > 0
+        return claimed[randi(0, len(claimed) - 1)]["id"]
+    return cands[randi(0, len(cands) - 1)]["id"]
+
+def night_phase()
+    banner("链接期 · 第 " + to_str(G["round"]) + " 轮 · " + ver_text())
+    out("link", "开始链接 " + to_str(len(alive_list())) + " 个模块，符号表已锁定")
+    var nd = {"fuse": [], "shadow": 0, "idle": 0, "debt": 0, "kill": 0, "save": false, "poison": 0, "check_id": 0, "check_ub": false, "check_valid": false, "forge": false, "revive": 0}
+    var m = me()
+
+    // --- 1. 调用点融合 ---
+    var guard_p = alive_of("build")
+    var gp = 0
+    for p in guard_p
+        if p["role"] == "callfuse"
+            gp = p
+    if len(guard_p) > 0 and gp != 0
+        var blocked = (nd["idle"] == gp["id"]) // 空指针在前，这里占位；实际顺序见下
+        if gp["id"] == G["me"] and m["alive"]
+            print("")
+            para(paint("你的技能：调用点融合 —— 选两名模块融合，他们今晚免疫一次改写。", CBRIGHT))
+            var a1 = pick_target("  第一位融合目标：", true, [])
+            var a2 = 0
+            if a1 > 0
+                a2 = pick_target("  第二位融合目标：", true, [a1])
+            nd["fuse"] = [a1, a2]
+            out("opt", "融合调用点：#" + to_str(a1) + " ⇄ #" + to_str(a2) + "，链接段已加保护")
+        else
+            var t1 = gp["id"]
+            if G["claim_seer"] > 0 and G["claim_seer"] != gp["id"] and by_id(G["claim_seer"])["alive"]
+                t1 = G["claim_seer"]
+            elif randi(0, 1) == 0
+                t1 = G["me"]
+            nd["fuse"] = [t1, gp["id"]]
+            if is_me_role("callfuse")
+                out("opt", "融合调用点：" + by_id(t1)["sym"] + " ⇄ " + gp["sym"] + "，链接段已加保护")
+
+    // --- 2. E2110 遮蔽 ---
+    var e_p = {}
+    for p in alive_of("ub")
+        if p["role"] == "e2110"
+            e_p = p
+    if len(alive_of("ub")) > 0 and len(e_p) > 0
+        var tgt = 0
+        if e_p["id"] == G["me"]
+            print("")
+            para(paint("你的技能：别名遮蔽 E2110 —— 遮蔽一人别名，他今晚的技能会指错方向。", CBRIGHT))
+            tgt = pick_target("  遮蔽谁：", false, [])
+        else
+            var cands = alive_of("build")
+            for p in cands
+                if p["claim"] == "compiler"
+                    tgt = p["id"]
+            if tgt == 0 and len(cands) > 0
+                tgt = cands[randi(0, len(cands) - 1)]["id"]
+        nd["shadow"] = tgt
+        if tgt > 0
+            if sees_ub()
+                out("E2110", paint("遮蔽别名 " + by_id(tgt)["sym"] + " …… 指向已偏移", CRED))
+
+    // --- 3. 空指针解引用 ---
+    var n_p = {}
+    for p in alive_of("ub")
+        if p["role"] == "nullptr"
+            n_p = p
+    if len(n_p) > 0
+        var tgt2 = 0
+        if n_p["id"] == G["me"]
+            print("")
+            para(paint("你的技能：空指针解引用 —— 让一个人的技能空转一晚。", CBRIGHT))
+            tgt2 = pick_target("  让谁空转：", false, [])
+        else
+            var cands2 = alive_of("build")
+            for p in cands2
+                if p["claim"] == "compiler" or p["claim"] == "conf"
+                    tgt2 = p["id"]
+            if tgt2 == 0 and len(cands2) > 0
+                tgt2 = cands2[randi(0, len(cands2) - 1)]["id"]
+        nd["idle"] = tgt2
+        if tgt2 > 0
+            if sees_ub()
+                out("null", paint("解引用空指针 " + by_id(tgt2)["sym"] + " …… 技能位为 NULL", CRED))
+
+    // --- 4. 内存泄漏 ---
+    var mem_p = {}
+    for p in alive_of("ub")
+        if p["role"] == "memleak"
+            mem_p = p
+    if len(mem_p) > 0
+        var tgt3 = 0
+        if mem_p["id"] == G["me"]
+            print("")
+            para(paint("你的技能：内存泄漏 —— 占住一人资源，他次日发言被压到最后。", CBRIGHT))
+            tgt3 = pick_target("  占住谁：", false, [])
+        else
+            var cands3 = alive_of("build")
+            if len(cands3) > 0
+                tgt3 = cands3[randi(0, len(cands3) - 1)]["id"]
+        nd["debt"] = tgt3
+        if tgt3 > 0
+            if sees_ub()
+                out("leak", paint("占用 " + by_id(tgt3)["sym"] + " 的资源 …… 未见 free()", CRED))
+
+    // --- 5. 改写（狼刀）---
+    var wl = wolves_alive()
+    if len(wl) > 0
+        var kt = 0
+        if m["camp"] == "ub" and m["alive"]
+            print("")
+            para(paint("狼队行动：今晚改写谁。", CBRIGHT))
+            var mates = []
+            for p in wl
+                if p["id"] != m["id"]
+                    mates.append(p["sym"] + " 觉得 #" + to_str(wolves_kill_choice()) + " 合适")
+            if len(mates) > 0
+                para(paint("同伙意见：" + "; ".join(mates), CDIM))
+            var mates_ids = []
+            for p in wl
+                mates_ids.append(p["id"])
+            kt = pick_target("  改写谁：", false, mates_ids)
+        else
+            kt = wolves_kill_choice()
+        nd["kill"] = kt
+        if kt > 0
+            if sees_ub()
+                out("ub", paint("改写 " + by_id(kt)["sym"] + " 的语义 …… 摘要已污染", CRED))
+
+    // --- 6. 缓存污染 ---
+    var cp = {}
+    for p in alive_of("ub")
+        if p["role"] == "cachepoison"
+            cp = p
+    if len(cp) > 0
+        var mode = ""
+        if cp["id"] == G["me"]
+            print("")
+            para(paint("你的技能：缓存污染 —— 伪造全绿报告，或让一个 unused 回来发言一次。", CBRIGHT))
+            para("  1 = 伪造全绿报告（明日公布无异常）")
+            para("  2 = 让一名已出局者回来发言（内容由你撰写，可真可假）")
+            para("  0 = 今晚不用")
+            var c = ask_choice("  选择：", 1, 2, true)
+            if c == 1
+                mode = "forge"
+            elif c == 2
+                mode = "revive"
+        else
+            if randi(0, 2) == 0
+                mode = "forge"
+            else
+                mode = "revive"
+        if mode == "forge"
+            nd["forge"] = true
+            out("cache", paint("build-cache 被投毒：今日将公布一份伪造的全绿报告", CRED))
+        elif mode == "revive"
+            var dead = []
+            for p in G["players"]
+                if not p["alive"]
+                    dead.append(p)
+            if len(dead) > 0
+                nd["revive"] = dead[randi(0, len(dead) - 1)]["id"]
+                out("cache", paint("投毒缓存：让 " + by_id(nd["revive"])["sym"] + " 的旧摘要回来发言一次", CRED))
+
+    // --- 7. 自举校验（预言家）---
+    var seer = {}
+    for p in alive_of("build")
+        if p["role"] == "compiler"
+            seer = p
+    if len(seer) > 0
+        var ok = true
+        if nd["idle"] == seer["id"]
+            ok = false
+        if ok
+            var ct = 0
+            if seer["id"] == G["me"]
+                print("")
+                para(paint("你的技能：自举校验 —— 编译一个人，编译失败即 UB。", CBRIGHT))
+                ct = pick_target("  校验谁：", false, [])
+            else
+                var cands_seer = []
+                for q in alive_list()
+                    if q["id"] != seer["id"] and not (q["id"] in G["checked_ids"])
+                        cands_seer.append(q)
+                if len(cands_seer) == 0
+                    for q in alive_list()
+                        if q["id"] != seer["id"]
+                            cands_seer.append(q)
+                var bestc = 0
+                var bestv = -1.0
+                for q in cands_seer
+                    var v = sus_of(seer, q["id"]) + randi(0, 3) * 0.3
+                    if v > bestv
+                        bestv = v
+                        bestc = q["id"]
+                ct = bestc
+            if ct > 0
+                G["checked_ids"].append(ct)
+                if nd["shadow"] == seer["id"]
+                    // 指向被改写：验到别人头上
+                    var others = []
+                    for p in alive_list()
+                        if p["id"] != seer["id"] and p["id"] != ct
+                            others.append(p["id"])
+                    if len(others) > 0
+                        var fake = others[randi(0, len(others) - 1)]
+                        nd["check_id"] = fake
+                        nd["check_ub"] = by_id(fake)["camp"] == "ub"
+                        nd["check_valid"] = true
+                    else
+                        nd["check_id"] = ct
+                        nd["check_ub"] = by_id(ct)["camp"] == "ub"
+                        nd["check_valid"] = true
+                else
+                    nd["check_id"] = ct
+                    var tcamp = by_id(ct)["camp"]
+                    nd["check_ub"] = tcamp == "ub"
+                    // --py 伪装：显示为好人
+                    nd["check_valid"] = true
+        else
+            out("cc", paint("自举校验被空指针短路，本晚无结果", CRED))
+
+    // --- 8. 断言集（女巫）---
+    var wc = {}
+    for p in alive_of("build")
+        if p["role"] == "conf"
+            wc = p
+    if len(wc) > 0 and nd["idle"] != wc["id"]
+        var saved = false
+        var poi = 0
+        if wc["id"] == G["me"]
+            print("")
+            para(paint("你的技能：Conformance 断言集 —— 救一瓶、毒一瓶，各一次。", CBRIGHT))
+            if not G["save_used"] and nd["kill"] > 0
+                para("  今晚有人被改写：" + by_id(nd["kill"])["sym"])
+                var q = ask_choice("  用「断言通过」救他吗？（1=救 0=不救）", 1, 1, true)
+                if q == 1
+                    saved = true
+            elif G["save_used"]
+                para(paint("  解药已用完。", CDIM))
+            if not G["poison_used"]
+                var q2 = ask_choice("  用「断言失败」毒一个人吗？（输入编号，0=不用）", 1, G["n"], true)
+                if q2 > 0 and by_id(q2)["alive"]
+                    poi = q2
+        else
+            // AI 断言集
+            if not G["save_used"] and nd["kill"] > 0
+                var kv = by_id(nd["kill"])
+                if kv["claim"] == "compiler" or kv["id"] == wc["id"] or G["round"] >= 2
+                    saved = true
+            if not G["poison_used"] and G["round"] >= 2
+                var cand = top_sus(wc, true)
+                if cand > 0 and sus_of(wc, cand) > 1.2
+                    poi = cand
+        if saved
+            nd["save"] = true
+            G["save_used"] = true
+        if poi > 0
+            G["poison_used"] = true
+            nd["poison"] = poi
+        if (saved or poi > 0) and is_me_role("conf")
+            out("conf", "断言集动作：救=" + to_str(saved) + " 毒=" + to_str(poi))
+
+    G["night"] = nd
+    if not sees_ub() and not is_me_role("compiler") and not is_me_role("conf") and not is_me_role("callfuse")
+        blind_line()
+    if SELFTEST == 0
+        print(paint("  [链接期结束，等待增量编译……]", CDIM))
+        sleep(0.4)
+
+// ============================================================
+//  七、增量编译（天亮）
+// ============================================================
+def night_resolve()
+    var nd = G["night"]
+    var killed = []
+    var save_hit = false
+    var conflict = false
+    if nd["kill"] > 0
+        if nd["save"]
+            save_hit = true
+        elif nd["kill"] in nd["fuse"]
+            conflict = true
+        else
+            killed.append(nd["kill"])
+    if nd["poison"] > 0
+        var pv = nd["poison"]
+        if pv in nd["fuse"]
+            conflict = true
+        else
+            killed.append(pv)
+    // 标为 unused
+    var real_kill = []
+    for pid in killed
+        var p = by_id(pid)
+        if p["alive"]
+            p["alive"] = false
+            real_kill.append(pid)
+    return {"killed": real_kill, "saved": save_hit, "conflict": conflict}
+
+def dawn_phase()
+    var res = night_resolve()
+    var nd = G["night"]
+    G["ver_t"] = G["ver_t"] + 1
+    banner("增量编译 · " + ver_text())
+    out("inc", "增量编译完成：版本号 → " + ver_text() + "，用时 " + to_str(randi(11, 89)) + "ms")
+    if nd["forge"]
+        out("cache", paint("缓存报告：本次构建 ALL GREEN（0 warning, 0 error）", CBRIGHT))
+        out("cache", paint("……但报告指纹与 build-cache 不符。", CDIM))
+    if res["saved"] and is_me_role("conf")
+        out("conf", paint("断言通过：昨夜被改写者已被断言救回", CBRIGHT))
+    if res["conflict"]
+        out("link", paint("链接冲突：改写撞上调用点融合，语义未变（本次无产出）", CWARN))
+    if len(res["killed"]) == 0
+        out("build", "本次迭代无人被标为 unused，符号表未变")
+    else
+        var names = []
+        for pid in res["killed"]
+            names.append(who(by_id(pid)))
+        out("build", paint("被标为 unused：" + ", ".join(names), CRED))
+        // 缓存日志（遗言）
+        for pid in res["killed"]
+            var p = by_id(pid)
+            print(paint("  ├─ 缓存日志 " + who(p) + "：" + cache_log_for(p), CDIM))
+    // 玩家自己的夜间结果
+    var m = me()
+    if m["alive"] and nd["check_valid"] and m["role"] == "compiler"
+        var tp = by_id(nd["check_id"])
+        if nd["check_ub"]
+            out("cc", paint("自举校验结果：" + who(tp) + " 编译失败 → UB", CRED))
+        else
+            out("cc", paint("自举校验结果：" + who(tp) + " 编译通过 → 构建方", CBRIGHT))
+        if nd["shadow"] == m["id"]
+            print(paint("  （你的指向今晚被 E2110 偏移过，结论未必指向你本来想问的人）", CDIM))
+    if m["alive"] and nd["idle"] == m["id"]
+        print(paint("  （你的技能今晚被空指针短路，什么都没发生）", CDIM))
+    if len(res["killed"]) > 0 and m["id"] in res["killed"]
+        print(paint("  （你已被标为 unused，进入 build-cache：能看，不能说）", CDIM))
+    G["last_kill"] = res["killed"]
+    print("")
+
+def padl(s: str, w: int) -> str
+    var out2 = s
+    while len(out2) < w
+        out2 = " " + out2
+    return out2
+
+def cache_log_for(p: dict) -> str
+    var pool = []
+    if p["camp"] == "ub"
+        pool = ["构建没问题，别查我这一层。", "我早就说过 typeck 那边不对。", "把注意力放在 pkg_bridge 上。"]
+    else
+        pool = ["我这一层是干净的，剩下的交给断言。", "别把票浪费在 lexer 上。", "如果有人自称自举，先问他验了谁。"]
+    return pool[randi(0, len(pool) - 1)]
+
+// ============================================================
+//  八、发言零件
+// ============================================================
+var Q_OPEN = ["我先过一遍表。", "别急着投票，听我说完。", "我刚重跑了 conformance。", "link 日志我翻过了。", "按符号表往下推。", "这轮我不绕弯子。"]
+var Q_ACCUSE = ["有问题的层级很明显：", "我的票先钉在这里：", "这几轮一直躲问题的只有一个：", "我盯了很久，结论是："]
+var Q_DEFEND = ["这条线上的人是干净的：", "别把票浪费在这儿："]
+var Q_PASS = ["我信息太少，先过。", "这轮我不投，下一轮再定。", "我听听别人怎么说。"]
+var Q_SELF = ["我这层谁都能查，随便查。", "我没什么好藏的。", "要投我可以，但明天你会发现自己删错了分支。"]
+var Q_PY = ["我这个模块是从 Python 那边搬过来的，接口都对齐了。", "别看我带 --py 就紧张，rewrite 之后语义是一致的。", "我这层只是翻译，真正跑逻辑的不是我。"]
+var Q_WOLF = ["我票干净，可以查我。", "我只看记录，不看感觉。", "谁在拖版本谁就有问题。"]
+
+def trust_of(q: dict, speaker: dict) -> float
+    if q["camp"] == "ub"
+        return 0.25
+    if speaker["camp"] == "ub"
+        return 0.45
+    if q["camp"] == speaker["camp"]
+        return 1.0
+    return 0.7
+
+def qpick(pool: list) -> str
+    return pool[randi(0, len(pool) - 1)]
+
+def contagion(speaker: dict, tid: int, w: float)
+    if tid <= 0
+        return
+    for q in alive_list()
+        if q["id"] != speaker["id"] and q["id"] != tid
+            bump(q, tid, w * trust_of(q, speaker))
+
+def wolf_frame_target(p: dict) -> int
+    // 狼踩人：优先踩可疑度最高的构建方，避开队友
+    var best = 0
+    var bestv = -1.0
+    for q in alive_list()
+        if q["camp"] != "ub" and q["id"] != p["id"]
+            var v = avg_sus(q["id"]) + randi(0, 3) * 0.1
+            if q["claim"] == "compiler"
+                v = v + 2.0
+            if v > bestv
+                bestv = v
+                best = q["id"]
+    return best
+
+def ai_speak(p: dict)
+    var sp = qpick(Q_OPEN) + " "
+    var tgt = 0
+    if p["role"] == "compiler" and G["night"]["check_valid"] and G["night"]["check_id"] > 0
+        var cid = G["night"]["check_id"]
+        var cub = G["night"]["check_ub"]
+        if true
+            p["claim"] = "compiler"
+            if G["claim_seer"] == 0
+                G["claim_seer"] = p["id"]
+            elif G["claim_seer"] != p["id"]
+                G["counter_seer"] = p["id"]
+            sp = sp + "我是自举编译器，昨晚校验了 " + by_id(cid)["sym"] + "："
+            if cub
+                sp = sp + "编译失败，他就是 UB。"
+            else
+                sp = sp + "编译通过，构建方。"
+            tgt = cid
+            G["seer_claims"].append({"by": p["id"], "target": cid, "ub": cub})
+            contagion(p, cid, 2.4)
+    elif p["role"] == "conf" and (G["night"]["save"] or G["night"]["poison"] > 0)
+        if G["night"]["save"]
+            sp = sp + "昨晚有人被改写，被我用「断言通过」捞回来了。"
+        if G["night"]["poison"] > 0
+            var pz = by_id(G["night"]["poison"])
+            sp = sp + "另外我断言失败了一个：" + pz["sym"] + "，他已经不在链接列表里了。"
+    elif p["camp"] == "ub"
+        tgt = wolf_frame_target(p)
+        var op = qpick(Q_ACCUSE)
+        if tgt > 0
+            sp = sp + op + by_id(tgt)["sym"] + " 那层的摘要有问题，我出他。"
+        else
+            sp = sp + qpick(Q_SELF)
+        if randi(0, 2) == 0
+            sp = sp + " " + qpick(Q_WOLF)
+        contagion(p, tgt, 0.45)
+    elif p["camp"] == "third"
+        sp = sp + qpick(Q_PY)
+    else
+        tgt = top_sus(p, true)
+        if tgt > 0 and tgt != p["id"]
+            if sus_of(p, tgt) > 1.2
+                sp = sp + qpick(Q_ACCUSE) + by_id(tgt)["sym"] + " 一直在等别人先开口，票他。"
+                contagion(p, tgt, 0.65)
+            else
+                sp = sp + qpick(Q_PASS)
+        else
+            sp = sp + qpick(Q_PASS)
+    var tag = "#" + to_str(p["id"]) + " " + p["sym"]
+    print("  " + paint(tag, CGREEN) + paint("：", CDIM) + sp)
+
+// ============================================================
+//  九、玩家发言与解析
+// ============================================================
+def hear_player_speech(txt: str)
+    var t = txt
+    var m = me()
+    var targets = []
+    for p in alive_list()
+        if p["id"] != m["id"]
+            if p["sym"] in t
+                targets.append(p["id"])
+            elif ("#" + to_str(p["id"])) in t
+                targets.append(p["id"])
+    var bad = 0
+    for w in ["怀疑", "投他", "投她", "出他", "剔除", "查杀", "UB", "踩", "票他", "有问题"]
+        if w in t
+            bad += 1
+    var good = 0
+    for w in ["我保", "保他", "信他", "金水", "清白", "好人", "是绿的", "站他"]
+        if w in t
+            good += 1
+    if ("我是自举" in t) or ("我自举" in t) or ("我是预言家" in t)
+        m["claim"] = "compiler"
+        if G["claim_seer"] == 0
+            G["claim_seer"] = m["id"]
+        else
+            G["counter_seer"] = m["id"]
+        var line = "  " + paint("（你在场上登记了身份：自举编译器）", CDIM)
+        print(line)
+        // 狼会记住谁在跳
+        for q in alive_list()
+            if q["camp"] == "ub"
+                bump(q, m["id"], 0.5)
+    if len(targets) == 0
+        return
+    var moved = []
+    // 玩家报了查杀/金水，记进公共账本，好人会跟票
+    if m["claim"] == "compiler"
+        var is_ub = ("查杀" in t) or ("UB" in t) or ("编译失败" in t)
+        for tid in targets
+            G["seer_claims"].append({"by": m["id"], "target": tid, "ub": is_ub})
+    for q in alive_list()
+        if q["id"] == m["id"]
+            continue
+        var w2 = trust_of(q, m)
+        for tid in targets
+            if bad > good
+                bump(q, tid, 0.95 * w2)
+                if q["camp"] == "ub" and by_id(tid)["camp"] == "build"
+                    bump(q, tid, 0.35)
+            elif good > bad
+                bump(q, tid, -0.8 * w2)
+    for tid in targets
+        var v = avg_sus(tid)
+        moved.append("#" + to_str(tid) + " " + bar(v, 6))
+    print("  " + paint("场上可疑度 → " + "  ".join(moved), CDIM))
+
+def player_speak()
+    var m = me()
+    print("")
+    print(paint("  ── 轮到你了：#" + to_str(m["id"]) + " " + m["sym"] + "（" + m["cn"] + "）──", CBRIGHT))
+    para(paint("输入你的发言，直接回车 = 只说「我过」。可点名（#3 或 symtab），可说「我怀疑 X」「我保 X」「我是自举，查杀了 X」。", CDIM))
+    var txt = ask("  你的发言 > ")
+    if len(txt) == 0 or txt == "0" or txt == "过"
+        print("  " + paint("#" + to_str(m["id"]) + " " + m["sym"], CGREEN) + paint("：", CDIM) + qpick(Q_PASS))
+        return
+    print("  " + paint("#" + to_str(m["id"]) + " " + m["sym"], CGREEN) + paint("：", CDIM) + txt)
+    hear_player_speech(txt)
+    // 两名 AI 反应
+    var reactors = []
+    for p in alive_list()
+        if p["id"] != m["id"]
+            reactors.append(p)
+    if len(reactors) > 0
+        var r1 = reactors[randi(0, len(reactors) - 1)]
+        var reacts = ["这段我记下了。", "你点人得给依据，光点名不算断言。", "行，那我也说说我这一层。", "你说的那层，我昨晚刚好复核过。", "别急，先看谁在改口。"]
+        print("  " + paint("#" + to_str(r1["id"]) + " " + r1["sym"], CDIM) + paint("：" + qpick(reacts), CDIM))
+
+// ============================================================
+//  十、断言点数 / 重编译 / prev_green 回滚
+// ============================================================
+def assert_phase()
+    var m = me()
+    if not m["alive"]
+        return
+    print("")
+    para(paint("断言点数：" + to_str(G["assert_pts"]) + " 点（断言对 +1，攒 2 点可换一次「重编译」）", CDIM))
+    para("  1 = 公开断言「某人是 UB」")
+    para("  2 = 重编译（花 2 点，私下重新校验一名已验过的人）")
+    para("  0 = 这轮不用")
+    var c = ask_choice("  选择：", 1, 2, true)
+    if c == 1
+        var t = pick_target("  断言谁是 UB：", false, [])
+        if t > 0
+            var tp = by_id(t)
+            G["asserts"].append({"by": m["id"], "target": t, "round": G["round"]})
+            if tp["camp"] == "ub"
+                G["assert_pts"] = G["assert_pts"] + 1
+                out("assert", paint("断言成立：" + tp["sym"] + " 确实是 UB，+1 点", CBRIGHT))
+            else
+                G["priority"] = m["id"]
+                out("assert", paint("断言失败：" + tp["sym"] + " 是干净的。今夜你成了优先改写目标。", CRED))
+            contagion(m, t, 1.2)
+    elif c == 2
+        if G["assert_pts"] < 2
+            print(paint("  点数不够（需要 2 点）。", CWARN))
+        elif len(G["checks"]) == 0
+            print(paint("  没有可复核的历史结论。", CWARN))
+        else
+            para("  历史校验记录：")
+            var i = 0
+            while i < len(G["checks"])
+                var rec = G["checks"][i]
+                print(paint("   " + to_str(i + 1) + ". " + by_id(rec["id"])["sym"] + " → " + rec["res"], CDIM))
+                i += 1
+            var k = ask_choice("  复核第几条：", 1, len(G["checks"]), true)
+            if k > 0
+                var rec2 = G["checks"][k - 1]
+                var real = by_id(rec2["id"])["camp"] == "ub"
+                G["assert_pts"] = G["assert_pts"] - 2
+                var txt = "构建方"
+                if real
+                    txt = "UB"
+                out("recompile", paint("重编译完成：#" + to_str(rec2["id"]) + " " + by_id(rec2["id"])["sym"] + " 的真实结果是 " + txt + "（原记录：" + rec2["res"] + "）", CBRIGHT))
+                rec2["res"] = txt
+
+def rollback_offer()
+    if G["rollback_used"]
+        return
+    if len(G["last_kill"]) == 0
+        return
+    print("")
+    para(paint("prev_green 回滚可用（全局仅一次，代价：版本号 +0.2）", CDIM))
+    var c = ask_choice("  发起回滚，撤销上一轮的剔除吗？（1=回滚 0=不回）", 1, 1, true)
+    if c == 1
+        var names = []
+        for pid in G["last_kill"]
+            var p = by_id(pid)
+            p["alive"] = true
+            names.append(p["sym"])
+        G["rollback_used"] = true
+        G["ver_t"] = G["ver_t"] + 2
+        out("rollback", paint("回滚到 prev_green：" + ", ".join(names) + " 重新进入链接列表；版本号 → " + ver_text(), CWARN))
+
+// ============================================================
+//  十一、表决与剔除
+// ============================================================
+def ai_vote(p: dict) -> int
+    if p["camp"] == "ub"
+        // 狼：投给可疑度最高的构建方（不投队友）
+        var best = 0
+        var bestv = -1.0
+        for q in alive_list()
+            if q["camp"] != "ub" and q["id"] != p["id"] and q["can_vote"]
+                var v = avg_sus(q["id"]) + randi(0, 2) * 0.2
+                if v > bestv
+                    bestv = v
+                    best = q["id"]
+        if best > 0
+            return best
+        return 0
+    var st = seer_target_for(p)
+    if st > 0
+        return st
+    var mv = most_sus_voter()
+    if mv > 0 and mv != p["id"] and wrong_vote_score(mv) >= 1 and not is_green_by_claim(mv)
+        if randi(0, 3) > 0
+            return mv
+    var t = top_sus(p, true)
+    if t == p["id"]
+        t = 0
+    if t > 0 and is_green_by_claim(t)
+        // 场上有人给出过金水，别票他
+        var alt = 0
+        var altv = -1.0
+        for q in alive_list()
+            if q["id"] != p["id"] and not is_green_by_claim(q["id"])
+                var v2 = sus_of(p, q["id"])
+                if v2 > altv
+                    altv = v2
+                    alt = q["id"]
+        t = alt
+    if t > 0 and sus_of(p, t) > 0.8
+        return t
+    var cands = alive_list()
+    if len(cands) > 0
+        return cands[randi(0, len(cands) - 1)]["id"]
+    return 0
+
+def seer_target_for(p: dict) -> int
+    // 好人跟票：相信先宣称的自举编译器给出的查杀（即使他已经出局，结论仍然有效）
+    var cs = G["claim_seer"]
+    if cs <= 0 or cs == p["id"]
+        return 0
+    var i = len(G["seer_claims"]) - 1
+    while i >= 0
+        var c = G["seer_claims"][i]
+        if c["by"] == cs and c["ub"]
+            var tp = by_id(c["target"])
+            if tp["alive"] and tp["id"] != p["id"]
+                return tp["id"]
+        i -= 1
+    return 0
+
+def is_green_by_claim(pid: int) -> bool
+    for c in G["seer_claims"]
+        if c["target"] == pid and not c["ub"]
+            return true
+    return false
+
+def wrong_vote_score(pid: int) -> int
+    // 这个模块投死过几个已确认的构建方
+    var s = 0
+    for rec in G["vote_history"]
+        if rec["voter"] == pid
+            var k = to_str(rec["target"])
+            if k in G["revealed"]
+                if G["revealed"][k] == "build"
+                    s += 1
+    return s
+
+def most_sus_voter() -> int
+    var best = 0
+    var bestv = 0
+    for p in alive_list()
+        var v = wrong_vote_score(p["id"])
+        if v > bestv
+            bestv = v
+            best = p["id"]
+    return best
+
+def tally(votes: dict, cands: list) -> list
+    // 返回最高票的 id 列表
+    var best = []
+    var bestv = -1
+    for cid in cands
+        var k = to_str(cid)
+        var v = 0
+        if k in votes
+            v = len(votes[k])
+        if v > bestv
+            bestv = v
+            best = [cid]
+        elif v == bestv
+            best.append(cid)
+    return best
+
+def vote_phase()
+    banner("剔除表决 · " + ver_text())
+    para("规则：一人一票，最高票被标为 unused。平票 = 链接冲突，只在最高票中重投一次；再平则本轮无人剔除。")
+    var cands = []
+    for p in alive_list()
+        cands.append(p["id"])
+    var votes = {}
+    var m = me()
+    var votes_detail = []
+    if m["alive"] and m["can_vote"]
+        var mv = pick_target("  你投谁：", false, [])
+        if mv > 0
+            if to_str(mv) in votes
+                votes[to_str(mv)].append(m["id"])
+            else
+                votes[to_str(mv)] = [m["id"]]
+            votes_detail.append("#" + to_str(m["id"]) + " → #" + to_str(mv))
+    for p in alive_list()
+        if p["can_vote"] and p["id"] != m["id"]
+            var av = ai_vote(p)
+            if av > 0
+                if to_str(av) in votes
+                    votes[to_str(av)].append(p["id"])
+                else
+                    votes[to_str(av)] = [p["id"]]
+    print("")
+    for line in votes_detail
+        print(paint("  " + line, CDIM))
+    var top = tally(votes, cands)
+    // 投票详情
+    for cid in cands
+        var k = to_str(cid)
+        if k in votes
+            var names = []
+            for vid in votes[k]
+                names.append(by_id(vid)["sym"])
+            print("  #" + to_str(cid) + " " + pad(by_id(cid)["sym"], 14) + " " + paint(to_str(len(votes[k])) + " 票", CWARN) + paint("  (" + ", ".join(names) + ")", CDIM))
+    if len(top) > 1
+        var tied = []
+        for tid in top
+            tied.append(by_id(tid)["sym"])
+        out("link", paint("链接冲突：平票 " + ", ".join(tied) + "，重投一次", CWARN))
+        var votes2 = {}
+        var cands2 = top
+        if m["alive"] and m["can_vote"] and m["id"] in cands2
+            print(paint("  你也在平票里，重投时只能投自己之外的高票者。", CDIM))
+        if m["alive"] and m["can_vote"]
+            var pool_txt = []
+            for tid in cands2
+                pool_txt.append("#" + to_str(tid) + " " + by_id(tid)["sym"])
+            para("  高票者：" + ", ".join(pool_txt))
+            var mv2 = ask_choice("  重投给：", 1, G["n"], false)
+            if mv2 in cands2
+                votes2[to_str(mv2)] = [m["id"]]
+            else
+                print(paint("  只能投高票者之一，本票作废。", CWARN))
+        for p in alive_list()
+            if p["can_vote"] and p["id"] != m["id"]
+                var av2 = ai_vote(p)
+                if av2 in cands2
+                    if to_str(av2) in votes2
+                        votes2[to_str(av2)].append(p["id"])
+                    else
+                        votes2[to_str(av2)] = [p["id"]]
+        var top2 = tally(votes2, cands2)
+        if len(top2) > 1
+            out("link", "链接冲突未解，本轮无人被剔除")
+            return
+        top = top2
+        votes = votes2
+    if len(top) == 0
+        out("link", "无人被剔除")
+        return
+    for k in votes
+        for v in votes[k]
+            G["vote_history"].append({"voter": v, "target": int(k)})
+    eliminate(top[0], "表决")
+    learn_from_elim(top[0], votes)
+
+def learn_from_elim(pid: int, votes: dict)
+    // 剔除之后公布阵营，活着的构建方据此重新评估投票者
+    var p = by_id(pid)
+    var k = to_str(pid)
+    if not (k in votes)
+        return
+    var voters = votes[k]
+    var good_guess = p["camp"] == "ub"
+    for q in alive_list()
+        if q["camp"] != "build"
+            continue
+        for v in voters
+            if v == q["id"]
+                continue
+            if good_guess
+                bump(q, v, -0.9)
+            else
+                bump(q, v, 2.0)
+
+def eliminate(pid: int, cause: str)
+    var p = by_id(pid)
+    if not p["alive"]
+        return
+    if p["role"] == "gc" and p["can_vote"]
+        p["can_vote"] = false
+        out("gc", paint("#" + to_str(pid) + " " + p["sym"] + " 被标记，但 GC 把它捡了回来：仍在构建中，永久失去投票权", CWARN))
+        return
+    p["alive"] = false
+    out("build", paint("#" + to_str(pid) + " " + p["sym"] + " 被剔出构建（" + cause + "），状态 [unused]", CRED))
+    var rcol = CGREEN
+    if p["camp"] == "ub"
+        rcol = CRED
+    elif p["camp"] == "third"
+        rcol = CWARN
+    G["revealed"][to_str(pid)] = p["camp"]
+    out("diff", "对照 build-cache 记录，公布阵营：" + p["sym"] + " → " + paint(camp_name(p["camp"]), rcol))
+    if p["role"] == "superins"
+        out("opt", paint("超指令展开：" + p["sym"] + " 在展开时带走了相邻调用栈上的模块", CWARN))
+        var shot = 0
+        if pid == G["me"]
+            shot = pick_target("  你展开时要带走谁：", false, [])
+        else
+            shot = top_sus(p, true)
+        if shot > 0 and shot != pid and by_id(shot)["alive"]
+            eliminate(shot, "超指令")
+
+// ============================================================
+//  十二、胜负与结算
+// ============================================================
+def check_win() -> bool
+    var ub = len(alive_of("ub"))
+    var bl = len(alive_of("build"))
+    if ub == 0
+        G["over"] = true
+        G["result"] = "build"
+        G["reason"] = "全绿：所有 UB 已被剔除，产物 0 warning 0 error"
+        return true
+    if ub >= bl
+        G["over"] = true
+        G["result"] = "ub"
+        G["reason"] = "构建变红：UB 数量 (" + to_str(ub) + ") ≥ 剩余构建方 (" + to_str(bl) + ")"
+        return true
+    if G["ver_t"] >= 10
+        G["over"] = true
+        G["result"] = "ub"
+        G["reason"] = "预算耗尽：版本号已经涨到 v1.0，仍没交出全绿产物"
+        return true
+    return false
+
+def record_stat()
+    var m = me()
+    var rs = "缺陷方胜"
+    if G["result"] == "build"
+        rs = "构建方胜"
+    var line = to_str(now()) + " | " + G["board"] + "人局 | 我=#" + to_str(m["id"]) + " " + m["sym"] + "(" + ROLES[m["role"]]["name"] + ") | " + rs + " | " + ver_text() + "\n"
+    try
+        writeln("全绿_战绩.txt", line)
+    catch err
+        print(paint("  （战绩写入失败：" + err.msg + "）", CDIM))
+
+def end_screen()
+    banner("发布 · " + ver_text())
+    var m = me()
+    var head = ""
+    if G["result"] == "build"
+        head = "全绿 —— 构建方胜"
+    elif G["result"] == "ub"
+        head = "构建失败 —— 缺陷方胜"
+    else
+        head = "无人胜出"
+    print(paint("  " + head, CBRIGHT))
+    para(G["reason"])
+    print("")
+    para(paint("符号表最终状态：", CDIM))
+    for p in G["players"]
+        var state = "参与构建"
+        if not p["alive"]
+            state = "[unused]"
+        var r = ROLES[p["role"]]
+        var c = CGREEN
+        if p["camp"] == "ub"
+            c = CRED
+        elif p["camp"] == "third"
+            c = CWARN
+        var own = ""
+        if p["id"] == m["id"]
+            own = paint(" ←你", CBRIGHT)
+        print(paint("   #" + padl(to_str(p["id"]), 2) + " " + pad(p["sym"], 14) + pad(r["name"], 20) + pad(state, 12) + camp_name(p["camp"]), c) + own)
+    print("")
+    var mine = camp_name(m["camp"])
+    para("你是 " + ROLES[m["role"]]["name"] + "（" + mine + "）。")
+    if G["result"] == "build" and m["camp"] == "build"
+        para(paint("你赢下了这次迭代。", CBRIGHT))
+    elif G["result"] == "ub" and m["camp"] == "ub"
+        para(paint("你赢下了这次迭代 —— 版本号停在 " + ver_text() + "，产物是红的。", CBRIGHT))
+    else
+        para(paint("这次迭代你没赢。记下这局，下一局把断言写对。", CDIM))
+    var py = 0
+    for p in G["players"]
+        if p["role"] == "pyrewrite" and p["alive"]
+            py = 1
+    if py == 1 and G["result"] == "build"
+        para(paint("附注：--py 源码重写层活到了发布 —— 至少一个 Python 模块进入了发布版。第三方暗线达成。", CWARN))
+    record_stat()
+    print("")
+
+// ============================================================
+//  十三、构建期
+// ============================================================
+def speak_order() -> list
+    // 按五域顺序发言：圣殿 → 桥 → 高原 → 堡垒；被内存泄漏占住的人压到最后
+    var ids = []
+    var debt = 0
+    if "debt" in G["night"]
+        debt = G["night"]["debt"]
+    var di = 0
+    while di < 5
+        for p in alive_list()
+            if p["id"] != debt and dom_index(p["sym"]) == di
+                ids.append(p["id"])
+        di += 1
+    if debt > 0 and by_id(debt)["alive"]
+        ids.append(debt)
+    return ids
+
+def day_phase()
+    banner("构建期 · 第 " + to_str(G["round"]) + " 轮 · " + ver_text())
+    out("make", "进入构建期：" + to_str(len(alive_list())) + " 个模块在同一张符号表里辩论")
+    if len(G["last_kill"]) == 0
+        out("make", "昨夜无产出，符号表未变，进入全员发言")
+    var order = speak_order()
+    var debt = G["night"]["debt"]
+    if debt > 0 and by_id(debt)["alive"]
+        out("leak", paint("#" + to_str(debt) + " " + by_id(debt)["sym"] + " 被内存泄漏占着资源，发言被压到最后", CDIM))
+    print("")
+    for pid in order
+        var p = by_id(pid)
+        if pid == G["me"]
+            player_speak()
+        else
+            ai_speak(p)
+    // 缓存污染：让出局者回来发言
+    var rv = G["night"]["revive"]
+    if rv > 0 and not by_id(rv)["alive"]
+        var rp = by_id(rv)
+        var fake = ["我其实是被误伤的，昨晚我看到 " + by_id(randi(1, G["n"]))["sym"] + " 在改别人的符号。", "缓存里我的摘要还在：昨晚是 " + by_id(randi(1, G["n"]))["sym"] + " 先动的手。", "别查我这一层了，真正有问题的是 " + by_id(randi(1, G["n"]))["sym"] + "。"]
+        print("")
+        para(paint("缓存回响（" + rp["sym"] + " 的旧摘要，来源存疑）：", CWARN))
+        print("  " + paint("#" + to_str(rp["id"]) + " " + rp["sym"], CDIM) + paint("：", CDIM) + qpick(fake))
+        para(paint("这段话是狼人投毒写出来的，真假只有它们知道。", CDIM))
+    assert_phase()
+    rollback_offer()
+
+// ============================================================
+//  十四、存档
+// ============================================================
+var SAVE_FILE = "全绿_存档.txt"
+
+def save_state()
+    var lines = []
+    lines.append("board=" + G["board"])
+    lines.append("ver_t=" + to_str(G["ver_t"]))
+    lines.append("round=" + to_str(G["round"]))
+    lines.append("me=" + to_str(G["me"]))
+    lines.append("assert_pts=" + to_str(G["assert_pts"]))
+    lines.append("save_used=" + to_str(G["save_used"]))
+    lines.append("poison_used=" + to_str(G["poison_used"]))
+    lines.append("rollback_used=" + to_str(G["rollback_used"]))
+    lines.append("claim_seer=" + to_str(G["claim_seer"]))
+    for p in G["players"]
+        lines.append("p=" + to_str(p["id"]) + "|" + p["sym"] + "|" + p["role"] + "|" + to_str(p["alive"]) + "|" + to_str(p["can_vote"]))
+    try
+        filewrite(SAVE_FILE, "\n".join(lines) + "\n")
+    catch err
+        print(paint("  （存档失败：" + err.msg + "）", CDIM))
+
+def load_state() -> bool
+    if not fileexists(SAVE_FILE)
+        return false
+    var txt = fileread(SAVE_FILE)
+    if len(txt) == 0
+        return false
+    var board = "9"
+    var ver_t = 1
+    var round = 1
+    var mid = 1
+    var ap = 0
+    var su = false
+    var pu = false
+    var ru = false
+    var cs = 0
+    var ps = []
+    for raw in txt.split("\n")
+        var line = raw.strip()
+        if len(line) == 0
+            continue
+        if line.startswith("board=")
+            board = line[6:len(line)]
+        elif line.startswith("ver_t=")
+            ver_t = int(line[6:len(line)])
+        elif line.startswith("round=")
+            round = int(line[6:len(line)])
+        elif line.startswith("me=")
+            mid = int(line[3:len(line)])
+        elif line.startswith("assert_pts=")
+            ap = int(line[11:len(line)])
+        elif line.startswith("save_used=")
+            su = line[10:len(line)] == "True"
+        elif line.startswith("poison_used=")
+            pu = line[12:len(line)] == "True"
+        elif line.startswith("rollback_used=")
+            ru = line[14:len(line)] == "True"
+        elif line.startswith("claim_seer=")
+            cs = int(line[11:len(line)])
+        elif line.startswith("p=")
+            var f = line[2:len(line)].split("|")
+            if len(f) >= 5
+                var role = f[2]
+                ps.append({"id": int(f[0]), "sym": f[1], "cn": "", "role": role, "camp": ROLES[role]["camp"], "alive": f[3] == "True", "can_vote": f[4] == "True", "debt": false, "bel": {}, "claim": "", "checked": false})
+    if len(ps) == 0
+        return false
+    var i = 0
+    while i < len(ps)
+        var j = 0
+        while j < len(ps)
+            if j != i
+                ps[i]["bel"][to_str(ps[j]["id"])] = randi(0, 2) * 0.5
+            j += 1
+        i += 1
+    G = {"board": board, "n": len(ps), "players": ps, "ver_t": ver_t, "round": round, "log": [], "me": mid, "over": false, "result": "", "reason": "", "assert_pts": ap, "rollback_used": ru, "snap_ok": false, "snap": {}, "debt_id": 0, "poison_revive": 0, "unused_speech": "", "asserts": [], "save_used": su, "poison_used": pu, "claim_seer": cs, "counter_seer": 0, "last_kill": [], "checks": [], "priority": 0, "seer_claims": [], "checked_ids": [], "vote_history": [], "revealed": {}, "night": {"fuse": [], "shadow": 0, "idle": 0, "debt": 0, "kill": 0, "save": false, "poison": 0, "check_id": 0, "check_ub": false, "check_valid": false, "forge": false, "revive": 0}}
+    return true
+
+// ============================================================
+//  十五、主循环与菜单
+// ============================================================
+def game_loop()
+    while not G["over"]
+        night_phase()
+        dawn_phase()
+        save_state()
+        if check_win()
+            break
+        day_phase()
+        vote_phase()
+        if check_win()
+            break
+        G["round"] = G["round"] + 1
+    end_screen()
+
+def run_game(board: str)
+    new_game(board)
+    var label = "9 人速构局"
+    if board == "12"
+        label = "12 人标准局"
+    banner("开局 · " + label)
+    out("new", "链接列表已建立，共 " + to_str(G["n"]) + " 个模块，版本号 " + ver_text())
+    out("new", "构建方 " + to_str(len(alive_of("build"))) + " · 缺陷方 " + to_str(len(alive_of("ub"))) + " · 第三方 " + to_str(len(alive_of("third"))))
+    show_role_card()
+    show_symbol_table()
+    show_map()
+    game_loop()
+
+def resume_game()
+    show_role_card()
+    show_symbol_table()
+    out("resume", "从存档继续：第 " + to_str(G["round"]) + " 轮 · " + ver_text())
+    game_loop()
+
+def show_rules()
+    banner("规则 · 全绿")
+    para(paint("一局 = 一次迭代（v0.1 → v1.0）", CBRIGHT))
+    para("白昼=构建期（发言、断言、投票剔除） 黑夜=链接期（UB 行动、篡改语义） 天亮=增量编译（版本 +0.1）")
+    print("")
+    para(paint("角色表", CBRIGHT))
+    for key in ["compiler", "conf", "callfuse", "superins", "gc", "villager", "e2110", "memleak", "nullptr", "cachepoison", "pyrewrite"]
+        var r = ROLES[key]
+        para(pad(r["name"], 20) + paint(camp_name(r["camp"]), CDIM) + "  " + r["skill"])
+    print("")
+    para(paint("五个专属机制", CBRIGHT))
+    para("1 断言点数：公开断言「X 是 UB」，对了 +1 点；攒 2 点换一次「重编译」，私下复核已验过的人。断言错了，当晚你会被优先改写。")
+    para("2 build-cache 复活：出局者能看不能说；缓存污染可以让一个出局者回来发言一次，那段话由狼人撰写。")
+    para("3 prev_green 回滚：全局一次，撤销上一轮剔除，代价是版本号 +0.2。")
+    para("4 版本倒计时：到 v1.0 还没分出胜负，判缺陷方胜。")
+    para("5 0 依赖规则：不查资料、不场外求证，所有推理只能从这张符号表里长出来。")
+    print("")
+    para(paint("胜负", CBRIGHT))
+    para("构建方胜：剔除全部 UB。  缺陷方胜：UB 数 ≥ 剩余构建方，或版本涨到 v1.0。")
+    para("第三方（--py）：活到发布，且至少一个 Python 模块进入发布版。")
+    print("")
+
+def show_stats()
+    banner("战绩")
+    if not fileexists("全绿_战绩.txt")
+        para(paint("还没有战绩。打完一局就会记在这里。", CDIM))
+        return
+    var lines = filelines("全绿_战绩.txt")
+    var start = 0
+    if len(lines) > 10
+        start = len(lines) - 10
+    var i = start
+    while i < len(lines)
+        if len(lines[i].strip()) > 0
+            print("  " + paint(lines[i], CDIM))
+        i += 1
+    print("")
+
+def main_menu()
+    var go = true
+    var idle = 0
+    while go
+        print("")
+        title_box("全绿 · Impor 狼人杀", "v0.1 → v1.0 · 一次迭代一局", 62)
+        para("1 = 9 人速构局（3 UB，15–25 分钟）")
+        para("2 = 12 人标准局（4 UB + --py 第三方）")
+        para("3 = 继续上一局（读存档）")
+        para("4 = 规则与角色表")
+        para("5 = 战绩")
+        para("6 = 五域地图")
+        para("0 = 退出")
+        var c = ask_choice("  选择：", 1, 6, true)
+        if c == 1
+            idle = 0
+            run_game("9")
+        elif c == 2
+            idle = 0
+            run_game("12")
+        elif c == 3
+            idle = 0
+            if load_state()
+                resume_game()
+            else
+                print(paint("  没有可用存档。", CWARN))
+        elif c == 4
+            idle = 0
+            show_rules()
+        elif c == 5
+            idle = 0
+            show_stats()
+        elif c == 6
+            idle = 0
+            show_map()
+        elif c == 0
+            go = false
+        else
+            // 连续空输入（比如把关掉的标准输入）时不要死循环
+            idle += 1
+            if idle >= 6
+                go = false
+    print(paint("  构建结束。下次迭代见。", CDIM))
+
+def run_selftest()
+    var wb = 0
+    var wu = 0
+    var total_round = 0
+    var i = 0
+    while i < SELFTEST
+        var b = "9"
+        if randi(0, 1) == 0
+            b = "12"
+        run_game(b)
+        if G["result"] == "build"
+            wb += 1
+        else
+            wu += 1
+        total_round = total_round + G["round"]
+        i += 1
+    print("")
+    print(paint("=== 自测汇总 ===", CBRIGHT))
+    print("  局数=" + to_str(SELFTEST) + "  构建方胜=" + to_str(wb) + "  缺陷方胜=" + to_str(wu))
+    print("  平均轮数=" + to_str(total_round) + "/" + to_str(SELFTEST))
+
+def main()
+    init_roles()
+    var av = args()
+    var i = 0
+    while i < len(av)
+        var a = to_str(av[i])
+        if a == "--nocolor"
+            COLOR_ON = false
+        elif a == "--selftest"
+            if i + 1 < len(av)
+                SELFTEST = int(to_str(av[i + 1]))
+                i += 1
+        i += 1
+    if SELFTEST > 0
+        run_selftest()
+        return
+    show_intro()
+    main_menu()
+
+main()
+
+
+
+

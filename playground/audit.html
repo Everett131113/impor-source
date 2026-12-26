@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Impor 审计 · AI 写的代码先过一遍</title>
+<style>
+  :root{
+    --bg:#080b11; --panel:#0d121b; --panel-2:#111826; --line:#1c2532;
+    --fg:#e7edf6; --muted:#8b9ab1; --accent:#59d2c0; --accent-2:#f0b46a;
+    --err:#ff6b6b; --warn:#f0b46a; --ok:#59d2c0;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0;background:
+      radial-gradient(1200px 600px at 78% -10%, rgba(89,210,192,.10), transparent 60%),
+      radial-gradient(900px 500px at -10% 110%, rgba(240,180,106,.08), transparent 60%),
+      var(--bg);
+    color:var(--fg);
+    font:15px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans SC",system-ui,sans-serif;
+    min-height:100vh;
+  }
+  header{
+    display:flex;align-items:center;gap:14px;flex-wrap:wrap;
+    padding:14px 22px;border-bottom:1px solid var(--line);
+    background:rgba(8,11,17,.72);backdrop-filter:blur(10px);position:sticky;top:0;z-index:5;
+  }
+  .brand{display:flex;align-items:center;gap:10px;font-weight:700}
+  .dot{width:10px;height:10px;border-radius:3px;background:linear-gradient(140deg,var(--accent),#2f7f76)}
+  header .sp{flex:1}
+  a{color:var(--accent);text-decoration:none}
+  a:hover{text-decoration:underline}
+  .tag{font-size:12px;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:2px 10px}
+
+  .lead{max-width:1500px;margin:0 auto;padding:22px 22px 0}
+  .lead h1{font-size:22px;margin:0 0 6px;letter-spacing:.01em}
+  .lead p{margin:0;color:var(--muted);max-width:78ch}
+  .lead b{color:var(--fg);font-weight:600}
+
+  main{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,.95fr);gap:16px;padding:18px 22px 30px;max-width:1500px;margin:0 auto}
+  @media (max-width:980px){main{grid-template-columns:1fr}}
+
+  .pane{background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden;display:flex;flex-direction:column;min-height:0}
+  .pane-head{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--line);background:var(--panel-2)}
+  .pane-head .name{font-size:13px;color:var(--muted);font-family:ui-monospace,Consolas,monospace}
+  .pane-head .sp{flex:1}
+
+  .chips{display:flex;gap:6px;flex-wrap:wrap;padding:10px 14px;border-bottom:1px solid var(--line)}
+  .chip{font:inherit;font-size:12.5px;color:var(--muted);background:transparent;border:1px solid var(--line);border-radius:999px;padding:4px 11px;cursor:pointer;transition:.16s}
+  .chip:hover{color:var(--fg);border-color:#2b3a4d}
+  .chip.on{color:#06231f;background:var(--accent);border-color:var(--accent);font-weight:600}
+
+  textarea{
+    flex:1;min-height:380px;width:100%;resize:none;border:0;outline:none;background:transparent;
+    color:var(--fg);padding:16px 18px;font:14px/1.7 ui-monospace,"Cascadia Code",Consolas,monospace;
+    tab-size:4;white-space:pre;overflow:auto;
+  }
+
+  .bar{display:flex;align-items:center;gap:10px;padding:10px 14px;border-top:1px solid var(--line);background:var(--panel-2)}
+  .btn{font:inherit;font-size:13px;border-radius:9px;padding:7px 14px;cursor:pointer;border:1px solid var(--line);background:#16202f;color:var(--fg)}
+  .btn:hover{border-color:#2b3a4d}
+  .btn.primary{background:var(--accent);border-color:var(--accent);color:#06231f;font-weight:650}
+  .bar .hint{font-size:12px;color:var(--muted)}
+
+  #report{padding:14px;overflow:auto;max-height:640px}
+  .verdict{display:flex;align-items:center;gap:10px;padding:11px 13px;border-radius:11px;border:1px solid var(--line);margin-bottom:12px;font-size:13.5px}
+  .verdict.ok{border-color:rgba(89,210,192,.45);background:rgba(89,210,192,.08)}
+  .verdict.bad{border-color:rgba(255,107,107,.4);background:rgba(255,107,107,.07)}
+  .verdict .big{font-weight:700;font-size:15px}
+
+  .diag{border:1px solid var(--line);border-radius:11px;padding:12px 13px;margin-bottom:10px;background:var(--panel-2)}
+  .diag .top{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px}
+  .pill{font-size:11px;letter-spacing:.02em;border-radius:6px;padding:2px 7px;border:1px solid}
+  .pill.err{color:var(--err);border-color:rgba(255,107,107,.45);background:rgba(255,107,107,.08)}
+  .pill.warn{color:var(--warn);border-color:rgba(240,180,106,.45);background:rgba(240,180,106,.08)}
+  .pill.line{color:var(--muted);border-color:var(--line)}
+  .diag .msg{font-size:14px;margin:2px 0 8px}
+  .row{font-size:13px;color:var(--muted);margin:5px 0;padding-left:2px}
+  .row b{color:#c3d2e6;font-weight:600}
+  .row .k{display:inline-block;min-width:4.2em;color:#7f8ea5}
+
+  output{display:block;white-space:pre-wrap;font:13px/1.6 ui-monospace,Consolas,monospace;color:#cfe6e1;background:#0a1420;border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-top:12px;min-height:2.4em}
+  details{margin-top:12px}
+  summary{cursor:pointer;font-size:13px;color:var(--muted)}
+  pre{margin:8px 0 0;padding:10px 12px;background:#0a1420;border:1px solid var(--line);border-radius:10px;overflow:auto;font:12.5px/1.55 ui-monospace,Consolas,monospace;color:#b9cbde}
+  .foot{max-width:1500px;margin:0 auto;padding:0 22px 34px;color:var(--muted);font-size:13px}
+  .foot code{color:#c3d2e6}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="dot"></span>Impor</div>
+  <span class="tag">审计层</span>
+  <div class="sp"></div>
+  <a href="./live.html">在线运行器</a>
+  <a href="./index.html">Playground</a>
+  <a href="../">官网</a>
+</header>
+
+<div class="lead">
+  <h1>AI 写出来的代码，先审计，再运行</h1>
+  <p>模型给的代码最常见的失败不是语法错，而是<b>边界靠猜</b>：跑一次正好没踩到，上真实数据就崩。这一页做的事是：静态体检 + 运行时契约，把每一次失败变成一条<b>宿主能直接读</b>的诊断——错在哪一行、为什么错、怎么改、依据是什么。</p>
+</div>
+
+<main>
+  <section class="pane">
+    <div class="pane-head"><span class="name">ai_output.impor</span><div class="sp"></div><span class="tag" id="meta">待审计</span></div>
+    <div class="chips" id="chips"></div>
+    <textarea id="src" spellcheck="false"></textarea>
+    <div class="bar">
+      <button class="btn primary" id="go">审计并执行</button>
+      <span class="hint">Ctrl / ⌘ + Enter</span>
+    </div>
+  </section>
+
+  <section class="pane">
+    <div class="pane-head"><span class="name">审计报告</span><div class="sp"></div><span class="tag" id="count">—</span></div>
+    <div id="report">
+      <div class="verdict"><span class="big">还没跑</span></div>
+    </div>
+  </section>
+</main>
+
+<div class="foot">
+  <p>诊断字段固定为 <code>level / code / line / message / why / fix / doc</code>。宿主只需要读 <code>code</code> 和 <code>line</code> 就能决定放行还是退回；把整份 JSON 贴回给模型，它自己就能改。</p>
+</div>
+
+<script src="./impor.js"></script>
+<script src="./audit.js"></script>
+<script>
+(function () {
+  var SAMPLES = [
+    ['拼错名字', 'var total = 0\nvar count = 5\nfor i in range(1, count + 1)\n    total = total + i\nprint("合计：" + tolal)\n'],
+    ['参数少一个', 'def rect_area(w, h)\n    return w * h\n\nvar w = 4\nvar h = 6\nprint(rect_area(w))\n'],
+    ['除零', 'var hits = 10\nvar days = 0\nprint("日均：" + (hits / days))\n'],
+    ['下标越界', 'var xs = [3, 1, 4]\nvar i = 0\nvar sum = 0\nwhile i <= len(xs)\n    sum = sum + xs[i]\n    i = i + 1\nprint(sum)\n'],
+    ['死循环', 'var i = 0\nwhile true\n    print("还在跑")\n'],
+    ['全对（对照）', 'def fib(n)\n    if n < 2\n        return n\n    return fib(n - 1) + fib(n - 2)\n\nprint("fib(12) = " + fib(12))\n']
+  ];
+
+  var src = document.getElementById('src');
+  var report = document.getElementById('report');
+  var chips = document.getElementById('chips');
+  var countTag = document.getElementById('count');
+  var meta = document.getElementById('meta');
+  var active = 0;
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>]/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c];
+    });
+  }
+
+  SAMPLES.forEach(function (s, i) {
+    var b = document.createElement('button');
+    b.className = 'chip' + (i === 0 ? ' on' : '');
+    b.textContent = s[0];
+    b.onclick = function () {
+      active = i;
+      Array.prototype.forEach.call(chips.children, function (c) { c.classList.remove('on'); });
+      b.classList.add('on');
+      src.value = s[1];
+      run();
+    };
+    chips.appendChild(b);
+  });
+
+  function run() {
+    var t0 = performance.now();
+    var r = ImporAudit.analyze(src.value);
+    var ms = performance.now() - t0;
+
+    var html = '';
+    if (r.ok) {
+      html += '<div class="verdict ok"><span class="big">通过</span><span>没有拦截项，代码可以放行</span></div>';
+    } else {
+      var n = r.diagnostics.filter(function (d) { return d.level === 'error'; }).length;
+      html += '<div class="verdict bad"><span class="big">拦下 ' + n + ' 条</span><span>红色是错误（必须改），橙色是风险（需要人确认）</span></div>';
+    }
+
+    if (r.diagnostics.length === 0) {
+      html += '<div class="row" style="padding:2px 4px">审计没发现需要拦的地方：静态没有未定义名字，执行没有报错。</div>';
+    }
+
+    r.diagnostics.forEach(function (d) {
+      html += '<div class="diag">' +
+        '<div class="top"><span class="pill ' + (d.level === 'error' ? 'err' : 'warn') + '">' + (d.level === 'error' ? '错误' : '风险') + '</span>' +
+        '<span class="pill line">第 ' + d.line + ' 行</span>' +
+        '<span class="pill line">' + esc(d.code) + '</span></div>' +
+        '<div class="msg">' + esc(d.message) + '</div>' +
+        (d.why ? '<div class="row"><span class="k">为什么</span>' + esc(d.why) + '</div>' : '') +
+        (d.fix ? '<div class="row"><span class="k">怎么改</span>' + esc(d.fix) + '</div>' : '') +
+        (d.doc ? '<div class="row"><span class="k">依据</span>' + esc(d.doc) + '</div>' : '') +
+        '</div>';
+    });
+
+    html += '<div class="row" style="margin-top:12px">执行输出</div>';
+    html += '<output>' + (r.output ? esc(r.output) : '<span style="color:#5b6b80">（没有输出）</span>') + '</output>';
+
+    var json = JSON.stringify({
+      tool: r.tool, version: r.version, ok: r.ok, ran: r.ran,
+      diagnostics: r.diagnostics, output: r.output
+    }, null, 2);
+    html += '<details><summary>宿主收到的 JSON（可以整份贴回给模型）</summary><pre>' + esc(json) + '</pre></details>';
+
+    report.innerHTML = html;
+    var errs = r.diagnostics.filter(function (d) { return d.level === 'error'; }).length;
+    countTag.textContent = errs ? errs + ' 条错误' : (r.diagnostics.length ? '仅风险' : '干净');
+    meta.textContent = '用时 ' + ms.toFixed(1) + ' ms';
+  }
+
+  document.getElementById('go').onclick = run;
+  src.addEventListener('keydown', function (e) {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); run(); }
+  });
+
+  src.value = SAMPLES[0][1];
+  run();
+})();
+</script>
+</body>
+</html>

@@ -3338,6 +3338,9 @@ ImpFunc *imp_compile_set(const char *src, size_t len, char *err, size_t errcap, 
     imp_emit_u16(&top->chunk, 0, C->lx.line);
     imp_emit(&top->chunk, OP_RET, C->lx.line);
     top->nlocals = (uint16_t)C->fs.maxlocals;
+    /* 字节码收齐了：把 LOAD_GLOBAL/INT/ADD/STORE_GLOBAL 这类定式合成超指令。
+     * 只改操作码字节，长度不变，跳转偏移无需重算。 */
+    if (!C->failed && !C->lx.failed) imp_chunk_superopt_deep(top);
 
     if (C->failed || C->lx.failed || (set && set->n > 0)) {
         if (err && errcap) snprintf(err, errcap, "%s", C->failed ? C->err : C->lx.err);

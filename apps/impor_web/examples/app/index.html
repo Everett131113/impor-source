@@ -1,0 +1,2799 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Impor 前端 · 组件 / 状态 / 路由</title>
+<style>
+:root{
+  --bg:#0e1014; --panel:#151922; --panel2:#1a1f2a; --line:#232a36; --txt:#e9edf5;
+  --dim:#8b95a7; --acc:#5b8cff; --ok:#35d07f; --warn:#ffb648; --err:#ff6b7d;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{background:var(--bg);color:var(--txt);font:15px/1.6 "Segoe UI","Microsoft YaHei",system-ui,sans-serif;
+  -webkit-font-smoothing:antialiased}
+a{color:inherit;text-decoration:none}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
+
+#impor-errors{display:none;position:fixed;left:0;right:0;top:0;z-index:99;
+  margin:0;padding:16px 20px;background:#2a1518;border-bottom:1px solid #5c2530;
+  color:#ffb3bd;white-space:pre-wrap;font:13px/1.6 ui-monospace,Consolas,monospace;
+  max-height:46vh;overflow:auto}
+#impor-errors b{color:#ff8494}
+
+#impor-console{display:none}
+#impor-console.has{margin:24px auto 40px;max-width:1080px;padding:14px 18px;border:1px dashed var(--line);
+  border-radius:12px;font:12.5px/1.55 ui-monospace,Consolas,monospace;color:var(--dim);
+  white-space:pre-wrap;max-height:160px;overflow:auto}
+#impor-console .ln::before{content:"› ";color:var(--acc)}
+</style>
+
+</head>
+<body>
+<div id="impor-errors"></div>
+<style>
+/* body.html —— 这个应用的样式和外壳（组件在 ui.impor 里拼标签，样式在这里） */
+.top{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:22px;
+  padding:14px 26px;background:rgba(14,16,20,.86);backdrop-filter:blur(10px);
+  border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:9px;font-weight:700;letter-spacing:.3px}
+.brand .mark{width:22px;height:22px;border-radius:7px;background:linear-gradient(135deg,#5b8cff,#35d07f);
+  box-shadow:0 0 18px rgba(91,140,255,.45)}
+.brand .v{font:11px/1 ui-monospace,Consolas,monospace;color:var(--dim);border:1px solid var(--line);
+  border-radius:999px;padding:3px 8px}
+.nav{display:flex;gap:6px;margin-left:6px}
+.nav a{padding:7px 14px;border-radius:10px;color:var(--dim);font-size:14px;transition:.15s}
+.nav a:hover{color:var(--txt);background:var(--panel2)}
+.nav a.on{color:#fff;background:#243052;box-shadow:inset 0 0 0 1px #33477d}
+.top .right{margin-left:auto;font:12px/1 ui-monospace,Consolas,monospace;color:#5f6878}
+
+.page{max-width:1080px;margin:0 auto;padding:34px 26px 90px;animation:in .28s ease both}
+@keyframes in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.head h1{margin:0 0 6px;font-size:27px;letter-spacing:.2px}
+.head .sub{margin:0 0 22px;color:var(--dim);font-size:14px}
+
+.toolbar{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:14px}
+.inp{background:var(--panel);border:1px solid var(--line);border-radius:11px;color:var(--txt);
+  padding:10px 13px;font:14px/1.4 inherit;outline:none;min-width:220px;transition:.15s}
+.inp:focus{border-color:#3d5da8;box-shadow:0 0 0 3px rgba(91,140,255,.14)}
+.stat{font:12.5px/1 ui-monospace,Consolas,monospace;color:var(--dim);
+  border:1px solid var(--line);border-radius:999px;padding:6px 11px;background:var(--panel)}
+.stat.ms{margin-left:auto;color:var(--acc);border-color:#2c3c66;background:#161d2e}
+
+.rows{border:1px solid var(--line);border-radius:14px;overflow:auto;max-height:58vh;background:var(--panel)}
+.row{display:grid;grid-template-columns:64px 1fr 84px 78px;align-items:center;gap:10px;
+  padding:9px 16px;border-bottom:1px solid #1d232e;font-size:14px}
+.row:last-child{border-bottom:0}
+.row:nth-child(even){background:#141821}
+.rid{font:12px/1 ui-monospace,Consolas,monospace;color:#5f6878}
+.rtext{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row.done .rtext{color:#5f6878;text-decoration:line-through}
+.tag{font-size:11px;letter-spacing:.3px;color:var(--warn);border:1px solid #4a3a1c;background:#241d10;
+  border-radius:999px;padding:2px 9px;justify-self:start}
+.tag.ok{color:var(--ok);border-color:#1e4534;background:#0f2119}
+.mini{font-size:12px;color:var(--dim);border:1px solid var(--line);border-radius:8px;padding:4px 10px;
+  transition:.15s;justify-self:end}
+.mini:hover{color:var(--txt);border-color:#3d5da8;background:#1c2436}
+
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:20px 22px}
+.card h2{margin:0 0 6px;font-size:16px}
+.card .dim{color:var(--dim);font-size:13.5px;margin:0 0 16px}
+.counter{display:flex;align-items:center;gap:16px}
+.num{font:600 34px/1 ui-monospace,Consolas,monospace;color:#fff;min-width:64px;text-align:center}
+.btn{background:#2b3f77;color:#fff;border-radius:10px;padding:9px 16px;font-size:14px;
+  box-shadow:inset 0 0 0 1px #3d5da8;transition:.15s}
+.btn:hover{background:#345091}
+.btn.ghost{background:var(--panel2);box-shadow:inset 0 0 0 1px var(--line);color:var(--dim)}
+.btn.ghost:hover{color:var(--txt)}
+.echo{margin:14px 0 0;padding:11px 13px;border-radius:10px;background:#121722;
+  border:1px dashed #2b3547;font-size:14px;min-height:44px}
+.pill{display:inline-block;font-size:11.5px;color:var(--acc);border:1px solid #2c3c66;
+  background:#161d2e;border-radius:999px;padding:3px 10px;margin:0 6px 8px 0}
+.pill.ok{color:var(--ok);border-color:#1e4534;background:#0f2119}
+.pill.warn{color:var(--warn);border-color:#4a3a1c;background:#241d10}
+.kv{display:grid;grid-template-columns:150px 1fr;gap:6px 16px;font-size:13.5px;margin:14px 0 0}
+.kv b{font-weight:600;color:var(--dim);font:12px/1.7 ui-monospace,Consolas,monospace}
+.kv span{color:var(--txt)}
+.code{background:#0c0f14;border:1px solid var(--line);border-radius:10px;padding:12px 14px;
+  font:12.5px/1.6 ui-monospace,Consolas,monospace;color:#b9c4d8;overflow:auto;white-space:pre}
+.route-miss{padding:40px;text-align:center;color:var(--dim)}
+.foot{max-width:1080px;margin:0 auto;padding:0 26px 40px;color:#4d5566;
+  font:12px/1.6 ui-monospace,Consolas,monospace}
+</style>
+
+<div id="app"></div>
+
+<div id="impor-console"></div>
+
+<script type="text/impor" id="impor-src">//@@file pkg:webkit
+def html_escape(s) {
+    var t = to_str(s)
+    var out = strreplace(t, "&", "&amp;")
+    set out = strreplace(out, "<", "&lt;")
+    set out = strreplace(out, ">", "&gt;")
+    set out = strreplace(out, "\"", "&quot;")
+    set out = strreplace(out, "'", "&#39;")
+    return out
+}
+
+def attr_escape(s) {
+    var t = to_str(s)
+    var out = strreplace(t, "&", "&amp;")
+    set out = strreplace(out, "<", "&lt;")
+    set out = strreplace(out, ">", "&gt;")
+    set out = strreplace(out, "\"", "&quot;")
+    set out = strreplace(out, "'", "&#39;")
+    set out = strreplace(out, "`", "&#96;")
+    set out = strreplace(out, "\n", "&#10;")
+    return out
+}
+
+def hexval(c) {
+    var o = ord(c)
+    if o >= 48 and o <= 57 {
+        return o - 48
+    } elif o >= 65 and o <= 70 {
+        return o - 55
+    } elif o >= 97 and o <= 102 {
+        return o - 87
+    }
+    return - 1
+}
+
+def pct_byte(s, pos) {
+    var h1 = hexval(s[pos + 1])
+    var h2 = hexval(s[pos + 2])
+    if h1 < 0 or h2 < 0 {
+        return - 1
+    }
+    return h1 * 16 + h2
+}
+
+def url_decode(s) {
+    var out = ""
+    var i = 0
+    var n = len(s)
+    while i < n {
+        var ch = s[i]
+        if ch == "+" {
+            set out = out + " "
+            set i = i + 1
+        } elif ch == "%" and i + 2 < n {
+            var b1 = pct_byte(s, i)
+            if b1 < 0 {
+                set out = out + ch
+                set i = i + 1
+            } elif b1 < 192 {
+                set out = out + chr(b1)
+                set i = i + 3
+            } elif b1 < 224 and i + 5 < n and s[i + 3] == "%" {
+                var b2 = pct_byte(s, i + 3)
+                set out = out + chr((b1 % 32) * 64 + b2 % 64)
+                set i = i + 6
+            } elif b1 < 240 and i + 8 < n and s[i + 3] == "%" and s[i + 6] == "%" {
+                var b2 = pct_byte(s, i + 3)
+                var b3 = pct_byte(s, i + 6)
+                set out = out + chr((b1 % 16) * 4096 + (b2 % 64) * 64 + b3 % 64)
+                set i = i + 9
+            } elif b1 < 248 and i + 11 < n and s[i + 3] == "%" and s[i + 6] == "%" and s[i + 9] == "%" {
+                var b2 = pct_byte(s, i + 3)
+                var b3 = pct_byte(s, i + 6)
+                var b4 = pct_byte(s, i + 9)
+                set out = out + chr((b1 % 8) * 262144 + (b2 % 64) * 4096 + (b3 % 64) * 64 + b4 % 64)
+                set i = i + 12
+            } else {
+                set out = out + ch
+                set i = i + 1
+            }
+        } else {
+            set out = out + ch
+            set i = i + 1
+        }
+    }
+    return out
+}
+
+def query_parse(qs) {
+    var out = {}
+    var key = ""
+    var val = ""
+    var in_val = false
+    var i = 0
+    var n = len(qs)
+    while i <= n {
+        var at_end = i == n
+        var ch = "&"
+        if not at_end {
+            set ch = qs[i]
+        }
+        if at_end or ch == "&" {
+            var dk = url_decode(key)
+            var dv = url_decode(val)
+            if len(dk) > 0 {
+                out[dk] = dv
+            }
+            set key = ""
+            set val = ""
+            set in_val = false
+        } elif ch == "=" and not in_val {
+            set in_val = true
+        } else {
+            if in_val {
+                set val = val + ch
+            } else {
+                set key = key + ch
+            }
+        }
+        set i = i + 1
+    }
+    return out
+}
+
+def mime_of(path) {
+    var p = ""
+    var i = 0
+    while i < len(path) {
+        var c = ord(path[i])
+        if c >= 65 and c <= 90 {
+            set p = p + chr(c + 32)
+        } else {
+            set p = p + path[i]
+        }
+        set i = i + 1
+    }
+    var dot = - 1
+    var j = 0
+    while j < len(p) {
+        if p[j] == "." {
+            set dot = j
+        }
+        set j = j + 1
+    }
+    if dot < 0 {
+        return "application/octet-stream"
+    }
+    var ext = ""
+    var k = dot + 1
+    while k < len(p) {
+        set ext = ext + p[k]
+        set k = k + 1
+    }
+    var table = {
+        "html": "text/html; charset=utf-8",
+        "htm": "text/html; charset=utf-8",
+        "css": "text/css; charset=utf-8",
+        "js": "application/javascript; charset=utf-8",
+        "mjs": "application/javascript; charset=utf-8",
+        "json": "application/json; charset=utf-8",
+        "impor": "text/plain; charset=utf-8",
+        "txt": "text/plain; charset=utf-8",
+        "md": "text/plain; charset=utf-8",
+        "svg": "image/svg+xml",
+        "png": "image/png",
+        "jpg": "image/jpeg",
+        "jpeg": "image/jpeg",
+        "wasm": "application/wasm",
+        "ico": "image/x-icon"
+    }
+    if ext in table {
+        return table[ext]
+    }
+    return "application/octet-stream"
+}
+
+def status_text(code) {
+    if code == 200 {
+        return "OK"
+    }
+    if code == 204 {
+        return "No Content"
+    }
+    if code == 301 {
+        return "Moved Permanently"
+    }
+    if code == 302 {
+        return "Found"
+    }
+    if code == 304 {
+        return "Not Modified"
+    }
+    if code == 400 {
+        return "Bad Request"
+    }
+    if code == 404 {
+        return "Not Found"
+    }
+    if code == 405 {
+        return "Method Not Allowed"
+    }
+    if code == 500 {
+        return "Internal Server Error"
+    }
+    return "Unknown"
+}
+
+export html_escape
+export attr_escape
+export url_decode
+export query_parse
+export mime_of
+export status_text
+
+// 说明（放在文件末尾，原因见下）
+// 这个文件内部刻意不写行注释：Impor 5.17.0 native 后端在「模块文件含内部行注释」时，
+// 会把调用点重写成 imx_<模块>_<函数>、但定义处不加前缀，编译报 E1008。
+// 复现：任意可被 import 的模块，只要函数之间插入 // 注释行，调用即失败；删掉注释即恢复。
+// 因此本包所有说明文字集中在末尾与 README，函数体之间保持纯代码。
+//@@file state.impor
+// state.impor —— 这个应用的状态全在这里
+//
+// 一条硬规矩：cell(...) 只能在顶层建一次。
+// 如果写进页面函数里，每次重渲染都会重新建一个，状态就归零了。
+
+def make_items(n) {
+    var out = []
+    var i = 0
+    while i < n {
+        arrappend(out, dict("id", i + 1, "text", "任务 " + str(i + 1), "done", false))
+        set i = i + 1
+    }
+    return out
+}
+
+var TOTAL = 1000
+
+var items = cell(make_items(TOTAL))
+var q = cell("")
+var tick = cell(0)
+var who = cell("")
+var last_ms = cell(0.0)
+var last_op = cell("首屏")
+var last_ops = cell(0)
+
+def visible() {
+    var kw = lower(trim(val(q)))
+    var every = val(items)
+    if kw == "" {
+        return every
+    }
+    return filter(lambda it: strfind(lower(it["text"]), kw) >= 0, every)
+}
+
+def count_done(xs) {
+    var c = 0
+    for it in xs {
+        if it["done"] {
+            set c = c + 1
+        }
+    }
+    return c
+}
+
+def toggle(id) {
+    var out = []
+    for it in val(items) {
+        if it["id"] == id {
+            arrappend(out, dict("id", it["id"], "text", it["text"], "done", not it["done"]))
+        } else {
+            arrappend(out, it)
+        }
+    }
+    put(items, out)
+}
+
+def reload_all() {
+    put(items, make_items(TOTAL))
+    put(q, "")
+}
+
+def mark(label, t0) {
+    put(last_ms, round((clock() - t0) * 1000, 1))
+    put(last_ops, ops_total())
+    put(last_op, label)
+}
+
+// 量一次「状态改完 → 画面改完」的耗时，顺便数清楚动了几次 DOM
+def timed(label, fn) {
+    var t0 = clock()
+    ops_reset()
+    fn()
+    after_render(lambda x: mark(label, t0))
+}
+//@@file ui.impor
+// ui.impor —— 组件库：参数进、节点出，都是普通函数
+// 想在别处复用，就把文件加进 manifest.json 的 srcs 里
+
+def nav_bar() {
+    var path = here()
+    var links = [["/", "列表"], ["/demo", "组件"], ["/about", "说明"]]
+    var nodes = []
+    for pair in links {
+        var cls = "nav-a"
+        if path == pair[0] {
+            set cls = "nav-a on"
+        }
+        arrappend(nodes, h("a", {"class": cls, "href": "#" + pair[0]}, [txt(pair[1])]))
+    }
+    return h("header", {"class": "top"}, [
+        h("div", {"class": "brand"}, [
+            h("div", {"class": "mark"}, []),
+            txt("Impor"),
+            h("span", {"class": "v"}, [txt("web")])
+        ]),
+        h("nav", {"class": "nav"}, nodes),
+        h("div", {"class": "right"}, [txt("组件 · 状态 · 路由 · 0 依赖")])
+    ])
+}
+
+def shell(inner) {
+    return h("div", {"class": "app"}, [nav_bar(), inner])
+}
+
+def card(title, kids) {
+    return h("section", {"class": "card"}, [
+        h("h2", {}, [txt(title)]),
+        h("div", {"class": "dim"}, []),
+        kids
+    ])
+}
+
+def btn(label, on_click, cls) {
+    var c = "btn"
+    if cls != "" {
+        set c = "btn " + cls
+    }
+    return h("button", {"class": c, "onclick": on_click}, [txt(label)])
+}
+
+def pill(s, tone) {
+    return h("span", {"class": "pill " + tone}, [txt(s)])
+}
+
+def page_head(title, sub) {
+    return h("div", {"class": "head"}, [
+        h("h1", {}, [txt(title)]),
+        h("p", {"class": "sub"}, [txt(sub)])
+    ])
+}
+
+def row_item(it) {
+    var cls = "row"
+    var kids = []
+    if it["done"] {
+        set cls = "row done"
+    }
+    arrappend(kids, h("span", {"class": "rid"}, [txt(it["id"])]))
+    arrappend(kids, h("span", {"class": "rtext"}, [txt(it["text"])]))
+    if it["done"] {
+        arrappend(kids, h("span", {"class": "tag ok"}, [txt("完成")]))
+    } else {
+        arrappend(kids, h("span", {"class": "tag"}, [txt("未完成")]))
+    }
+    arrappend(kids, h("button", {
+        "class": "mini",
+        "onclick": lambda e: timed("切换一行", lambda y: toggle(it["id"]))
+    }, [txt("切换")]))
+    return h("div", {"class": cls, "key": it["id"]}, kids)
+}
+//@@file pages.impor
+// pages.impor —— 三个页面，每个页面就是一个返回节点的函数
+
+def echo_text() {
+    var n = trim(val(who))
+    if n == "" {
+        return "你好，陌生人。"
+    }
+    return "你好，" + n + "！这段不是拼 innerHTML，是重渲染出来的。"
+}
+
+def page_list() {
+    var xs = visible()
+    var total = len(val(items))
+    var shown = len(xs)
+    var done = count_done(val(items))
+    var rows = each(xs, lambda it: row_item(it), lambda it: it["id"])
+
+    return shell(h("div", {"class": "page"}, [
+        page_head("1000 行，改一行只动一行", "搜索、勾选、重置都写在 Impor 里；DOM 由运行时按 key 做最小改动。"),
+        h("div", {"class": "toolbar"}, [
+            h("input", merge(field(q), {
+                "class": "inp",
+                "placeholder": "按编号搜，例如 77",
+                "oninput": lambda e: timed("筛选", lambda y: put(q, e.target.value))
+            }), []),
+            h("span", {"class": "stat"}, [txt("共 " + str(total) + " · 筛出 " + str(shown) + " · 完成 " + str(done))]),
+            btn("重置", lambda e: timed("重置 1000 行", lambda y: reload_all()), "ghost"),
+            h("span", {"class": "stat ms"}, [txt(val(last_op) + " · " + str(val(last_ms)) + " ms · DOM " + str(val(last_ops)) + " 次")])
+        ]),
+        h("div", {"class": "rows"}, rows)
+    ]))
+}
+
+def page_demo() {
+    return shell(h("div", {"class": "page"}, [
+        page_head("组件、状态、双向绑定", "全部是普通函数和普通字典，没有装饰器、没有编译期魔法。"),
+        h("div", {"class": "grid"}, [
+            card("状态驱动", [
+                h("p", {"class": "dim"}, [txt("点一下只改一个 cell，界面自己跟上，没写一行 DOM 代码。")]),
+                h("div", {"class": "counter"}, [
+                    btn("-", lambda e: put(tick, val(tick) - 1), "ghost"),
+                    h("span", {"class": "num"}, [txt(val(tick))]),
+                    btn("+", lambda e: put(tick, val(tick) + 1), "")
+                ])
+            ]),
+            card("双向绑定", [
+                h("p", {"class": "dim"}, [txt("field(cell) 绑输入框，value 和 oninput 都不用自己接。")]),
+                h("input", merge({"class": "inp", "placeholder": "写个名字"}, field(who)), []),
+                h("p", {"class": "echo"}, [txt(echo_text())])
+            ]),
+            card("组件就是函数", [
+                h("p", {"class": "dim"}, [txt("按钮、卡片、标签都是普通函数，传参就出新节点。")]),
+                h("div", {}, [
+                    pill("普通函数", "ok"),
+                    pill("没引框架", ""),
+                    pill("0 依赖", "warn")
+                ]),
+                h("div", {"style": {"margin-top": "14px"}}, [
+                    btn("去列表页", lambda e: go("/"), ""),
+                    txt(" "),
+                    btn("去说明", lambda e: go("/about"), "ghost")
+                ])
+            ])
+        ])
+    ]))
+}
+
+def page_about() {
+    var kv1 = [
+        h("b", {}, [txt("编译器")]), h("span", {}, [txt("compiler/imporc.js，词法 + 语法 + 代码生成全自己写")]),
+        h("b", {}, [txt("运行时")]), h("span", {}, [txt("rt/impor_rt.js，Impor 的语义 + 这套组件层")]),
+        h("b", {}, [txt("产物")]), h("span", {}, [txt("一个 HTML 文件，双击就跑，不用服务器")]),
+        h("b", {}, [txt("依赖")]), h("span", {}, [txt("0 个。没有 Node、没有 npm、没有第三方包")])
+    ]
+    var kv2 = [
+        h("b", {}, [txt("cell")]), h("span", {}, [txt("状态单元，put 之后自动重渲染")]),
+        h("b", {}, [txt("h / txt")]), h("span", {}, [txt("建节点。h(标签, 属性, 子节点)")]),
+        h("b", {}, [txt("each")]), h("span", {}, [txt("列表渲染，第三个参数给 key")]),
+        h("b", {}, [txt("mount_app")]), h("span", {}, [txt("挂载。第二个参数给路由表就是多页面")])
+    ]
+
+    return shell(h("div", {"class": "page"}, [
+        page_head("这套东西是怎么跑的", "一份 Impor 源码 → 浏览器里的 JS → 单文件 HTML。"),
+        h("div", {"class": "grid"}, [
+            card("全貌", [h("div", {"class": "kv"}, kv1)]),
+            card("写页面用的东西", [h("div", {"class": "kv"}, kv2)]),
+            card("一个页面长这样", [
+                h("div", {"class": "code"}, [
+                    h("div", {}, [txt('def page() {')]),
+                    h("div", {}, [txt('    return h("div", {}, [')]),
+                    h("div", {}, [txt('        txt("你好"),')]),
+                    h("div", {}, [txt('        btn("+1", lambda e: put(n, val(n) + 1), "")')]),
+                    h("div", {}, [txt('    ])')]),
+                    h("div", {}, [txt('}')])
+                ])
+            ]),
+            card("lib 里的包（webkit，真拼进来了）", [
+                h("p", {"class": "dim"}, [txt("这张卡里的值都是运行时算出来的，不是写死的。")]),
+                h("div", {"class": "code"}, [
+                    h("div", {}, [txt('html_escape("<b>") → ' + html_escape("<b>"))]),
+                    h("div", {}, [txt('mime_of("app.js") → ' + mime_of("app.js"))]),
+                    h("div", {}, [txt('status_text(404) → ' + status_text(404))]),
+                    h("div", {}, [txt('url_decode("%E4%B8%AD%E6%96%87") → ' + url_decode("%E4%B8%AD%E6%96%87"))])
+                ])
+            ]),
+            card("还差的", [
+                h("p", {"class": "dim"}, [txt("说清楚边界，比吹功能有用。")]),
+                pill("生态：lib 下的包能用了（webkit 就在这个 bundle 里）", ""),
+                pill("生态：像 npm 那样远程装包还没有", "warn"),
+                pill("类型：只查语法，不查类型", ""),
+                pill("异步：只有回调，没有 await", "warn"),
+                pill("WASM：整数能直出，字符串/浮点还不行", "warn")
+            ])
+        ]),
+        h("div", {"class": "foot"}, [txt("Impor 5.17.0 · apps/impor_web · 浏览器现编现跑")])
+    ]))
+}
+//@@file app.impor
+// app.impor —— 路由 + 挂载。整个应用就这么多"入口代码"
+
+def routes() {
+    return {
+        "/": page_list,
+        "/demo": page_demo,
+        "/about": page_about
+    }
+}
+
+var T0 = clock()
+after_render(lambda x: mark("首屏 1000 行", T0))
+title("Impor 前端 · 组件 / 状态 / 路由")
+mount_app("#app", routes())
+</script>
+<script>/* impor_rt.js — Impor 浏览器运行时（纯 JS，零依赖，无框架）
+ * 由 impor_web build 内联进产物页面。命名空间挂在 globalThis.__i。
+ *
+ * 值映射：none→null  bool→boolean  int/float→number  str→string
+ *         list→Array   dict→Map（保序）  class 实例→JS 对象
+ */
+(function (g) {
+  "use strict";
+
+  function ImporError(kind, msg) {
+    var e = new Error(msg);
+    e.name = kind || "ImporError";
+    e.kind = kind;
+    e.msg = msg;
+    return e;
+  }
+  function fail(kind, msg) { throw ImporError(kind, msg); }
+
+  function typeName(v) {
+    if (v === null || v === undefined) return "none";
+    if (typeof v === "boolean") return "bool";
+    if (typeof v === "number") return Number.isInteger(v) ? "int" : "float";
+    if (typeof v === "string") return "str";
+    if (Array.isArray(v)) return "list";
+    if (v instanceof Map) return "dict";
+    if (typeof v === "function") return "func";
+    return (v.constructor && v.constructor.name) || "object";
+  }
+
+  /* ---------- 格式化：与 Impor 原生输出口径一致 ---------- */
+  function show(v, top) {
+    if (v === null || v === undefined) return "None";
+    if (v === true) return "True";
+    if (v === false) return "False";
+    if (typeof v === "number") {
+      if (Number.isNaN(v)) return "nan";
+      if (!isFinite(v)) return v > 0 ? "inf" : "-inf";
+      return String(v);
+    }
+    if (typeof v === "string") return top ? v : "'" + v + "'";
+    if (typeof v === "function") return "<func>";
+    if (Array.isArray(v)) {
+      var out = [];
+      for (var i = 0; i < v.length; i++) out.push(show(v[i], false));
+      return "[" + out.join(", ") + "]";
+    }
+    if (v instanceof Map) {
+      var parts = [];
+      v.forEach(function (val, key) { parts.push(show(key, false) + ": " + show(val, false)); });
+      return "{" + parts.join(", ") + "}";
+    }
+    if (v && typeof v.__impor_str === "function") return v.__impor_str();
+    try { return String(v); } catch (e) { return "<?>"; }
+  }
+
+  /* 插值：__fmt(["共 ", n, " 项"]) */
+  function fmt(parts) {
+    var s = "";
+    for (var i = 0; i < parts.length; i++) {
+      var p = parts[i];
+      s += (typeof p === "string") ? p : show(p, true);
+    }
+    return s;
+  }
+
+  /* ---------- 数值与运算 ---------- */
+  function num2(a, b, opname) {
+    if (typeof a !== "number" || typeof b !== "number") {
+      fail("E1002", "不支持 " + typeName(a) + " " + opname + " " + typeName(b) + "，字符串和数字不隐式转换");
+    }
+  }
+  function add(a, b) {
+    if (typeof a === "number" && typeof b === "number") return a + b;
+    if (typeof a === "string" && typeof b === "string") return a + b;
+    if (Array.isArray(a) && Array.isArray(b)) return a.concat(b);
+    if (a instanceof Map && b instanceof Map) { var m = new Map(a); b.forEach(function (v, k) { m.set(k, v); }); return m; }
+    return fail("E1002", "不支持 " + typeName(a) + " + " + typeName(b));
+  }
+  function sub(a, b) { num2(a, b, "-"); return a - b; }
+  function mul(a, b) {
+    if (typeof a === "string" && typeof b === "number") return a.repeat(b);
+    num2(a, b, "*"); return a * b;
+  }
+  function div(a, b) {
+    num2(a, b, "/");
+    if (b === 0) fail("E1010", "除数为 0");
+    return a / b;
+  }
+  function idiv(a, b) {
+    if (typeof a !== "number" || typeof b !== "number") fail("E1002", "div 只收数字");
+    if (b === 0) fail("E1010", "除数为 0");
+    return Math.trunc(a / b);
+  }
+  function mod(a, b) {
+    num2(a, b, "%");
+    if (b === 0) fail("E1010", "除数为 0");
+    return a % b;
+  }
+  function neg(a) { if (typeof a !== "number") fail("E1002", "取负只收数字"); return -a; }
+
+  function eqv(a, b) {
+    if (typeof a === "number" && typeof b === "number") return a === b;
+    if (a === b) return true;
+    if (Array.isArray(a) && Array.isArray(b)) {
+      if (a.length !== b.length) return false;
+      for (var i = 0; i < a.length; i++) if (!eqv(a[i], b[i])) return false;
+      return true;
+    }
+    if (a instanceof Map && b instanceof Map) {
+      if (a.size !== b.size) return false;
+      var ok = true;
+      a.forEach(function (v, k) { if (!ok) return; if (!b.has(k) || !eqv(v, b.get(k))) ok = false; });
+      return ok;
+    }
+    return false;
+  }
+  function cmp(a, b, op) {
+    if (typeof a === "number" && typeof b === "number") {
+      return op === "<" ? a < b : op === "<=" ? a <= b : op === ">" ? a > b : a >= b;
+    }
+    if (typeof a === "string" && typeof b === "string") {
+      return op === "<" ? a < b : op === "<=" ? a <= b : op === ">" ? a > b : a >= b;
+    }
+    return fail("E1002", "不支持比较 " + typeName(a) + " " + op + " " + typeName(b));
+  }
+  function inOp(a, b) {
+    if (b instanceof Map) return b.has(a);
+    if (Array.isArray(b)) { for (var i = 0; i < b.length; i++) if (eqv(a, b[i])) return true; return false; }
+    if (typeof b === "string") return b.indexOf(a) >= 0;
+    return fail("E1002", "in 的右边不支持 " + typeName(b));
+  }
+
+  /* ---------- 容器 ---------- */
+  function idx(o, k) {
+    if (o instanceof Map) {
+      if (!o.has(k)) fail("E1004", "KeyError: 字典里没有键 " + show(k, true));
+      return o.get(k);
+    }
+    if (Array.isArray(o) || typeof o === "string") {
+      var i = k < 0 ? o.length + k : k;
+      if (i < 0 || i >= o.length) fail("E1005", "IndexError: 下标 " + k + " 越界（长度 " + o.length + "）");
+      return o[i];
+    }
+    if (o === null || o === undefined) fail("E1006", "对 none 取下标");
+    var r = o[k];
+    return r === undefined ? null : r;
+  }
+  function setIdx(o, k, v) {
+    if (o instanceof Map) { o.set(k, v); return v; }
+    if (Array.isArray(o)) {
+      var i = k < 0 ? o.length + k : k;
+      if (i < 0 || i >= 100000000) fail("E1005", "下标越界");
+      while (o.length < i) o.push(null);
+      o[i] = v; return v;
+    }
+    if (o && typeof o === "object") { o[k] = v; return v; }
+    return fail("E1002", "不能给 " + typeName(o) + " 写下标");
+  }
+  /* 切片 s[a:b]：字符串和 list 都支持，负下标从尾部算，越界自动夹到边界。
+     native 后端的字符串按码点，这里按 JS 的 UTF-16 单元——BMP 内的中文一致，
+     超出 BMP 的字符（emoji）两端会不同，属于已知差异。 */
+  function slice(o, a, b) {
+    if (Array.isArray(o) || typeof o === "string") {
+      var n = o.length;
+      var i = (a === null || a === undefined) ? 0 : (a < 0 ? n + a : a);
+      var j = (b === null || b === undefined) ? n : (b < 0 ? n + b : b);
+      if (i < 0) i = 0;
+      if (j > n) j = n;
+      if (j < i) j = i;
+      return o.slice(i, j);
+    }
+    if (o instanceof Map) return fail("E1002", "字典不支持切片");
+    if (o === null || o === undefined) return fail("E1006", "对 none 切片");
+    return fail("E1002", "切片不支持 " + typeName(o));
+  }
+  function mget(o, k) {
+    if (o === null || o === undefined) fail("E1006", "对 none 取属性 " + k);
+    if (o instanceof Map) return o.has(k) ? o.get(k) : null;
+    var v = o[k];
+    return v === undefined ? null : v;
+  }
+  function mcall(o, k, args) {
+    if (o === null || o === undefined) fail("E1006", "对 none 调用 " + k + "()");
+    /* list 的原地方法：native 后端一直支持 a.append(x)（返回 list 本身，可以链式），
+       前端运行时 2026-12-20 之前直接报"list 没有方法 append()"。 */
+    if (Array.isArray(o)) {
+      if (k === "append" || k === "push") { if (args.length) o.push(args[0]); return o; }
+      if (k === "pop") return o.length ? o.pop() : fail("E1005", "空 list 不能 pop");
+      if (k === "len") return o.length;
+    }
+    var f = o[k];
+    if (typeof f !== "function") fail("E1011", typeName(o) + " 没有方法 " + k + "()");
+    return f.apply(o, args);
+  }
+  /* super.method(...) 在 JS class 里靠原生 super，这里只做兜底 */
+  function len(v) {
+    if (typeof v === "string" || Array.isArray(v)) return v.length;
+    if (v instanceof Map) return v.size;
+    if (v === null || v === undefined) fail("E1002", "len(none) 无意义");
+    return fail("E1002", "len 不支持 " + typeName(v));
+  }
+
+  /* for x in ...：数组原样、字典给键、字符串给字符 */
+  function iter(v) {
+    if (Array.isArray(v)) return v;
+    if (v instanceof Map) { var ks = []; v.forEach(function (_, k) { ks.push(k); }); return ks; }
+    if (typeof v === "string") return Array.from(v);
+    if (v === null || v === undefined) fail("E1002", "for 不能遍历 none");
+    return fail("E1002", "for 不支持遍历 " + typeName(v));
+  }
+  function truthy(v) { return !(v === null || v === undefined || v === false || v === 0 || v === ""); }
+
+  /* ---------- 内建函数 ---------- */
+  var B = {
+    print: function () {
+      var parts = [];
+      for (var i = 0; i < arguments.length; i++) parts.push(show(arguments[i], true));
+      var line = parts.join(" ");
+      if (g.__impor_out) g.__impor_out(line); else if (g.console) console.log(line);
+      return null;
+    },
+    type: typeName,
+    str: function (v) { return show(v, true); },
+    to_str: function (v) { return show(v, true); },
+    int: function (v) {
+      if (typeof v === "number") return Math.trunc(v);
+      if (typeof v === "string") { var n = parseFloat(v); if (isNaN(n)) fail("E1002", "int(\"" + v + "\") 不是数字"); return Math.trunc(n); }
+      if (typeof v === "boolean") return v ? 1 : 0;
+      return fail("E1002", "int 不支持 " + typeName(v));
+    },
+    num: function (v) {
+      if (typeof v === "number") return v;
+      if (typeof v === "string") { var n = parseFloat(v); if (isNaN(n)) fail("E1002", "num(\"" + v + "\") 不是数字"); return n; }
+      return fail("E1002", "num 不支持 " + typeName(v));
+    },
+    to_num: function (v) { return B.num(v); },
+    len: len,
+    abs: function (v) { num2(v, 0, "abs"); return Math.abs(v); },
+    div: idiv,
+    min: function () { var r = Infinity; for (var i = 0; i < arguments.length; i++) r = Math.min(r, arguments[i]); return r; },
+    max: function () { var r = -Infinity; for (var i = 0; i < arguments.length; i++) r = Math.max(r, arguments[i]); return r; },
+    round: function (x, n) {
+      if (n === undefined) {
+        var f = Math.floor(x), d = x - f;
+        if (d === 0.5) return f + 1;
+        if (d === -0.5) return f;
+        return Math.round(x);
+      }
+      var p = Math.pow(10, n);
+      var y = x * p, fy = Math.floor(y), dy = y - fy;
+      var r = (dy === 0.5) ? fy + 1 : Math.round(y);
+      return r / p;
+    },
+    floor: function (x) { return Math.floor(x); },
+    ceil: function (x) { return Math.ceil(x); },
+    clamp: function (x, a, b) { return x < a ? a : x > b ? b : x; },
+    sign: function (x) { return x > 0 ? 1 : x < 0 ? -1 : 0; },
+    sum_arr: function (xs) { var s = 0; for (var i = 0; i < xs.length; i++) s += xs[i]; return s; },
+    max_arr: function (xs) { if (!xs.length) fail("E1002", "max_arr 空表"); var r = xs[0]; for (var i = 1; i < xs.length; i++) if (xs[i] > r) r = xs[i]; return r; },
+    min_arr: function (xs) { if (!xs.length) fail("E1002", "min_arr 空表"); var r = xs[0]; for (var i = 1; i < xs.length; i++) if (xs[i] < r) r = xs[i]; return r; },
+    pow: function (a, b) { return Math.pow(a, b); },
+    sqrt: function (x) { return Math.sqrt(x); },
+    chr: function (n) { return String.fromCodePoint(n); },
+    ord: function (c) { return c.codePointAt(0); },
+    range: function (a, b, step) {
+      if (b === undefined) { b = a; a = 0; }
+      if (step === undefined) step = 1;
+      var out = [];
+      if (step === 0) fail("E1002", "range 步长不能是 0");
+      if (step > 0) for (var i = a; i < b; i += step) out.push(i);
+      else for (var j = a; j > b; j += step) out.push(j);
+      return out;
+    },
+    enumerate: function (xs) {
+      var out = [];
+      if (xs instanceof Map) { var i = 0; xs.forEach(function (v, k) { out.push([i, k]); i++; }); return out; }
+      for (var j = 0; j < xs.length; j++) out.push([j, xs[j]]);
+      return out;
+    },
+    map: function (fn, xs) { var out = []; for (var i = 0; i < xs.length; i++) out.push(fn(xs[i])); return out; },
+    filter: function (fn, xs) { var out = []; for (var i = 0; i < xs.length; i++) if (fn(xs[i])) out.push(xs[i]); return out; },
+    any: function (xs) {
+      if (typeof xs === "function") fail("E1002", "any 只收数组，传函数用 any(map(fn, xs))");
+      if (xs instanceof Map) { var r = false; xs.forEach(function (v) { if (v) r = true; }); return r; }
+      for (var i = 0; i < xs.length; i++) if (xs[i]) return true;
+      return false;
+    },
+    all: function (xs) {
+      if (typeof xs === "function") fail("E1002", "all 只收数组");
+      if (xs instanceof Map) { var r = true; xs.forEach(function (v) { if (!v) r = false; }); return r; }
+      for (var i = 0; i < xs.length; i++) if (!xs[i]) return false;
+      return true;
+    },
+    list: function () {
+      if (arguments.length === 0) return [];
+      if (arguments.length === 1 && typeof arguments[0] === "number") {
+        var out = []; for (var i = 0; i < arguments[0]; i++) out.push(0); return out;
+      }
+      return Array.prototype.slice.call(arguments);
+    },
+    dict: function () {
+      var m = new Map();
+      if (arguments.length % 2 !== 0) fail("E1002", "dict 参数必须成对");
+      for (var i = 0; i < arguments.length; i += 2) m.set(arguments[i], arguments[i + 1]);
+      return m;
+    },
+    arrappend: function (xs, v) { xs.push(v); return null; },
+    arrpop: function (xs) { if (!xs.length) fail("E1005", "arrpop 空表"); return xs.pop(); },
+    arrfind: function (xs, v) { for (var i = 0; i < xs.length; i++) if (eqv(xs[i], v)) return i; return -1; },
+    arrsort: function (xs, desc) {
+      xs.sort(function (a, b) { return cmp(a, b, "<") ? -1 : cmp(a, b, ">") ? 1 : 0; });
+      if (desc) xs.reverse();
+      return null;
+    },
+    arrcount: function (xs, v) { var c = 0; for (var i = 0; i < xs.length; i++) if (eqv(xs[i], v)) c++; return c; },
+    arrrev: function (xs) { xs.reverse(); return null; },
+    arrinsert: function (xs, i, v) { xs.splice(i, 0, v); return null; },
+    arrremove: function (xs, i) { if (i < 0 || i >= xs.length) fail("E1005", "arrremove 下标越界"); return xs.splice(i, 1)[0]; },
+    arrdup: function (xs) { return xs.slice(); },
+    strsplit: function (s, sep) { return sep === undefined ? s.split(/\s+/) : s.split(sep); },
+    strjoin: function (xs, sep) { sep = sep === undefined ? "" : sep; return xs.join(sep); },
+    strreplace: function (s, a, b) { return s.split(a).join(b); },
+    strfind: function (s, sub) { return s.indexOf(sub); },
+    strcount: function (s, sub) { if (!sub) return 0; return s.split(sub).length - 1; },
+    strstart: function (s, p) { return s.startsWith(p); },
+    strend: function (s, p) { return s.endsWith(p); },
+    strlines: function (s) { return s.split(/\r?\n/); },
+    trim: function (s) { return String(s).trim(); },
+    upper: function (s) { return String(s).toUpperCase(); },
+    lower: function (s) { return String(s).toLowerCase(); },
+    strpad: function (s, n, ch) {
+      s = String(s); ch = ch === undefined ? " " : String(ch);
+      while (s.length < n) s += ch;
+      return s;
+    },
+    strcut: function (s, a, b) { return String(s).slice(a, b === undefined ? undefined : b); },
+    json_encode: function (v) {
+      function conv(x) {
+        if (x instanceof Map) { var o = {}; x.forEach(function (val, key) { o[String(key)] = conv(val); }); return o; }
+        if (Array.isArray(x)) return x.map(conv);
+        return x;
+      }
+      return JSON.stringify(conv(v));
+    },
+    json_decode: function (t) {
+      function conv(x) {
+        if (Array.isArray(x)) return x.map(conv);
+        if (x && typeof x === "object") { var m = new Map(); Object.keys(x).forEach(function (k) { m.set(k, conv(x[k])); }); return m; }
+        return x;
+      }
+      try { return conv(JSON.parse(t)); } catch (e) { fail("E1012", "json_decode 失败：" + e.message); }
+    },
+    expect: function (actual, expected) {
+      if (!eqv(actual, expected)) fail("E1007", "期望 " + show(expected, true) + "，实际 " + show(actual, true));
+      return true;
+    },
+    hash: function (s) {
+      s = String(s); var h = 2166136261;
+      for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+      return h >>> 0;
+    },
+    randi: function (a, b) {
+      if (b === undefined) { b = a; a = 0; }
+      return a + Math.floor(Math.random() * (b - a));
+    },
+    seed: function () { return null; },
+    now: function () {
+      var d = new Date();
+      var wd = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d.getDay()];
+      var mo = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][d.getMonth()];
+      function p2(n) { return n < 10 ? "0" + n : "" + n; }
+      return wd + " " + mo + " " + p2(d.getDate()) + " " + p2(d.getHours()) + ":" + p2(d.getMinutes()) + ":" + p2(d.getSeconds()) + " " + d.getFullYear();
+    },
+    clock: function () { return (g.performance ? performance.now() : Date.now()) / 1000; },
+    sleep: function () { fail("E1099", "浏览器里没有阻塞式 sleep，用 timeout(毫秒, fn)"); },
+    getenv: function (name, dflt) { return dflt === undefined ? null : dflt; },
+    args: function () { return []; },
+    system: function () { fail("E1099", "浏览器里不能跑子进程"); },
+    exit: function () { fail("E1099", "浏览器里不能 exit"); },
+    input: function (prompt) { return g.prompt ? g.prompt(prompt === undefined ? "" : prompt) : null; },
+    open: function () { fail("E1099", "浏览器里没有文件系统，用 fetch_json / store_get"); },
+    fileread: function () { fail("E1099", "浏览器里没有文件系统"); },
+    filewrite: function () { fail("E1099", "浏览器里没有文件系统"); },
+    fileappend: function () { fail("E1099", "浏览器里没有文件系统"); },
+    fileexists: function () { return false; },
+    filelist: function () { return []; },
+    filemkdir: function () { fail("E1099", "浏览器里没有文件系统"); },
+    filesize: function () { return 0; }
+  };
+
+  /* ---------- 浏览器宿主 API（Impor 前端专属内建） ---------- */
+  function needDoc() { if (!g.document) fail("E1099", "当前环境没有 document（不在浏览器里）"); }
+
+  var DOM = {
+    doc: function (sel) { needDoc(); var el = sel === undefined ? g.document.body : g.document.querySelector(sel); return el || null; },
+    doc_all: function (sel) { needDoc(); return Array.prototype.slice.call(g.document.querySelectorAll(sel)); },
+    el_new: function (tag, html) {
+      needDoc();
+      var e = g.document.createElement(tag);
+      if (html !== undefined && html !== null) e.innerHTML = html;
+      return e;
+    },
+    el_text: function (e, s) { if (!e) return null; if (s === undefined) return e.textContent; e.textContent = show(s, true); return null; },
+    el_html: function (e, s) { if (!e) return null; if (s === undefined) return e.innerHTML; e.innerHTML = s; return null; },
+    el_attr: function (e, k, v) {
+      if (!e) return null;
+      if (v === undefined) return e.getAttribute(k);
+      if (v === null) { e.removeAttribute(k); return null; }
+      e.setAttribute(k, show(v, true)); return null;
+    },
+    el_style: function (e, k, v) {
+      if (!e) return null;
+      if (v === undefined) return e.style[k] || null;
+      e.style[k] = v; return null;
+    },
+    el_add_class: function (e, c) { if (e) e.classList.add(c); return null; },
+    el_rm_class: function (e, c) { if (e) e.classList.remove(c); return null; },
+    el_has_class: function (e, c) { return !!(e && e.classList.contains(c)); },
+    el_toggle: function (e, c, on) {
+      if (!e) return null;
+      if (on === undefined) e.classList.toggle(c); else if (on) e.classList.add(c); else e.classList.remove(c);
+      return null;
+    },
+    el_append: function (e, child) { if (e) e.appendChild(child); return null; },
+    el_remove: function (e) { if (e && e.parentNode) e.parentNode.removeChild(e); return null; },
+    el_clear: function (e) { if (e) e.innerHTML = ""; return null; },
+    el_show: function (e) { if (e) e.style.display = ""; return null; },
+    el_hide: function (e) { if (e) e.style.display = "none"; return null; },
+    el_value: function (e, v) { if (!e) return null; if (v === undefined) return e.value; e.value = show(v, true); return null; },
+    el_checked: function (e, v) { if (!e) return null; if (v === undefined) return !!e.checked; e.checked = !!v; return null; },
+    el_focus: function (e) { if (e) e.focus(); return null; },
+    /* on(sel, "click", fn) 或 on(el, "click", fn)；第 4 参给选择器做事件委托 */
+    el_on: function (target, evt, fn, delegate) {
+      needDoc();
+      var node = typeof target === "string" ? g.document.querySelector(target) : target;
+      if (!node) return null;
+      if (delegate) {
+        node.addEventListener(evt, function (e) {
+          var hit = e.target.closest(delegate);
+          if (hit && node.contains(hit)) fn(hit, e);
+        });
+      } else {
+        node.addEventListener(evt, function (e) { fn(node, e); });
+      }
+      return null;
+    },
+    el_form: function (e) {
+      if (!e) return new Map();
+      var m = new Map();
+      var items = e.querySelectorAll("input,select,textarea");
+      for (var i = 0; i < items.length; i++) {
+        var it = items[i];
+        if (!it.name) continue;
+        if (it.type === "checkbox") m.set(it.name, !!it.checked);
+        else if (it.type === "radio") { if (it.checked) m.set(it.name, it.value); }
+        else m.set(it.name, it.value);
+      }
+      return m;
+    },
+    store_get: function (k, dflt) {
+      try {
+        var v = g.localStorage.getItem(k);
+        if (v === null) return dflt === undefined ? null : dflt;
+        return B.json_decode(v);
+      } catch (e) { return dflt === undefined ? null : dflt; }
+    },
+    store_set: function (k, v) { try { g.localStorage.setItem(k, B.json_encode(v)); } catch (e) { } return null; },
+    store_rm: function (k) { try { g.localStorage.removeItem(k); } catch (e) { } return null; },
+    timeout: function (ms, fn) { return g.setTimeout(fn, ms); },
+    interval: function (ms, fn) { return g.setInterval(fn, ms); },
+    cancel: function (id) { g.clearTimeout(id); g.clearInterval(id); return null; },
+    raf: function (fn) { return g.requestAnimationFrame(function (t) { fn(t); }); },
+    fetch_json: function (url, on_ok, on_err) {
+      g.fetch(url, { headers: { "Accept": "application/json" } })
+        .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.text(); })
+        .then(function (t) { if (on_ok) on_ok(B.json_decode(t)); })
+        .catch(function (e) { if (on_err) on_err(e.message); else if (g.console) console.error(e); });
+      return null;
+    },
+    fetch_text: function (url, on_ok, on_err) {
+      g.fetch(url)
+        .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.text(); })
+        .then(function (t) { if (on_ok) on_ok(t); })
+        .catch(function (e) { if (on_err) on_err(e.message); else if (g.console) console.error(e); });
+      return null;
+    },
+    esc: function (s) {
+      return show(s, true).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    },
+    loc: function () { return g.location ? g.location.href : ""; },
+    goto: function (u) { if (g.location) g.location.href = u; return null; },
+    alert: function (s) { if (g.alert) g.alert(show(s, true)); return null; }
+  };
+
+  /* ---------- 响应式视图层：组件 / 状态 / keyed diff / 路由 ---------- */
+  /* 这一层就是"和 JS 同水平"的那部分：写 h("div", {...}, [...]) 描述界面，
+   * 用 cell/val/put 管状态，状态一变自动重渲染并做最小 DOM 改动。
+   * 没有虚拟 DOM 库、没有构建插件，全部是本文件里的两百行。 */
+
+  var REACT = { cur: null, q: [], on: false };
+
+  /* DOM 真实动作计数：用来证明"改一行只动一行"，不是嘴上说 */
+  var OPS = { create: 0, text: 0, attr: 0, move: 0, rm: 0 };
+  function ops_reset() { OPS.create = 0; OPS.text = 0; OPS.attr = 0; OPS.move = 0; OPS.rm = 0; return null; }
+  function ops_total() { return OPS.create + OPS.text + OPS.attr + OPS.move + OPS.rm; }
+
+  function reportErr(e) {
+    if (g.__impor_report) { try { g.__impor_report(e); return; } catch (e2) { } }
+    if (g.console) console.error(e);
+  }
+
+  function cell(v) { return { __cell: true, v: v, subs: new Set() }; }
+
+  function val(c) {
+    if (c && c.__cell === true) {
+      var cur = REACT.cur;
+      if (cur) { c.subs.add(cur); if (cur.__deps) cur.__deps.add(c); }
+      return c.v;
+    }
+    return c;
+  }
+
+  function put(c, v) {
+    if (!c || c.__cell !== true) return v;
+    if (c.v === v) return v;
+    if (typeof v !== "object" && typeof c.v !== "object" && eqv(c.v, v)) return v;
+    c.v = v;
+    var subs = [];
+    c.subs.forEach(function (f) { subs.push(f); });
+    for (var i = 0; i < subs.length; i++) schedule(subs[i]);
+    return v;
+  }
+
+  function upd(c, fn) { return put(c, fn(val(c))); }
+
+  function schedule(fn) {
+    if (REACT.q.indexOf(fn) < 0) REACT.q.push(fn);
+    if (REACT.on) return;
+    REACT.on = true;
+    var run = function () {
+      REACT.on = false;
+      var q = REACT.q; REACT.q = [];
+      for (var i = 0; i < q.length; i++) { try { q[i](); } catch (e) { reportErr(e); } }
+    };
+    if (typeof queueMicrotask === "function") queueMicrotask(run);
+    else Promise.resolve().then(run);
+  }
+
+  function plainAttrs(a) {
+    var o = {};
+    if (!a) return o;
+    if (a instanceof Map) { a.forEach(function (v, k) { o[k] = v; }); return o; }
+    if (typeof a === "object") { for (var k2 in a) o[k2] = a[k2]; }
+    return o;
+  }
+
+  /* h(标签, 属性表, 子节点表) —— 属性表可以是 dict(...) 也可以是 merge(...) 的结果 */
+  function h(tag, attrs, kids) {
+    var a = plainAttrs(attrs);
+    var key = a.key === undefined ? null : a.key;
+    delete a.key;
+    var ks;
+    if (kids === undefined || kids === null) ks = [];
+    else if (Array.isArray(kids)) ks = kids;
+    else ks = [kids];
+    return { k: "e", tag: tag, a: a, kids: ks, key: key, dom: null };
+  }
+
+  function txt(s) { return { k: "t", s: show(s, true), dom: null }; }
+  function raw_html(s) { return { k: "r", s: s === null || s === undefined ? "" : String(s), dom: null }; }
+  function dom_node(n) { return { k: "d", dom: n }; }
+
+  /* 列表渲染：each(列表, 组件, 取键函数) —— 给了键，增删改只动那一行 */
+  function each(xs, fn, keyfn) {
+    var arr = iter(xs);
+    var out = [];
+    for (var i = 0; i < arr.length; i++) {
+      var v = fn(arr[i], i);
+      if (keyfn) {
+        var kk = keyfn(arr[i], i);
+        if (v && v.k === "e") v.key = kk;
+      }
+      out.push(v);
+    }
+    return out;
+  }
+
+  function merge() {
+    var m = new Map();
+    for (var i = 0; i < arguments.length; i++) {
+      var src = arguments[i];
+      if (!src) continue;
+      if (src instanceof Map) src.forEach(function (v, k) { m.set(k, v); });
+      else for (var k in src) m.set(k, src[k]);
+    }
+    return m;
+  }
+
+  /* 双向绑定：field(状态) 给输入框，box(状态) 给勾选框 */
+  function field(c, extra) {
+    return merge({ "value": c, "oninput": function (e) { put(c, e.target.value); } }, extra);
+  }
+  function box(c, extra) {
+    return merge({ "checked": c, "onchange": function (e) { put(c, e.target.checked); } }, extra);
+  }
+
+  function resolveAttr(v) { return (v && v.__cell === true) ? val(v) : v; }
+
+  function setHandler(node, k, fn) {
+    var bag = node.__h || (node.__h = {});
+    var type = k.slice(2).toLowerCase();
+    var cur = bag[type];
+    if (cur && cur.fn === fn) return;
+    if (cur) node.removeEventListener(type, cur.wrap);
+    var wrap = function (e) { try { fn(e); } catch (err) { reportErr(err); } };
+    bag[type] = { fn: fn, wrap: wrap };
+    node.addEventListener(type, wrap);
+  }
+
+  function setProp(node, k, v) {
+    OPS.attr++;
+    if (k === "value") {
+      var s = (v === null || v === undefined) ? "" : String(v);
+      if (node.value !== s) node.value = s;
+      return;
+    }
+    node[k] = !!v;
+  }
+
+  function setAttr(node, k, v) {
+    OPS.attr++;
+    if (v === null || v === undefined || v === false) { node.removeAttribute(k); return; }
+    if (v === true) { node.setAttribute(k, ""); return; }
+    if (k === "class" || k === "className") { node.className = String(v); return; }
+    if (k === "style") {
+      if (v && typeof v === "object") {
+        var s = "";
+        if (v instanceof Map) v.forEach(function (vv, kk) { s += kk + ":" + vv + ";"; });
+        else for (var kk2 in v) s += kk2 + ":" + v[kk2] + ";";
+        node.style.cssText = s;
+      } else node.style.cssText = String(v);
+      return;
+    }
+    if (k === "html") { node.innerHTML = String(v); return; }
+    node.setAttribute(k, String(v));
+  }
+
+  function unsetAttr(node, k) {
+    if (k.indexOf("on") === 0) {
+      var bag = node.__h;
+      var type = k.slice(2).toLowerCase();
+      if (bag && bag[type]) { node.removeEventListener(type, bag[type].wrap); delete bag[type]; }
+      return;
+    }
+    if (k === "value") { node.value = ""; return; }
+    if (k === "checked" || k === "selected") { node[k] = false; return; }
+    node.removeAttribute(k);
+  }
+
+  function applyAttrs(node, oldA, newA) {
+    var k;
+    if (oldA) for (k in oldA) { if (!(k in newA)) unsetAttr(node, k); }
+    for (k in newA) {
+      var nv = resolveAttr(newA[k]);
+      if (k.indexOf("on") === 0 && typeof nv === "function") { setHandler(node, k, nv); continue; }
+      if (k === "value" || k === "checked" || k === "selected") { setProp(node, k, nv); continue; }
+      if (oldA && (k in oldA)) {
+        var ov = resolveAttr(oldA[k]);
+        if (ov === nv && (nv === null || typeof nv !== "object")) continue;
+        if (nv && typeof nv === "object" && ov && typeof ov === "object") {
+          /* style 之类对象属性：先清再写，避免旧规则残留 */
+          node.style.cssText = "";
+        }
+      }
+      setAttr(node, k, nv);
+    }
+  }
+
+  function flat(list) {
+    var out = [];
+    if (!list) return out;
+    for (var i = 0; i < list.length; i++) {
+      var v = list[i];
+      if (v === null || v === undefined || v === false || v === true) continue;
+      if (Array.isArray(v)) { var inner = flat(v); for (var j = 0; j < inner.length; j++) out.push(inner[j]); continue; }
+      if (typeof v === "string" || typeof v === "number") { out.push(txt(v)); continue; }
+      if (v.k === "a") { var in2 = flat(v.kids); for (var q2 = 0; q2 < in2.length; q2++) out.push(in2[q2]); continue; }
+      out.push(v);
+    }
+    return out;
+  }
+
+  function create(v) {
+    OPS.create++;
+    switch (v.k) {
+      case "t": v.dom = g.document.createTextNode(v.s); return v.dom;
+      case "r": {
+        var sp = g.document.createElement("span");
+        sp.innerHTML = v.s;
+        v.dom = sp;
+        return sp;
+      }
+      case "d": return v.dom || v.node;
+      case "e": {
+        var el = g.document.createElement(v.tag);
+        v.dom = el;
+        applyAttrs(el, null, v.a);
+        var kids = flat(v.kids);
+        v.kids = kids;
+        for (var i = 0; i < kids.length; i++) el.appendChild(create(kids[i]));
+        return el;
+      }
+    }
+    return fail("E1099", "不认识的节点类型 " + (v && v.k));
+  }
+
+  function patchOne(oldV, newV) {
+    if (!oldV) return create(newV);
+    if (oldV.k !== newV.k || (newV.k === "e" && oldV.tag !== newV.tag)) {
+      var dom = create(newV);
+      if (oldV.dom && oldV.dom.parentNode) oldV.dom.parentNode.replaceChild(dom, oldV.dom);
+      return dom;
+    }
+    if (newV.k === "t") {
+      if (oldV.s !== newV.s) { oldV.dom.nodeValue = newV.s; OPS.text++; }
+      newV.dom = oldV.dom;
+      return newV.dom;
+    }
+    if (newV.k === "r") {
+      if (oldV.s !== newV.s) { oldV.dom.innerHTML = newV.s; OPS.text++; }
+      newV.dom = oldV.dom;
+      return newV.dom;
+    }
+    if (newV.k === "d") { newV.dom = oldV.dom || oldV.node; return newV.dom; }
+    newV.dom = oldV.dom;
+    applyAttrs(newV.dom, oldV.a, newV.a);
+    patchKids(newV.dom, oldV.kids, newV.kids);
+    return newV.dom;
+  }
+
+  function patchKids(parent, olds, news) {
+    var o = flat(olds), n = flat(news);
+    var byKey = new Map();
+    var i;
+    for (i = 0; i < o.length; i++) {
+      if (o[i].key !== null && o[i].key !== undefined) byKey.set(o[i].key, o[i]);
+    }
+    var used = new Set();
+    var next = [];
+    for (i = 0; i < n.length; i++) {
+      var node = n[i];
+      var old = null;
+      if (node.key !== null && node.key !== undefined) {
+        if (byKey.has(node.key)) { old = byKey.get(node.key); byKey.delete(node.key); }
+      } else if (o[i] && (o[i].key === null || o[i].key === undefined) && !used.has(o[i])) {
+        old = o[i];
+      }
+      if (old) used.add(old);
+      next.push(old ? patchOne(old, node) : create(node));
+    }
+    /* 顺序修正：按目标顺序把节点摆到位 */
+    var ref = parent.firstChild;
+    for (i = 0; i < next.length; i++) {
+      var d = next[i];
+      if (d === ref) ref = ref.nextSibling;
+      else { parent.insertBefore(d, ref); OPS.move++; }
+    }
+    /* 删掉这一轮没用到的旧节点 */
+    for (i = 0; i < o.length; i++) {
+      if (!used.has(o[i]) && o[i].dom && o[i].dom.parentNode) { o[i].dom.parentNode.removeChild(o[i].dom); OPS.rm++; }
+    }
+    return next;
+  }
+
+  function here() {
+    var hh = g.location ? String(g.location.hash || "") : "";
+    hh = hh.replace(/^#/, "");
+    if (!hh) return "/";
+    if (hh.charAt(0) !== "/") hh = "/" + hh;
+    return hh;
+  }
+
+  function go(p) {
+    if (!g.location) return null;
+    var t = String(p);
+    if (t.charAt(0) !== "#") t = "#" + t;
+    g.location.hash = t;
+    return null;
+  }
+
+  /* mount_app("#app", 视图函数) 或 mount_app("#app", 路由表) */
+  function mount_app(sel, def) {
+    needDoc();
+    var root = typeof sel === "string" ? g.document.querySelector(sel) : sel;
+    if (!root) fail("E1099", "挂载点不存在：" + show(sel, true));
+    var isRouter = def instanceof Map;
+
+    function pick() {
+      if (!isRouter) return def();
+      var path = here();
+      var fn = def.has(path) ? def.get(path) : (def.has("*") ? def.get("*") : null);
+      if (!fn) return h("div", { "class": "route-miss" }, [txt("这里还没有页面：" + path)]);
+      return fn(path);
+    }
+
+    var render = function () {
+      var prev = REACT.cur;
+      render.__deps.forEach(function (c) { c.subs.delete(render); });
+      render.__deps.clear();
+      REACT.cur = render;
+      try {
+        var nodes = flat([pick()]);
+        if (nodes.length !== 1) fail("E1099", "页面根节点必须正好一个元素，现在是 " + nodes.length + " 个");
+        var dom = root.__v ? patchOne(root.__v, nodes[0]) : create(nodes[0]);
+        if (!root.__v) {
+          while (root.firstChild) root.removeChild(root.firstChild);
+          root.appendChild(dom);
+        }
+        root.__v = nodes[0];
+        var cb = g.__impor_after;
+        if (cb) { g.__impor_after = null; cb(null); }
+      } catch (e) {
+        reportErr(e);
+      } finally {
+        REACT.cur = prev;
+      }
+    };
+    render.__deps = new Set();
+
+    if (isRouter) {
+      g.__impor_render = render;
+      if (!g.__impor_router_on) {
+        g.__impor_router_on = true;
+        g.addEventListener("hashchange", function () {
+          if (g.__impor_render) g.__impor_render();
+          if (g.scrollTo) g.scrollTo(0, 0);
+        });
+      }
+    }
+    render();
+    return null;
+  }
+
+  function title(s) { if (g.document) g.document.title = show(s, true); return null; }
+  function after_render(fn) { g.__impor_after = fn; return null; }
+  function on_win(evt, fn) { if (g.addEventListener) g.addEventListener(evt, function (e) { try { fn(e); } catch (e2) { reportErr(e2); } }); return null; }
+  function on_doc(evt, fn) { if (g.document) g.document.addEventListener(evt, function (e) { try { fn(e); } catch (e2) { reportErr(e2); } }); return null; }
+
+  var VIEW = {
+    h: h, txt: txt, raw_html: raw_html, dom_node: dom_node, each: each,
+    cell: cell, val: val, put: put, upd: upd, merge: merge,
+    field: field, box: box, mount_app: mount_app,
+    here: here, go: go, title: title, on_win: on_win, on_doc: on_doc,
+    after_render: after_render, ops_total: ops_total, ops_reset: ops_reset
+  };
+
+  var API = {
+    ImporError: ImporError, fail: fail, show: show, fmt: fmt, typeName: typeName,
+    add: add, sub: sub, mul: mul, div: div, idiv: idiv, mod: mod, neg: neg,
+    eq: eqv, ne: function (a, b) { return !eqv(a, b); },
+    lt: function (a, b) { return cmp(a, b, "<"); },
+    le: function (a, b) { return cmp(a, b, "<="); },
+    gt: function (a, b) { return cmp(a, b, ">"); },
+    ge: function (a, b) { return cmp(a, b, ">="); },
+    inOp: inOp,
+    idx: idx, setIdx: setIdx, slice: slice, mget: mget, mcall: mcall, len: len, iter: iter, truthy: truthy,
+    B: B
+  };
+  for (var k in B) API[k] = B[k];
+  for (var k2 in DOM) API[k2] = DOM[k2];
+  for (var k3 in VIEW) API[k3] = VIEW[k3];
+
+  g.__i = API;
+  if (!g.__impor_out) {
+    g.__impor_out = function (line) {
+      var el = g.document && g.document.getElementById("impor-console");
+      if (el) {
+        var d = g.document.createElement("div");
+        d.className = "ln";
+        d.textContent = line;
+        el.appendChild(d);
+        el.scrollTop = el.scrollHeight;
+      }
+      if (g.console) g.console.log(line);
+    };
+  }
+})(typeof globalThis !== "undefined" ? globalThis : window);
+</script>
+<script>/* imporc.js — Impor → JavaScript 编译器（浏览器 / Node 通用，零依赖）
+ *
+ * 为什么不用 impor_native.exe ast：单次调用要 5–20 秒，没法做热更新。
+ * 这里自己实现词法 + 语法 + 代码生成，一次编译 10 ms 量级。
+ *
+ * 用法：
+ *   浏览器：先引入本文件，再调 ImporCompiler.compile(src)
+ *   Node  ：require("./imporc.js").compile(src)
+ *
+ * 支持：var/set/const、if/elif/else、while、for-in、def、lambda、class/继承/super、
+ *       exception/try/catch/finally、enum、match/case/default、字符串插值、list/dict、
+ *       全部运算符、import（单包时忽略）
+ * 明确不支持（报错，不静默）：struct、with、装饰器、async、推导式、默认参数
+ */
+(function (global) {
+  "use strict";
+
+  var O = "{", C = "}";
+
+  var KEYWORDS = ["var", "set", "const", "if", "elif", "else", "while", "for", "in", "def",
+    "class", "return", "raise", "try", "catch", "finally", "exception", "enum", "match",
+    "case", "default", "import", "from", "as", "export", "interface", "struct", "with",
+    "and", "or", "not", "none", "true", "false", "lambda", "new", "super", "self",
+    "break", "continue", "pass"];
+
+  var TWO_CHAR_OPS = ["==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "%=", "->"];
+  var ONE_CHAR_OPS = "+-*/%<>=()[]{},:.";
+
+  var ERRORS = [];
+
+  function err(msg, line) {
+    ERRORS.push({ msg: msg, line: line });
+    return "/* 编译错误：" + msg + " */";
+  }
+
+  /* ======================= 词法 ======================= */
+
+  function Lexer(src) {
+    this.src = src;
+    this.i = 0;
+    this.line = 1;
+    this.tokens = [];
+    this.indents = [0];
+    this.paren = 0;
+    this.atLineStart = true;
+  }
+
+  Lexer.prototype.tokenize = function () {
+    var s = this.src;
+    var n = s.length;
+    while (this.i < n) {
+      if (this.atLineStart && this.paren === 0) {
+        this.handleIndent();
+      }
+      var ch = s[this.i];
+      if (ch === "\n") {
+        this.i++;
+        this.line++;
+        if (this.paren === 0) this.emit("nl", "\n");
+        this.atLineStart = true;
+        continue;
+      }
+      if (ch === "\r") { this.i++; continue; }
+      if (ch === " " || ch === "\t") { this.i++; continue; }
+      this.atLineStart = false;
+      if (ch === "/" && s[this.i + 1] === "/") { this.skipLine(); continue; }
+      if (ch === "#") { this.skipLine(); continue; }
+      if (ch >= "0" && ch <= "9") { this.readNumber(); continue; }
+      if (ch === '"' || ch === "'") { this.readString(ch); continue; }
+      if (this.isIdStart(ch)) { this.readIdent(); continue; }
+      this.readOp();
+    }
+    // 收尾
+    if (this.tokens.length === 0 || this.lastType() !== "nl") this.emit("nl", "\n");
+    while (this.indents.length > 1) {
+      this.indents.pop();
+      this.emit("dedent", "");
+    }
+    this.emit("eof", "");
+    return this.tokens;
+  };
+
+  Lexer.prototype.lastType = function () {
+    return this.tokens.length ? this.tokens[this.tokens.length - 1].t : "";
+  };
+
+  Lexer.prototype.emit = function (t, v) {
+    this.tokens.push({ t: t, v: v, line: this.line });
+  };
+
+  Lexer.prototype.skipLine = function () {
+    while (this.i < this.src.length && this.src[this.i] !== "\n") this.i++;
+  };
+
+  Lexer.prototype.handleIndent = function () {
+    var s = this.src;
+    var j = this.i;
+    var w = 0;
+    while (j < s.length && (s[j] === " " || s[j] === "\t")) {
+      w += s[j] === "\t" ? 4 : 1;
+      j++;
+    }
+    // 空行 / 文件尾：不算缩进，交给主循环
+    if (j >= s.length) { this.i = j; return false; }
+    if (s[j] === "\n" || s[j] === "\r") { this.i = j; return false; }
+    this.i = j;
+    this.atLineStart = false;
+    var cur = this.indents[this.indents.length - 1];
+    if (w > cur) {
+      this.indents.push(w);
+      this.emit("indent", w);
+    } else if (w < cur) {
+      while (this.indents.length > 1 && this.indents[this.indents.length - 1] > w) {
+        this.indents.pop();
+        this.emit("dedent", w);
+      }
+    }
+    return false;
+  };
+
+  Lexer.prototype.readNumber = function () {
+    var s = this.src, st = this.i;
+    var isFloat = false;
+    while (this.i < s.length) {
+      var c = s[this.i];
+      if (c >= "0" && c <= "9") { this.i++; continue; }
+      if (c === "." && s[this.i + 1] >= "0" && s[this.i + 1] <= "9" && !isFloat) { isFloat = true; this.i++; continue; }
+      if ((c === "e" || c === "E") && (s[this.i + 1] === "+" || s[this.i + 1] === "-" || (s[this.i + 1] >= "0" && s[this.i + 1] <= "9"))) {
+        isFloat = true; this.i += 2; continue;
+      }
+      break;
+    }
+    this.emit("num", s.slice(st, this.i));
+  };
+
+  Lexer.prototype.readString = function (q) {
+    var s = this.src;
+    var st = this.i;
+    this.i++;
+    var out = "";
+    while (this.i < s.length) {
+      var c = s[this.i];
+      if (c === "\\") {
+        var nx = s[this.i + 1];
+        if (nx === "\\") { out += "\\\\"; this.i += 2; continue; }
+        if (nx === '"') { out += '"'; this.i += 2; continue; }
+        if (nx === "'") { out += "'"; this.i += 2; continue; }
+        if (nx === "n") { out += "\\n"; this.i += 2; continue; }
+        if (nx === "t") { out += "\\t"; this.i += 2; continue; }
+        if (nx === "r") { out += "\\r"; this.i += 2; continue; }
+        if (nx === "{" || nx === "}") { out += nx; this.i += 2; continue; }
+        out += c;
+        this.i++;
+        continue;
+      }
+      if (c === q) { this.i++; break; }
+      if (c === "\n") { break; }
+      out += c;
+      this.i++;
+    }
+    this.emit("str", out);
+  };
+
+  Lexer.prototype.isIdStart = function (ch) {
+    return /[A-Za-z_\u00a0-\uffff]/.test(ch);
+  };
+  Lexer.prototype.isIdPart = function (ch) {
+    return /[A-Za-z0-9_\u00a0-\uffff]/.test(ch);
+  };
+
+  Lexer.prototype.readIdent = function () {
+    var s = this.src, st = this.i;
+    while (this.i < s.length && this.isIdPart(s[this.i])) this.i++;
+    var word = s.slice(st, this.i);
+    if (KEYWORDS.indexOf(word) >= 0) this.emit("kw", word);
+    else this.emit("id", word);
+  };
+
+  Lexer.prototype.readOp = function () {
+    var s = this.src;
+    var two = s.substr(this.i, 2);
+    if (TWO_CHAR_OPS.indexOf(two) >= 0) {
+      this.i += 2;
+      if (two === "(") this.paren++;
+      this.emit("op", two);
+      return;
+    }
+    var one = s[this.i];
+    if (ONE_CHAR_OPS.indexOf(one) >= 0) {
+      this.i++;
+      if (one === "(" || one === "[" || one === O) this.paren++;
+      if (one === ")" || one === "]" || one === C) this.paren = Math.max(0, this.paren - 1);
+      this.emit("op", one);
+      return;
+    }
+    this.i++;
+    this.emit("unknown", one);
+  };
+
+  /* ======================= 语法 ======================= */
+
+  function Parser(tokens) {
+    this.ts = tokens;
+    this.p = 0;
+  }
+
+  Parser.prototype.peek = function (k) {
+    return this.ts[this.p + (k || 0)] || { t: "eof", v: "" };
+  };
+  Parser.prototype.next = function () {
+    return this.ts[this.p++] || { t: "eof", v: "" };
+  };
+  Parser.prototype.isKw = function (w) {
+    var t = this.peek();
+    return t.t === "kw" && t.v === w;
+  };
+  Parser.prototype.isOp = function (w) {
+    var t = this.peek();
+    return t.t === "op" && t.v === w;
+  };
+  Parser.prototype.eatKw = function (w) {
+    if (this.isKw(w)) { this.p++; return true; }
+    return false;
+  };
+  Parser.prototype.eatOp = function (w) {
+    if (this.isOp(w)) { this.p++; return true; }
+    return false;
+  };
+  Parser.prototype.expectOp = function (w) {
+    if (this.isOp(w)) { this.p++; return true; }
+    err("这里应该是 " + w + "，实际是 " + this.peek().v, this.peek().line);
+    return false;
+  };
+  Parser.prototype.skipNl = function () {
+    while (this.peek().t === "nl") this.p++;
+  };
+
+  Parser.prototype.parseProgram = function () {
+    var kids = [];
+    this.skipNl();
+    while (this.peek().t !== "eof") {
+      var s = this.parseStatement();
+      if (s) kids.push(s);
+      this.skipNl();
+    }
+    return { kind: "program", kids: kids };
+  };
+
+  // 块：{ ... } / : + 缩进 / 单行语句
+  Parser.prototype.parseBlock = function () {
+    var kids = [];
+    if (this.isOp(O)) {
+      this.next();
+      this.skipNl();
+      while (!this.isOp(C) && this.peek().t !== "eof") {
+        var s = this.parseStatement();
+        if (s) kids.push(s);
+        this.skipNl();
+      }
+      this.expectOp(C);
+      return { kind: "block", kids: kids };
+    }
+    if (this.isOp(":")) {
+      this.next();
+      if (this.peek().t === "nl") {
+        this.skipNl();
+        if (this.peek().t === "indent") {
+          this.next();
+          while (this.peek().t !== "dedent" && this.peek().t !== "eof") {
+            var s2 = this.parseStatement();
+            if (s2) kids.push(s2);
+            this.skipNl();
+          }
+          if (this.peek().t === "dedent") this.next();
+        }
+      } else {
+        var s3 = this.parseStatement();
+        if (s3) kids.push(s3);
+      }
+      return { kind: "block", kids: kids };
+    }
+    // 单行块：if x > 0 print("正")
+    var s4 = this.parseStatement();
+    if (s4) kids.push(s4);
+    return { kind: "block", kids: kids };
+  };
+
+  Parser.prototype.parseStatement = function () {
+    this.skipNl();
+    var t = this.peek();
+    var line = t.line;
+    if (t.t === "kw") {
+      switch (t.v) {
+        case "var":
+        case "const": {
+          this.next();
+          var nm = this.next();
+          if (nm.t !== "id") return err("var 后面要跟变量名", line);
+          var init = null;
+          if (this.eatOp("=")) init = this.parseExpr();
+          return { kind: "var", name: nm.v, kids: init ? [init] : [], line: line };
+        }
+        case "set": {
+          this.next();
+          var tgt = this.parsePostfix();
+          var op = "=";
+          if (this.peek().t === "op" && /^[+\-*\/%]?=$/.test(this.peek().v)) {
+            op = this.next().v;
+          } else {
+            return err("set 后面要跟 = 或复合赋值", line);
+          }
+          var val = this.parseExpr();
+          return { kind: "assign", op: op, kids: [tgt, val], line: line };
+        }
+        case "if": return this.parseIf();
+        case "while": {
+          this.next();
+          var cond = this.parseExpr();
+          var body = this.parseBlock();
+          return { kind: "while", kids: [cond, body], line: line };
+        }
+        case "for": {
+          this.next();
+          var v = this.next();
+          if (v.t !== "id") return err("for 后面要跟循环变量", line);
+          if (!this.eatKw("in")) return err("for 变量后面要跟 in", line);
+          var it = this.parseExpr();
+          var body2 = this.parseBlock();
+          return { kind: "for", kids: [{ kind: "id", name: v.v }, it, body2], line: line };
+        }
+        case "def": {
+          this.next();
+          var fname = this.next();
+          if (fname.t !== "id") return err("def 后面要跟函数名", line);
+          var params = this.parseParams();
+          if (this.eatOp("->")) this.parseTypeName();
+          var body3 = this.parseBlock();
+          return { kind: "def", name: fname.v, kids: [params, body3], line: line };
+        }
+        case "class": {
+          this.next();
+          var cname = this.next();
+          if (cname.t !== "id") return err("class 后面要跟类名", line);
+          var heads = [];
+          if (this.isOp("(")) {
+            this.next();
+            var base = this.next();
+            if (base.t === "id") heads.push({ kind: "id", name: base.v });
+            this.skipNl();
+            this.expectOp(")");
+          }
+          var cbody = this.parseBlock();
+          return { kind: "class", name: cname.v, kids: heads.concat([cbody]), line: line };
+        }
+        case "exception": {
+          this.next();
+          var ename = this.next();
+          if (ename.t !== "id") return err("exception 后面要跟异常名", line);
+          return { kind: "exception", name: ename.v, kids: [], line: line };
+        }
+        case "enum": {
+          this.next();
+          var nm2 = this.next();
+          var body4 = this.parseBlock();
+          var items = [];
+          for (var i = 0; i < body4.kids.length; i++) {
+            var k = body4.kids[i];
+            if (k.kind === "var" || k.kind === "expr_stmt") {
+              items.push({ kind: "var", name: k.name || (k.kids && k.kids[0] && k.kids[0].name) || "X", kids: [] });
+            }
+          }
+          return { kind: "enum", name: nm2.v, kids: [{ kind: "block", kids: items }], line: line };
+        }
+        case "match": return this.parseMatch();
+        case "try": return this.parseTry();
+        case "return": {
+          this.next();
+          if (this.peek().t === "nl" || this.isOp(C) || this.peek().t === "eof") return { kind: "return", kids: [], line: line };
+          return { kind: "return", kids: [this.parseExpr()], line: line };
+        }
+        case "raise": {
+          this.next();
+          return { kind: "raise", kids: [this.parseExpr()], line: line };
+        }
+        case "import": {
+          this.next();
+          var mod = [];
+          while (this.peek().t === "id" || this.isOp(".")) {
+            var tk = this.next();
+            if (tk.t === "id") mod.push(tk.v);
+          }
+          return { kind: "import", name: mod.join("."), kids: [], line: line };
+        }
+        case "from": {
+          this.next();
+          var m2 = [];
+          while (this.peek().t === "id" || this.isOp(".")) {
+            var tk2 = this.next();
+            if (tk2.t === "id") m2.push(tk2.v);
+          }
+          if (this.eatKw("import")) {
+            while (this.peek().t === "id" || this.isOp(",")) this.next();
+          }
+          return { kind: "import", name: m2.join("."), kids: [], line: line };
+        }
+        case "export": {
+          this.next();
+          return this.parseStatement();
+        }
+        case "interface":
+        case "struct": {
+          var kindName = t.v;
+          this.next();
+          var iname = this.next();
+          var ibody = this.parseBlock();
+          if (kindName === "struct") err("struct 在 impor_web 里还不支持，用 class 代替", line);
+          return { kind: kindName, name: iname.v, kids: [ibody], line: line };
+        }
+        case "with": {
+          this.next();
+          var wexpr = this.parseExpr();
+          if (this.eatKw("as")) this.next();
+          var wbody = this.parseBlock();
+          err("with 在 impor_web 里还不支持（浏览器没有资源句柄）", line);
+          return { kind: "with", kids: [wexpr, wbody], line: line };
+        }
+        case "break": this.next(); return { kind: "break", kids: [], line: line };
+        case "continue": this.next(); return { kind: "continue", kids: [], line: line };
+        case "pass": this.next(); return { kind: "pass", kids: [], line: line };
+      }
+    }
+    if (t.t === "indent" || t.t === "dedent") { this.next(); return null; }
+    // 表达式语句 / 赋值
+    var e = this.parseExpr();
+    var op2 = this.peek();
+    if (op2.t === "op" && /^(=|\+=|-=|\*=|\/=|%=)$/.test(op2.v)) {
+      this.next();
+      var rhs = this.parseExpr();
+      return { kind: "assign", op: op2.v, kids: [e, rhs], line: line };
+    }
+    return { kind: "expr_stmt", kids: [e], line: line };
+  };
+
+  Parser.prototype.parseParams = function () {
+    var kids = [];
+    this.expectOp("(");
+    this.skipNl();
+    while (!this.isOp(")") && this.peek().t !== "eof") {
+      var p = this.next();
+      if (p.t === "id") kids.push({ kind: "param", name: p.v });
+      else if (p.t === "kw" && p.v === "self") kids.push({ kind: "param", name: "self" });
+      if (this.isOp("=")) {
+        err("不支持默认参数", p.line);
+        this.next();
+        this.parseExpr();
+      }
+      if (!this.eatOp(",")) break;
+    }
+    this.skipNl();
+    this.expectOp(")");
+    return { kind: "params", kids: kids };
+  };
+
+  Parser.prototype.parseTypeName = function () {
+    var t = this.next();
+    return t.t === "id" ? { kind: "id", name: t.v } : null;
+  };
+
+  Parser.prototype.parseIf = function () {
+    var line = this.peek().line;
+    this.next();
+    var cond = this.parseExpr();
+    var body = this.parseBlock();
+    var kids = [cond, body];
+    this.skipNl();
+    while (true) {
+      if (this.isKw("elif")) {
+        var l2 = this.peek().line;
+        this.next();
+        var c2 = this.parseExpr();
+        var b2 = this.parseBlock();
+        kids.push({ kind: "elif", kids: [c2, b2], line: l2 });
+        this.skipNl();
+        continue;
+      }
+      if (this.isKw("else")) {
+        this.next();
+        var b3 = this.parseBlock();
+        kids.push({ kind: "else", kids: [b3], line: line });
+      }
+      break;
+    }
+    return { kind: "if", kids: kids, line: line };
+  };
+
+  Parser.prototype.parseMatch = function () {
+    var line = this.peek().line;
+    this.next();
+    var subj = this.parseExpr();
+    var kids = [subj];
+    this.skipNl();
+    var opened = this.eatOp(O);
+    this.skipNl();
+    while (!this.isOp(C) && this.peek().t !== "eof") {
+      if (this.isKw("case")) {
+        var l2 = this.peek().line;
+        this.next();
+        var v = this.parseExpr();
+        var b = this.parseBlock();
+        kids.push({ kind: "case", kids: [v, b], line: l2 });
+      } else if (this.isKw("default")) {
+        this.next();
+        var b2 = this.parseBlock();
+        kids.push({ kind: "default", kids: [b2], line: line });
+      } else {
+        this.next();
+      }
+      this.skipNl();
+    }
+    if (opened) this.expectOp(C);
+    return { kind: "match", kids: kids, line: line };
+  };
+
+  Parser.prototype.parseTry = function () {
+    var line = this.peek().line;
+    this.next();
+    var body = this.parseBlock();
+    var kids = [body];
+    this.skipNl();
+    while (this.isKw("catch")) {
+      var l2 = this.peek().line;
+      this.next();
+      var ty = this.next();
+      var vn = this.next();
+      var cb = this.parseBlock();
+      kids.push({ kind: "catch", kids: [{ kind: "id", name: ty.v }, { kind: "id", name: vn.t === "id" ? vn.v : "e" }, cb], line: l2 });
+      this.skipNl();
+    }
+    if (this.isKw("finally")) {
+      this.next();
+      var fb = this.parseBlock();
+      kids.push({ kind: "finally", kids: [fb], line: line });
+    }
+    return { kind: "try", kids: kids, line: line };
+  };
+
+  /* ---------------- 表达式（Pratt 分层的递归下降） ---------------- */
+
+  Parser.prototype.parseExpr = function () {
+    return this.parseOr();
+  };
+
+  Parser.prototype.parseOr = function () {
+    var l = this.parseAnd();
+    while (this.isKw("or")) {
+      this.next();
+      var r = this.parseAnd();
+      l = { kind: "bin", op: "or", kids: [l, r] };
+    }
+    return l;
+  };
+
+  Parser.prototype.parseAnd = function () {
+    var l = this.parseNot();
+    while (this.isKw("and")) {
+      this.next();
+      var r = this.parseNot();
+      l = { kind: "bin", op: "and", kids: [l, r] };
+    }
+    return l;
+  };
+
+  Parser.prototype.parseNot = function () {
+    if (this.isKw("not")) {
+      var line = this.peek().line;
+      this.next();
+      return { kind: "un", op: "not", kids: [this.parseNot()], line: line };
+    }
+    return this.parseCompare();
+  };
+
+  Parser.prototype.parseCompare = function () {
+    var l = this.parseAdd();
+    while (true) {
+      var t = this.peek();
+      var op = null;
+      if (t.t === "op" && ["==", "!=", "<", "<=", ">", ">="].indexOf(t.v) >= 0) { op = t.v; this.next(); }
+      else if (t.t === "kw" && t.v === "in") { op = "in"; this.next(); }
+      else if (t.t === "kw" && t.v === "not" && this.peek(1).t === "kw" && this.peek(1).v === "in") { op = "not in"; this.next(); this.next(); }
+      else break;
+      var r = this.parseAdd();
+      l = { kind: "bin", op: op, kids: [l, r] };
+    }
+    return l;
+  };
+
+  Parser.prototype.parseAdd = function () {
+    var l = this.parseMul();
+    while (this.peek().t === "op" && (this.peek().v === "+" || this.peek().v === "-")) {
+      var op = this.next().v;
+      var r = this.parseMul();
+      l = { kind: "bin", op: op, kids: [l, r] };
+    }
+    return l;
+  };
+
+  Parser.prototype.parseMul = function () {
+    var l = this.parseUnary();
+    while (this.peek().t === "op" && (this.peek().v === "*" || this.peek().v === "/" || this.peek().v === "%")) {
+      var op = this.next().v;
+      var r = this.parseUnary();
+      l = { kind: "bin", op: op, kids: [l, r] };
+    }
+    return l;
+  };
+
+  Parser.prototype.parseUnary = function () {
+    if (this.isOp("-")) {
+      this.next();
+      return { kind: "un", op: "-", kids: [this.parseUnary()] };
+    }
+    if (this.isKw("new")) {
+      this.next();
+      var cls = this.parsePostfixNoCall();
+      var args = this.parseArgs();
+      return { kind: "new", kids: [cls, args] };
+    }
+    if (this.isKw("lambda")) {
+      var line = this.peek().line;
+      this.next();
+      var ps = [];
+      if (!this.isOp(":")) {
+        while (this.peek().t === "id") {
+          ps.push({ kind: "param", name: this.next().v });
+          if (!this.eatOp(",")) break;
+        }
+      }
+      this.expectOp(":");
+      var bodyExpr = this.parseExpr();
+      return { kind: "lambda", kids: [{ kind: "params", kids: ps }, bodyExpr], line: line };
+    }
+    return this.parsePostfix();
+  };
+
+  Parser.prototype.parsePostfixNoCall = function () {
+    var t = this.next();
+    if (t.t === "id") return { kind: "id", name: t.v };
+    if (t.t === "kw" && t.v === "self") return { kind: "id", name: "self" };
+    if (t.t === "kw" && t.v === "super") return { kind: "id", name: "super" };
+    return { kind: "id", name: "?" };
+  };
+
+  Parser.prototype.parseArgs = function () {
+    var kids = [];
+    this.expectOp("(");
+    this.skipNl();
+    while (!this.isOp(")") && this.peek().t !== "eof") {
+      kids.push(this.parseExpr());
+      this.skipNl();
+      if (!this.eatOp(",")) break;
+      this.skipNl();
+    }
+    this.skipNl();
+    this.expectOp(")");
+    return { kind: "args", kids: kids };
+  };
+
+  Parser.prototype.parsePostfix = function () {
+    var e = this.parsePrimary();
+    while (true) {
+      if (this.isOp("(")) {
+        var args = this.parseArgs();
+        e = { kind: "call", kids: [e, args] };
+        continue;
+      }
+      if (this.isOp("[")) {
+        this.next();
+        var from = null;
+        if (!this.isOp(":")) from = this.parseExpr();
+        // 切片 s[a:b] / s[a:] / s[:b] / s[:]，native 后端本来就支持，
+        // 前端编译器 2026-12-20 之前只认 s[a]，写切片会报"这里应该是 ]，实际是 :"。
+        if (this.isOp(":")) {
+          this.next();
+          var to = null;
+          if (!this.isOp("]")) to = this.parseExpr();
+          this.expectOp("]");
+          e = { kind: "slice", kids: [e, from, to] };
+          continue;
+        }
+        this.expectOp("]");
+        e = { kind: "index", kids: [e, from] };
+        continue;
+      }
+      if (this.isOp(".")) {
+        this.next();
+        var p = this.next();
+        e = { kind: "member", kids: [e, { kind: "id", name: p.v }] };
+        continue;
+      }
+      break;
+    }
+    return e;
+  };
+
+  Parser.prototype.parsePrimary = function () {
+    var t = this.next();
+    var line = t.line;
+    if (t.t === "num") return { kind: "num", value: t.v, line: line };
+    if (t.t === "str") return { kind: "str", value: t.v, line: line };
+    if (t.t === "id") return { kind: "id", name: t.v, line: line };
+    if (t.t === "kw") {
+      if (t.v === "true") return { kind: "lit", value: "true" };
+      if (t.v === "false") return { kind: "lit", value: "false" };
+      if (t.v === "none") return { kind: "lit", value: "none" };
+      if (t.v === "self") return { kind: "id", name: "self", line: line };
+      if (t.v === "super") return { kind: "id", name: "super", line: line };
+      if (t.v === "not") return { kind: "un", op: "not", kids: [this.parseNot()], line: line };
+      if (t.v === "new") return this.parseUnary();
+      if (t.v === "lambda") { this.p--; return this.parseUnary(); }
+      return err("表达式里不该出现关键字 " + t.v, line);
+    }
+    if (t.t === "op") {
+      if (t.v === "(") {
+        this.skipNl();
+        var inner = this.parseExpr();
+        this.skipNl();
+        this.expectOp(")");
+        return { kind: "group", kids: [inner], line: line };
+      }
+      if (t.v === "[") {
+        var items = [];
+        this.skipNl();
+        while (!this.isOp("]") && this.peek().t !== "eof") {
+          items.push(this.parseExpr());
+          this.skipNl();
+          if (!this.eatOp(",")) break;
+          this.skipNl();
+        }
+        this.skipNl();
+        this.expectOp("]");
+        return { kind: "list", kids: items, line: line };
+      }
+      if (t.v === O) {
+        var pairs = [];
+        this.skipNl();
+        while (!this.isOp(C) && this.peek().t !== "eof") {
+          var k = this.parseExpr();
+          this.skipNl();
+          this.expectOp(":");
+          var v = this.parseExpr();
+          pairs.push(k); pairs.push(v);
+          this.skipNl();
+          if (!this.eatOp(",")) break;
+          this.skipNl();
+        }
+        this.skipNl();
+        this.expectOp(C);
+        return { kind: "dict", kids: pairs, line: line };
+      }
+      if (t.v === "-") {
+        return { kind: "un", op: "-", kids: [this.parseUnary()], line: line };
+      }
+    }
+    return err("看不懂的记号 " + t.v, line);
+  };
+
+  /* ======================= 代码生成 ======================= */
+
+  var RESERVED = ["var", "let", "const", "function", "class", "new", "delete", "typeof",
+    "instanceof", "in", "of", "do", "switch", "case", "default", "break", "continue",
+    "throw", "try", "catch", "finally", "this", "super", "null", "true", "false", "void",
+    "with", "yield", "await", "async", "static", "get", "set", "enum", "export", "extends",
+    "implements", "package", "private", "protected", "public", "arguments", "eval"];
+
+  var BUILTINS = ["abs", "div", "min", "max", "round", "floor", "ceil", "clamp", "sign",
+    "sum_arr", "max_arr", "min_arr", "pow", "sqrt", "type", "str", "to_str", "int", "to_num",
+    "num", "chr", "ord", "len", "list", "dict", "arrappend", "arrpop", "arrfind", "arrsort",
+    "arrcount", "arrrev", "arrinsert", "arrremove", "arrdup", "strsplit", "strjoin",
+    "strreplace", "strfind", "strcount", "strstart", "strend", "strlines", "trim", "upper",
+    "lower", "strpad", "strcut", "range", "enumerate", "map", "filter", "any", "all",
+    "fileread", "filewrite", "fileappend", "filelines", "fileexists", "filelist", "filemkdir",
+    "filesize", "open", "getenv", "args", "system", "exit", "input", "expect", "print",
+    "sleep", "now", "clock", "randi", "seed", "hash", "json_encode", "json_decode",
+    "doc", "doc_all", "el_new", "el_text", "el_html", "el_attr", "el_style", "el_add_class",
+    "el_rm_class", "el_has_class", "el_toggle", "el_append", "el_remove", "el_clear",
+    "el_show", "el_hide", "el_value", "el_checked", "el_focus", "el_on", "el_form",
+    "store_get", "store_set", "store_rm", "timeout", "interval", "cancel", "raf",
+    "fetch_json", "fetch_text", "esc", "loc", "goto", "alert",
+    /* 响应式视图层（见 rt/impor_rt.js 的 VIEW） */
+    "h", "txt", "raw_html", "dom_node", "each", "cell", "val", "put", "upd",
+    "merge", "field", "box", "mount_app", "here", "go", "title", "on_win", "on_doc",
+    "after_render", "ops_total", "ops_reset"];
+
+  function pad(n) {
+    var s = "";
+    for (var i = 0; i < n; i++) s += "  ";
+    return s;
+  }
+
+  function jsstr(s) {
+    var t = s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n").replace(/\r/g, "\\r").replace(/\t/g, "\\t");
+    return '"' + t + '"';
+  }
+
+  function jsname(n) {
+    if (n === "self") return "this";
+    if (RESERVED.indexOf(n) >= 0) return "_" + n;
+    return n;
+  }
+
+  function Gen(classes) {
+    this.classes = classes || {};
+    this.locals = [new Set()];   // 作用域栈（函数级）：局部名字优先于内建
+  }
+
+  // 声明一个局部名字：之后同名的 id 一律当局部变量，不再翻成 __i.xxx
+  Gen.prototype.declare = function (name) {
+    if (name) this.locals[this.locals.length - 1].add(name);
+  };
+
+  Gen.prototype.isLocal = function (name) {
+    for (var i = this.locals.length - 1; i >= 0; i--) if (this.locals[i].has(name)) return true;
+    return false;
+  };
+
+  // 字符串插值：返回 [{t:0,text} | {t:1,expr:AST}]
+  Gen.prototype.splitInterp = function (s) {
+    var parts = [];
+    var buf = "";
+    var i = 0;
+    while (i < s.length) {
+      var ch = s[i];
+      if (ch === "\\" && (s[i + 1] === "{" || s[i + 1] === "}")) {
+        buf += s[i + 1];
+        i += 2;
+        continue;
+      }
+      if (ch === "{") {
+        var depth = 1, j = i + 1, inner = "";
+        while (j < s.length && depth > 0) {
+          var c2 = s[j];
+          if (c2 === "{" ) { depth++; inner += c2; j++; continue; }
+          if (c2 === "}") { depth--; if (depth === 0) { j++; break; } inner += c2; j++; continue; }
+          inner += c2; j++;
+        }
+        if (depth === 0) {
+          /* "{}" 这种空插值当字面量（写代码片段、示例文本时最常碰到） */
+          if (inner.replace(/\s/g, "") === "") {
+            buf += "{}";
+            i = j;
+            continue;
+          }
+          parts.push({ t: 0, text: buf });
+          buf = "";
+          parts.push({ t: 1, expr: inner });
+          i = j;
+          continue;
+        }
+      }
+      buf += ch;
+      i++;
+    }
+    parts.push({ t: 0, text: buf });
+    return parts;
+  };
+
+  Gen.prototype.hasInterp = function (s) {
+    var parts = this.splitInterp(s);
+    for (var i = 0; i < parts.length; i++) if (parts[i].t === 1) return true;
+    return false;
+  };
+
+  Gen.prototype.parseSubExpr = function (text) {
+    var lx = new Lexer(text);
+    var ts = lx.tokenize();
+    var ps = new Parser(ts);
+    try {
+      return ps.parseExpr();
+    } catch (e) {
+      return null;
+    }
+  };
+
+  Gen.prototype.genStr = function (n) {
+    var v = n.value;
+    if (!this.hasInterp(v)) return jsstr(v);
+    var parts = this.splitInterp(v);
+    var items = [];
+    for (var i = 0; i < parts.length; i++) {
+      var p = parts[i];
+      if (p.t === 0) items.push(jsstr(p.text));
+      else {
+        var ast = this.parseSubExpr(p.expr);
+        if (!ast || typeof ast === "string") items.push(jsstr("{" + p.expr + "}"));
+        else items.push(this.expr(ast));
+      }
+    }
+    return "__i.fmt([" + items.join(", ") + "])";
+  };
+
+  Gen.prototype.genCall = function (n) {
+    var kids = n.kids;
+    var callee = kids[0];
+    var argl = [];
+    if (kids[1] && kids[1].kids) {
+      for (var i = 0; i < kids[1].kids.length; i++) argl.push(this.expr(kids[1].kids[i]));
+    }
+    var as = argl.join(", ");
+    if (callee.kind === "member") {
+      var b = callee.kids[0], prop = callee.kids[1].name;
+      if (b.kind === "id" && b.name === "super") {
+        if (prop === "__init__") return "super(" + as + ")";
+        return "super." + jsname(prop) + "(" + as + ")";
+      }
+      if (b.kind === "id" && b.name === "self") return "this." + jsname(prop) + "(" + as + ")";
+      return "__i.mcall(" + this.expr(b) + ", " + jsstr(prop) + ", [" + as + "])";
+    }
+    if (callee.kind === "id") {
+      var nm = callee.name;
+      if (this.isLocal(nm)) return jsname(nm) + "(" + as + ")";
+      if (BUILTINS.indexOf(nm) >= 0) return "__i." + nm + "(" + as + ")";
+      if (this.classes[nm]) return "new " + jsname(nm) + "(" + as + ")";
+      return jsname(nm) + "(" + as + ")";
+    }
+    return "(" + this.expr(callee) + ")(" + as + ")";
+  };
+
+  Gen.prototype.expr = function (n) {
+    if (!n) return "null";
+    switch (n.kind) {
+      case "id":
+        if (this.isLocal(n.name)) return jsname(n.name);
+        if (BUILTINS.indexOf(n.name) >= 0) return "__i." + n.name;
+        return jsname(n.name);
+      case "num": return n.value;
+      case "lit": return n.value === "true" ? "true" : n.value === "false" ? "false" : "null";
+      case "str": return this.genStr(n);
+      case "list": {
+        var it = [];
+        for (var i = 0; i < n.kids.length; i++) it.push(this.expr(n.kids[i]));
+        return "[" + it.join(", ") + "]";
+      }
+      case "dict": {
+        if (!n.kids.length) return "new Map()";
+        var ps = [];
+        for (var j = 0; j + 1 < n.kids.length; j += 2) {
+          ps.push("[" + this.expr(n.kids[j]) + ", " + this.expr(n.kids[j + 1]) + "]");
+        }
+        return "new Map([" + ps.join(", ") + "])";
+      }
+      case "group": return "(" + this.expr(n.kids[0]) + ")";
+      case "un": {
+        if (n.op === "not") return "(!(" + this.expr(n.kids[0]) + "))";
+        return "__i.neg(" + this.expr(n.kids[0]) + ")";
+      }
+      case "bin": return this.bin(n);
+      case "member": {
+        var b = n.kids[0], prop = n.kids[1].name;
+        if (b.kind === "id" && b.name === "self") return "this." + jsname(prop);
+        if (b.kind === "id" && b.name === "super") return "super." + jsname(prop);
+        return "__i.mget(" + this.expr(b) + ", " + jsstr(prop) + ")";
+      }
+      case "index": return "__i.idx(" + this.expr(n.kids[0]) + ", " + this.expr(n.kids[1]) + ")";
+      case "slice": {
+        var sb = this.expr(n.kids[0]);
+        var sa = n.kids[1] ? this.expr(n.kids[1]) : "0";
+        var sz = n.kids[2] ? this.expr(n.kids[2]) : "null";
+        return "__i.slice(" + sb + ", " + sa + ", " + sz + ")";
+      }
+      case "call": return this.genCall(n);
+      case "new": return "new (" + this.expr(n.kids[0]) + ")(" + n.kids[1].kids.map(this.expr, this).join(", ") + ")";
+      case "lambda": {
+        var ps2 = [];
+        for (var k = 0; k < n.kids[0].kids.length; k++) ps2.push(jsname(n.kids[0].kids[k].name));
+        this.locals.push(new Set());
+        for (var k2 = 0; k2 < n.kids[0].kids.length; k2++) this.declare(n.kids[0].kids[k2].name);
+        var ljs = this.expr(n.kids[1]);
+        this.locals.pop();
+        return "((" + ps2.join(", ") + ") => " + ljs + ")";
+      }
+      default:
+        err("不支持的表达式节点 " + n.kind, n.line);
+        return "null";
+    }
+  };
+
+  Gen.prototype.bin = function (n) {
+    var a = this.expr(n.kids[0]), b = this.expr(n.kids[1]), op = n.op;
+    var map = { "+": "add", "-": "sub", "*": "mul", "/": "div", "%": "mod",
+      "==": "eq", "!=": "ne", "<": "lt", "<=": "le", ">": "gt", ">=": "ge" };
+    if (map[op]) return "__i." + map[op] + "(" + a + ", " + b + ")";
+    if (op === "and") return "((" + a + ") && (" + b + "))";
+    if (op === "or") return "((" + a + ") || (" + b + "))";
+    if (op === "in") return "__i.inOp(" + a + ", " + b + ")";
+    if (op === "not in") return "(!__i.inOp(" + a + ", " + b + "))";
+    err("不认识的运算符 " + op, n.line);
+    return "null";
+  };
+
+  Gen.prototype.block = function (b, lv) {
+    var p = pad(lv), s = O + "\n";
+    var kids = (b && b.kids) || [];
+    if (!kids.length) s += p + "  ;\n";
+    for (var i = 0; i < kids.length; i++) s += this.stmt(kids[i], lv + 1) + "\n";
+    s += p + C;
+    return s;
+  };
+
+  Gen.prototype.assign = function (n, lv) {
+    var p = pad(lv), tgt = n.kids[0], val = n.kids[1], op = n.op || "=";
+    if (op === "=") {
+      if (tgt.kind === "id") return p + jsname(tgt.name) + " = " + this.expr(val) + ";";
+      if (tgt.kind === "index") return p + "__i.setIdx(" + this.expr(tgt.kids[0]) + ", " + this.expr(tgt.kids[1]) + ", " + this.expr(val) + ");";
+      if (tgt.kind === "member") {
+        var b = tgt.kids[0], prop = tgt.kids[1].name;
+        if (b.kind === "id" && b.name === "self") return p + "this." + jsname(prop) + " = " + this.expr(val) + ";";
+        return p + "__i.setIdx(" + this.expr(b) + ", " + jsstr(prop) + ", " + this.expr(val) + ");";
+      }
+      return p + "/* 不支持的赋值目标 */;";
+    }
+    var f = { "+=": "add", "-=": "sub", "*=": "mul", "/=": "div", "%=": "mod" }[op] || "add";
+    if (tgt.kind === "id") {
+      var nm = jsname(tgt.name);
+      return p + nm + " = __i." + f + "(" + nm + ", " + this.expr(val) + ");";
+    }
+    if (tgt.kind === "index") {
+      var o = this.expr(tgt.kids[0]), k = this.expr(tgt.kids[1]);
+      return p + "__i.setIdx(" + o + ", " + k + ", __i." + f + "(__i.idx(" + o + ", " + k + "), " + this.expr(val) + "));";
+    }
+    return p + "/* 不支持的复合赋值 */;";
+  };
+
+  Gen.prototype.stmtRaw = function (n, lv) {
+    if (!n) return "";
+    var p = pad(lv), k = n.kind, kids = n.kids || [];
+    switch (k) {
+      case "var": {
+        if (!kids.length) { this.declare(n.name); return p + "let " + jsname(n.name) + ";"; }
+        var vjs = this.expr(kids[0]);
+        this.declare(n.name);
+        return p + "let " + jsname(n.name) + " = " + vjs + ";";
+      }
+      case "assign": return this.assign(n, lv);
+      case "expr_stmt": return p + this.expr(kids[0]) + ";";
+      case "if": {
+        var s = p + "if (" + this.expr(kids[0]) + ") " + this.block(kids[1], lv);
+        for (var i = 2; i < kids.length; i++) {
+          var c = kids[i];
+          if (c.kind === "elif") s += " else if (" + this.expr(c.kids[0]) + ") " + this.block(c.kids[1], lv);
+          else if (c.kind === "else") s += " else " + this.block(c.kids[0], lv);
+        }
+        return s;
+      }
+      case "while": return p + "while (" + this.expr(kids[0]) + ") " + this.block(kids[1], lv);
+      case "for": {
+        var vn = kids[0].kind === "id" ? jsname(kids[0].name) : "it";
+        var itjs = this.expr(kids[1]);
+        if (kids[0].kind === "id") this.declare(kids[0].name);
+        return p + "for (let " + vn + " of __i.iter(" + itjs + ")) " + this.block(kids[2], lv);
+      }
+      case "def": return this.def(n, lv);
+      case "class": return this.klass(n, lv);
+      case "exception": {
+        var nm = jsname(n.name);
+        return p + "class " + nm + " extends Error " + O + "\n" +
+          p + "  constructor(msg) " + O + "\n" +
+          p + "    super(msg === undefined ? " + jsstr(n.name) + " : String(__i.show(msg, true)));\n" +
+          p + "    this.msg = msg === undefined ? " + jsstr(n.name) + " : __i.show(msg, true);\n" +
+          p + "    this.kind = " + jsstr(n.name) + ";\n" +
+          p + "  " + C + "\n" + p + C;
+      }
+      case "enum": {
+        var items = [];
+        var names = (kids[0] && kids[0].kids) || [];
+        for (var e = 0; e < names.length; e++) items.push(jsname(names[e].name) + ": " + e);
+        return p + "const " + jsname(n.name) + " = " + O + items.join(", ") + C + ";";
+      }
+      case "try": {
+        var s2 = p + "try " + this.block(kids[0], lv) + " ";
+        var cat = null, fin = null;
+        for (var t = 1; t < kids.length; t++) {
+          if (kids[t].kind === "catch") cat = kids[t];
+          if (kids[t].kind === "finally") fin = kids[t];
+        }
+        if (cat) {
+          var tn = cat.kids[0].name, vn2 = jsname(cat.kids[1].name);
+          this.declare(cat.kids[1].name);
+          s2 += "catch (__err) " + O + "\n";
+          s2 += p + "  if (__err && (__err.kind === " + jsstr(tn) + " || __err instanceof " + jsname(tn) + ")) " + O + "\n";
+          s2 += p + "    let " + vn2 + " = __err;\n";
+          var cb = cat.kids[2].kids || [];
+          for (var ci = 0; ci < cb.length; ci++) s2 += this.stmt(cb[ci], lv + 2) + "\n";
+          s2 += p + "  " + C + " else " + O + "\n";
+          s2 += p + "    throw __err;\n";
+          s2 += p + "  " + C + "\n" + p + C;
+        }
+        if (fin) s2 += " finally " + this.block(fin.kids[0], lv);
+        return s2;
+      }
+      case "match": {
+        var s3 = p + O + "\n" + p + "  const __m = " + this.expr(kids[0]) + ";\n";
+        var first = true;
+        for (var m = 1; m < kids.length; m++) {
+          var cc = kids[m];
+          if (cc.kind === "case") {
+            s3 += (first ? p + "  if (" : " else if (") + "__i.eq(__m, " + this.expr(cc.kids[0]) + ")) " + this.block(cc.kids[1], lv + 1);
+            first = false;
+          } else if (cc.kind === "default") {
+            s3 += (first ? p + "  " : " else ") + this.block(cc.kids[0], lv + 1);
+          }
+        }
+        s3 += "\n" + p + C;
+        return s3;
+      }
+      case "return": return kids.length ? p + "return " + this.expr(kids[0]) + ";" : p + "return;";
+      case "raise": return p + "throw " + this.expr(kids[0]) + ";";
+      case "break": return p + "break;";
+      case "continue": return p + "continue;";
+      case "pass": return p + ";";
+      case "import": return p + "/* import " + (n.name || "") + "（单包内已合并） */";
+      case "export": return "";
+      case "interface": return p + "/* interface " + n.name + "（浏览器里不需要） */";
+      case "block": return this.block(n, lv);
+      case "program": {
+        var out = "";
+        for (var pi = 0; pi < kids.length; pi++) out += this.stmt(kids[pi], lv) + "\n";
+        return out;
+      }
+      default:
+        err("语句节点 " + k + " 还不支持", n.line);
+        return p + "/* 未支持：" + k + " */";
+    }
+  };
+
+  /* 每条语句前面埋一个 /*@L行号*\/ 标记：浏览器里报错时能把 JS 行号翻译回 Impor 行号 */
+  Gen.prototype.stmt = function (n, lv) {
+    var s = this.stmtRaw(n, lv);
+    if (n && n.line && s) {
+      var tag = "/*@L" + n.line + "*/";
+      if (s.indexOf(tag) === -1) {
+        var p = pad(lv);
+        if (s.indexOf(p) === 0) s = p + tag + s.slice(p.length);
+        else s = tag + s;
+      }
+    }
+    return s;
+  };
+
+  Gen.prototype.def = function (n, lv) {
+    var p = pad(lv);
+    var params = n.kids[0].kids || [];
+    var body = n.kids[1];
+    var inClass = this.inClass;
+    var ps = [];
+    var start = 0;
+    if (inClass && params.length && params[0].name === "self") start = 1;
+    for (var i = start; i < params.length; i++) ps.push(jsname(params[i].name));
+    var head;
+    if (inClass && n.name === "__init__") head = "constructor(" + ps.join(", ") + ") ";
+    else if (inClass) head = jsname(n.name) + "(" + ps.join(", ") + ") ";
+    else head = "function " + jsname(n.name) + "(" + ps.join(", ") + ") ";
+    this.locals.push(new Set());
+    for (var j = start; j < params.length; j++) this.declare(params[j].name);
+    var out = p + head + this.block(body, lv);
+    this.locals.pop();
+    return out;
+  };
+
+  Gen.prototype.klass = function (n, lv) {
+    var p = pad(lv);
+    var base = "", body = null;
+    for (var i = 0; i < n.kids.length; i++) {
+      if (n.kids[i].kind === "id") base = n.kids[i].name;
+      if (n.kids[i].kind === "block") body = n.kids[i];
+    }
+    if (!body) body = { kind: "block", kids: [] };
+    var head = "class " + jsname(n.name) + (base ? " extends " + jsname(base) : "") + " ";
+    var prev = this.inClass;
+    this.inClass = true;
+    var s = p + head + this.block(body, lv);
+    this.inClass = prev;
+    return s;
+  };
+
+  function collectClasses(node, acc) {
+    if (!node) return acc;
+    if (node.kind === "class" || node.kind === "exception") acc[node.name] = true;
+    var kids = node.kids || [];
+    for (var i = 0; i < kids.length; i++) collectClasses(kids[i], acc);
+    return acc;
+  }
+
+  /* ======================= 对外接口 ======================= */
+
+  function compile(src, opts) {
+    opts = opts || {};
+    ERRORS = [];
+    var lx = new Lexer(src);
+    var tokens = lx.tokenize();
+    var ps = new Parser(tokens);
+    var ast = ps.parseProgram();
+    var classes = collectClasses(ast, {});
+    var gen = new Gen(classes);
+    gen.inClass = false;
+    var body = "";
+    for (var i = 0; i < ast.kids.length; i++) body += gen.stmt(ast.kids[i], 1) + "\n";
+    var head = '"use strict";\n(function () {\n  const __i = globalThis.__i;\n';
+    var tail = "})();\n";
+    var js = head + body + tail;
+    var map = [];
+    var ls = js.split("\n");
+    for (var mi = 0; mi < ls.length; mi++) {
+      var mm = /\/\*@L(\d+)\*\//.exec(ls[mi]);
+      if (mm) map.push({ g: mi + 1, s: parseInt(mm[1], 10) });
+    }
+    return {
+      js: js,
+      ast: ast,
+      errors: ERRORS.slice(),
+      map: map
+    };
+  }
+
+  var api = { compile: compile, Lexer: Lexer, Parser: Parser, Gen: Gen };
+  global.ImporCompiler = api;
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+})(typeof globalThis !== "undefined" ? globalThis : this);
+</script>
+<script>
+(function () {
+  var box = document.getElementById("impor-errors");
+  var src = document.getElementById("impor-src").textContent;
+
+  /* 打包时每个源文件前面有一行 //@@file 名字，用它把合并后的行号翻译回 文件:行 */
+  function fileMap(text) {
+    var ls = text.split("\n"), out = [];
+    for (var i = 0; i < ls.length; i++) {
+      var m = /^\/\/@@file\s+(.+?)\s*$/.exec(ls[i]);
+      if (m) out.push({ file: m[1], start: i + 1 });
+    }
+    return out;
+  }
+  var FM = fileMap(src);
+  function at(line) {
+    if (typeof line !== "number" || !isFinite(line) || line <= 0) return "（无行号）";
+    var best = null;
+    for (var i = 0; i < FM.length; i++) if (FM[i].start <= line) best = FM[i];
+    if (!best) return "合并后第 " + line + " 行";
+    return best.file + ":" + (line - best.start);
+  }
+  function show(title, lines) {
+    box.style.display = "block";
+    box.innerHTML = "<b>" + title + "</b>\n" + lines.join("\n");
+  }
+
+  var t0 = performance.now();
+  var out;
+  try { out = ImporCompiler.compile(src); }
+  catch (e) { show("编译器自己崩了", [String(e && e.message || e)]); return; }
+  var cms = performance.now() - t0;
+  document.documentElement.setAttribute("data-compile-ms", cms.toFixed(2));
+
+  if (out.errors.length) {
+    show("编译没过（" + out.errors.length + " 条）", out.errors.map(function (e) {
+      return at(e.line) + "  " + e.msg;
+    }));
+    return;
+  }
+
+  /* 运行时出错：JS 行号 → 生成映射 → Impor 行号 → 文件:行 */
+  function jsLine(stack) {
+    if (!stack) return 0;
+    var m = /<anonymous>:(\d+):\d+/.exec(stack);
+    if (!m) m = /:(\d+):\d+\)/.exec(stack);
+    return m ? parseInt(m[1], 10) : 0;
+  }
+  function toImpor(gl) {
+    var best = 0;
+    for (var i = 0; i < out.map.length; i++) if (out.map[i].g <= gl) best = out.map[i].s;
+    return best;
+  }
+  window.__impor_report = function (e) {
+    var gl = jsLine(e && e.stack);
+    var sl = gl ? toImpor(gl) : 0;
+    var msg = (e && e.msg) ? e.msg : (e && e.message ? e.message : String(e));
+    var lines = [(sl ? at(sl) : "位置不明") + "  " + msg];
+    var st = String((e && e.stack) || "").split("\n").slice(1, 9);
+    if (st.length && window.__impor_debug !== false) lines = lines.concat(st.map(function (s) { return "    " + s.trim(); }));
+    show("运行时出错", lines);
+    if (window.console) console.error(e);
+  };
+
+  try { new Function(out.js)(); }
+  catch (e) { window.__impor_report(e); }
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,144 @@
+// app.impor — 待办清单：状态、校验、渲染、持久化全在 Impor 侧
+// 页面只是外壳；这段代码在浏览器里由 imporc.js 就地编译执行。
+
+var KEY = "impor_todo_v1"
+
+var state = {"items": list(), "filter": "all"}
+
+def load_state() {
+    var saved = store_get(KEY, none)
+    if saved != none {
+        var arr = saved.get("items", list())
+        state["items"] = arr
+    }
+}
+
+def save_state() {
+    store_set(KEY, {"items": state["items"]})
+}
+
+def visible_items() -> list {
+    var out = list()
+    var f = state["filter"]
+    for it in state["items"] {
+        var keep = true
+        if f == "done" and not it["done"] {
+            keep = false
+        }
+        if f == "open" and it["done"] {
+            keep = false
+        }
+        if keep {
+            arrappend(out, it)
+        }
+    }
+    return out
+}
+
+def render() {
+    var list_box = doc("#list")
+    var vis = visible_items()
+    var html = ""
+    if len(vis) == 0 {
+        html = "<li class='empty'>这里还空着，先加一条吧</li>"
+    }
+    for i in range(0, len(vis)) {
+        var it = vis[i]
+        var cls = ""
+        if it["done"] { cls = "done" }
+        var mark = "○"
+        if it["done"] { mark = "●" }
+        html += "<li class='row " + cls + "' data-id='" + str(it["id"]) + "'>"
+        html += "<button class='tick' data-act='toggle'>" + mark + "</button>"
+        html += "<span class='txt'>" + esc(it["text"]) + "</span>"
+        html += "<button class='del' data-act='del'>×</button>"
+        html += "</li>"
+    }
+    el_html(list_box, html)
+
+    var left = 0
+    for it in state["items"] {
+        if not it["done"] { left += 1 }
+    }
+    el_text(doc("#left"), str(left) + " 条未完成")
+    el_text(doc("#total"), "共 " + str(len(state["items"])) + " 条")
+
+    for f in ["all", "open", "done"] {
+        var b = doc("#f-" + f)
+        if f == state["filter"] {
+            el_add_class(b, "on")
+        } else {
+            el_rm_class(b, "on")
+        }
+    }
+}
+
+def next_id() -> int {
+    var m = 0
+    for it in state["items"] {
+        if it["id"] > m { m = it["id"] }
+    }
+    return m + 1
+}
+
+def add_item() {
+    var box = doc("#input")
+    var v = trim(el_value(box))
+    if len(v) == 0 { return }
+    if len(v) > 120 {
+        el_text(doc("#hint"), "太长了，控制在 120 字以内")
+        return
+    }
+    arrappend(state["items"], {"id": next_id(), "text": v, "done": false})
+    el_value(box, "")
+    el_text(doc("#hint"), "")
+    save_state()
+    render()
+}
+
+def toggle(id) {
+    for it in state["items"] {
+        if it["id"] == id {
+            it["done"] = not it["done"]
+        }
+    }
+    save_state()
+    render()
+}
+
+def remove(id) {
+    var kept = list()
+    for it in state["items"] {
+        if it["id"] != id {
+            arrappend(kept, it)
+        }
+    }
+    state["items"] = kept
+    save_state()
+    render()
+}
+
+def on_list_click(el, ev) {
+    var act = el.getAttribute("data-act")
+    if act == none { return }
+    var row = el.parentNode
+    var id = num(row.getAttribute("data-id"))
+    if act == "toggle" { toggle(id) }
+    if act == "del" { remove(id) }
+}
+
+def set_filter(f) {
+    state["filter"] = f
+    render()
+}
+
+el_on(doc("#add"), "click", lambda el, ev: add_item())
+el_on(doc("#input"), "keydown", lambda el, ev: add_item())
+el_on(doc("#list"), "click", on_list_click, "button")
+el_on(doc("#f-all"), "click", lambda el, ev: set_filter("all"))
+el_on(doc("#f-open"), "click", lambda el, ev: set_filter("open"))
+el_on(doc("#f-done"), "click", lambda el, ev: set_filter("done"))
+
+load_state()
+render()
+print("待办应用已启动，共载入 " + str(len(state["items"])) + " 条")

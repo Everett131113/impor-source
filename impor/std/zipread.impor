@@ -1,0 +1,202 @@
+# std/zipread.impor — 0 依赖的 zip 读取（2026-12-21）
+#
+# 为什么要有这一层：`pkg install` 解 zip 一直调系统 `tar.exe`（Windows 10 才自带），
+# 而"读包里写了什么"（比如 `impor.toml` 里的依赖）更是根本做不到 —— `fileread`
+# 走文本路径，遇到第一个 0x00 就断了。
+#
+# 上一轮补了 `mem_load_file(path, addr, cap)`（文件 → 原生内存），
+# `std/inflate.impor` 早就有 0 依赖的 DEFLATE。这一层把两件事接起来：
+#   EOCD 定位 → 中央目录遍历 → 本地头 → （stored 直接取 / deflate 走 inflate_raw）
+#
+# 关键边界（照实写）：
+#   - 压缩数据**全程留在原生内存**，不经过字符串 —— deflate 流里 0x00 满地都是。
+#   - 只有文件名和最终文本才转字符串（`mem_get8` + `chr` 拼字节串 → `bytes.to_text`），
+#     所以这条路只能出**文本**。要拿二进制，另外加一个"写到调用方地址"的出口。
+#   - 不支持 zip64、不支持加密、不支持多分卷。官方源里的包都是普通 zip。
+#
+# 用法：
+#   import std.zipread as zr
+#   var z = zr.open("dist/registry/strkit/strkit.zip")
+#   var es = zr.entries(z)                 # [{name, method, csize, usize, off}, ...]
+#   var txt = zr.read_text(z, es[0])       # 文本
+#   var t = zr.get(z, "impor.toml")        # 按名取文本，找不到返回 ""
+#   zr.close(z)
+
+import std.inflate as _z_inflate
+import std.bytes as _z_bytes
+var __zip_err = ""
+
+def last_error()
+    return __zip_err
+
+def _u16(a, p)
+    return mem_get8(a + p) + mem_get8(a + p + 1) * 256
+
+def _u32(a, p)
+    return mem_get8(a + p) + mem_get8(a + p + 1) * 256 + mem_get8(a + p + 2) * 65536 + mem_get8(a + p + 3) * 16777216
+
+# 原生内存 → 字节串（每个字符码点 0..255）。遇 0x00 就停，所以只给文件名/文本用。
+def _bstr(a, n)
+    var s = ""
+    var i = 0
+    while i < n
+        var b = mem_get8(a + i)
+        if b == 0
+            set i = n
+        else
+            set s = s + chr(b)
+            set i = i + 1
+    return s
+
+# 打开一个 zip，返回句柄 {addr, size, cnt, cd}；失败返回空字典并置 last_error()
+def open(path)
+    set __zip_err = ""
+    var n = filesize(path)
+    if n < 22
+        set __zip_err = "不是 zip：文件只有 " + to_str(n) + " 字节"
+        return {}
+    var a = mem_alloc(n + 16)
+    var got = mem_load_file(path, a, n)
+    if got != n
+        mem_free(a)
+        set __zip_err = "读不完整：要 " + to_str(n) + " 字节，得到 " + to_str(got) + "（文件被占用或大于容量）"
+        return {}
+    # EOCD 在文件尾部，注释最长 65535，所以最多往回找 65557 字节
+    var lim = n - 22
+    if lim > 65557
+        set lim = n - 65557
+    if lim < 0
+        set lim = 0
+    var p = n - 22
+    var found = -1
+    while p >= lim and found < 0
+        if mem_get8(a + p) == 80 and mem_get8(a + p + 1) == 75 and mem_get8(a + p + 2) == 5 and mem_get8(a + p + 3) == 6
+            set found = p
+        set p = p - 1
+    if found < 0
+        mem_free(a)
+        set __zip_err = "不是 zip：尾部找不到 EOCD 签名（PK\\x05\\x06）"
+        return {}
+    return { "addr": a, "size": n, "cnt": _u16(a, found + 10), "cd": _u32(a, found + 16) }
+
+# 遍历中央目录，返回 [{name, method, csize, usize, off}, ...]
+def entries(z)
+    set __zip_err = ""
+    var a = int(z["addr"])
+    var p = int(z["cd"])
+    var cnt = int(z["cnt"])
+    var out = []
+    var i = 0
+    while i < cnt
+        if mem_get8(a + p) == 80 and mem_get8(a + p + 1) == 75 and mem_get8(a + p + 2) == 1 and mem_get8(a + p + 3) == 2
+            var fnl = _u16(a, p + 28)
+            var exl = _u16(a, p + 30)
+            var cml = _u16(a, p + 32)
+            var nm = _z_bytes.to_text(_bstr(a + p + 46, fnl))
+            out.append({ "name": nm, "method": _u16(a, p + 10), "csize": _u32(a, p + 20), "usize": _u32(a, p + 24), "off": _u32(a, p + 42) })
+            set p = p + 46 + fnl + exl + cml
+            set i = i + 1
+        else
+            set __zip_err = "中央目录损坏：第 " + to_str(i) + " 项签名不是 PK\\x01\\x02"
+            set i = cnt
+    return out
+
+# 读一个条目成文本
+def read_text(z, e)
+    set __zip_err = ""
+    var a = int(z["addr"])
+    var off = int(e["off"])
+    var size = int(z["size"])
+    if off + 30 > size
+        set __zip_err = "本地头越界（off=" + to_str(off) + "，文件 " + to_str(size) + " 字节）"
+        return ""
+    var fnl = _u16(a, off + 26)
+    var exl = _u16(a, off + 28)
+    var st = off + 30 + fnl + exl
+    var cs = int(e["csize"])
+    var us = int(e["usize"])
+    if st + cs > size
+        set __zip_err = "数据段越界：从 " + to_str(st) + " 起 " + to_str(cs) + " 字节，文件只有 " + to_str(size)
+        return ""
+    var m = int(e["method"])
+    if m == 0
+        return _z_bytes.to_text(_bstr(a + st, cs))
+    if m != 8
+        set __zip_err = "不支持的压缩方法 " + to_str(m) + "（只认 0=stored / 8=deflate）"
+        return ""
+    var o = mem_alloc(us + 16)
+    var got = _z_inflate.inflate_raw(a + st, cs, o, us)
+    if got < 0
+        mem_free(o)
+        set __zip_err = "解压失败：" + _z_inflate.last_error()
+        return ""
+    var s = _z_bytes.to_text(_bstr(o, got))
+    mem_free(o)
+    return s
+
+# 按名取文本（同名多份时取最后一份，跟 zip 语义一致）；找不到返回 ""
+def get(z, name)
+    var es = entries(z)
+    var i = 0
+    var n = len(es)
+    var hit = ""
+    var ok = 0
+    while i < n
+        if es[i]["name"] == name
+            set hit = es[i]
+            set ok = 1
+        set i = i + 1
+    if ok == 0
+        set __zip_err = "包里没有 " + name
+        return ""
+    return read_text(z, hit)
+
+def has(z, name)
+    var es = entries(z)
+    var i = 0
+    var n = len(es)
+    var ok = 0
+    while i < n
+        if es[i]["name"] == name
+            set ok = 1
+        set i = i + 1
+    return ok
+
+def ends_with(s, tail)
+    if len(s) < len(tail)
+        return 0
+    if s[len(s) - len(tail):len(s)] == tail
+        return 1
+    return 0
+
+# 按后缀取名（同名多份取最后一份）。为什么需要：有的 zip 里是 `impor.toml`，
+# 有的是 `./impor.toml`，打包工具不同前缀就不同 —— 精确匹配会漏。
+def get_suffix(z, tail)
+    var es = entries(z)
+    var i = 0
+    var n = len(es)
+    var hit = ""
+    var ok = 0
+    while i < n
+        if ends_with(es[i]["name"], tail)
+            set hit = es[i]
+            set ok = 1
+        set i = i + 1
+    if ok == 0
+        set __zip_err = "包里没有以 " + tail + " 结尾的条目"
+        return ""
+    return read_text(z, hit)
+
+def names(z)
+    var es = entries(z)
+    var out = []
+    var i = 0
+    while i < len(es)
+        set out = out + [es[i]["name"]]
+        set i = i + 1
+    return out
+
+def close(z)
+    if z["addr"]
+        mem_free(z["addr"])
+    return 0

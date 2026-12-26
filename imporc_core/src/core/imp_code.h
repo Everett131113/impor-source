@@ -90,6 +90,31 @@ enum {
     OP_ITERKEYS,        /* for-in 的取元素源：字典 → 键列表（插入顺序），其它容器原样。
                          * 没有这条，`for k in d` 会走 d[0]（查整数键 0）→ 静默 nil。
                          * 语义与自举侧 rt_iter_keys 同口径。 */
+
+    /* ---- 超指令（2026-12-22）----
+     * 不改字节码长度、不动跳转偏移：融合后的指令自己把后面几条的字节吃下去。
+     * 于是 -s 的偏移表、所有 JUMP 的相对位移、TRY 的绝对位置全部保持原样。 */
+    OP_SUPER_INC_G,     /* global[name] += imm（吃掉 LOAD_GLOBAL/INT/ADD|SUB/STORE_GLOBAL）*/
+    OP_SUPER_LT_JIF,    /* if !(global[name] < imm) 跳（吃掉 LOAD_GLOBAL/INT/LT/JUMP_IF_FALSE）*/
+    OP_SUPER_INC_L,     /* base[slot] += imm（吃掉 LOAD_LOCAL/INT/ADD|SUB/STORE_LOCAL）*/
+
+    /* ---- 调用点融合（2026-12-22 第二轮）----
+     * 递归函数（fib/quicksort/树遍历）每次调用要跑十几条指令，其中 8 条是
+     * 「取函数名 + 取形参 + 减常量 + CALL」的固定套路。下面三条把它压成一条。
+     * CALL 类融合只认 nargs == 1 且实参直接来自当前帧槽位或槽位减常量：
+     * 这两种写法覆盖了绝大多数递归调用点，其余照旧走通用 CALL。 */
+    OP_SUPER_LCMP_JIF,  /* if !(base[slot] CMP imm) 跳（吃掉 LOAD_LOCAL/INT/CMP/JUMP_IF_FALSE）*/
+    OP_SUPER_CALLG_L1,  /* f(base[slot])      （吃掉 LOAD_GLOBAL/LOAD_LOCAL/CALL 1）*/
+    OP_SUPER_CALLG_LS1, /* f(base[slot]-imm)  （吃掉 LOAD_GLOBAL/LOAD_LOCAL/INT/SUB/CALL 1）*/
+    OP_SUPER_RET_L,     /* return base[slot]  （吃掉 LOAD_LOCAL/RET）*/
+    OP_SUPER_LCMPL_JIF, /* if !(base[a] CMP base[b]) 跳（吃掉两条 LOAD_LOCAL/CMP/JUMP_IF_FALSE）*/
+
+    /* ---- 第六刀（2026-12-22）----
+     * 累加/累减就地融合：`total = total + x` 在热循环里是 4 条指令（两次局部读、
+     * 一次算术、一次写回），融合后一条。写回槽位必须与第一个读的槽位相同，
+     * 也就是只认「读-算-写回同一个变量」这种累加器写法。*/
+    OP_SUPER_LABIN_L,   /* base[dst] = base[dst] ADD|SUB base[src] */
+
     OP_COUNT
 };
 
@@ -109,6 +134,8 @@ typedef struct {
 
 void     imp_chunk_init(ImpChunk *c);
 void     imp_chunk_free(ImpChunk *c);
+/* 超指令融合：把常见的四指令序列就地改写（幂等，长度不变） */
+void     imp_chunk_superopt(ImpChunk *c);
 uint32_t imp_chunk_add_const(ImpChunk *c, ImpV v);   /* 返回下标，重复值复用 */
 ImpV     imp_chunk_const(ImpChunk *c, uint32_t k);
 
@@ -144,6 +171,7 @@ typedef struct ImpFunc {
 
 /* 新建函数对象（进 GC 堆）。名字会拷一份。 */
 ImpFunc *imp_func_new(const char *name, int arity);
+void     imp_chunk_superopt_deep(ImpFunc *f);   /* 递归处理常量池里的所有函数 */
 void     imp_func_register(void);          /* 把 FUNC 类型登记进 GC 回调表 */
 ImpV     imp_func_value(ImpFunc *f);
 ImpFunc *imp_v_as_func(ImpV v);       /* 非函数返回 NULL */

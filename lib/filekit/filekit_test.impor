@@ -1,0 +1,33 @@
+import filekit as fk
+
+var fails = 0
+def eq(name, got, want) {
+    if got == want {
+        print("[PASS] " + name)
+    } else {
+        print("[FAIL] " + name + "  得到=" + to_str(got) + "  期望=" + to_str(want))
+    }
+}
+
+eq("ext js", fk.ext("a/b/app.js"), ".js")
+eq("ext 无扩展", fk.ext("a/b/app"), "")
+eq("ext 隐藏文件", fk.ext(".gitignore"), "")
+eq("ext 双点", fk.ext("x/y.tar.gz"), ".gz")
+eq("base win", fk.base("C:\\x\\y\\a.impor"), "a.impor")
+eq("base 无目录", fk.base("a.impor"), "a.impor")
+eq("dir", fk.dir("a/b/c.js"), "a/b")
+eq("dir 无目录", fk.dir("c.js"), "")
+eq("stem", fk.stem("a/b/c.min.js"), "c.min")
+eq("normalize", fk.normalize("a\\b//c"), "a/b/c")
+eq("is_abs unix", fk.is_abs("/tmp/x"), true)
+eq("is_abs win", fk.is_abs("C:/tmp/x"), true)
+eq("is_abs rel", fk.is_abs("tmp/x"), false)
+eq("join 基本", fk.join("a/b", "c.js"), "a/b/c.js")
+eq("join 尾斜杠", fk.join("a/b/", "c.js"), "a/b/c.js")
+eq("join 头斜杠", fk.join("a/b", "/c.js"), "a/b/c.js")
+eq("join 空左", fk.join("", "c.js"), "c.js")
+eq("ends_with", fk.ends_with("app.js", ".js"), true)
+eq("ends_with 否", fk.ends_with("app.js", ".css"), false)
+
+print("")
+print("filekit 断言完成")

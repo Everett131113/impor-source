@@ -1,0 +1,194 @@
+// apps/backend_zero/hc_test.impor — std.httpcli 的端到端实测
+//
+// 用法：先用 server.exe 起一个服务（默认 8097），再跑本程序。
+//   $env:HC_PORT="8097"; .\hc_test.exe
+// 驱动脚本见 _lab/httpcli_test.ps1（它负责起服务、清数据、跑本程序、收尾）。
+//
+// 每项都是真开 socket、真发 HTTP、真读响应；失败也继续跑，最后给总数。
+
+import std.httpcli as hc
+import std.json as json
+import std.netzero as nz
+
+var __okc = 0
+var __badc = 0
+
+def check(name, ok, detail) {
+    if ok {
+        print("  [通过] " + str(name) + "  " + str(detail))
+        set __okc = __okc + 1
+    } else {
+        print("  [失败] " + str(name) + "  " + str(detail))
+        set __badc = __badc + 1
+    }
+}
+
+var prt = 8097
+var pe = getenv("HC_PORT")
+if pe != nil and len(str(pe)) > 0 {
+    set prt = int(str(pe))
+}
+var base = "http://127.0.0.1:" + str(prt)
+
+print("== std.httpcli 实测：目标 " + base + " ==")
+
+# ---------- 1. URL 拆分（不联网） ----------
+var u1 = hc.parse_url("http://a.b:8080/x?y=1")
+check("parse_url 拆 host/port/path", u1["host"] == "a.b" and u1["port"] == 8080 and u1["path"] == "/x?y=1", u1["host"] + ":" + str(u1["port"]) + " " + u1["path"])
+
+var u2 = hc.parse_url("https://example.com/a")
+check("https 默认 443（scheme/端口拆得对）", u2["port"] == 443 and u2["scheme"] == "https", str(u2["port"]) + " " + u2["scheme"])
+
+var u3 = hc.parse_url("127.0.0.1:9000/healthz")
+check("不带 scheme 也能拆", u3["host"] == "127.0.0.1" and u3["port"] == 9000 and u3["path"] == "/healthz", u3["host"] + ":" + str(u3["port"]))
+
+var qs = hc.encode_query({ "a": "1", "b": "2 3" })
+check("encode_query 转义空格", strfind(qs, "a=1") >= 0 and strfind(qs, "b=2%203") >= 0, qs)
+
+var dc = hc._dechunk("5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n")
+check("chunked 解码", dc == "hello world", "[" + dc + "]")
+
+# ---------- 2. 真发请求 ----------
+var r = hc.get(base + "/healthz")
+check("GET /healthz 200", r["ok"] and r["status"] == 200 and strfind(r["body"], "\"ok\":true") >= 0, "status=" + str(r["status"]) + " ms=" + str(r["ms"]))
+
+var r404 = hc.get(base + "/api/none")
+check("404 也返回完整结构（ok=false 不抛异常）", !r404["ok"] and r404["status"] == 404 and strfind(r404["body"], "not_found") >= 0, "status=" + str(r404["status"]))
+
+var r302 = hc.get_opt(base + "/", { "follow": false })
+var loc = ""
+if json.has(r302["headers"], "location") {
+    set loc = r302["headers"]["location"]
+}
+check("3xx 原样返回 + location 头可读（follow:false）", r302["status"] == 302 and strfind(loc, "static") >= 0, "status=" + str(r302["status"]) + " loc=" + loc)
+
+var rfollow = hc.get(base + "/")
+check("默认跟随 302 到静态页", rfollow["status"] == 200 and rfollow["redirects"] == 1 and len(rfollow["body"]) > 100, "status=" + str(rfollow["status"]) + " redirects=" + str(rfollow["redirects"]) + " 字节=" + str(len(rfollow["body"])))
+
+var rnoHop = hc.get_opt(base + "/", { "max_redirects": 0 })
+check("max_redirects:0 等于不跟随", rnoHop["status"] == 302 and rnoHop["redirects"] == 0, "status=" + str(rnoHop["status"]) + " redirects=" + str(rnoHop["redirects"]))
+
+var rel = hc._abs_url(hc.parse_url("http://a.com:8080/x/y?z=1"), "/login")
+var rel2 = hc._abs_url(hc.parse_url("http://a.com:8080/x/y"), "z.html")
+check("相对 Location 能拼成绝对 URL", rel == "http://a.com:8080/login" and rel2 == "http://a.com:8080/x/z.html", rel + " / " + rel2)
+
+var rstatic = hc.get(base + "/static/index.html")
+check("静态页取回 200 字节数 > 0", rstatic["status"] == 200 and len(rstatic["body"]) > 100, "字节=" + str(len(rstatic["body"])))
+
+var rreg = hc.post_json(base + "/api/register", { "username": "hcuser", "password": "impor123" })
+check("POST JSON 注册 201", rreg["status"] == 201, "status=" + str(rreg["status"]) + " " + strcut(rreg["body"], 0, 40))
+
+var rlogin = hc.post_json(base + "/api/login", { "username": "hcuser", "password": "impor123" })
+var tok = ""
+var lj = hc.json_of(rlogin)
+if lj != nil and json.has(lj, "token") {
+    set tok = lj["token"]
+}
+check("登录并解析出 token", rlogin["status"] == 200 and len(tok) > 40, "token 长度=" + str(len(tok)))
+
+var rme = hc.get_opt(base + "/api/me", { "headers": { "Authorization": "Bearer " + tok } })
+check("自定义请求头带 token 通过鉴权", rme["status"] == 200, "status=" + str(rme["status"]) + " " + strcut(rme["body"], 0, 40))
+
+var rnote = hc.post_json_opt(base + "/api/notes", { "title": "客户端写的", "body": "来自 httpcli" }, { "headers": { "Authorization": "Bearer " + tok } })
+check("带鉴权 POST 建笔记 201", rnote["status"] == 201, "status=" + str(rnote["status"]))
+
+var rlist = hc.get_opt(base + "/api/notes?limit=10&offset=0", { "headers": { "Authorization": "Bearer " + tok } })
+check("带 query 的 GET 列表 200", rlist["status"] == 200 and strfind(rlist["body"], "客户端写的") >= 0, "status=" + str(rlist["status"]))
+
+# ---------- 3. 域名解析（getaddrinfo） ----------
+var rip = nz.resolve4("127.0.0.1")
+check("字面 IP 不经过系统调用、原样返回", rip == "127.0.0.1", rip)
+
+var rlocal = nz.resolve4("localhost")
+check("localhost 能解析", rlocal == "127.0.0.1" or strfind(rlocal, "127.") == 0, rlocal)
+
+var rnope = nz.resolve4("no-such-host-impor-test.invalid")
+check("不存在的域名解析失败返回空串（不抛异常）", len(rnope) == 0, "[" + rnope + "] err=" + str(nz.last_error()))
+
+var rbyhost = hc.get("http://localhost:" + str(prt) + "/healthz")
+check("用域名访问真服务（httpcli 全链路）", rbyhost["ok"] and rbyhost["status"] == 200, "status=" + str(rbyhost["status"]))
+
+# ---------- 4. 出错路径 ----------
+var rdead = hc.get("http://127.0.0.1:1/x")
+check("连不上时 ok=false 且有 error（不崩）", !rdead["ok"] and len(rdead["error"]) > 0, strcut(rdead["error"], 0, 60))
+
+var rhttps = hc.get("https://127.0.0.1:" + str(prt) + "/healthz")
+check("https 打到明文端口会明确报 TLS 失败（不静默降级）", !rhttps["ok"] and strfind(rhttps["error"], "TLS") >= 0, strcut(rhttps["error"], 0, 50))
+
+var rbad = hc.get(base + "/api/login")
+check("405 也算拿到响应（ok=false 但 status 有值）", rbad["status"] == 405, "status=" + str(rbad["status"]))
+
+# ---------- 5. keep-alive + 连接池 ----------
+#
+# 这一段是本轮（2026-12-21）新加的。要证明的两件事：
+#   一是池真的在复用（200 次请求不该握 200 次手）；
+#   二是复用的前提成立（服务端确实允许同一条 TCP 上跑多个请求）。
+var s0 = hc.pool_stats()
+var pass200 = 0
+var i200 = 0
+while i200 < 200 {
+    var rr = hc.get(base + "/healthz")
+    if rr["status"] == 200 {
+        set pass200 = pass200 + 1
+    }
+    set i200 = i200 + 1
+}
+var s1 = hc.pool_stats()
+var newConn = s1["new"] - s0["new"]
+var reuseConn = s1["reuse"] - s0["reuse"]
+check("池：200 次请求只新建了少量连接", pass200 == 200 and newConn <= 3, "成功=" + str(pass200) + " 新建=" + str(newConn) + " 复用=" + str(reuseConn))
+check("池：复用到 190 次以上", reuseConn >= 190, "复用=" + str(reuseConn) + " 空闲=" + str(s1["idle"]))
+
+# 手工在同一条 TCP 上连发两次，验证服务端 keep-alive 本身没问题
+var c2 = nz.connect4("127.0.0.1", prt)
+var ka1 = ""
+var ka2 = ""
+if c2 >= 0 {
+    nz.set_timeout_ms(c2, 3000)
+    var oneReq = "GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n"
+    nz.send_str(c2, oneReq)
+    set ka1 = nz.recv_str(c2, 65536)
+    nz.send_str(c2, oneReq)
+    set ka2 = nz.recv_str(c2, 65536)
+    nz.close_conn(c2)
+}
+check("同一条 TCP 上连发两次请求都 200", strfind(ka1, "200") >= 0 and strfind(ka2, "200") >= 0, "第一次=" + str(len(ka1)) + "字节 第二次=" + str(len(ka2)) + "字节")
+
+var sA = hc.pool_stats()
+var rc1 = hc.get_opt(base + "/healthz", { "keepalive": false })
+var sB = hc.pool_stats()
+check("keepalive:false 用完即关、不进池", rc1["status"] == 200 and sB["idle"] == sA["idle"] and sB["reuse"] == sA["reuse"], "空闲=" + str(sA["idle"]) + "→" + str(sB["idle"]))
+
+var hd1 = hc.request("HEAD", base + "/healthz", nil)
+check("HEAD 不等超时（读完响应头就返回）", hd1["ms"] < 1000, "ms=" + str(hd1["ms"]) + " status=" + str(hd1["status"]))
+
+hc.pool_clear()
+var sC = hc.pool_stats()
+check("pool_clear 之后没有空闲连接", sC["idle"] == 0, "空闲=" + str(sC["idle"]))
+
+# ---------- 并发（get_many）----------
+var tSerial = floor(clock() * 1000.0)
+var one = hc.get_many_opt([ base + "/healthz" ], { "concurrency": 1 })
+var serialMs = floor(clock() * 1000.0) - tSerial
+var tPar = floor(clock() * 1000.0)
+var four = hc.get_many_opt([ base + "/healthz", base + "/healthz", base + "/healthz", base + "/healthz" ], { "concurrency": 4 })
+var parMs = floor(clock() * 1000.0) - tPar
+var fok = 0
+var fi = 0
+while fi < len(four) {
+    if four[fi]["status"] == 200 {
+        set fok = fok + 1
+    }
+    set fi = fi + 1
+}
+check("并发 4 个同域请求全部 200", fok == 4 and len(four) == 4, "成功=" + str(fok) + " 用时=" + str(parMs) + "ms（单个=" + str(serialMs) + "ms）")
+check("并发确实叠了握手（4 个不比 1 个慢太多）", parMs < serialMs * 3 + 50, str(serialMs) + "ms → " + str(parMs) + "ms")
+
+var unordered = hc.get_many_opt([ base + "/healthz", base + "/api/none", base + "/healthz" ], { "concurrency": 3 })
+check("并发结果顺序与入参一致（200/404/200）", len(unordered) == 3 and unordered[0]["status"] == 200 and unordered[1]["status"] == 404 and unordered[2]["status"] == 200, str(unordered[0]["status"]) + "/" + str(unordered[1]["status"]) + "/" + str(unordered[2]["status"]))
+
+print("")
+print("结果：通过 " + str(__okc) + " 项，失败 " + str(__badc) + " 项")
+if __badc > 0 {
+    
+}

@@ -28,7 +28,12 @@ param(
     [ValidateSet('tcc', 'zig')]
     [string]$Compiler = 'tcc',
     # zig.exe 路径；不给就自己在 PATH 与 D:\tools\zig* 下找
-    [string]$Zig = ''
+    [string]$Zig = '',
+    # zig 分支的优化级别：O1=默认（编译快）；O2/O3 编译更久，换更快的解释器
+    [ValidateSet('O1', 'O2', 'O3')]
+    [string]$Opt = 'O1',
+    # 额外传给前端（编译与链接都用）的开关，A/B 实验用，例如 -Extra '-flto'
+    [string[]]$Extra = @()
 )
 
 $ErrorActionPreference = 'Stop'
@@ -68,9 +73,9 @@ if ($Compiler -eq 'zig') {
     }
     $ccExe = $Zig
     # -O1 而不是 -O2：imp_vm.c 是巨型 switch 的解释器循环，-O2 编译时间翻几倍，跑分差不到 5%
-    $ccPre = @('cc', '-target', 'x86_64-windows-gnu', '-O1', '-Wno-unused-function', '-Wno-unused-variable')
+    $ccPre = @('cc', '-target', 'x86_64-windows-gnu', "-$Opt", '-Wno-unused-function', '-Wno-unused-variable') + @($Extra)
     $linkArgsFor = { param($main, $objs, $out) $ccPre + @('-I', 'src/ucd', '-I', 'src/core') + @($main) + $objs + @('-o', $out) }
-    $ccName = "zig $((& $Zig version) -join ' ') cc（-O1）"
+    $ccName = "zig $((& $Zig version) -join ' ') cc（-$Opt）"
 } else {
     if (-not $Tcc) {
         # 2026-12-19：64 位改用 impor\tcc\win64\tcc.exe（PE 0x8664，真 64 位驱动）。
@@ -175,10 +180,21 @@ $objDir = "$outDir/$objTag"
         Set-Content -LiteralPath $stampPath -Value $ccId -NoNewline
     }
     $objs = @()
+    # 2026-12-22：增量检查以前只比 .c 和 .o 的时间戳，改了头文件（比如给 ImpChunk 加字段、
+    # 给 opcode 枚举加值）不会触发重编，于是不同 TU 拿着两份不同的结构体布局链接在一起——
+    # 现象是「字段值莫名其妙变成 0x10000」和随机崩溃，查了很久才发现是旧 .o。
+    # 这里把手头所有 .h 的最晚修改时间也算进依赖：任何一个头文件比 .o 新就重编该 .o。
+    $hdrNewest = Get-ChildItem -LiteralPath 'src/core', 'src/ucd', 'src/cli' -Filter '*.h' -ErrorAction SilentlyContinue |
+                Sort-Object LastWriteTime -Descending | Select-Object -First 1
     foreach ($f in @($srcCore) + @($srcUcd)) {
         $o = "$objDir/" + [IO.Path]::GetFileNameWithoutExtension($f) + '.o'
         $need = $true
-        if ((Test-Path -LiteralPath $o) -and ((Get-Item -LiteralPath $o).LastWriteTime -gt (Get-Item -LiteralPath $f).LastWriteTime)) { $need = $false }
+        if (Test-Path -LiteralPath $o) {
+            $need = $false
+            $oT = (Get-Item -LiteralPath $o).LastWriteTime
+            if ($oT -lt (Get-Item -LiteralPath $f).LastWriteTime) { $need = $true }
+            if ($hdrNewest -and $oT -lt $hdrNewest.LastWriteTime) { $need = $true }
+        }
         if ($need) {
             & $ccExe @ccPre -c @inc $f -o $o
             if ($LASTEXITCODE) { throw "$f 编译失败" }

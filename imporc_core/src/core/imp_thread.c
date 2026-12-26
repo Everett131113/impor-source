@@ -403,7 +403,7 @@ static ImpV num_add(ImpV a, ImpV b, int neg)
 {
     if (imp_v_is_int(a) && imp_v_is_int(b)) {
         long long r = (long long)imp_v_as_int(a) + (neg ? -(long long)imp_v_as_int(b) : (long long)imp_v_as_int(b));
-        if (r >= -2147483648LL && r <= 2147483647LL) return imp_v_int((int32_t)r);
+        if (r >= IMP_INT_MIN && r <= IMP_INT_MAX) return imp_v_int(r);
     }
     {
         double da = imp_v_is_number(a) ? imp_v_as_double(a) : 0.0;

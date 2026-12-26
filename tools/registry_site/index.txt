@@ -1,0 +1,19 @@
+# Impor 官方源索引（txt 格式，pkg 优先读这一份）
+# 包名|版本|sha256|相对路径  （可选第 5 列：弃用消息）
+argkit|1.0.0|d79ca467a85cc1475cb930ec8058201f899399a3b100f0e1af86b51d29cc4e1c|argkit/argkit-1.0.0.zip
+arrx|0.1.0|e6f7d86cde9bdc50a1240f6ca6d9a41463e0a39f8cd8f1e4cd0cc435357de7f2|arrx/arrx.zip
+csvx|0.1.0|7daf8e40244ef7fa6902ed74f8a521f1b8732585d7eaaa0d1cdd771506212464|csvx/csvx.zip
+datex|0.1.0|c2d8dda7ed4358552db2950f742a04d545e1af9efb6b1337f1e9a47c382820ec|datex/datex.zip
+demo_pkg|0.1.0|0ccd83c608fa483cbe7d34e677a51fdf60d05f6b3774a1e84ff8e10b93eea694|demo_pkg/demo_pkg-0.1.0.zip
+filekit|1.0.0|fc095f4fdb942c698958fae1ce6159df04373f279df18d5f26c25baf864c5d54|filekit/filekit-1.0.0.zip
+hashx|0.1.0|3b8592ac5a810ba1ed1eb00dc6b34c8eaac50108e5c1ebcc5ff8ae0e6b8500fb|hashx/hashx.zip
+ini|0.1.0|0aa6aa58e7f653a6729065e2a6966413094f83aa6be7deeeb7f0708486ee74d3|ini/ini.zip
+jsonx|0.1.0|e22f9a00567315892ecf1c3a3fc98856d0ef37d24a16ae9ed14bd4b17a4f258b|jsonx/jsonx.zip
+logx|0.1.0|c70378419bcadb2ce4ba631aaf3af20c890203128d1336d066393f092cc811a5|logx/logx.zip
+mathx|0.1.0|f57eadb4b5cff88a00894d01330623166b939029f71ff1179eb199e1dd2ac272|mathx/mathx.zip
+retryx|0.1.0|7014a2437262847c4152b370ff5ad80626edcde2a29a1c0e49f409d025e2d01f|retryx/retryx.zip
+strbox|0.1.0|4d67b71707eef75c1be2be89636878d40594e6b9abf8cba0e2854e3073f148d8|strbox/strbox.zip
+strkit|0.1.0|4679d432d134b3c0041160a17f8a2a7116040bedadfb9ad5b74471dd6a5b329a|strkit/strkit.zip
+urlx|0.1.0|77198a49478766b74c9ff3613249ce8248728699eec1bb43f654cf53223bfc1b|urlx/urlx.zip
+uuidx|0.1.0|c03a65b1f91e6954a37d58512edfafb1c9e823a916b72bb38ba7f9daa1721186|uuidx/uuidx.zip
+webkit|1.0.0|98f66d3d45ca48e717b1d9687f2f31084013c448c5647c6c5dfbb1676af20bd1|webkit/webkit-1.0.0.zip

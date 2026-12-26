@@ -1,0 +1,222 @@
+# benchcli —— 用 Impor 自己写的压测客户端（0 依赖，只用 std/netzero）
+#
+# 为什么要它：用 PowerShell 的 TcpClient 打点，客户端自身开销和 loopback 成本混在一起，
+# 串行只剩 400～500 请求/秒时说不清是服务端慢还是客户端慢。换成同一种语言、同一套
+# ffi 直调 ws2_32 的客户端，客户端本身的固定成本才能压到最低，量出来的才是服务端上限。
+#
+# 用法（环境变量，全可选）：
+#   IMPOR_BENCH_HOST   默认 127.0.0.1
+#   IMPOR_BENCH_PORT   默认 8098
+#   IMPOR_BENCH_PATH   默认 /healthz
+#   IMPOR_BENCH_N      总请求数，默认 300
+#   IMPOR_BENCH_CONN   连接数，默认 1
+#   IMPOR_BENCH_PIPE   1 = 流水线（一口气发完再收），0 = 一问一答，默认 0
+#   IMPOR_BENCH_MAXPER 每条连接最多打几个请求，默认 100（与 webzero 的每连接上限一致）
+#   IMPOR_BENCH_QUIET  1 = 不打印说明行
+#
+# 输出一行机器可读结果：RESULT mode=... conn=... n=... ok=... fail=... ms=... rps=...
+
+import std.netzero as nz
+
+def env_str(name, dflt) {
+    var v = getenv(str(name))
+    if v == nil {
+        return str(dflt)
+    }
+    var s = trim(str(v))
+    if len(s) == 0 {
+        return str(dflt)
+    }
+    return s
+}
+
+def env_num(name, dflt) {
+    var v = getenv(str(name))
+    if v == nil {
+        return int(dflt)
+    }
+    var s = trim(str(v))
+    if len(s) == 0 {
+        return int(dflt)
+    }
+    return int(s)
+}
+
+var HOST = env_str("IMPOR_BENCH_HOST", "127.0.0.1")
+var PORT = env_num("IMPOR_BENCH_PORT", 8098)
+var PATH = env_str("IMPOR_BENCH_PATH", "/healthz")
+var N = env_num("IMPOR_BENCH_N", 300)
+var CONN = env_num("IMPOR_BENCH_CONN", 1)
+var PIPE = env_num("IMPOR_BENCH_PIPE", 0)
+var MAXPER = env_num("IMPOR_BENCH_MAXPER", 100)
+var QUIET = env_num("IMPOR_BENCH_QUIET", 0)
+var REQ = "GET " + PATH + " HTTP/1.1\r\nHost: " + HOST + "\r\nConnection: keep-alive\r\n\r\n"
+
+def now_ms() {
+    return floor(clock() * 1000.0)
+}
+
+# 一次拿到「一个完整响应」需要多少字节：头 + Content-Length。
+# 不按「收到东西就算一个」记数，否则流水线里半包会把顺序和计数打乱。
+def need_len(buf) {
+    var i = strfind(buf, "\r\n\r\n")
+    if i < 0 {
+        return -1
+    }
+    var head = lower(strcut(buf, 0, i))
+    var cl = 0
+    var p = strfind(head, "content-length:")
+    if p >= 0 {
+        var tail = strcut(head, p + 15, len(head))
+        var e = strfind(tail, "\r\n")
+        if e >= 0 {
+            set cl = int(trim(strcut(tail, 0, e)))
+        } else {
+            set cl = int(trim(tail))
+        }
+    }
+    return nz.byte_len(strcut(buf, 0, i + 4)) + cl
+}
+
+# 从连接 c 上按序取一个响应。缓冲区通过返回值带走，不在函数里改数组元素。
+# 返回 {"got": 1/0, "buf": 剩余未消费字节}
+def take_one(c, buf) {
+    var held = str(buf)
+    while true {
+        var need = need_len(held)
+        if need >= 0 && nz.byte_len(held) >= need {
+            return { "got": 1, "buf": strcut(held, need, len(held)) }
+        }
+        var chunk = nz.recv_str(c, 65536)
+        if len(chunk) == 0 {
+            return { "got": 0, "buf": held }
+        }
+        set held = held + chunk
+    }
+    return { "got": 0, "buf": held }
+}
+
+def dial() {
+    var c = nz.connect4(HOST, PORT)
+    if c < 0 {
+        return -1
+    }
+    nz.tune(c)
+    nz.set_timeout_ms(c, 20000)
+    return c
+}
+
+# 在一段连接上连发 count 个请求，返回 {"ok","fail","buf"}
+def run_chunk(c, count, pipe) {
+    if pipe == 1 {
+        var blob = ""
+        var t = 0
+        while t < count {
+            set blob = blob + REQ
+            set t = t + 1
+        }
+        if nz.send_str(c, blob) < 0 {
+            return { "ok": 0, "fail": count, "buf": "" }
+        }
+        var got = 0
+        var alive = 1
+        var held = ""
+        while got < count {
+            if alive == 1 {
+                var r = take_one(c, held)
+                if r["got"] == 1 {
+                    set got = got + 1
+                    set held = str(r["buf"])
+                } else {
+                    set alive = 0
+                }
+            } else {
+                set got = count
+            }
+        }
+        return { "ok": got, "fail": count - got, "buf": held }
+    }
+    var ok = 0
+    var fail = 0
+    var buf = ""
+    var k = 0
+    while k < count {
+        if nz.send_str(c, REQ) < 0 {
+            set fail = fail + 1
+        } else {
+            var r2 = take_one(c, buf)
+            if r2["got"] == 1 {
+                set ok = ok + 1
+                set buf = str(r2["buf"])
+            } else {
+                set fail = fail + 1
+            }
+        }
+        set k = k + 1
+    }
+    return { "ok": ok, "fail": fail, "buf": buf }
+}
+
+# ---------- 主流程 ----------
+if CONN < 1 {
+    set CONN = 1
+}
+if N < CONN {
+    set N = CONN
+}
+if MAXPER < 1 {
+    # 0 按文档是「不限」：一条连接把分到的请求全打完。
+    # 以前这里写成 1，于是 -MaxPer 0 实际变成"每个请求换一条连接"：
+    # 一轮 1000 请求 = 1000 次建连，跑到 1.6 万次就把 Windows 的 16384 个
+    # 动态端口耗光，之后所有连接超时——看起来像服务端崩了，其实是压测工具自伤。
+    set MAXPER = 1000000
+}
+
+var per = div(N, CONN)
+var rem = N - per * CONN
+var ok = 0
+var fail = 0
+var conns = 0
+var t0 = now_ms()
+
+var ci = 0
+while ci < CONN {
+    var want = per
+    if ci < rem {
+        set want = want + 1
+    }
+    var left = want
+    while left > 0 {
+        var batch = MAXPER
+        if left < batch {
+            set batch = left
+        }
+        var c = dial()
+        set conns = conns + 1
+        if c < 0 {
+            set fail = fail + batch
+        } else {
+            var r = run_chunk(c, batch, PIPE)
+            set ok = ok + int(r["ok"])
+            set fail = fail + int(r["fail"])
+            nz.close_conn(c)
+        }
+        set left = left - batch
+    }
+    set ci = ci + 1
+}
+
+var ms = now_ms() - t0
+var rps = 0
+if ms > 0 {
+    set rps = div(ok * 1000, ms)
+}
+var mode = "serial"
+if PIPE == 1 {
+    set mode = "pipe"
+}
+if QUIET != 1 {
+    print("client: impor-native (ffi ws2_32, 0 deps)")
+}
+print("RESULT mode=" + mode + " host=" + HOST + " port=" + str(PORT) + " path=" + PATH + " conn=" + str(conns) + " want_conns=" + str(CONN) + " n=" + str(N) + " ok=" + str(ok) + " fail=" + str(fail) + " ms=" + str(ms) + " rps=" + str(rps))
+nz.cleanup()

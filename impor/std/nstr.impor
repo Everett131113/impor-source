@@ -26,16 +26,16 @@ def n_index_of(s, sub) {
     var i = 0
     while i <= n - m {
         var j = 0
-        var match = true
+        var hit = true
         while j < m {
             if s[i + j] != sub[j] {
-                set match = false
+                set hit = false
                 set j = m
             } else {
                 j += 1
             }
         }
-        if match {
+        if hit {
             return i
         }
         i += 1
@@ -200,16 +200,16 @@ def n_split(s, sep) {
     var i = 0
     while i <= n - m {
         var j = 0
-        var match = true
+        var hit = true
         while j < m {
             if s[i + j] != sep[j] {
-                set match = false
+                set hit = false
                 set j = m
             } else {
                 j += 1
             }
         }
-        if match {
+        if hit {
             out.append(n_substring(s, start, i - start))
             set start = i + m
             set i = start

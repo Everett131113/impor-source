@@ -1,0 +1,248 @@
+// std/bignum.impor — 任意精度整数的"密码学小工具箱"（0 依赖，纯 Impor）
+//
+// 为什么需要它：RSA / ECDSA 验签要在 256~4096 位上做乘模、模逆、模幂。
+// Impor 的运行时本来就带 Big（base 1e9 limb 数组，溢出自动升），这个模块
+// 只是把"要用的那几个动作"包装成函数：hex<->大整数、乘模、模幂、模逆、比较。
+//
+// 三个必须知道的 Impor 语义（不遵守就会踩 E1012 或算出错值）：
+//   1) 变量的类型是**编译期按初始值推断**的：`var x = 1` 是 int64 槽，
+//      后面 `set x = 一个 2048 位大数` 会走 int64 快路径直接报溢出。
+//      所以本模块的每个函数都把大数从**形参/返回值**过一遍（Val），
+//      使用方也要用 `set x = bn.mul(x, 2)` 这种写法，别指望 `x = x * 2`。
+//   2) 大数只支持 + - * % 和 div()；位运算（& | << >>）一律 E1002。取位就
+//      老老实实 `% 2` + `div(x, 2)`。
+//   3) 负数的 `%` 跟 Python 一样"符号跟随除数"，所以 (a-b) % m 一定是非负余数。
+//
+// 用法：
+//   import std.bignum as bn
+//   var n = bn.from_hex("c0ffee...")        // hex -> 大整数
+//   var r = bn.powm(s, 65537, n)            // s^65537 mod n
+//   var w = bn.inv(s, n)                    // s 在模 n 下的逆元
+//   print(bn.to_hex(r, 256))                // 大整数 -> 定长 hex
+
+// ---------- 构造 ----------
+// 注意：imporc 是单趟编译，**函数必须先定义后使用**，
+// 否则调用点会被编成一个永远返回 0 的空调用（不报错，静默算错——本模块第一次
+// 写反了顺序，from_hex 全返回 0，就是踩在这上面）。所以 _hexd 一定放在最前面。
+
+def _hexd(c) {
+    if c >= 48 and c <= 57 {
+        return c - 48
+    }
+    if c >= 97 and c <= 102 {
+        return c - 87
+    }
+    if c >= 65 and c <= 70 {
+        return c - 55
+    }
+    return -1
+}
+
+def zero() {
+    return int("0")
+}
+
+def one() {
+    return int("1")
+}
+
+// hex 串 -> 大整数。大小写都吃，奇数长度也行。
+def from_hex(h) {
+    var s = str(h)
+    var acc = zero()
+    var i = 0
+    var n = len(s)
+    var d = 0
+    while i < n {
+        set d = _hexd(ord(strcut(s, i, i + 1)))
+        if d < 0 {
+            break
+        }
+        set acc = acc * 16
+        set acc = acc + d
+        set i = i + 1
+    }
+    return acc
+}
+
+// 字节数组（0..255）-> 大整数，大端
+def from_bytes(bs) {
+    var acc = zero()
+    var i = 0
+    var n = len(bs)
+    while i < n {
+        set acc = acc * 256
+        set acc = acc + int(bs[i]) % 256
+        set i = i + 1
+    }
+    return acc
+}
+
+// 大整数 -> 定长 hex（nbytes 个字节，左侧补 0；不够长就照实输出更长）
+def to_hex(v, nbytes) {
+    var hc = "0123456789abcdef"
+    var s = ""
+    var x = v
+    var i = 0
+    var lim = int(nbytes) * 2
+    var d = 0
+    while i < lim {
+        set d = int(x % 16)
+        if d < 0 {
+            set d = d + 16
+        }
+        set s = strcut(hc, d, d + 1) + s
+        set x = div(x, 16)
+        set i = i + 1
+    }
+    while x > 0 {
+        set d = int(x % 16)
+        set s = strcut(hc, d, d + 1) + s
+        set x = div(x, 16)
+    }
+    return s
+}
+
+// 大整数 -> 字节数组（大端，固定 nbytes 个）
+def to_bytes(v, nbytes) {
+    var h = to_hex(v, nbytes)
+    var o = []
+    var i = 0
+    var n = len(h)
+    while i + 1 < n {
+        arrappend(o, _hexd(ord(strcut(h, i, i + 1))) * 16 + _hexd(ord(strcut(h, i + 1, i + 2))))
+        set i = i + 2
+    }
+    return o
+}
+
+// ---------- 基本运算（形参过一遍，保证走 Val 动态类型） ----------
+
+def add(a, b) {
+    return a + b
+}
+
+def sub(a, b) {
+    return a - b
+}
+
+def mul(a, b) {
+    return a * b
+}
+
+def mod(a, m) {
+    return a % m
+}
+
+def idiv(a, b) {
+    return div(a, b)
+}
+
+def mulmod(a, b, m) {
+    return (a * b) % m
+}
+
+def addmod(a, b, m) {
+    return (a + b) % m
+}
+
+def cmpv(a, b) {
+    if a < b {
+        return -1
+    }
+    if a > b {
+        return 1
+    }
+    return 0
+}
+
+def is_zero(a) {
+    return a == 0
+}
+
+// 位的个数（2^255 -> 256）
+def bitlen(a) {
+    var x = a
+    var n = 0
+    while x > 0 {
+        set x = div(x, 2)
+        set n = n + 1
+    }
+    return n
+}
+
+// ---------- 模幂 ----------
+// e 是小指数（int64 以内，比如 RSA 的 65537）。密码学里公开指数都很小，
+// 私钥指数用不到——验签只做公钥运算。
+def powm(base, e, m) {
+    var r = one() % m
+    var b = base % m
+    var k = int(e)
+    while k > 0 {
+        if k % 2 == 1 {
+            set r = (r * b) % m
+        }
+        set b = (b * b) % m
+        set k = div(k, 2)
+    }
+    return r
+}
+
+// 模逆：扩展欧几里得。不存在逆元时返回 0（调用方用 is_zero 判）。
+def inv(a, m) {
+    var old_r = a % m
+    var r = m
+    var old_s = one()
+    var s = zero()
+    var q = zero()
+    var t = zero()
+    var k = 0
+    while r > 0 {
+        set q = div(old_r, r)
+        set t = old_r - q * r
+        set old_r = r
+        set r = t
+        set t = old_s - q * s
+        set old_s = s
+        set s = t
+        set k = k + 1
+        if k > 4000 {
+            break
+        }
+    }
+    if old_r != 1 {
+        return zero()
+    }
+    set old_s = old_s % m
+    if old_s < 0 {
+        set old_s = old_s + m
+    }
+    return old_s
+}
+
+// ---------- 定长比较 ----------
+// 两个大数的"定长 hex"是否相同（RSA 的 EMSA 块就靠这个比）
+def hex_eq(a, b, nbytes) {
+    return to_hex(a, nbytes) == to_hex(b, nbytes)
+}
+
+export zero
+export one
+export from_hex
+export from_bytes
+export to_hex
+export to_bytes
+export add
+export sub
+export mul
+export mod
+export idiv
+export mulmod
+export addmod
+export cmpv
+export is_zero
+export bitlen
+export powm
+export inv
+export hex_eq
+

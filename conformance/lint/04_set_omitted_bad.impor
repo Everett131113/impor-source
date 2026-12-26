@@ -1,0 +1,7 @@
+// 反例：nonlocal / global 省略 set（历史写法，自举编译器依赖）
+var total = 0
+def bump(n)
+    global total = total + n
+
+bump(2)
+print(total)

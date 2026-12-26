@@ -1,0 +1,10 @@
+// pages.impor —— 只有一个页面：整块工作台
+
+def page_editor() {
+    return h("div", {"class": "office"}, [
+        top_bar(),
+        rail_view(),
+        h("main", {"class": "main"}, [fmt_bar(), paper_view()]),
+        foot_view()
+    ])
+}

@@ -12,9 +12,9 @@
 #   var r = http.request("GET", url, "", "", 15000)   # {"status","body","error"}
 #   var j = http.get_json(url)
 
-var __lib = nil
-var __ready = false
-var __shim = ""
+var __h_lib = nil
+var __h_ready = false
+var __h_shim = ""
 
 def _has_char(s, ch) {
     var i = 0
@@ -44,7 +44,7 @@ def _safe_url(url) {
 }
 
 def _maybe(path) {
-    if __ready {
+    if __h_ready {
         return true
     }
     if len(path) == 0 {
@@ -65,17 +65,17 @@ def _maybe(path) {
     if lib == nil {
         return false
     }
-    set __lib = lib
-    set __ready = true
-    set __shim = path
+    set __h_lib = lib
+    set __h_ready = true
+    set __h_shim = path
     return true
 }
 
 def _ensure() {
-    if __ready {
+    if __h_ready {
         return true
     }
-    if _maybe(__shim) {
+    if _maybe(__h_shim) {
         return true
     }
     if _maybe("bindings/http/impor_bind_http.dll") {
@@ -91,26 +91,26 @@ def _ensure() {
 }
 
 export def configure(shim_path) {
-    set __shim = to_str(shim_path)
-    set __ready = false
+    set __h_shim = to_str(shim_path)
+    set __h_ready = false
     return _ensure()
 }
 
 export def ready() {
-    return __ready
+    return __h_ready
 }
 
 export def _binding_request(method, url, headers, body, timeout_ms) {
-    var id = ffi_call(__lib, "impor_http_request",[method, url, headers, body, timeout_ms], "int",["cstr", "cstr", "cstr", "cstr", "int"])
+    var id = ffi_call(__h_lib, "impor_http_request",[method, url, headers, body, timeout_ms], "int",["cstr", "cstr", "cstr", "cstr", "int"])
     var status = 0
     var text = ""
     var err = ""
     if id > 0 {
-        set status = ffi_call(__lib, "impor_http_status",[id], "int",["int"])
-        set text = ffi_call(__lib, "impor_http_body",[id], "cstr",["int"])
-        set err = ffi_call(__lib, "impor_http_error",[id], "cstr",["int"])
+        set status = ffi_call(__h_lib, "impor_http_status",[id], "int",["int"])
+        set text = ffi_call(__h_lib, "impor_http_body",[id], "cstr",["int"])
+        set err = ffi_call(__h_lib, "impor_http_error",[id], "cstr",["int"])
     } else {
-        set err = ffi_call(__lib, "impor_http_last_error",[], "cstr",[])
+        set err = ffi_call(__h_lib, "impor_http_last_error",[], "cstr",[])
     }
     return { "status": status, "body": text, "error": err }
 }

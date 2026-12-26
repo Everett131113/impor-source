@@ -1,0 +1,9 @@
+// 5.18 标准写法：全文件无冒号缩进块
+def make_counter(start)
+    def inc()
+        nonlocal set start = start + 1
+        return start
+    return inc
+
+var counter = make_counter(0)
+print(counter())

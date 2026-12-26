@@ -1,0 +1,448 @@
+// std/x509.impor — 证书解析地基（0 依赖，纯 Impor）
+//
+// 这一版**只做解析**：把 DER 证书拆成可读字段、算出 SubjectPublicKeyInfo 的 SHA-256 指纹。
+// **签名验签没做**（需要 RSA PKCS#1 v1.5 / ECDSA P-256 验签 + 内置根证书），所以
+// 本模块不能用来"证明这张证书可信"——它只回答"这张证书里写的是什么"。
+// 用途：SPKI 指纹 pin（用户自己维护可信指纹）、调试、以后接完整链校验。
+//
+// 用法：
+//   import std.x509 as x5
+//   import std.tls13 as t
+//   var c = t.conn_open("example.com", 443, nil)
+//   var i = t.conn_info(c)
+//   print(i["spki"])          // 叶子证书公钥的 SHA-256（hex），pin 就比这个
+//
+// 一个证书的骨架（RFC 5280）：
+//   Certificate ::= SEQUENCE { tbsCertificate, signatureAlgorithm, signatureValue }
+//   tbsCertificate ::= SEQUENCE {
+//       [0] version(可选), serialNumber, signature(AlgorithmIdentifier), issuer, validity,
+//       subject, subjectPublicKeyInfo, [3] extensions(可选) }
+// 所以 SPKI 的下标是 6（有 version）或 5（没有），subject 是 6-1/5-1，issuer 再往左一个。
+
+import std.authzero as _z_auth
+# hex 串 → 字节数组（x509 的对外接口一律用 hex 传 DER，避免"容器套容器"的坑）
+def hex_bytes(h) {
+    var s = str(h)
+    var o = []
+    var i = 0
+    var hi = 0
+    var lo = 0
+    var c = 0
+    while i + 1 < len(s) {
+        set c = ord(strcut(s, i, i + 1))
+        set hi = _hexd(c)
+        set c = ord(strcut(s, i + 1, i + 2))
+        set lo = _hexd(c)
+        if hi < 0 or lo < 0 {
+            break
+        }
+        arrappend(o, hi * 16 + lo)
+        set i = i + 2
+    }
+    return o
+}
+
+def _hexd(c) {
+    if c >= 48 and c <= 57 {
+        return c - 48
+    }
+    if c >= 97 and c <= 102 {
+        return c - 87
+    }
+    if c >= 65 and c <= 70 {
+        return c - 55
+    }
+    return -1
+}
+
+def hex_of(b, off, cnt) {
+    var s = ""
+    var i = 0
+    while i < int(cnt) {
+        set s = s + _hex2(int(b[int(off) + i]) % 256)
+        set i = i + 1
+    }
+    return s
+}
+
+def _hex2(v) {
+    var d = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+    return d[div(int(v), 16) % 16] + d[int(v) % 16]
+}
+
+# 读一个 DER 节点：{ ok, off, tag, voff, len, end }
+# 支持长格式长度（>=128 时后面跟 1~3 字节长度）
+def der_node(b, off) {
+    var n = len(b)
+    var o = { "ok": 0, "off": 0, "tag": 0, "voff": 0, "len": 0, "end": 0 }
+    var tag = 0
+    var i = 0
+    var l = 0
+    var cnt = 0
+    var k = 0
+    if int(off) + 2 > n {
+        return o
+    }
+    set tag = int(b[int(off)]) % 256
+    set i = int(off) + 1
+    set l = int(b[i]) % 256
+    set i = i + 1
+    if l >= 128 {
+        set cnt = l - 128
+        if cnt > 3 {
+            return o
+        }
+        set l = 0
+        set k = 0
+        while k < cnt and i < n {
+            set l = l * 256 + int(b[i]) % 256
+            set i = i + 1
+            set k = k + 1
+        }
+    }
+    if i + l > n {
+        set l = n - i
+    }
+    set o["ok"] = 1
+    set o["off"] = int(off)
+    set o["tag"] = tag
+    set o["voff"] = i
+    set o["len"] = l
+    set o["end"] = i + l
+    return o
+}
+
+# 一个节点的直接子节点（只在节点内容范围内走，最多 64 个，防止畸形数据打转）
+def der_kids(b, node) {
+    var out = []
+    var i = int(node["voff"])
+    var end = int(node["end"])
+    var d = {}
+    var guard = 0
+    while i < end and guard < 64 {
+        set d = der_node(b, i)
+        if int(d["ok"]) == 0 {
+            break
+        }
+        if int(d["end"]) <= i {
+            break
+        }
+        arrappend(out, d)
+        set i = int(d["end"])
+        set guard = guard + 1
+    }
+    return out
+}
+
+# 证书字节 → tbsCertificate 的字段数组（顺序：version? serial sigalg issuer validity subject spki ...）
+def _tbs_fields(b) {
+    var root = der_node(b, 0)
+    if int(root["ok"]) == 0 {
+        return []
+    }
+    var top = der_kids(b, root)
+    if len(top) < 1 {
+        return []
+    }
+    return der_kids(b, top[0])
+}
+
+# SPKI 在 tbs 里的下标：有 [0] version 时是 6，否则 5
+def _spki_index(f) {
+    var idx = 5
+    var i = 0
+    while i < len(f) {
+        if int(f[i]["tag"]) == 160 {
+            return 6
+        }
+        set i = i + 1
+    }
+    return idx
+}
+
+# 证书 DER（hex）→ SubjectPublicKeyInfo 的 DER（hex）。失败返回 ""
+def spki_der(der_hex) {
+    var b = hex_bytes(der_hex)
+    var f = _tbs_fields(b)
+    var idx = _spki_index(f)
+    if idx >= len(f) {
+        return ""
+    }
+    var sp = f[idx]
+    return hex_of(b, int(sp["off"]), int(sp["end"]) - int(sp["off"]))
+}
+
+# 证书 DER（hex）→ SPKI 的 SHA-256（hex）。这就是 Chrome 里那个 "public key pin"
+def spki_pin(der_hex) {
+    var sp = spki_der(der_hex)
+    if len(sp) == 0 {
+        return ""
+    }
+    var h = _z_auth.sha256_bytes(hex_bytes(sp))
+    return hex_of(h, 0, len(h))
+}
+
+# 算法 OID → 人话（够用就行，不追求覆盖全表）
+def _alg_name(oid) {
+    if oid == "2a864886f70d010101" {
+        return "RSA"
+    }
+    if oid == "2a8648ce3d030107" {
+        return "EC-P256"
+    }
+    if oid == "2b6570" {
+        return "Ed25519"
+    }
+    if oid == "2a8648ce3d040302" {
+        return "ECDSA"
+    }
+    return oid
+}
+
+# OID 的内容字节 → 点分字符串（第一字节拆成 _z_auth.b，后面每字节 base128）
+def oid_text(b, node) {
+    var s = ""
+    var i = 1
+    var v = 0
+    var first = 0
+    var n = int(node["len"])
+    var c = 0
+    if n < 1 {
+        return ""
+    }
+    set first = int(b[int(node["voff"])]) % 256
+    set s = str(div(first, 40)) + "." + str(first % 40)
+    set v = 0
+    while i < n {
+        set c = int(b[int(node["voff"]) + i]) % 256
+        if c >= 128 {
+            set v = v * 128 + (c - 128)
+        } else {
+            set v = v * 128 + c
+            set s = s + "." + str(v)
+            set v = 0
+        }
+        set i = i + 1
+    }
+    return s
+}
+
+# 字节数组当 ASCII/UTF-8 看（证书里的名字、时间都是 ASCII 为主）
+def _text(b, off, cnt) {
+    var s = ""
+    var i = 0
+    var c = 0
+    while i < int(cnt) {
+        set c = int(b[int(off) + i]) % 256
+        if c >= 32 and c < 127 {
+            set s = s + chr(c)
+        }
+        set i = i + 1
+    }
+    return s
+}
+
+# Name（SEQUENCE of SET of SEQUENCE{OID,value}）→ "CN=...,O=..."，只挑常用四项
+def name_text(b, node) {
+    var parts = []
+    var sets = der_kids(b, node)
+    var i = 0
+    var j = 0
+    var seq = []
+    var pair = []
+    var oid = ""
+    var val = ""
+    while i < len(sets) {
+        set seq = der_kids(b, sets[i])
+        set j = 0
+        while j < len(seq) {
+            set pair = der_kids(b, seq[j])
+            if len(pair) >= 2 {
+                set oid = oid_text(b, pair[0])
+                set val = _text(b, int(pair[1]["voff"]), int(pair[1]["len"]))
+                if oid == "2.5.4.3" {
+                    arrappend(parts, "CN=" + val)
+                } else if oid == "2.5.4.10" {
+                    arrappend(parts, "O=" + val)
+                } else if oid == "2.5.4.6" {
+                    arrappend(parts, "C=" + val)
+                } else if oid == "2.5.4.8" {
+                    arrappend(parts, "ST=" + val)
+                }
+            }
+            set j = j + 1
+        }
+        set i = i + 1
+    }
+    return strjoin(parts, ",")
+}
+
+# 有效期："260101000000Z"（UTCTime，13 字符）/ "20260101000000Z"（GeneralizedTime，15 字符）
+# 统一成 "2026-01-01 00:00:00 UTC"
+# RFC 5280：UTCTime 的两位年份 YY >= 50 表示 19YY（根证书常见 98/99 开头，
+# 这条不判会把 1998 年签发的根读成 2098 年，出现"证书尚未生效"这种鬼结论）
+def _time_text(b, node) {
+    var s = _text(b, int(node["voff"]), int(node["len"]))
+    var y = strcut(s, 0, 2)
+    var rest = strcut(s, 2, len(s))
+    var base = "20"
+    if len(s) >= 15 {
+        set y = strcut(s, 0, 4)
+        set rest = strcut(s, 4, len(s))
+        set base = ""
+    } else {
+        if int(y) >= 50 {
+            set base = "19"
+        }
+    }
+    if len(rest) >= 11 {
+        return base + y + "-" + strcut(rest, 0, 2) + "-" + strcut(rest, 2, 4) + " " + strcut(rest, 4, 6) + ":" + strcut(rest, 6, 8) + ":" + strcut(rest, 8, 10) + " UTC"
+    }
+    return s
+}
+
+# 扩展里找 subjectAltName（OID 2.5.29.17），把 dNSName（tag 0x82）抓出来拼成一行
+# Extension = SEQUENCE { OID, [critical BOOLEAN], OCTET STRING }，
+# OCTET STRING 里面才是 GeneralNames = SEQUENCE of GeneralName
+def _san_text(b, ext_node) {
+    var out = []
+    var seq = der_kids(b, ext_node)
+    var i = 0
+    var one = []
+    var oid = ""
+    var oct = {}
+    var outer = {}
+    var names = []
+    var j = 0
+    var tg = 0
+    while i < len(seq) {
+        set one = der_kids(b, seq[i])
+        if len(one) >= 2 {
+            set oid = oid_text(b, one[0])
+            if oid == "2.5.29.17" {
+                set oct = one[len(one) - 1]
+                set outer = der_node(b, int(oct["voff"]))
+                set names = []
+                if int(outer["ok"]) == 1 {
+                    set names = der_kids(b, outer)
+                }
+                set j = 0
+                while j < len(names) {
+                    set tg = int(names[j]["tag"])
+                    if tg == 130 {
+                        arrappend(out, _text(b, int(names[j]["voff"]), int(names[j]["len"])))
+                    }
+                    set j = j + 1
+                }
+            }
+        }
+        set i = i + 1
+    }
+    return strjoin(out, ",")
+}
+
+# 字节数组里 [off, off+cnt) 按 ASCII/UTF-8 取文本（aia 解析 HTTP 头要用）
+def text_of(b, off, cnt) {
+    return _text(b, int(off), int(cnt))
+}
+
+# 扩展里找 authorityInfoAccess（id-pe-authorityInfoAccess = 1.3.6.1.5.5.7.1.1），取 caIssuers 的 URI
+# 别把它写成 2.5.29.30（那是 nameConstraints）—— 这个 OID 记错会静默返回空串
+# AuthorityInfoAccessSyntax = SEQUENCE of AccessDescription { accessMethod OID, accessLocation GeneralName }
+# caIssuers 的 accessMethod 是 1.3.6.1.5.5.7.48.2；URI 是 [6] IMPLICIT → tag 0x86
+def _aia_text(b, ext_node) {
+    var seq = der_kids(b, ext_node)
+    var i = 0
+    var one = []
+    var oct = {}
+    var outer = {}
+    var ads = []
+    var ad = []
+    var j = 0
+    while i < len(seq) {
+        set one = der_kids(b, seq[i])
+        if len(one) >= 2 {
+            if oid_text(b, one[0]) == "1.3.6.1.5.5.7.1.1" {
+                set oct = one[len(one) - 1]
+                set outer = der_node(b, int(oct["voff"]))
+                if int(outer["ok"]) == 1 {
+                    set ads = der_kids(b, outer)
+                    set j = 0
+                    while j < len(ads) {
+                        set ad = der_kids(b, ads[j])
+                        if len(ad) >= 2 {
+                            if oid_text(b, ad[0]) == "1.3.6.1.5.5.7.48.2" and int(ad[1]["tag"]) == 134 {
+                                return _text(b, int(ad[1]["voff"]), int(ad[1]["len"]))
+                            }
+                        }
+                        set j = j + 1
+                    }
+                }
+            }
+        }
+        set i = i + 1
+    }
+    return ""
+}
+
+# 证书 DER（hex）→ 字段字典。解析不了时 ok=0，其余字段给空串（调用方不用判 nil）
+def cert_info(der_hex) {
+    var r = { "ok": 0, "subject": "", "issuer": "", "not_before": "", "not_after": "", "serial": "", "spki_alg": "", "sig_alg": "", "san": "", "aia": "", "self_issued": 0 }
+    var b = hex_bytes(der_hex)
+    var f = _tbs_fields(b)
+    if len(f) < 6 {
+        return r
+    }
+    var idx = _spki_index(f)
+    if idx + 1 > len(f) {
+        return r
+    }
+    set r["ok"] = 1
+    # tbs 的顺序：version? serial sigalg issuer validity subject spki
+    #   所以（idx = spki 下标）issuer=idx-3, validity=idx-2, subject=idx-1
+    set r["issuer"] = name_text(b, f[idx - 3])
+    set r["subject"] = name_text(b, f[idx - 1])
+    var times = der_kids(b, f[idx - 2])
+    if len(times) >= 2 {
+        set r["not_before"] = _time_text(b, times[0])
+        set r["not_after"] = _time_text(b, times[1])
+    }
+    var sp = der_kids(b, f[idx])
+    if len(sp) >= 1 {
+        var ai = der_kids(b, sp[0])
+        if len(ai) >= 1 {
+            set r["spki_alg"] = _alg_name(oid_text(b, ai[0]))
+        }
+    }
+    var si = 0
+    if int(f[0]["tag"]) == 160 {
+        set si = 1
+    }
+    if si < len(f) {
+        set r["serial"] = hex_of(b, int(f[si]["voff"]), int(f[si]["len"]))
+    }
+    if idx + 1 < len(f) {
+        if int(f[idx + 1]["tag"]) == 163 {
+            var exts = der_kids(b, f[idx + 1])
+            if len(exts) >= 1 {
+                set r["san"] = _san_text(b, exts[0])
+                set r["aia"] = _aia_text(b, exts[0])
+            }
+        }
+    }
+    if str(r["subject"]) == str(r["issuer"]) and len(str(r["subject"])) > 0 {
+        set r["self_issued"] = 1
+    }
+    return r
+}
+
+export hex_bytes
+export hex_of
+export der_node
+export der_kids
+export oid_text
+export name_text
+export cert_info
+export spki_der
+export spki_pin
+export text_of

@@ -56,8 +56,15 @@ static void test_value(void)
     ok(imp_v_as_int(imp_v_mul(a, b)) == 6, "int 乘法", imp_v_as_int(imp_v_mul(a, b)), 6);
     ok(imp_v_is_double(imp_v_div(imp_v_int(1), imp_v_int(2))), "除法出 double", 0, 0);
 
-    /* 溢出必须升格成 double，不能环绕 */
-    ok(imp_v_is_double(imp_v_add(imp_v_int(2147483647), imp_v_int(1))), "int 溢出升格 double", 0, 0);
+    /* 溢出必须升格、不能环绕。这个用例不装大整数钩子（没调 imp_int_init），
+     * 所以升格目标是 double —— 值表示层的既定退化路径（imp_value.h 注释里写明）。
+     * 立即数现在是 47 位，溢出点从 2^31 挪到 2^46。 */
+    ok(!imp_v_is_double(imp_v_add(imp_v_int(2147483647), imp_v_int(1))),
+       "2^31 不再是溢出点", 0, 0);
+    ok(imp_v_is_double(imp_v_add(imp_v_int(70368744177663LL), imp_v_int(1))),
+       "立即数溢出升格 double", 0, 0);
+    ok(imp_v_as_double(imp_v_add(imp_v_int(70368744177663LL), imp_v_int(1))) == 70368744177664.0,
+       "升格后的值精确", 0, 0);
 
     /* 负数与零 */
     ok(imp_v_as_int(imp_v_int(-7)) == -7, "负 int", imp_v_as_int(imp_v_int(-7)), -7);

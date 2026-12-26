@@ -57,8 +57,12 @@ static ImpV big_wrap(ImpBig *b)
     if (b->len == 0) return imp_v_int(0);
     if (b->len == 1) {
         uint32_t m = b->limb[0];
-        if (!b->sign && m <= 2147483647u) return imp_v_int((int32_t)m);
-        if (b->sign && m <= 2147483648u) return imp_v_int((int32_t)(-(int64_t)m));
+        if (!b->sign && (int64_t)m <= IMP_INT_MAX) return imp_v_int((int64_t)m);
+        if (b->sign && (int64_t)m <= -IMP_INT_MIN) return imp_v_int(-(int64_t)m);
+    } else if (b->len == 2) {
+        uint64_t m = (uint64_t)b->limb[0] | ((uint64_t)b->limb[1] << 32);
+        if (!b->sign && m <= (uint64_t)IMP_INT_MAX) return imp_v_int((int64_t)m);
+        if (b->sign && m <= (uint64_t)(-IMP_INT_MIN)) return imp_v_int(-(int64_t)m);
     }
     return imp_v_big(b);
 }
@@ -82,17 +86,13 @@ static void view_of(ImpV v, BigView *bv)
         return;
     }
     {
-        int32_t x = imp_v_as_int(v);
-        if (x < 0) {
-            bv->tmp[0] = (uint32_t)(-(int64_t)x);
-            bv->sign = -1;
-        } else {
-            bv->tmp[0] = (uint32_t)x;
-            bv->sign = 1;
-        }
-        bv->tmp[1] = 0;
+        int64_t x = imp_v_as_int(v);
+        uint64_t m = x < 0 ? (uint64_t)(-(x + 1)) + 1u : (uint64_t)x;
+        bv->sign = x < 0 ? -1 : 1;
+        bv->tmp[0] = (uint32_t)m;
+        bv->tmp[1] = (uint32_t)(m >> 32);
         bv->d = bv->tmp;
-        bv->n = bv->tmp[0] ? 1u : 0u;
+        bv->n = bv->tmp[1] ? 2u : (bv->tmp[0] ? 1u : 0u);
         if (bv->n == 0) bv->sign = 1;
     }
 }
@@ -342,7 +342,7 @@ ImpV imp_int_from_u64(uint64_t x)
 {
     uint32_t tmp[2];
     ImpBig *r;
-    if (x <= 2147483647ULL) return imp_v_int((int32_t)x);
+    if (x <= (uint64_t)IMP_INT_MAX) return imp_v_int((int64_t)x);
     tmp[0] = (uint32_t)x;
     tmp[1] = (uint32_t)(x >> 32);
     r = big_new(2);
@@ -356,7 +356,7 @@ ImpV imp_int_from_u64(uint64_t x)
 
 ImpV imp_int_from_i64(int64_t x)
 {
-    if (x >= -2147483648LL && x <= 2147483647LL) return imp_v_int((int32_t)x);
+    if (x >= IMP_INT_MIN && x <= IMP_INT_MAX) return imp_v_int(x);
     {
         uint64_t mag = x < 0 ? (uint64_t)(-(x + 1)) + 1 : (uint64_t)x;
         ImpV v = imp_int_from_u64(mag);
@@ -528,7 +528,7 @@ size_t imp_int_to_str(ImpV v, char *buf, size_t cap)
         if (!heap) return 0;
         s = heap;
     } else {
-        snprintf(tmp, sizeof(tmp), "%ld", (long)imp_v_as_int(v));
+        snprintf(tmp, sizeof(tmp), "%lld", (long long)imp_v_as_int(v));
         s = tmp;
     }
     len = strlen(s);
@@ -545,7 +545,7 @@ char *imp_int_strdup(ImpV v)
 {
     char tmp[32];
     if (imp_v_is_big(v)) return big_to_cstr((ImpBig *)imp_v_as_ptr(v), 10);
-    snprintf(tmp, sizeof(tmp), "%ld", (long)imp_v_as_int(v));
+    snprintf(tmp, sizeof(tmp), "%lld", (long long)imp_v_as_int(v));
     {
         size_t n = strlen(tmp) + 1;
         char *p = (char *)malloc(n);
@@ -664,7 +664,7 @@ int imp_int_sign(ImpV v)
         return b->sign ? -1 : 1;
     }
     {
-        int32_t x = imp_v_as_int(v);
+        int64_t x = imp_v_as_int(v);
         return x < 0 ? -1 : (x > 0 ? 1 : 0);
     }
 }
@@ -672,7 +672,9 @@ int imp_int_sign(ImpV v)
 int imp_int_fits_i32(ImpV v, int32_t *out)
 {
     if (imp_v_is_int(v)) {
-        if (out) *out = (int32_t)(uint32_t)(v & IMP_PAYLOAD);
+        int64_t x = IMP_IVAL(v);
+        if (x < -2147483648LL || x > 2147483647LL) return 0;
+        if (out) *out = (int32_t)x;
         return 1;
     }
     if (imp_v_is_big(v)) {
@@ -731,8 +733,8 @@ uint32_t imp_int_bit_length(ImpV v)
         return (b->len - 1) * 32 + (32 - clz32(b->limb[b->len - 1]));
     }
     {
-        int32_t x = imp_v_as_int(v);
-        uint32_t u = x < 0 ? (uint32_t)(-(int64_t)x) : (uint32_t)x;
+        int64_t x = imp_v_as_int(v);
+        uint64_t u = x < 0 ? (uint64_t)(-(x + 1)) + 1u : (uint64_t)x;
         uint32_t n = 0;
         while (u) { u >>= 1; n++; }
         return n;
@@ -751,8 +753,8 @@ uint32_t imp_int_bit_count(ImpV v)
         return total;
     }
     {
-        int32_t x = imp_v_as_int(v);
-        uint32_t u = x < 0 ? (uint32_t)(-(int64_t)x) : (uint32_t)x;
+        int64_t x = imp_v_as_int(v);
+        uint64_t u = x < 0 ? (uint64_t)(-(x + 1)) + 1u : (uint64_t)x;
         while (u) { u &= u - 1; total++; }
         return total;
     }
@@ -948,8 +950,8 @@ ImpV imp_int_neg(ImpV a)
     BigView A;
     ImpBig *r;
     if (imp_v_is_int(a)) {
-        int32_t x = imp_v_as_int(a);
-        if (x != (-2147483647 - 1)) return imp_v_int(-x);
+        int64_t x = imp_v_as_int(a);
+        if (x != IMP_INT_MIN) return imp_v_int(-x);
     }
     imp_gc_push_temp(a);
     view_of(a, &A);
@@ -1397,9 +1399,12 @@ static uint32_t hook_hash(ImpV v)
         return mix_hash(hash_double(c.d));
     }
     {
-        int32_t x = imp_v_as_int(v);
-        uint32_t mag = x < 0 ? (uint32_t)(-(int64_t)x) : (uint32_t)x;
-        return mix_hash(hash_limbs(&mag, mag ? 1u : 0u, x < 0 ? -1 : 1));
+        int64_t x = imp_v_as_int(v);
+        uint64_t m = x < 0 ? (uint64_t)(-(x + 1)) + 1u : (uint64_t)x;
+        uint32_t mag[2];
+        mag[0] = (uint32_t)m;
+        mag[1] = (uint32_t)(m >> 32);
+        return mix_hash(hash_limbs(mag, mag[1] ? 2u : (mag[0] ? 1u : 0u), x < 0 ? -1 : 1));
     }
 }
 

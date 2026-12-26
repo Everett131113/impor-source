@@ -1,0 +1,331 @@
+# std/aia.impor — 0 依赖地按证书里的 AIA 地址去把中间证书抓回来
+#
+# 为什么必须要有这一步：真实 TLS 握手时服务端只送「叶证书 + 中间证书」，
+# 根证书永远不送（根是客户端自己信任的）。更糟的是有些站点连中间都少送一张。
+# 浏览器能补全，靠的就是证书扩展里那条 authorityInfoAccess / caIssuers 地址。
+# 这里用 netzero 自己发一个极简 HTTP/1.1 GET（AIA 地址按 CA/B 规范基本都是 http），
+# 把回来的裸 DER 或 PKCS#7 里第一张证书抠出来。
+#
+# 边界：
+#   - 只认 http://（https:// 的 AIA 不取：那需要先建一条可信连接，会绕回来）
+#   - 不校验证书内容本身：抓回来的证书照样要和上一张 issuer 对上、并且要能验签，
+#     抓错了只会让校验失败，不会让不该通过的通过。
+#   - 跟随最多 3 次 302/301（只跟随绝对 http 地址）
+#
+# 对外：
+#   fetch_cert(url) → {"ok":0/1, "cert":"<DER hex>", "err":"...", "url":..., "bytes":..}
+
+import std.netzero as _z_nz
+import std.x509 as _z_x5
+
+def _btext(bs, off, cnt) {
+    return _z_x5.text_of(bs, int(off), int(cnt))
+}
+
+# 字节数组里找 "\r\n\r\n"，返回头部结束位置（找不到返回 -1）
+def _head_end(bs) {
+    var i = 0
+    var n = len(bs)
+    while i + 3 < n {
+        if int(bs[i]) == 13 and int(bs[i + 1]) == 10 and int(bs[i + 2]) == 13 and int(bs[i + 3]) == 10 {
+            return i
+        }
+        set i = i + 1
+    }
+    return -1
+}
+
+# 头部文本里取一个头的值（名字按小写找，行首匹配）
+def _hdr(head, name) {
+    var lines = _split_lines(head)
+    var i = 0
+    var ln = ""
+    var nm = lower(str(name)) + ":"
+    while i < len(lines) {
+        set ln = lower(str(lines[i]))
+        if strstart(ln, nm) == 1 {
+            return trim(strcut(lines[i], len(nm), len(lines[i])))
+        }
+        set i = i + 1
+    }
+    return ""
+}
+
+def strstart(s, pre) {
+    if len(s) < len(pre) {
+        return 0
+    }
+    if strcut(s, 0, len(pre)) == pre {
+        return 1
+    }
+    return 0
+}
+
+def _split_lines(s) {
+    var out = []
+    var rest = str(s)
+    var p = strfind(rest, "\r\n")
+    while p >= 0 {
+        arrappend(out, strcut(rest, 0, p))
+        set rest = strcut(rest, p + 2, len(rest))
+        set p = strfind(rest, "\r\n")
+    }
+    if len(rest) > 0 {
+        arrappend(out, rest)
+    }
+    return out
+}
+
+# chunked 解码（AIA 服务器偶尔这么回）
+def _dechunk(bs) {
+    var out = []
+    var i = 0
+    var n = len(bs)
+    var line = ""
+    var sz = 0
+    var j = 0
+    var e = 0
+    while i < n {
+        # 读一行长度
+        set e = i
+        while e + 1 < n and not (int(bs[e]) == 13 and int(bs[e + 1]) == 10) {
+            set e = e + 1
+        }
+        set line = trim(_z_x5.text_of(bs, i, e - i))
+        set sz = _hexval(line)
+        set i = e + 2
+        if sz <= 0 {
+            break
+        }
+        set j = 0
+        while j < sz and i + j < n {
+            arrappend(out, int(bs[i + j]) % 256)
+            set j = j + 1
+        }
+        set i = i + sz + 2
+    }
+    return out
+}
+
+def _hexval(s) {
+    var t = lower(str(s))
+    var v = 0
+    var i = 0
+    var c = ""
+    while i < len(t) {
+        set c = strcut(t, i, i + 1)
+        if strfind("0123456789abcdef", c) >= 0 and len(c) == 1 {
+            set v = v * 16 + strfind("0123456789abcdef", c)
+        } else {
+            break
+        }
+        set i = i + 1
+    }
+    return v
+}
+
+def _parse_url(u) {
+    var o = { "ok": 0, "host": "", "port": 80, "path": "/" }
+    var p = strfind(u, "://")
+    if p < 0 {
+        return o
+    }
+    if lower(strcut(u, 0, p)) != "http" {
+        set o["path"] = "https"
+        return o
+    }
+    var rest = strcut(u, p + 3, len(u))
+    var hi = strfind(rest, "/")
+    var hostport = rest
+    if hi >= 0 {
+        set hostport = strcut(rest, 0, hi)
+        set o["path"] = strcut(rest, hi, len(rest))
+    }
+    var ci = strfind(hostport, ":")
+    if ci >= 0 {
+        set o["host"] = strcut(hostport, 0, ci)
+        set o["port"] = int(strcut(hostport, ci + 1, len(hostport)))
+    } else {
+        set o["host"] = hostport
+    }
+    set o["ok"] = 1
+    return o
+}
+
+# 一个极简 HTTP GET：发请求、收到对端关闭或收满，返回全部字节
+def _get(url, max_bytes) {
+    var o = { "ok": 0, "err": "", "raw": [] }
+    var pu = _parse_url(url)
+    if int(pu["ok"]) == 0 {
+        if str(pu["path"]) == "https" {
+            set o["err"] = "AIA 是 https 地址，本轮不取"
+        } else {
+            set o["err"] = "AIA 地址解析不了：" + str(url)
+        }
+        return o
+    }
+    _z_nz.startup()
+    var s = _z_nz.connect4(str(pu["host"]), int(pu["port"]))
+    if int(s) < 0 {
+        set o["err"] = "连 AIA 主机失败：" + str(pu["host"]) + ":" + str(int(pu["port"]))
+        return o
+    }
+    _z_nz.set_timeout_ms(s, 8000)
+    _z_nz.tune(s)
+    var req = "GET " + str(pu["path"]) + " HTTP/1.1\r\nHost: " + str(pu["host"]) + "\r\nUser-Agent: Impor/5.17\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+    _z_nz.send_str(s, req)
+    var buf = _z_nz.buf_new(int(max_bytes) + 16)
+    var all = []
+    var got = 0
+    var guard = 0
+    while guard < 512 {
+        set guard = guard + 1
+        var rc = int(_z_nz.recv_at(s, buf, int(max_bytes) - got))
+        if rc <= 0 {
+            break
+        }
+        var i = 0
+        while i < rc {
+            arrappend(all, mem_get8(int(buf) + i) % 256)
+            set i = i + 1
+        }
+        set got = got + rc
+        if got >= int(max_bytes) {
+            break
+        }
+    }
+    _z_nz.buf_free(buf)
+    _z_nz.close_conn(s)
+    set o["raw"] = all
+    set o["ok"] = 1
+    return o
+}
+
+# 把 HTTP 响应的 body 抠出来（处理 keep-alive / Content-Length / chunked）
+def _body_of(raw) {
+    var o = { "ok": 0, "status": 0, "ctype": "", "loc": "", "body": [], "err": "" }
+    var he = _head_end(raw)
+    if he < 0 {
+        set o["err"] = "响应没有完整的头"
+        return o
+    }
+    var head = _z_x5.text_of(raw, 0, he)
+    var lines = _split_lines(head)
+    if len(lines) > 0 {
+        var st = strcut(lines[0], 9, 12)
+        set o["status"] = int(trim(st))
+    }
+    set o["ctype"] = lower(_hdr(head, "content-type"))
+    set o["loc"] = _hdr(head, "location")
+    var body = []
+    var i = he + 4
+    while i < len(raw) {
+        arrappend(body, int(raw[i]) % 256)
+        set i = i + 1
+    }
+    if strfind(lower(_hdr(head, "transfer-encoding")), "chunked") >= 0 {
+        set body = _dechunk(body)
+    } else {
+        var cl = _hdr(head, "content-length")
+        if len(cl) > 0 and int(cl) < len(body) {
+            var cut = []
+            var j = 0
+            while j < int(cl) {
+                arrappend(cut, int(body[j]) % 256)
+                set j = j + 1
+            }
+            set body = cut
+        }
+    }
+    set o["body"] = body
+    set o["ok"] = 1
+    return o
+}
+
+# 从裸 DER 或 PKCS#7 里抠出第一张证书的 DER hex
+def cert_from_body(body) {
+    var n = len(body)
+    if n < 8 {
+        return ""
+    }
+    var top = _z_x5.der_node(body, 0)
+    if int(top["ok"]) == 0 {
+        return ""
+    }
+    if int(top["tag"]) != 48 {
+        return ""
+    }
+    var kids = _z_x5.der_kids(body, top)
+    if len(kids) < 1 {
+        return ""
+    }
+    # 情况一：整块就是一个证书（tbs 是 SEQUENCE，且 DER 正好到头）
+    if int(kids[0]["tag"]) == 48 and int(top["end"]) == n {
+        return _z_x5.hex_of(body, 0, n)
+    }
+    # 情况二：PKCS#7 ContentInfo { OID signedData, [0] SignedData }
+    if int(kids[0]["tag"]) == 6 and len(kids) >= 2 {
+        var wrap = _z_x5.der_kids(body, kids[1])
+        if len(wrap) < 1 {
+            return ""
+        }
+        var sd = _z_x5.der_kids(body, wrap[0])
+        var i = 0
+        while i < len(sd) {
+            if int(sd[i]["tag"]) == 160 {
+                var certs = _z_x5.der_kids(body, sd[i])
+                if len(certs) >= 1 {
+                    return _z_x5.hex_of(body, int(certs[0]["off"]), int(certs[0]["end"]) - int(certs[0]["off"]))
+                }
+            }
+            set i = i + 1
+        }
+    }
+    return ""
+}
+
+# 主入口：给一个 AIA 地址，拿回一张证书 DER 的 hex
+def fetch_cert(url) {
+    var o = { "ok": 0, "cert": "", "err": "", "url": str(url), "bytes": 0 }
+    var cur = str(url)
+    var hop = 0
+    while hop < 4 {
+        set hop = hop + 1
+        var r = _get(cur, 65536)
+        if int(r["ok"]) == 0 {
+            set o["err"] = str(r["err"])
+            return o
+        }
+        var b = _body_of(r["raw"])
+        if int(b["ok"]) == 0 {
+            set o["err"] = str(b["err"])
+            return o
+        }
+        set o["bytes"] = len(b["body"])
+        if int(b["status"]) == 301 or int(b["status"]) == 302 or int(b["status"]) == 303 or int(b["status"]) == 307 or int(b["status"]) == 308 {
+            if len(str(b["loc"])) > 0 {
+                set cur = str(b["loc"])
+                set o["url"] = cur
+                continue
+            }
+        }
+        if len(b["body"]) < 8 {
+            set o["err"] = "AIA 响应 body 太短（HTTP " + str(int(b["status"])) + "）"
+            return o
+        }
+        var c = cert_from_body(b["body"])
+        if len(c) == 0 {
+            set o["err"] = "AIA 响应里找不到证书（HTTP " + str(int(b["status"])) + "，type=" + str(b["ctype"]) + "，bytes=" + str(len(b["body"])) + "）"
+            return o
+        }
+        set o["cert"] = c
+        set o["ok"] = 1
+        return o
+    }
+    set o["err"] = "AIA 重定向次数过多"
+    return o
+}
+
+export fetch_cert
+export cert_from_body
+export strstart

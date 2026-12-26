@@ -1,0 +1,75 @@
+// case1.impor — 同时喂给 impor_native 和 imporc.js 的对照用例
+exception 业务错误
+
+class Animal {
+    def __init__(self, name) {
+        self.name = name
+    }
+    def speak(self) -> str {
+        return self.name + " 叫"
+    }
+}
+
+class Dog(Animal) {
+    def speak(self) -> str {
+        return super.speak() + "：汪"
+    }
+}
+
+def add(x, y) -> int {
+    return x + y
+}
+
+def make_adder(n) {
+    return lambda x: x + n
+}
+
+var d = new Dog("旺财")
+var xs = [3, 1, 2]
+var m = {"a": 1, "b": 2}
+var total = 0
+for i in range(0, len(xs)) {
+    if xs[i] > 1 {
+        total += xs[i]
+    } elif xs[i] == 1 {
+        total += 10
+    } else {
+        total -= 1
+    }
+}
+while total < 20 {
+    total += 1
+}
+print(d.speak())
+print(add(2, 3))
+print(total)
+print(len(xs), len(m))
+print(json_encode(m))
+print("{d.name} 有 {len(xs)} 项，合计 {total}")
+var add5 = make_adder(5)
+print(add5(1))
+print(type(1), type("s"), type([1]), type(m), type(true))
+try {
+    raise 业务错误("炸了")
+} catch 业务错误 e {
+    print("抓到：" + e.msg)
+} finally {
+    print("收尾")
+}
+match total {
+    case 20 { print("正好二十") }
+    default { print("不是二十") }
+}
+enum Color { RED GREEN BLUE }
+print(Color.GREEN)
+var arr2 = arrdup(xs)
+arrsort(arr2)
+print(arr2)
+print(strjoin(map(lambda v: str(v), xs), "-"))
+print(any([false, true]), all([1, 0]))
+set xs[0] = 9
+print(xs)
+var s = "Hi"
+print(upper(s) + lower("ABC"))
+print(strreplace("a-b-c", "-", "+"))
+print("{1 + 2} 和 {m[\"a\"]}")

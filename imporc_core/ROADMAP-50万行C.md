@@ -1,6 +1,6 @@
 # 路线图：核心 C 到 50 万行
 
-基准日期 2026-12-14。所有数字都可用 `python -X utf8 tools\loc_audit.py <工程根>` 复核。
+基准日期 2026-12-14。所有数字都可用 `tools\loc_audit.exe`（Impor 版，指标口径与旧 .py 逐字一致） 复核。
 
 ---
 

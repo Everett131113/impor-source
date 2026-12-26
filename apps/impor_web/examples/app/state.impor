@@ -1,0 +1,74 @@
+// state.impor —— 这个应用的状态全在这里
+//
+// 一条硬规矩：cell(...) 只能在顶层建一次。
+// 如果写进页面函数里，每次重渲染都会重新建一个，状态就归零了。
+
+def make_items(n) {
+    var out = []
+    var i = 0
+    while i < n {
+        arrappend(out, dict("id", i + 1, "text", "任务 " + str(i + 1), "done", false))
+        set i = i + 1
+    }
+    return out
+}
+
+var TOTAL = 1000
+
+var items = cell(make_items(TOTAL))
+var q = cell("")
+var tick = cell(0)
+var who = cell("")
+var last_ms = cell(0.0)
+var last_op = cell("首屏")
+var last_ops = cell(0)
+
+def visible() {
+    var kw = lower(trim(val(q)))
+    var every = val(items)
+    if kw == "" {
+        return every
+    }
+    return filter(lambda it: strfind(lower(it["text"]), kw) >= 0, every)
+}
+
+def count_done(xs) {
+    var c = 0
+    for it in xs {
+        if it["done"] {
+            set c = c + 1
+        }
+    }
+    return c
+}
+
+def toggle(id) {
+    var out = []
+    for it in val(items) {
+        if it["id"] == id {
+            arrappend(out, dict("id", it["id"], "text", it["text"], "done", not it["done"]))
+        } else {
+            arrappend(out, it)
+        }
+    }
+    put(items, out)
+}
+
+def reload_all() {
+    put(items, make_items(TOTAL))
+    put(q, "")
+}
+
+def mark(label, t0) {
+    put(last_ms, round((clock() - t0) * 1000, 1))
+    put(last_ops, ops_total())
+    put(last_op, label)
+}
+
+// 量一次「状态改完 → 画面改完」的耗时，顺便数清楚动了几次 DOM
+def timed(label, fn) {
+    var t0 = clock()
+    ops_reset()
+    fn()
+    after_render(lambda x: mark(label, t0))
+}

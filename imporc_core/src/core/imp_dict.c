@@ -249,8 +249,23 @@ int imp_dict_get(const ImpDict *d, const void *key, size_t klen, int64_t *out)
     return 1;
 }
 
-int imp_dict_del(ImpDict *d, const void *key, size_t klen)
+int imp_dict_lookup(const ImpDict *d, const void *key, size_t klen,
+                    size_t *item_index, uint64_t *hash, int64_t *out)
 {
+    uint64_t h;
+    size_t slot;
+    int found;
+    if (!d || d->n == d->dead) return 0;
+    h = imp_hash_str_seed(key, klen, d->seed);
+    slot = find_slot(d, key, klen, h, &found);
+    if (!found) return 0;
+    if (item_index) *item_index = (size_t)(d->index[slot] - 1);
+    if (hash) *hash = h;
+    if (out) *out = d->items[d->index[slot] - 1].val;
+    return 1;
+}
+
+int imp_dict_del(ImpDict *d, const void *key, size_t klen){
     uint64_t h;
     size_t slot;
     int found;

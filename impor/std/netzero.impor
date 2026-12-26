@@ -1,0 +1,799 @@
+# std/netzero.impor — 零依赖 TCP 层（v5.18，2026-12-20）
+#
+# 为什么需要这一层：
+#   std/socket.impor 依赖随包分发的 impor_bind_socket.dll，exe 一被拷走就
+#   找不到它。这一层直接用 ffi_call 调 Windows 自带的
+#   C:/Windows/System32/ws2_32.dll —— 系统本来就有的库，
+#   不需要任何随包 DLL、不需要 .impor/ffi_allow.json、不需要装任何东西。
+#
+# 口径（2026-12-20 实测：Windows 11 / Impor 5.17.0 自举编译器）：
+#   - 只有 IPv4 + TCP。要 IPv6 再加，不在这一版。
+#   - 句柄是整数：>= 0 有效，-1 失败。失败原因看 last_error()。
+#   - 收发按 UTF-8 文本处理：读回来的字符串由 UTF-8 解码，NUL 之后会被截断
+#     （HTTP 是文本协议，够用；二进制传输要走 ffi 缓冲区，不在这一层）。
+#   - 每个 recv_str 自己分配再释放缓冲区，不共享全局缓冲，多线程下不打架。
+
+var W32 = "C:/Windows/System32/ws2_32.dll"
+var K32 = "C:/Windows/System32/kernel32.dll"
+var MSV = "C:/Windows/System32/msvcrt.dll"
+
+var __up = false
+var __nz_err = 0
+var __sent = 0
+var __recvd = 0
+
+# ---------- 内存小工具（只依赖 mem_get8 / ffi_call，不依赖 std.lowlevel） ----------
+
+def _alloc(n) {
+    var size = int(n)
+    if size < 4096 {
+        set size = 4096
+    }
+    return int(ffi_call(K32, "VirtualAlloc", [0, size, 12288, 4], "int64", ["int64", "int64", "int64", "int64"]))
+}
+
+def _free(a) {
+    if int(a) == 0 {
+        return 0
+    }
+    return int(ffi_call(K32, "VirtualFree", [int(a), 0, 32768], "int64", ["int64", "int64", "int64"]))
+}
+
+def _r8(a) {
+    return mem_get8(int(a))
+}
+
+# 写一个字节。
+#
+# 2026-12-20 改：以前是 ffi_call(msvcrt,"memset",[a,v,1]) —— 每次写 1 字节都过一次 FFI。
+# 而 poll_put 每轮要按连接写 fd/events/revents，_w32 又是 4 次 _w8，合起来每条连接每轮
+# 12 次 FFI 调用；400 条连接时一轮就是 4800 次 FFI，压测的 CPU 直接爆到每请求 7ms。
+# Impor 本身有 mem_set8 内建，直接落字节，语义一样，成本降一个数量级。
+def _w8(a, b) {
+    var v = int(b) % 256
+    if v < 0 {
+        set v = v + 256
+    }
+    mem_set8(int(a), v)
+    return int(a)
+}
+
+def _w32(a, v) {
+    var x = int(v)
+    if x < 0 {
+        set x = x + 4294967296
+    }
+    _w8(a, x % 256)
+    _w8(int(a) + 1, div(x % 65536, 256))
+    _w8(int(a) + 2, div(x % 16777216, 65536))
+    _w8(int(a) + 3, div(x, 16777216))
+    return int(a) + 4
+}
+
+# ---------- 字符串小工具 ----------
+
+def _split(s, sep) {
+    var out = []
+    var m = len(sep)
+    if m == 0 {
+        return out
+    }
+    var start = 0
+    var i = 0
+    while i <= len(s) - m {
+        if strcut(s, i, i + m) == sep {
+            arrappend(out, strcut(s, start, i))
+            set start = i + m
+            set i = start
+        } else {
+            set i = i + 1
+        }
+    }
+    arrappend(out, strcut(s, start, len(s)))
+    return out
+}
+
+# UTF-8 字节长度（Content-Length 必须用字节数，不能用字符数）
+#
+# 2026-12-20：Impor 字符串内部就是 NUL 结尾的 UTF-8（见运行期 rt_ffi_write_str 用 strlen(s.s)），
+# 所以字节数等于原生 strlen。原来在 Impor 里逐字符扫、每个响应要几百次解释执行，
+# 单请求光这一项就吃掉 1ms 以上；改成一次 ffi_call 调 msvcrt 的 strlen，答案完全一样。
+def byte_len(s) {
+    var t = str(s)
+    if len(t) == 0 {
+        return 0
+    }
+    return int(ffi_call(MSV, "strlen", [t], "int64", ["cstr"]))
+}
+
+# 把 Impor 字符串按 UTF-8 写进原生缓冲，返回写入的字节数（不写结尾 0）
+def put_str(addr, s) {
+    var t = str(s)
+    var i = 0
+    var n = 0
+    while i < len(t) {
+        var c = ord(t[i])
+        if c < 128 {
+            _w8(int(addr) + n, c)
+            set n = n + 1
+        } else {
+            if c < 2048 {
+                _w8(int(addr) + n, 192 + div(c, 64))
+                _w8(int(addr) + n + 1, 128 + c % 64)
+                set n = n + 2
+            } else {
+                if c < 65536 {
+                    _w8(int(addr) + n, 224 + div(c, 4096))
+                    _w8(int(addr) + n + 1, 128 + div(c % 4096, 64))
+                    _w8(int(addr) + n + 2, 128 + c % 64)
+                    set n = n + 3
+                } else {
+                    _w8(int(addr) + n, 240 + div(c, 262144))
+                    _w8(int(addr) + n + 1, 128 + div(c % 262144, 4096))
+                    _w8(int(addr) + n + 2, 128 + div(c % 4096, 64))
+                    _w8(int(addr) + n + 3, 128 + c % 64)
+                    set n = n + 4
+                }
+            }
+        }
+        set i = i + 1
+    }
+    return n
+}
+
+# ---------- 生命周期 ----------
+
+def startup() {
+    if __up {
+        return 0
+    }
+    var b = _alloc(512)
+    var r = int(ffi_call(W32, "WSAStartup", [514, int(b)], "int32", ["int32", "int64"]))
+    _free(b)
+    set __nz_err = r
+    if r == 0 {
+        set __up = true
+    }
+    return r
+}
+
+def cleanup() {
+    if __up {
+        ffi_call(W32, "WSACleanup", [], "int32", [])
+        set __up = false
+    }
+    return 0
+}
+
+def ready() {
+    return __up
+}
+
+def last_error() {
+    return __nz_err
+}
+
+def total_sent() {
+    return __sent
+}
+
+def total_recvd() {
+    return __recvd
+}
+
+# ---------- 监听 / 连接 ----------
+
+def _ip_parts(host) {
+    var h = str(host)
+    if len(h) == 0 {
+        return [127, 0, 0, 1]
+    }
+    var ps = _split(h, ".")
+    if len(ps) != 4 {
+        return [127, 0, 0, 1]
+    }
+    return [int(ps[0]), int(ps[1]), int(ps[2]), int(ps[3])]
+}
+
+# ---------- 域名解析（getaddrinfo，2026-12-20 深夜加） ----------
+#
+# 为什么必须补这一层：之前 connect4 只认字面 IP，写 "example.com" 会被 _ip_parts 按
+# "四个点段"解析失败、静默退回 127.0.0.1 —— 也就是说 httpcli 调不动任何真的第三方接口。
+# getaddrinfo 就在 ws2_32 里，跟 socket/connect 是同一个 DLL，所以还是 0 依赖。
+#
+# 结构体口径（Windows x64，ADDRINFOA，共 48 字节）：
+#   0  ai_flags(int)      4  ai_family(int)     8  ai_socktype(int)   12 ai_protocol(int)
+#   16 ai_addrlen(SIZE_T，8 字节)  24 ai_canonname(char*)
+#   32 ai_addr(sockaddr*)          40 ai_next(addrinfo*)
+# 拿到 ai_addr 后按 sockaddr_in 读：0..1 是 family，2..3 是端口，4..7 才是 IPv4 四个字节。
+
+def _digits_only(s) {
+    var t = str(s)
+    if len(t) == 0 {
+        return false
+    }
+    var i = 0
+    while i < len(t) {
+        var c = ord(strcut(t, i, i + 1))
+        if c < 48 or c > 57 {
+            return false
+        }
+        set i = i + 1
+    }
+    return true
+}
+
+def is_ipv4(s) {
+    var ps = _split(str(s), ".")
+    if len(ps) != 4 {
+        return false
+    }
+    var i = 0
+    while i < 4 {
+        if !_digits_only(ps[i]) {
+            return false
+        }
+        if int(ps[i]) > 255 {
+            return false
+        }
+        set i = i + 1
+    }
+    return true
+}
+
+# 读 8 字节小端（指针 / SIZE_T）。地址都 < 2^53，用 double 拼得回来
+def _r64(a) {
+    var v = 0
+    var i = 7
+    while i >= 0 {
+        set v = v * 256 + _r8(int(a) + i)
+        set i = i - 1
+    }
+    return v
+}
+
+# 域名 → "a.b.c.d"；解析不出来返回 ""（解析失败原因见 last_error）
+# 传进来已经是 IP 就原样返回，不做任何系统调用。
+def resolve4(host) {
+    var h = str(host)
+    if len(h) == 0 {
+        return "127.0.0.1"
+    }
+    if is_ipv4(h) {
+        return h
+    }
+    startup()
+    var hints = _alloc(64)
+    _w32(int(hints) + 0, 0)      # ai_flags
+    _w32(int(hints) + 4, 2)      # ai_family  = AF_INET
+    _w32(int(hints) + 8, 1)      # ai_socktype = SOCK_STREAM
+    _w32(int(hints) + 12, 6)     # ai_protocol = IPPROTO_TCP
+    _w32(int(hints) + 16, 0)     # ai_addrlen 低 4 字节
+    _w32(int(hints) + 20, 0)
+    var slot = _alloc(16)        # 收 PADDRINFOA
+    _w32(int(slot), 0)
+    _w32(int(slot) + 4, 0)
+    var r = int(ffi_call(W32, "getaddrinfo", [h, "0", int(hints), int(slot)], "int32", ["cstr", "cstr", "int64", "int64"]))
+    if r != 0 {
+        set __nz_err = r
+        _free(hints)
+        _free(slot)
+        return ""
+    }
+    var first = _r64(slot)
+    var text = ""
+    if first > 0 {
+        var sa = _r64(int(first) + 32)
+        if sa > 0 {
+            set text = str(_r8(int(sa) + 4)) + "." + str(_r8(int(sa) + 5)) + "." + str(_r8(int(sa) + 6)) + "." + str(_r8(int(sa) + 7))
+        }
+        ffi_call(W32, "freeaddrinfo", [int(first)], "void", ["int64"])
+    }
+    _free(hints)
+    _free(slot)
+    return text
+}
+
+# 打开监听，返回句柄；-1 表示失败（端口被占 / 权限不足，看 last_error）
+def listen4(host, port, backlog) {
+    startup()
+    var ip = _ip_parts(host)
+    var s = int(ffi_call(W32, "socket", [2, 1, 6], "int64", ["int32", "int32", "int32"]))
+    if s < 0 {
+        set __nz_err = int(ffi_call(W32, "WSAGetLastError", [], "int32", []))
+        return -1
+    }
+    var one = _alloc(16)
+    _w8(one, 1)
+    _w8(int(one) + 1, 0)
+    _w8(int(one) + 2, 0)
+    _w8(int(one) + 3, 0)
+    ffi_call(W32, "setsockopt", [int(s), 65535, 4, int(one), 4], "int32", ["int64", "int32", "int32", "int64", "int32"])
+    _free(one)
+    var sa = _alloc(16)
+    _w8(sa, 2)
+    _w8(int(sa) + 1, 0)
+    _w8(int(sa) + 2, div(int(port), 256) % 256)
+    _w8(int(sa) + 3, int(port) % 256)
+    _w8(int(sa) + 4, ip[0])
+    _w8(int(sa) + 5, ip[1])
+    _w8(int(sa) + 6, ip[2])
+    _w8(int(sa) + 7, ip[3])
+    _w8(int(sa) + 8, 0)
+    _w8(int(sa) + 9, 0)
+    _w8(int(sa) + 10, 0)
+    _w8(int(sa) + 11, 0)
+    var br = int(ffi_call(W32, "bind", [int(s), int(sa), 16], "int32", ["int64", "int64", "int32"]))
+    _free(sa)
+    if br != 0 {
+        set __nz_err = int(ffi_call(W32, "WSAGetLastError", [], "int32", []))
+        ffi_call(W32, "closesocket", [int(s)], "int32", ["int64"])
+        return -1
+    }
+    var bl = int(backlog)
+    if bl <= 0 {
+        set bl = 128
+    }
+    var lr = int(ffi_call(W32, "listen", [int(s), bl], "int32", ["int64", "int32"]))
+    if lr != 0 {
+        set __nz_err = int(ffi_call(W32, "WSAGetLastError", [], "int32", []))
+        ffi_call(W32, "closesocket", [int(s)], "int32", ["int64"])
+        return -1
+    }
+    return s
+}
+
+# 实际绑定的端口（传 port=0 时用得到；给测试用）
+def bound_port(srv) {
+    var sa = _alloc(16)
+    _w32(int(sa) + 12, 16)
+    ffi_call(W32, "getsockname", [int(srv), int(sa), int(sa) + 12], "int32", ["int64", "int64", "int64"])
+    var p = _r8(int(sa) + 2) * 256 + _r8(int(sa) + 3)
+    _free(sa)
+    return p
+}
+
+# 阻塞等一个连接；失败返回 -1
+def accept_conn(srv) {
+    var c = int(ffi_call(W32, "accept", [int(srv), 0, 0], "int64", ["int64", "int64", "int64"]))
+    if c < 0 {
+        set __nz_err = int(ffi_call(W32, "WSAGetLastError", [], "int32", []))
+    }
+    return c
+}
+
+def close_conn(c) {
+    if int(c) >= 0 {
+        ffi_call(W32, "closesocket", [int(c)], "int32", ["int64"])
+    }
+    return 0
+}
+
+def close_srv(s) {
+    return close_conn(s)
+}
+
+# 作为客户端连到 host:port，返回 socket；-1 表示失败（看 last_error）
+# 之前这一层只有服务端能力，压测和以后要写的 HTTP 客户端都需要它。
+#
+# 2026-12-20 深夜：host 现在可以是域名（先走 resolve4/getaddrinfo），
+# 解析失败直接返回 -1，不再像以前那样"解析不出来就偷偷连 127.0.0.1"。
+def connect4(host, port) {
+    startup()
+    var ipText = resolve4(host)
+    if len(ipText) == 0 {
+        return -1
+    }
+    var ip = _ip_parts(ipText)
+    var s = int(ffi_call(W32, "socket", [2, 1, 6], "int64", ["int32", "int32", "int32"]))
+    if s < 0 {
+        set __nz_err = int(ffi_call(W32, "WSAGetLastError", [], "int32", []))
+        return -1
+    }
+    var sa = _alloc(16)
+    _w8(sa, 2)
+    _w8(int(sa) + 1, 0)
+    _w8(int(sa) + 2, div(int(port), 256) % 256)
+    _w8(int(sa) + 3, int(port) % 256)
+    _w8(int(sa) + 4, ip[0])
+    _w8(int(sa) + 5, ip[1])
+    _w8(int(sa) + 6, ip[2])
+    _w8(int(sa) + 7, ip[3])
+    _w8(int(sa) + 8, 0)
+    _w8(int(sa) + 9, 0)
+    _w8(int(sa) + 10, 0)
+    _w8(int(sa) + 11, 0)
+    var br = int(ffi_call(W32, "connect", [int(s), int(sa), 16], "int32", ["int64", "int64", "int32"]))
+    _free(sa)
+    if br != 0 {
+        set __nz_err = int(ffi_call(W32, "WSAGetLastError", [], "int32", []))
+        ffi_call(W32, "closesocket", [int(s)], "int32", ["int64"])
+        return -1
+    }
+    return s
+}
+
+# 读 4 字节小端（getsockopt 的 int 出参用）
+def _r32(a) {
+    return _r8(int(a)) + _r8(int(a) + 1) * 256 + _r8(int(a) + 2) * 65536 + _r8(int(a) + 3) * 16777216
+}
+
+# 非阻塞 connect：并发客户端的地基（2026-12-21 加）
+#
+# 返回 { "fd": 句柄, "pending": 是否还在连, "err": 错误码 }
+#   pending=false 且 fd>=0  → 已经连上（本机/局域网常见）
+#   pending=true            → connect 返回了 WSAEWOULDBLOCK，等 poll 可写再 getsockopt(SO_ERROR) 确认
+#   连不上时 fd=-1，err 里是错误码
+#
+# 为什么不能直接用阻塞 connect4：一条一条连，10 个跨机房请求就是 10 个 RTT 串起来。
+# 非阻塞 connect 可以把"等握手"这段时间叠在一起，这也是浏览器并发的做法。
+def connect4_nb(host, port) {
+    var out = { "fd": -1, "pending": false, "err": 0 }
+    startup()
+    var ipText = resolve4(host)
+    if len(ipText) == 0 {
+        out["err"] = __nz_err
+        return out
+    }
+    var ip = _ip_parts(ipText)
+    var s = int(ffi_call(W32, "socket", [2, 1, 6], "int64", ["int32", "int32", "int32"]))
+    if s < 0 {
+        out["err"] = int(ffi_call(W32, "WSAGetLastError", [], "int32", []))
+        return out
+    }
+    set_nonblock(s)
+    var sa = _alloc(16)
+    _w8(sa, 2)
+    _w8(int(sa) + 1, 0)
+    _w8(int(sa) + 2, div(int(port), 256) % 256)
+    _w8(int(sa) + 3, int(port) % 256)
+    _w8(int(sa) + 4, ip[0])
+    _w8(int(sa) + 5, ip[1])
+    _w8(int(sa) + 6, ip[2])
+    _w8(int(sa) + 7, ip[3])
+    _w8(int(sa) + 8, 0)
+    _w8(int(sa) + 9, 0)
+    _w8(int(sa) + 10, 0)
+    _w8(int(sa) + 11, 0)
+    var br = int(ffi_call(W32, "connect", [int(s), int(sa), 16], "int32", ["int64", "int64", "int32"]))
+    # 错误码必须在 _free(sa) 之前取：_free 内部也是一次 FFI 调用，会把 WSAGetLastError 覆盖掉
+    # （2026-12-21 踩到：connect 明明返回 -1，读出来却是 0，于是被判成"连不上"）
+    var e = 0
+    if br != 0 {
+        set e = int(ffi_call(W32, "WSAGetLastError", [], "int32", []))
+    }
+    _free(sa)
+    if br != 0 {
+        # 10035 WSAEWOULDBLOCK / 10036 WSAEINPROGRESS / 10037 WSAEALREADY 都算"还在连"
+        if e == 10035 or e == 10036 or e == 10037 {
+            out["fd"] = s
+            out["pending"] = true
+            return out
+        }
+        ffi_call(W32, "closesocket", [int(s)], "int32", ["int64"])
+        out["err"] = e
+        return out
+    }
+    out["fd"] = s
+    return out
+}
+
+# 连接上有没有出错（0 = 正常）。poll 说"可写"之后必须查这个才算真连上。
+def so_error(c) {
+    var b = _alloc(8)
+    _w32(b, 0)
+    var lb = _alloc(8)
+    _w32(lb, 4)
+    ffi_call(W32, "getsockopt", [int(c), 65535, 4103, int(b), int(lb)], "int32", ["int64", "int32", "int32", "int64", "int64"])
+    var e = _r32(b)
+    _free(b)
+    _free(lb)
+    return e
+}
+def set_timeout_ms(c, ms) {
+    var t = _alloc(16)
+    _w32(t, int(ms))
+    ffi_call(W32, "setsockopt", [int(c), 65535, 4102, int(t), 4], "int32", ["int64", "int32", "int32", "int64", "int32"])
+    _free(t)
+    return 0
+}
+
+def _no_delay(c) {
+    var one = _alloc(16)
+    _w32(one, 1)
+    ffi_call(W32, "setsockopt", [int(c), 6, 1, int(one), 4], "int32", ["int64", "int32", "int32", "int64", "int32"])
+    _free(one)
+    return 0
+}
+
+# ---------- 读 / 写 ----------
+
+# 读一次（最多 max 字节），返回字符串；"" 表示对端关闭或出错
+def recv_str(c, max) {
+    var cap = int(max)
+    if cap <= 0 {
+        set cap = 65536
+    }
+    var b = _alloc(cap + 8)
+    var n = int(ffi_call(W32, "recv", [int(c), int(b), cap, 0], "int32", ["int64", "int64", "int32", "int32"]))
+    if n <= 0 {
+        set __nz_err = int(ffi_call(W32, "WSAGetLastError", [], "int32", []))
+        _free(b)
+        return ""
+    }
+    _w8(int(b) + n, 0)
+    var s = ffi_read_str_at(b)
+    _free(b)
+    set __recvd = __recvd + n
+    return s
+}
+
+# 读一次到已经申请好的原生缓冲（事件循环用，省掉每请求一次 64KB 的 VirtualAlloc）
+# 返回字节数；0 = 对端关闭；<0 = 出错。读到的内容末尾补 NUL，可直接 ffi_read_str_at(addr)
+def recv_at(c, addr, cap) {
+    var n = int(ffi_call(W32, "recv", [int(c), int(addr), int(cap), 0], "int32", ["int64", "int64", "int32", "int32"]))
+    if n > 0 {
+        _w8(int(addr) + n, 0)
+    } else {
+        if n < 0 {
+            set __nz_err = int(ffi_call(W32, "WSAGetLastError", [], "int32", []))
+        }
+    }
+    return n
+}
+
+def buf_new(n) {
+    return _alloc(int(n))
+}
+
+def buf_free(p) {
+    _free(int(p))
+    return 0
+}
+
+# 原生缓冲之间整块拷贝（读响应用的缓冲要增长时用得到；不经过 Impor 字符串）
+def buf_copy(dst, src, n) {
+    if int(n) > 0 {
+        ffi_call(MSV, "memcpy", [int(dst), int(src), int(n)], "int64", ["int64", "int64", "int64"])
+    }
+    return int(dst)
+}
+
+# 把一个字符串整块拷到「缓冲区 + off」处，返回写完后的新 offset。
+# 用 msvcrt 的 memcpy 一次拷完（字符串按 "cstr" 借出指针），不是逐字节写。
+def buf_put(addr, off, s) {
+    var t = str(s)
+    var n = byte_len(t)
+    ffi_call(MSV, "memcpy", [int(addr) + int(off), t, n], "int64", ["int64", "cstr", "int64"])
+    return int(off) + n
+}
+
+# 从原生缓冲一次 send 出去（相当于 writev 的落点），处理部分写出
+def buf_send(c, addr, n) {
+    var total = int(n)
+    var done = 0
+    while done < total {
+        var k = int(ffi_call(W32, "send", [int(c), int(addr) + done, total - done, 0], "int32", ["int64", "int64", "int32", "int32"]))
+        if k <= 0 {
+            set __nz_err = int(ffi_call(W32, "WSAGetLastError", [], "int32", []))
+            return -1
+        }
+        set done = done + k
+    }
+    set __sent = __sent + done
+    return done
+}
+
+# 写完整字符串，返回写出的字节数；-1 表示出错
+#
+# 关键性能点（2026-12-20 改）：ffi_call 允许把 Impor 字符串按 "cstr" 传进去，
+# 运行期直接把字符串的 char* 交出去，所以常规情况「一次 send、零拷贝」。
+# 旧写法是 put_str 逐字节 _w8（每次一个 ffi_call），250 字节的响应要 250 次 ffi_call，
+# 单请求被拖到 3ms 量级；改完后同一台机器降一个数量级。
+def send_str(c, s) {
+    var t = str(s)
+    var n = byte_len(t)
+    if n == 0 {
+        return 0
+    }
+    var k = int(ffi_call(W32, "send", [int(c), t, n, 0], "int32", ["int64", "cstr", "int32", "int32"]))
+    if k == n {
+        set __sent = __sent + k
+        return k
+    }
+    if k <= 0 {
+        set __nz_err = int(ffi_call(W32, "WSAGetLastError", [], "int32", []))
+        return -1
+    }
+    # 部分写出（少见）：剩下的一次性拷到原生缓冲，再从 offset 往下发
+    var b = _alloc(n + 8)
+    put_str(b, t)
+    var done = k
+    while done < n {
+        var m = int(ffi_call(W32, "send", [int(c), int(b) + done, n - done, 0], "int32", ["int64", "int64", "int32", "int32"]))
+        if m <= 0 {
+            set __nz_err = int(ffi_call(W32, "WSAGetLastError", [], "int32", []))
+            _free(b)
+            return -1
+        }
+        set done = done + m
+    }
+    _free(b)
+    set __sent = __sent + done
+    return done
+}
+
+def peer_ip(c) {
+    var sa = _alloc(16)
+    _w32(int(sa) + 12, 16)
+    var r = int(ffi_call(W32, "getpeername", [int(c), int(sa), int(sa) + 12], "int32", ["int64", "int64", "int64"]))
+    if r != 0 {
+        _free(sa)
+        return "?"
+    }
+    var ip = str(_r8(int(sa) + 4)) + "." + str(_r8(int(sa) + 5)) + "." + str(_r8(int(sa) + 6)) + "." + str(_r8(int(sa) + 7))
+    _free(sa)
+    return ip
+}
+
+def tune(c) {
+    _no_delay(c)
+    set_timeout_ms(c, 15000)
+    return 0
+}
+
+# ---------- 连接还活着吗（连接池复用前的体检，2026-12-21 加） ----------
+#
+# 空闲连接被对端关掉是常态（服务端 keep-alive 超时、负载均衡踢人、NAT 掉表），
+# 这时候直接复用会「send 成功但永远收不到响应」—— 因为 FIN 已经躺在接收队列里。
+# 判活不能靠 send（对已关闭连接，第一次 send 往往还是成功的）。
+#
+# 正确做法是 MSG_PEEK 偷看一个字节（不消费）：
+#   返回 1        → 真有数据可读（不该出现在空闲连接上，但连接是活的）
+#   返回 0        → 对端已发 FIN，连接可复用性是假的
+#   返回 -1/10035 → WSAEWOULDBLOCK，没数据但连接健康 ← 正常情况
+# 为了不阻塞，偷看期间临时切非阻塞（这也是必须切回阻塞的原因：
+# 后面的 recv 期望阻塞等响应，忘了切回来会立刻返回 10035）。
+
+def set_block(c) {
+    var m = _alloc(8)
+    _w32(m, 0)
+    var r = int(ffi_call(W32, "ioctlsocket", [int(c), 2147772030, int(m)], "int32", ["int64", "int64", "int64"]))
+    _free(m)
+    if r != 0 {
+        set __nz_err = int(ffi_call(W32, "WSAGetLastError", [], "int32", []))
+    }
+    return r
+}
+
+def alive(c) {
+    set_nonblock(c)
+    var b = _alloc(8)
+    var n = int(ffi_call(W32, "recv", [int(c), int(b), 1, 2], "int32", ["int64", "int64", "int32", "int32"]))
+    # 错误码必须在这里立刻取：set_block() 里还有一次 ioctlsocket，它会把
+    # WSAGetLastError 覆盖掉（第一次就是这么被骗的：明明 10035，读出来是 0 → 判成死连接）
+    var e = 0
+    if n < 0 {
+        set e = int(ffi_call(W32, "WSAGetLastError", [], "int32", []))
+    }
+    _free(b)
+    set_block(c)
+    set __nz_err = e
+    if n == 0 {
+        return false
+    }
+    if n > 0 {
+        return true
+    }
+    return e == 10035
+}
+
+# ---------- 事件循环用的多路复用（WSAPoll） ----------
+#
+# 2026-12-20 实测确认的 Windows 结构布局（别改，改之前先跑 _lab 里的探针）：
+#   WSAPOLLFD = { SOCKET fd @0（8字节，8字节对齐）; SHORT events @8; SHORT revents @10 }
+#   sizeof(WSAPOLLFD) = 16
+#   就绪后 revents = 0x0100（POLLRDNORM，可读/有新连接）或 0x0010（POLLWRNORM，可写）
+#   POLLIN = 0x0300 作为 events 传入即可（等价于「有数据可读」）
+# 选 WSAPoll 而不是 select：select 的 fd_set 在 Windows 上默认上限 64 个句柄，
+# WSAPoll 没有这个限制（本次实测同时挂 128 条连接正常）。
+
+# 切换成非阻塞；返回 0 成功
+def set_nonblock(c) {
+    var m = _alloc(8)
+    _w32(m, 1)
+    var r = int(ffi_call(W32, "ioctlsocket", [int(c), 2147772030, int(m)], "int32", ["int64", "int64", "int64"]))
+    _free(m)
+    if r != 0 {
+        set __nz_err = int(ffi_call(W32, "WSAGetLastError", [], "int32", []))
+    }
+    return r
+}
+
+# 分配 n 个 pollfd 的数组（n*16 字节），返回地址
+def poll_open(n) {
+    var k = int(n)
+    if k < 8 {
+        set k = 8
+    }
+    var b = _alloc(k * 16 + 64)
+    ffi_call(MSV, "memset", [int(b), 0, k * 16], "int64", ["int64", "int64", "int64"])
+    return b
+}
+
+def poll_close(buf) {
+    return _free(buf)
+}
+
+# 往数组第 i 格放一个句柄；want=1 关心可读，want=2 关心可写，want=3 都关心
+def poll_put(buf, i, s, want) {
+    var base = int(buf) + int(i) * 16
+    _w32(base, int(s) % 4294967296)
+    _w32(base + 4, div(int(s), 4294967296))
+    var ev = 768
+    if int(want) == 2 {
+        set ev = 16
+    } else {
+        if int(want) == 3 {
+            set ev = 784
+        }
+    }
+    _w8(base + 8, ev % 256)
+    _w8(base + 9, div(ev, 256))
+    _w8(base + 10, 0)
+    _w8(base + 11, 0)
+    return 0
+}
+
+# 等事件；返回就绪个数，0 = 超时，-1 = 出错
+def poll_wait(buf, n, timeout_ms) {
+    var r = int(ffi_call(W32, "WSAPoll", [int(buf), int(n), int(timeout_ms)], "int32", ["int64", "int32", "int32"]))
+    if r < 0 {
+        set __nz_err = int(ffi_call(W32, "WSAGetLastError", [], "int32", []))
+    }
+    return r
+}
+
+# 第 i 格的 revents；非 0 就是有事件（0x100 可读 / 0x010 可写 / 0x1 出错 / 0x2 挂断）
+def poll_events(buf, i) {
+    var base = int(buf) + int(i) * 16
+    return _r8(base + 10) + _r8(base + 11) * 256
+}
+
+export startup
+export cleanup
+export ready
+export last_error
+export total_sent
+export total_recvd
+export listen4
+export bound_port
+export accept_conn
+export close_conn
+export close_srv
+export connect4
+export connect4_nb
+export so_error
+export resolve4
+export is_ipv4
+export alive
+export set_block
+export set_timeout_ms
+export recv_str
+export recv_at
+export buf_new
+export buf_free
+export buf_copy
+export buf_put
+export buf_send
+export send_str
+export peer_ip
+export tune
+export byte_len
+export put_str
+export set_nonblock
+export poll_open
+export poll_close
+export poll_put
+export poll_wait
+export poll_events

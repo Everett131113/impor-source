@@ -1,0 +1,21 @@
+{
+  "version": "5.18.0-beta",
+  "date": "2026-12-26",
+  "total": 184,
+  "pass": 182,
+  "note": "conformance 的开口账。新增失败必须在这里登记（带账目号与到期版本），已修好却没销账也算失败——不然这份基线可以靠改数字混过去。",
+  "known_fail": [
+    {
+      "case": "131_module_as_value",
+      "ledger": "CONF-001",
+      "due": "5.19",
+      "reason": "native 打印模块值时输出空行，golden 期望 <Impor 模块 modx>；同一用例里 type_of(模块) 三端还不一致：native=module、python=dict。属并行语义差异，得先定一个口径再动两边。"
+    },
+    {
+      "case": "161_decorator",
+      "ledger": "CONF-002",
+      "due": "5.19",
+      "reason": "装饰器 @ 是 5.24 的特性。5.18 子集编译器能解析 @，但装饰后的名字不是函数，运行期报 E1002。5.18 不承诺支持装饰器，这条用例应随 5.24 一起落地。"
+    }
+  ]
+}

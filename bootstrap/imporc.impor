@@ -1,4 +1,4 @@
-# 版本：v5.17（与仓库根 VERSION 同步；release-check 读本行作为自举编译器版本）
+# 版本：v5.18.0-beta（与仓库根 VERSION 同步；release-check 读本行作为自举编译器版本）
 # imporc.impor —— Impor (I++) 自举种子编译器（v2.14 阶段二）
 # 用 Impor 语言写的编译器：词法扫描 + 递归下降表达式解析 + C 转译。
 # 由 imporc（C 编译器）编译本文件，得到第一个"Impor 编译器编译出的 Impor 编译器"，
@@ -493,6 +493,895 @@ def out(s)
     else
         sbadd(1, s)
     return true
+# ===== 函数级整数特化（第十步）：生成 C 之后再走一趟结构化改写 =====
+# 只认「单个整数形参、函数体只做整数加减乘、只递归调用自己」的函数，
+# 给它额外生成一份裸 int64 镜像 _ff_<名>；形状不合就整体跳过，绝不生成半成品。
+var ffg_name = ""
+var ffg_arg = ""
+var ffg_n = 0
+var ffg_lines = ""
+var ffb_cnt = 0
+var ffb_a = ""
+var ffb_b = ""
+var ffb_c = ""
+var ff_help_done = 0
+var ffg_exit = "_ff_end_f"
+
+def ff_ch(s, i)
+    return strcut(s, i, i + 1)
+
+def ff_trim(s)
+    var a = 0
+    var n = len(s)
+    while a < n
+        var c = ff_ch(s, a)
+        if c == " " or c == "\t" or c == "\n" or c == "\r"
+            set a = a + 1
+        else
+            break
+    var b = n
+    while b > a
+        var d = ff_ch(s, b - 1)
+        if d == " " or d == "\t" or d == "\n" or d == "\r"
+            set b = b - 1
+        else
+            break
+    return strcut(s, a, b)
+
+def ff_startswith(s, pre)
+    if len(s) < len(pre)
+        return 0
+    if strcut(s, 0, len(pre)) == pre
+        return 1
+    return 0
+
+def ff_at(s, p, pre)
+    if p + len(pre) > len(s)
+        return 0
+    if strcut(s, p, p + len(pre)) == pre
+        return 1
+    return 0
+
+# s[i] 是 ( 或 { ，返回配对括号之后的下标；找不到返回 -1
+def ff_find_close(s, i)
+    var n = len(s)
+    if i >= n
+        return - 1
+    var oc = ff_ch(s, i)
+    var cc = ")"
+    if oc == "{"
+        set cc = "}"
+    var depth = 0
+    while i < n
+        var c = ff_ch(s, i)
+        if c == "\""
+            set i = i + 1
+            while i < n
+                if ff_ch(s, i) == "\""
+                    break
+                if ff_ch(s, i) == "\\"
+                    set i = i + 1
+                set i = i + 1
+        elif c == oc
+            set depth = depth + 1
+        elif c == cc
+            set depth = depth - 1
+            if depth == 0
+                return i + 1
+        set i = i + 1
+    return - 1
+
+# 从 i 找深度 0 的 ';'，返回下标；找不到 -1（跳过字符串字面量）
+def ff_find_stmt_end(s, i)
+    var n = len(s)
+    var depth = 0
+    while i < n
+        var c = ff_ch(s, i)
+        if c == "\""
+            set i = i + 1
+            while i < n
+                if ff_ch(s, i) == "\""
+                    break
+                if ff_ch(s, i) == "\\"
+                    set i = i + 1
+                set i = i + 1
+        elif c == "(" or c == "{" or c == "["
+            set depth = depth + 1
+        elif c == ")" or c == "}" or c == "]"
+            set depth = depth - 1
+        elif c == ";"
+            if depth == 0
+                return i
+        set i = i + 1
+    return - 1
+
+# 按顶层逗号切分，结果落在 ffb_cnt / ffb_a / ffb_b / ffb_c（最多 3 项）
+def ff_split_tuple(s)
+    set ffb_cnt = 0
+    set ffb_a = ""
+    set ffb_b = ""
+    set ffb_c = ""
+    var n = len(s)
+    var depth = 0
+    var cur = ""
+    var i = 0
+    while i < n
+        var c = ff_ch(s, i)
+        if c == "(" or c == "{" or c == "["
+            set depth = depth + 1
+        elif c == ")" or c == "}" or c == "]"
+            set depth = depth - 1
+        if c == ","
+            if depth == 0
+                if ffb_cnt == 0
+                    set ffb_a = ff_trim(cur)
+                elif ffb_cnt == 1
+                    set ffb_b = ff_trim(cur)
+                elif ffb_cnt == 2
+                    set ffb_c = ff_trim(cur)
+                set ffb_cnt = ffb_cnt + 1
+                set cur = ""
+            else
+                set cur = cur + c
+        else
+            set cur = cur + c
+        set i = i + 1
+    var last = ff_trim(cur)
+    if len(last) > 0
+        if ffb_cnt == 0
+            set ffb_a = last
+        elif ffb_cnt == 1
+            set ffb_b = last
+        elif ffb_cnt == 2
+            set ffb_c = last
+        set ffb_cnt = ffb_cnt + 1
+    return ffb_cnt
+
+def ff_is_digits(s)
+    if len(s) == 0
+        return 0
+    var i = 0
+    if ff_ch(s, 0) == "-"
+        set i = 1
+        if len(s) == 1
+            return 0
+    while i < len(s)
+        var c = ff_ch(s, i)
+        if ord(c) < 48 or ord(c) > 57
+            return 0
+        set i = i + 1
+    return 1
+
+def ff_tmp()
+    set ffg_n = ffg_n + 1
+    return "_t" + to_str(ffg_n)
+
+def ff_line(x)
+    set ffg_lines = ffg_lines + x + "\n"
+    return true
+
+# 识别 ({ rt_trace_push("f", 4); Val _tr = c_f(实参); rt_trace_pop(); _tr; })
+# 命中返回实参表达式文本，否则返回 ""
+def ff_selfcall(e)
+    if not ff_startswith(e, "({")
+        return ""
+    var k = strfind(e, "; Val _tr = c_", 0)
+    if k < 0
+        return ""
+    var ns = k + len("; Val _tr = c_")
+    var ne = strfind(e, "(", ns)
+    if ne < 0
+        return ""
+    if strcut(e, ns, ne) != ffg_name
+        return ""
+    var ae = ff_find_close(e, ne)
+    if ae < 0
+        return ""
+    var tail = strcut(e, ae, len(e))
+    if strfind(tail, "rt_trace_pop", 0) < 0
+        return ""
+    if len(tail) < 2
+        return ""
+    if strcut(tail, len(tail) - 2, len(tail)) != "})"
+        return ""
+    return strcut(e, ne + 1, ae - 1)
+
+# 生成 long long 表达式；需要临时变量时往 ffg_lines 追加语句。
+# 失败返回 ""
+def ff_gen_expr(text, indent)
+    var s = ff_trim(text)
+    if len(s) == 0
+        return ""
+    if ff_startswith(s, "(*l_")
+        if not ff_startswith(strcut(s, len(s) - 1, len(s)), ")")
+            return ""
+        var nm = strcut(s, 4, len(s) - 1)
+        if nm != ffg_arg
+            return ""
+        return "a0"
+    if ff_startswith(s, "v_int(")
+        if ff_ch(s, len(s) - 1) != ")"
+            return ""
+        var v = ff_trim(strcut(s, 6, len(s) - 1))
+        if ff_is_digits(v) == 0
+            return ""
+        return v + "LL"
+    var i = 0
+    while i < 3
+        var fn = "rt_add"
+        var op = "+"
+        if i == 1
+            set fn = "rt_sub"
+            set op = "-"
+        if i == 2
+            set fn = "rt_mul"
+            set op = "*"
+        var head = fn + "("
+        if ff_startswith(s, head)
+            if ff_ch(s, len(s) - 1) == ")"
+                if ff_find_close(s, len(fn)) == len(s)
+                    var inner = strcut(s, len(head), len(s) - 1)
+                    if ff_split_tuple(inner) == 2
+                        var ta = ffb_a
+                        var tb = ffb_b
+                        var ea = ff_gen_expr(ta, indent)
+                        if len(ea) == 0
+                            return ""
+                        var eb = ff_gen_expr(tb, indent)
+                        if len(eb) == 0
+                            return ""
+                        return "ff_bin(" + ea + ", " + eb + ", '" + op + "', &ok)"
+        set i = i + 1
+    var arg = ff_selfcall(s)
+    if len(arg) > 0
+        var code = ff_gen_expr(arg, indent)
+        if len(code) == 0
+            return ""
+        var t = ff_tmp()
+        ff_line(indent + "long long " + t + " = _ff_" + ffg_name + "(" + code + ", d + 1);")
+        ff_line(indent + "if (" + t + " == (-9223372036854775807LL - 1)) { ok = 0; goto " + ffg_exit + "; }")
+        return t
+    return ""
+
+# 去掉 g_cur_line = N; 这类行号标记
+def ff_strip_marks(s)
+    var out = ""
+    var i = 0
+    while i < len(s)
+        if ff_at(s, i, "g_cur_line = ")
+            var j = strfind(s, ";", i)
+            if j < 0
+                set i = len(s)
+            else
+                set i = j + 1
+        else
+            set out = out + ff_ch(s, i)
+            set i = i + 1
+    return out
+
+def ff_gen_stmts(text, indent)
+    var s = ff_strip_marks(text)
+    var pos = 0
+    var n = len(s)
+    while pos < n
+        while pos < n
+            var w = ff_ch(s, pos)
+            if w == " " or w == "\t" or w == "\n" or w == "\r"
+                set pos = pos + 1
+            else
+                break
+        if pos >= n
+            break
+        if ff_at(s, pos, "if (rt_truth(rt_cmp(")
+            var cb = pos + len("if (rt_truth")
+            var ce = ff_find_close(s, cb)
+            if ce < 0
+                return 0
+            var cond = strcut(s, cb + 1, ce - 1)
+            if not ff_startswith(cond, "rt_cmp(")
+                return 0
+            if ff_ch(cond, len(cond) - 1) != ")"
+                return 0
+            if ff_split_tuple(strcut(cond, 7, len(cond) - 1)) != 3
+                return 0
+            var ca = ffb_a
+            var cbb = ffb_b
+            var cop = ffb_c
+            if len(cop) >= 2
+                if ff_ch(cop, 0) == "\""
+                    set cop = strcut(cop, 1, len(cop) - 1)
+            if cop != "<" and cop != "<=" and cop != ">" and cop != ">=" and cop != "==" and cop != "!="
+                return 0
+            var ea = ff_gen_expr(ca, indent)
+            if len(ea) == 0
+                return 0
+            var eb = ff_gen_expr(cbb, indent)
+            if len(eb) == 0
+                return 0
+            ff_line(indent + "if (" + ea + " " + cop + " " + eb + ") {")
+            var bo = strfind(s, "{", ce)
+            if bo < 0
+                return 0
+            var be = ff_find_close(s, bo)
+            if be < 0
+                return 0
+            if ff_gen_stmts(strcut(s, bo + 1, be - 1), indent + "    ") == 0
+                return 0
+            ff_line(indent + "}")
+            set pos = be
+        elif ff_at(s, pos, "return ")
+            var semi = ff_find_stmt_end(s, pos)
+            if semi < 0
+                return 0
+            var et = ff_trim(strcut(s, pos + 7, semi))
+            if et == "v_null()"
+                ff_line(indent + "ok = 0; goto " + ffg_exit + ";")
+            else
+                var sca = ff_selfcall(et)
+                if len(sca) > 0
+                    var sc = ff_gen_expr(sca, indent)
+                    if len(sc) == 0
+                        return 0
+                    var st = ff_tmp()
+                    ff_line(indent + "long long " + st + " = _ff_" + ffg_name + "(" + sc + ", d + 1);")
+                    ff_line(indent + "if (" + st + " == (-9223372036854775807LL - 1)) { ok = 0; goto " + ffg_exit + "; }")
+                    ff_line(indent + "_res = " + st + ";")
+                    ff_line(indent + "goto " + ffg_exit + ";")
+                else
+                    var eg = ff_gen_expr(et, indent)
+                    if len(eg) == 0
+                        return 0
+                    ff_line(indent + "_res = " + eg + ";")
+                    ff_line(indent + "goto " + ffg_exit + ";")
+            set pos = semi + 1
+        else
+            return 0
+    return 1
+
+def ff_helpers()
+    var h = ""
+    set h = h + "/* ---- 函数级整数特化：最小支撑 ---- */\n"
+    set h = h + "static int ff_fd = 0;\n"
+    set h = h + "static void ff_ovf(int *ok) { if (ok) *ok = 0; }\n"
+    set h = h + "static long long ff_bin(long long a, long long b, char op, int *ok) {\n"
+    set h = h + "    if (op == '+') {\n"
+    set h = h + "        unsigned long long w = (unsigned long long)a + (unsigned long long)b;\n"
+    set h = h + "        long long r = (long long)w;\n"
+    set h = h + "        if (((a ^ r) & (b ^ r)) < 0) { ff_ovf(ok); return 0; }\n"
+    set h = h + "        return r;\n"
+    set h = h + "    }\n"
+    set h = h + "    if (op == '-') {\n"
+    set h = h + "        unsigned long long w = (unsigned long long)a - (unsigned long long)b;\n"
+    set h = h + "        long long r = (long long)w;\n"
+    set h = h + "        if (((a ^ b) & (a ^ r)) < 0) { ff_ovf(ok); return 0; }\n"
+    set h = h + "        return r;\n"
+    set h = h + "    }\n"
+    # 乘法溢出必须先判后算：算完再用 r/a 反推会漏（3^49 就这样漏过一次，
+    # 直接把回绕值当结果交出去）。四个象限分别比，MIN/-1 也落在这里，不会触发 idiv 异常。
+    set h = h + "    if (a > 0) {\n"
+    set h = h + "        if (b > 0) { if (a > 9223372036854775807LL / b) { ff_ovf(ok); return 0; } }\n"
+    set h = h + "        else if (b < 0) { if (b < (-9223372036854775807LL - 1) / a) { ff_ovf(ok); return 0; } }\n"
+    set h = h + "    } else if (a < 0) {\n"
+    set h = h + "        if (b > 0) { if (a < (-9223372036854775807LL - 1) / b) { ff_ovf(ok); return 0; } }\n"
+    set h = h + "        else if (b < 0) { if (a < 9223372036854775807LL / b) { ff_ovf(ok); return 0; } }\n"
+    set h = h + "    }\n"
+    set h = h + "    return a * b;\n"
+    set h = h + "}\n"
+    return h
+
+# 对单个函数试一次改造：成功返回整份新 src，失败返回 ""
+def ff_one(src, fname)
+    # 同一个名字先出现在前置声明里（static Val c_f(Val p0);），那里没有 ") {\n"，
+    # 必须逐个候选往后找，找到真正的定义为止。
+    var key = "static Val c_" + fname + "("
+    var p = strfind(src, key, 0)
+    var hq = -1
+    while p >= 0
+        var ht = p + len(key)
+        var hu = strfind(src, ") {", ht)
+        if hu >= 0
+            if ff_trim(strcut(src, ht, hu)) == "Val p0"
+                if strcut(src, hu + 3, hu + 4) == "\n"
+                    set hq = hu
+                    break
+        set p = strfind(src, key, p + 1)
+    if hq < 0
+        return ""
+    var body_beg = hq + 4
+    var brace = hq + 2
+    var body_end = ff_find_close(src, brace)
+    if body_end < 0
+        return ""
+    var body = strcut(src, body_beg, body_end - 1)
+    # 生成的 C 里函数体第一行不缩进（"Val *l_n = rt_box_new(p0);" 顶格），
+    # 先跳过开头空白，后面所有解析都基于 body2。
+    var lead = 0
+    while lead < len(body)
+        var wc = ff_ch(body, lead)
+        if wc == " " or wc == "\t" or wc == "\n" or wc == "\r"
+            set lead = lead + 1
+        else
+            break
+    var body2 = strcut(body, lead, len(body))
+    var boxpre = "Val *l_"
+    if not ff_startswith(body2, boxpre)
+        return ""
+    var q1 = strfind(body2, " = rt_box_new(p0);\n", len(boxpre))
+    if q1 < 0
+        return ""
+    var argname = strcut(body2, len(boxpre), q1)
+    if len(argname) == 0
+        return ""
+    if strfind(argname, " ", 0) >= 0
+        return ""
+    set ffg_name = fname
+    set ffg_exit = "_ff_end_" + fname
+    set ffg_arg = argname
+    set ffg_n = 0
+    set ffg_lines = ""
+    var ok = ff_gen_stmts(strcut(body2, q1 + len(" = rt_box_new(p0);\n"), len(body2)), "    ")
+    if ok == 0
+        return ""
+    var out = ""
+    set ffg_lines = strcut(ffg_lines, 0, len(ffg_lines) - 1)
+    if ff_help_done == 0
+        set out = ff_helpers()
+        set ff_help_done = 1
+    set out = out + "static long long _ff_" + fname + "(long long a0, int d) {\n"
+    # 快路径不压 trace 帧，但必须记真实调用深度：否则死递归会撞 C 栈直接崩，
+    # 而不是像慢路径那样报 RecursionError[E1011]。判据与 rt_trace_push 完全一致。
+    set out = out + "    int ok = 1;\n    long long _res = 0;\n"
+    set out = out + "    if (d > 2048) rt_depth_die(d);\n"
+    set out = out + ffg_lines + "\n"
+    set out = out + ffg_exit + ":\n    return ok ? _res : (-9223372036854775807LL - 1);\n}\n"
+    var res = strcut(src, 0, p) + out + strcut(src, p, body_beg)
+    set res = res + "    { if (p0.t == V_INT) { long long _fr = _ff_" + fname + "(p0.i, 0); if (_fr != (-9223372036854775807LL - 1)) return v_int(_fr); } }\n"
+    set res = res + strcut(src, body_beg, len(src))
+    return res
+
+def ff_is_name(s)
+    if len(s) == 0
+        return 0
+    var i = 0
+    while i < len(s)
+        var c = ff_ch(s, i)
+        var o = ord(c)
+        var good = 0
+        if o >= 65 and o <= 90
+            set good = 1
+        if o >= 97 and o <= 122
+            set good = 1
+        if o >= 48 and o <= 57
+            set good = 1
+        if c == "_"
+            set good = 1
+        if good == 0
+            return 0
+        set i = i + 1
+    return 1
+
+# ===================== 5.25：把"没人捕获"的局部变量盒子搬到 C 栈 =====================
+# 为什么：局部变量一律装进 rt_box_new 的盒子里（闭包要按地址捕获，只能这样），
+# 但盒子池只 malloc 不释放。实测 backend_zero 每请求 1080 只盒 × 16 B ≈ 17.3 KB，
+# gc 开着也压不住（19.5 KB/请求），因为盒子本身是"活对象"收不掉。
+#
+# 做法：凡是**没有**被任何闭包捕获的局部变量，直接放当前函数的 C 栈上：
+#     Val _b_x = <初值>; Val *l_x = &_b_x;        # 原来是 Val *l_x = rt_box_new(<初值>);
+#     (*l_x) = <新值>;                            # 原来是 l_x = rt_box_new(<新值>);
+# 这样一次请求的盒子数从 1080 降到 0，而且**天生安全**：栈上的盒子随帧生死，
+# 不存在"身份被复用"的问题（运行时那套盒子回收器 IMPOR_BOXREC 就是因为这个才不敢开）。
+#
+# 判定用"名字级"：只要 l_<名字> 出现在某个闭包环境数组 {l_a, l_b, } 或 rt_fn_mk 的
+# 实参里，这个名字就全程保留堆盒子。不做函数切分、不猜作用域——跨函数同名一律保守
+# 保留，最坏是少优化，绝不会算错。
+#
+# 逃生开关：IMPOR_UNBOX=0 整关。
+def mu_isidch(c)
+    if len(c) == 0
+        return 0
+    var o = ord(c)
+    if o >= 65 and o <= 90
+        return 1
+    if o >= 97 and o <= 122
+        return 1
+    if o >= 48 and o <= 57
+        return 1
+    if c == "_"
+        return 1
+    return 0
+
+def mu_close(s, lp)
+    # s[lp] 是 '('，返回配平的 ')' 下标；字符串字面量与反斜杠转义都跳过
+    var n = len(s)
+    var i = lp
+    var d = 0
+    var q = 0
+    var esc = 0
+    while i < n
+        var c = strcut(s, i, i + 1)
+        if q == 1
+            if esc == 1
+                set esc = 0
+            else
+                if c == "\\"
+                    set esc = 1
+                else
+                    if c == "\""
+                        set q = 0
+        else
+            if c == "\""
+                set q = 1
+            else
+                if c == "("
+                    set d = d + 1
+                else
+                    if c == ")"
+                        set d = d - 1
+                        if d == 0
+                            return i
+        set i = i + 1
+    return -1
+
+def mu_linestart(s, q)
+    var j = q - 1
+    while j >= 0
+        if strcut(s, j, j + 1) == "\n"
+            return j + 1
+        set j = j - 1
+    return 0
+
+def mu_collect(cap, seg)
+    # 从一段 C 片段里挑出 l_<名字>，并进 "|a|b|"（去重）
+    var i = 0
+    var n = len(seg)
+    while i < n
+        var p = strfind(seg, "l_", i)
+        if p < 0
+            break
+        var ok = 1
+        if p > 0
+            if mu_isidch(strcut(seg, p - 1, p)) == 1
+                set ok = 0
+        var j = p + 2
+        while j < n
+            if mu_isidch(strcut(seg, j, j + 1)) == 0
+                break
+            set j = j + 1
+        if ok == 1 and j > p + 2
+            var nm = strcut(seg, p + 2, j)
+            if strfind(cap, "|" + nm + "|", 0) < 0
+                set cap = cap + nm + "|"
+        set i = p + 2
+        if i < j
+            set i = j
+    return cap
+
+def mu_nexthead(s, begin)
+    # 下一个函数头（"static Val " 且处在行首）的位置；没有返回 -1
+    var i = begin
+    while i < len(s)
+        var p = strfind(s, "static Val ", i)
+        if p < 0
+            return -1
+        if p == 0
+            return p
+        if strcut(s, p - 1, p) == "\n"
+            return p
+        set i = p + 1
+    return -1
+
+def mu_headname(s, hp)
+    # "static Val c_foo(void *_env, ...)" -> "c_foo"
+    var b = hp + 11
+    var i = b
+    var n = len(s)
+    while i < n
+        if mu_isidch(strcut(s, i, i + 1)) == 0
+            break
+        set i = i + 1
+    if i == b
+        return ""
+    return strcut(s, b, i)
+
+def mu_collect2(tab, fn, seg)
+    # 把"函数名.变量名"成对记进表，形如 |c_x.a|c_x.b|
+    if len(fn) == 0
+        return tab
+    var i = 0
+    var n = len(seg)
+    while i < n
+        var p = strfind(seg, "l_", i)
+        if p < 0
+            break
+        var ok = 1
+        if p > 0
+            if mu_isidch(strcut(seg, p - 1, p)) == 1
+                set ok = 0
+        var j = p + 2
+        while j < n
+            if mu_isidch(strcut(seg, j, j + 1)) == 0
+                break
+            set j = j + 1
+        if ok == 1 and j > p + 2
+            var nm = strcut(seg, p + 2, j)
+            var key = "|" + fn + "." + nm + "|"
+            if strfind(tab, key, 0) < 0
+                set tab = tab + fn + "." + nm + "|"
+        set i = p + 2
+        if i < j
+            set i = j
+    return tab
+
+def mu_cappairs(src)
+    # 只记"该函数里真的被闭包捕获"的局部变量：|c_fn.var|c_fn2.var2|
+    # 依据：捕获数组 Val *_envN[k] = {l_a, l_b, } 一定发在"创建闭包的那个函数"体内；
+    # 而所有 static Val 函数头都处在花括号深度 0（实测 1000/1000），
+    # 所以"最近前驱函数头"就是宿主函数，不需要做括号配平。
+    var tab = "|"
+    var hq = mu_nexthead(src, 0)
+    while hq >= 0
+        var hname = mu_headname(src, hq)
+        var nxt = mu_nexthead(src, hq + 1)
+        var segend = len(src)
+        if nxt > 0
+            set segend = nxt
+        var k = hq
+        while k < segend
+            var p = strfind(src, "Val *_env", k)
+            if p < 0 or p >= segend
+                break
+            # 必须落在语句起点（生成的捕获数组前面是 "\n" 或 "g_cur_line = N;" 的分号），
+            # 否则会命中字符串字面量里的同名文本（编译器自己的源码里就有 "Val *_env" 这个常量）。
+            var atst = (p == 0)
+            if p > 0
+                var pv = strcut(src, p - 1, p)
+                if pv == "\n" or pv == ";"
+                    set atst = 1
+            var ob = strfind(src, "{", p)
+            if ob < 0 or ob >= segend or ob - p > 40
+                set atst = 0
+            if atst == 0
+                set k = p + 1
+            else
+                var cb = strfind(src, "}", ob)
+                if cb < 0
+                    break
+                set tab = mu_collect2(tab, hname, strcut(src, ob, cb))
+                set k = cb + 1
+        set k = hq
+        while k < segend
+            var q2 = strfind(src, "rt_fn_mk(", k)
+            if q2 < 0 or q2 >= segend
+                break
+            var op = q2 + 9
+            var cp = mu_close(src, op)
+            if cp < 0
+                break
+            # 同样要求语句起点，且实参区间不能过长——否则会命中源码里"rt_fn_mk("这个字符串常量，
+            # 把整段运行库文本当成捕获名单（实测把 l_src/l_out/l_pos 这些全塞进表里）。
+            var atst2 = (q2 == 0)
+            if q2 > 0
+                var pv2 = strcut(src, q2 - 1, q2)
+                if pv2 == "\n" or pv2 == ";"
+                    set atst2 = 1
+            if cp - op > 400
+                set atst2 = 0
+            if atst2 == 1
+                if strfind(strcut(src, mu_linestart(src, q2), q2), "static Val", 0) < 0
+                    set tab = mu_collect2(tab, hname, strcut(src, op, cp))
+            set k = cp + 1
+        if nxt < 0
+            break
+        set hq = nxt
+    return tab
+
+def mu_caps(src)
+    # 收集"被闭包捕获"的局部变量名 → "|handler|mws|"
+    var cap = "|"
+    var i = 0
+    var n = len(src)
+    while i < n
+        var p = strfind(src, "Val *_env", i)
+        if p < 0
+            break
+        var ob = strfind(src, "{", p)
+        if ob < 0
+            break
+        var cb = strfind(src, "}", ob)
+        if cb < 0
+            break
+        set cap = mu_collect(cap, strcut(src, ob, cb))
+        set i = cb + 1
+    set i = 0
+    while i < n
+        var q = strfind(src, "rt_fn_mk(", i)
+        if q < 0
+            break
+        var op = q + 9
+        var cp = mu_close(src, op)
+        if cp < 0
+            break
+        # 跳过运行库里的定义行（static Val rt_fn_mk(...)）
+        var pre = strcut(src, mu_linestart(src, q), q)
+        if strfind(pre, "static Val", 0) < 0
+            set cap = mu_collect(cap, strcut(src, op, cp))
+        set i = cp + 1
+    return cap
+
+def mu_chunk_end(src, base)
+    # 切块点：base 之后最近的"行首 static Val "（函数边界）；找不到就切到结尾
+    var want = base + 196608
+    if want >= len(src)
+        return len(src)
+    var cut = strfind(src, "\nstatic Val ", want)
+    if cut < 0
+        return len(src)
+    return cut + 1
+
+def mu_one(src, tab, cap)
+    var hq = mu_nexthead(src, 0)
+    var hname = ""
+    var out = ""
+    var pos = 0
+    var i = 0
+    var n = len(src)
+    var nd = 0
+    var na = 0
+    var nk = 0
+    while i < n
+        var p = strfind(src, "rt_box_new(", i)
+        if p < 0
+            break
+        # 往前解析：<空格> '=' <空格> l_<名字> [前面可能是 "Val *"]
+        var j = p - 1
+        while j >= 0
+            if strcut(src, j, j + 1) != " "
+                break
+            set j = j - 1
+        var nm = ""
+        var st = -1
+        var isdecl = 0
+        if j >= 0
+            if strcut(src, j, j + 1) == "="
+                set j = j - 1
+                while j >= 0
+                    if strcut(src, j, j + 1) != " "
+                        break
+                    set j = j - 1
+                var e = j + 1
+                while j >= 0
+                    if mu_isidch(strcut(src, j, j + 1)) == 0
+                        break
+                    set j = j - 1
+                var b = j + 1
+                if e > b + 2
+                    if strcut(src, b, b + 2) == "l_"
+                        set nm = strcut(src, b + 2, e)
+                        set st = b
+                        if b >= 5
+                            if strcut(src, b - 5, b) == "Val *"
+                                set isdecl = 1
+                                set st = b - 5
+        var lp = p + 10
+        if st >= 0 and len(nm) > 0
+            # 语句起点检查：st 前面（跳空格）必须是 行首 / ';' / '{' / '}'
+            var k = st - 1
+            while k >= 0
+                if strcut(src, k, k + 1) != " "
+                    break
+                set k = k - 1
+            var okpos = 0
+            if k < 0
+                set okpos = 1
+            else
+                var pc = strcut(src, k, k + 1)
+                if pc == "\n" or pc == ";" or pc == "{" or pc == "}"
+                    set okpos = 1
+            if okpos == 0
+                set st = -1
+        if st < 0
+            set i = p + 1
+        else
+            var rp = mu_close(src, lp)
+            var good = 0
+            if rp >= 0
+                if strcut(src, rp + 1, rp + 2) == ";"
+                    set good = 1
+            if good == 0
+                set i = p + 1
+            else
+                # 定位宿主函数：函数头位置单调递增，单游标走一遍就够
+                while hq >= 0
+                    if hq >= st
+                        break
+                    set hname = mu_headname(src, hq)
+                    set hq = mu_nexthead(src, hq + 1)
+                var iscap = 0
+                if len(cap) > 0
+                    if strfind(cap, "|" + nm + "|", 0) >= 0
+                        set iscap = 1
+                else
+                    if len(hname) == 0
+                        set iscap = 1
+                    else
+                        if strfind(tab, "|" + hname + "." + nm + "|", 0) >= 0
+                            set iscap = 1
+                if iscap == 1
+                    set nk = nk + 1
+                    set i = rp + 2
+                else
+                    var expr = strcut(src, lp + 1, rp)
+                    set out = out + strcut(src, pos, st)
+                    if isdecl == 1
+                        set out = out + "Val _b_" + nm + " = " + expr + "; Val *l_" + nm + " = &_b_" + nm + ";"
+                        set nd = nd + 1
+                    else
+                        set out = out + "(*l_" + nm + ") = " + expr + ";"
+                        set na = na + 1
+                    set pos = rp + 2
+                    set i = pos
+    set out = out + strcut(src, pos, n)
+    if getenv("IMPOR_UNBOX_DEBUG", "") == "1"
+        print("[unbox] 栈化 声明=", nd, " 赋值=", na, " 保留=", nk)
+    return out
+
+def mu_unbox(src)
+    # IMPOR_UNBOX_SCOPE=global 时退回"跨函数同名一律保留"的老规则（保守，箱子多）。
+    #
+    # 整份 C 一次性累加拼接会在 1.5MB 级输入上产生上千份中间副本：编译器自己编自己时
+    # 实测 26.8 s 抛 E1013 内存溢出。所以按函数边界切块（每块 ~192KB），逐块变换后拼接，
+    # 单块内的临时字符串只跟块大小有关。
+    var tab = ""
+    var cap = ""
+    if getenv("IMPOR_UNBOX_SCOPE", "") == "global"
+        set cap = mu_caps(src)
+    else
+        set tab = mu_cappairs(src)
+    var out = ""
+    var base = 0
+    var n = len(src)
+    while base < n
+        var endp = mu_chunk_end(src, base)
+        if endp <= base
+            set endp = n
+        set out = out + mu_one(strcut(src, base, endp), tab, cap)
+        set base = endp
+    return out
+
+def ff_apply(src)
+    set ff_help_done = 0
+    var done = "|"
+    var key = "static Val c_"
+    var guard = 0
+    while guard < 4000
+        set guard = guard + 1
+        var p = strfind(src, key, 0)
+        if p < 0
+            break
+        var progressed = 0
+        var scan = 0
+        while 1
+            var q = strfind(src, key, scan)
+            if q < 0
+                break
+            var ns = q + len(key)
+            var ne = strfind(src, "(", ns)
+            if ne < 0
+                break
+            var nm = strcut(src, ns, ne)
+            set scan = ne
+            if ff_is_name(nm) == 1
+                if strfind(done, "|" + nm + "|", 0) < 0
+                    set done = done + nm + "|"
+                    var r = ff_one(src, nm)
+                    if len(r) > 0
+                        set src = r
+                        set progressed = 1
+                        break
+        if progressed == 0
+            break
+    return src
+
 # C 侧 if/for 必须带 { }，声明留在块里就会出现 undeclared。
 def mi_decls_of(names)
     var res = ""
@@ -1782,8 +2671,15 @@ def parse_primary0()
     if gtok == "{"
         # 字典字面量 {k: v, ...} → rt_dict_of(n, k, v, ...)；{} 为空字典
         scan()
+        # 同上：紧跟 } 就是空字典，不走推导式探针
+        if gtok == "}"
+            scan()
+            return "rt_dict_of(0)"
+        # 探针必须吃"紧跟在开括号后面"的位置，不能被 skip_layout 推到下一行。
+        # 否则 `{}` 下一行是 for 时，前扫会撞上别处的 for，把空字典判成推导式。
+        var dprobe_at = gpos
         mi_skip_layout()
-        var dpad = mi_comp_probe(gpos)
+        var dpad = mi_comp_probe(dprobe_at)
         if dpad != ""
             return mi_comp_dict(dpad)
         var ditems = ""
@@ -1812,8 +2708,17 @@ def parse_primary0()
     if gtok == "["
         # 数组字面量 [a, b, c] → rt_arr_of(n, ...)
         scan()
+        # 紧跟就是 ] 的话一定是空数组，直接收口，绝不能再走推导式探针：
+        # 探针会往后扫，把下一行的 for 当成推导式的 for（E2003 + E2002）。
+        if gtok == "]"
+            scan()
+            return "rt_arr_of(0)"
+        # 同上一处：`[]` 后面紧跟同级 for 时，skip_layout 会把探针起点推到 for 上，
+        # 前扫在 8 字符窗口里看到 `[` 就放行，于是普通空数组被当成推导式，
+        # 报 E2003 表达式错误 token=] + E2002 列表推导式需要 for。
+        var cprobe_at = gpos
         mi_skip_layout()
-        var cpad = mi_comp_probe(gpos)
+        var cpad = mi_comp_probe(cprobe_at)
         if cpad != ""
             return mi_comp_list(cpad)
         var items = ""
@@ -2910,6 +3815,11 @@ def mi_comp_probe(ps)
                     if cq == "\""
                         break
             set ch = " "
+        # 推导式只可能在开括号同一行里：前扫一跨过换行就停下。
+        # 否则 `var xs = []` 下一行紧跟的同级 for 会被当成推导式的 for，
+        # 报 E2003 表达式错误 token=] 并附带 E2002 列表推导式需要 for。
+        if ch == "\n"
+            break
         if ch == "[" or ch == "(" or ch == "{"
             set dep = dep + 1
         else
@@ -4256,9 +5166,9 @@ def fl_emit(prog)
             if kd == "mul"
                 set code = code + "_f_" + dname + " = rt_ck_mul(" + ea + ", " + eb + ");\n"
             if kd == "add"
-                set code = code + "{ long long _a = " + ea + ", _b = " + eb + "; unsigned long long _w = (unsigned long long)_a + (unsigned long long)_b; long long _r = (long long)_w; if (((_a ^ _r) & (_b ^ _r)) < 0) rt_abort(\"整数溢出：超出 64 位有符号整数范围（加法）\"); _f_" + dname + " = _r; }\n"
+                set code = code + "{ long long _a = " + ea + ", _b = " + eb + "; long long _r; if (__builtin_add_overflow(_a, _b, &_r)) rt_abort(\"整数溢出：超出 64 位有符号整数范围（加法）\"); _f_" + dname + " = _r; }\n"
             if kd == "sub"
-                set code = code + "{ long long _a = " + ea + ", _b = " + eb + "; unsigned long long _w = (unsigned long long)_a - (unsigned long long)_b; long long _r = (long long)_w; if (((_a ^ _b) & (_a ^ _r)) < 0) rt_abort(\"整数溢出：超出 64 位有符号整数范围（减法）\"); _f_" + dname + " = _r; }\n"
+                set code = code + "{ long long _a = " + ea + ", _b = " + eb + "; long long _r; if (__builtin_sub_overflow(_a, _b, &_r)) rt_abort(\"整数溢出：超出 64 位有符号整数范围（减法）\"); _f_" + dname + " = _r; }\n"
         set pi = pe + 1
     return code
 
@@ -5036,6 +5946,24 @@ def rw_generic(s)
         set grwp = st
         return 0
     var t = strcut(s, st, endp)
+    # 5.28：先看清这条语句是不是在写某个变量。
+    # 下面的"带 Imp 函数调用"分支会在调用后刷新提升变量，但刷新清单是**当时**的；
+    # 如果目标变量是在这条语句之后才被提升的（前向引用），它永远拿不到调用算出来的
+    # 新值，寄存器里一直是旧值。实测形状（std/bignum 的 from_hex）：
+    #     d = _hexd(ord(strcut(...)));      -> 走 c_ 分支，d 没进禁提升名单
+    #     acc = acc + d;                    -> 提升 acc，读 _f_acc 与**旧的** _f_d
+    # 结果循环跑完 acc 恒为 0（不报错，纯静默算错）。凡被泛化语句写过的变量一律
+    # 记进禁提升名单，让它全程走盒子。
+    set grwp = st
+    var dvpre = ""
+    if rw_head(s, "g_") == 1 or rw_head(s, "(*l_") == 1
+        var svo = grwok
+        var vvp = rw_var(s)
+        if grwok == 1 and len(vvp) > 0
+            rw_ws(s)
+            if rw_head(s, "=") == 1 and rw_head(s, "==") == 0
+                set dvpre = vvp
+        set grwok = svo
     var bn = ""
     if strfind(t, "rt_box_new(") >= 0
         # 循环体里现造盒子（函数内局部 var）：l_x = rt_box_new(...)。
@@ -5052,6 +5980,9 @@ def rw_generic(s)
         # 它读写的是盒子，而盒子此刻是最新的。
         set grwcall = 1
         set grwp = endp
+        # 5.28：这条语句写过的变量不能提升（刷新清单是当时算的，后加入的变量拿不到新值）
+        if len(dvpre) > 0
+            set grwsafe = fl_addvar(grwsafe, dvpre)
         set grwout = grwout + rw_syncall() + t + "\n" + rw_refresh()
         return 1
     # 这条语句是不是"写某个变量"（g_x = ... / (*l_x) = ...）
@@ -5122,6 +6053,21 @@ def rw_bannew(s, st)
     set grwsafe = fl_addvar(grwsafe, "L:" + nm)
     return 1
 
+def rw_cont(s)
+    # 刀十三：容器操作数（只认最简单的变量形状），返回它在 C 侧的原样写法
+    if rw_head(s, "g_") == 1
+        var t = rw_var(s)
+        if len(t) == 0
+            return ""
+        return fl_acc(t)
+    if rw_head(s, "(*l_") == 1
+        var t2 = rw_var(s)
+        if len(t2) == 0
+            return ""
+        return fl_acc(t2)
+    set grwok = 0
+    return ""
+
 def rw_stmt(s)
     # 先走"认得出来的整数形状"，认不出来再兜底照抄；兜底失败才整段退回通用路径
     rw_ws(s)
@@ -5129,6 +6075,57 @@ def rw_stmt(s)
         return 0
     if grwp >= len(s)
         return 0
+    # 刀十三：容器[整数表达式] 的先手尝试（排在「禁提升走盒子」的捷径之前）
+    var stp9 = grwp
+    var so9 = grwout
+    var sv9 = grwvs
+    var d9 = ""
+    var box9 = 0
+    if rw_head(s, "l_") == 1
+        set grwp = grwp + 2
+        var n9 = rw_name(s)
+        if grwok == 1 and len(n9) > 0
+            set d9 = "l_" + n9
+            set box9 = 1
+    if len(d9) == 0
+        set grwok = 1
+        set grwp = stp9
+        if rw_head(s, "g_") == 1 or rw_head(s, "(*l_") == 1
+            var v9 = rw_var(s)
+            if grwok == 1 and len(v9) > 0
+                if rw_ban(v9) == 1
+                    set d9 = fl_acc(v9)
+    if len(d9) > 0
+        rw_ws(s)
+        if grwok == 1 and rw_head(s, "=") == 1 and rw_head(s, "==") == 0
+            set grwp = grwp + 1
+            rw_ws(s)
+            var pre9 = 0
+            if box9 == 1 and rw_head(s, "rt_box_new(rt_index(") == 1
+                set grwp = grwp + 20
+                set pre9 = 1
+            if box9 == 0 and rw_head(s, "rt_index(") == 1
+                set grwp = grwp + 9
+            if (pre9 == 1 or box9 == 0) and grwok == 1
+                var c9 = rw_cont(s)
+                rw_ws(s)
+                if len(c9) > 0 and rw_eat(s, ",") == 1
+                    var i9 = rw_expr(s)
+                    rw_ws(s)
+                    if len(i9) > 0 and rw_eat(s, ")") == 1
+                        if pre9 == 1 and rw_eat(s, ")") == 0
+                            set grwok = 1
+                        rw_ws(s)
+                        if rw_eat(s, ";") == 1
+                            if pre9 == 1
+                                set grwout = grwout + d9 + " = rt_box_new(rt_index_i(" + c9 + ", " + i9 + "));\n"
+                            else
+                                set grwout = grwout + d9 + " = rt_index_i(" + c9 + ", " + i9 + ");\n"
+                            return 1
+    set grwp = stp9
+    set grwout = so9
+    set grwvs = sv9
+    set grwok = 1
     var stp = grwp
     var so = grwout
     var sv = grwvs
@@ -5286,18 +6283,18 @@ def rw_stmt1(s)
         if fn == "mod"
             set grwout = grwout + "_f_" + d2 + " = rt_ck_mod(" + l1 + ", " + r1 + ");\n"
         if fn == "add"
-            set grwout = grwout + "_f_" + d2 + " = ({ long long _a = " + l1 + ", _b = " + r1 + "; unsigned long long _w = (unsigned long long)_a + (unsigned long long)_b; long long _r = (long long)_w; if (((_a ^ _r) & (_b ^ _r)) < 0) rt_abort(\"整数溢出：超出 64 位有符号整数范围（加法）\"); _r; });\n"
+            set grwout = grwout + "_f_" + d2 + " = ({ long long _a = " + l1 + ", _b = " + r1 + "; long long _r; if (__builtin_add_overflow(_a, _b, &_r)) rt_abort(\"整数溢出：超出 64 位有符号整数范围（加法）\"); _r; });\n"
         if fn == "sub"
-            set grwout = grwout + "_f_" + d2 + " = ({ long long _a = " + l1 + ", _b = " + r1 + "; unsigned long long _w = (unsigned long long)_a - (unsigned long long)_b; long long _r = (long long)_w; if (((_a ^ _b) & (_a ^ _r)) < 0) rt_abort(\"整数溢出：超出 64 位有符号整数范围（减法）\"); _r; });\n"
+            set grwout = grwout + "_f_" + d2 + " = ({ long long _a = " + l1 + ", _b = " + r1 + "; long long _r; if (__builtin_sub_overflow(_a, _b, &_r)) rt_abort(\"整数溢出：超出 64 位有符号整数范围（减法）\"); _r; });\n"
         return 1
     if fn == "mul"
         set grwout = grwout + "_f_" + d2 + " = rt_ck_mul(_f_" + d2 + ", " + r1 + ");\n"
     if fn == "mod"
         set grwout = grwout + "_f_" + d2 + " = rt_ck_mod(_f_" + d2 + ", " + r1 + ");\n"
     if fn == "add"
-        set grwout = grwout + "{ long long _a = _f_" + d2 + ", _b = " + r1 + "; unsigned long long _w = (unsigned long long)_a + (unsigned long long)_b; long long _r = (long long)_w; if (((_a ^ _r) & (_b ^ _r)) < 0) rt_abort(\"整数溢出：超出 64 位有符号整数范围（加法）\"); _f_" + d2 + " = _r; }\n"
+        set grwout = grwout + "{ long long _a = _f_" + d2 + ", _b = " + r1 + "; long long _r; if (__builtin_add_overflow(_a, _b, &_r)) rt_abort(\"整数溢出：超出 64 位有符号整数范围（加法）\"); _f_" + d2 + " = _r; }\n"
     if fn == "sub"
-        set grwout = grwout + "{ long long _a = _f_" + d2 + ", _b = " + r1 + "; unsigned long long _w = (unsigned long long)_a - (unsigned long long)_b; long long _r = (long long)_w; if (((_a ^ _b) & (_a ^ _r)) < 0) rt_abort(\"整数溢出：超出 64 位有符号整数范围（减法）\"); _f_" + d2 + " = _r; }\n"
+        set grwout = grwout + "{ long long _a = _f_" + d2 + ", _b = " + r1 + "; long long _r; if (__builtin_sub_overflow(_a, _b, &_r)) rt_abort(\"整数溢出：超出 64 位有符号整数范围（减法）\"); _f_" + d2 + " = _r; }\n"
     return 1
 
 def rw_block(s)
@@ -5413,6 +6410,34 @@ def fl_cndx(cond)
         return ""
     return cd
 
+def fl_instr(code, e)
+    # 刀十三：变量 e（编码 V:x / L:x）的「盒子形式」是否在这段 C 代码里出现过
+    if strcut(e, 0, 2) == "V:"
+        if strfind(code, "g_" + fl_name2(e)) >= 0
+            return 1
+        return 0
+    if strfind(code, "(*l_" + fl_name2(e) + ")") >= 0
+        return 1
+    return 0
+
+def fl_needwb(vars, code)
+    # 只保留「循环体真的把盒子当值读」的提升变量；其余每圈不必写回
+    var out = ""
+    var cur = ""
+    var i = 0
+    var n = len(vars)
+    while i < n
+        var c = strcut(vars, i, i + 1)
+        if c == "|"
+            if len(cur) > 0
+                if fl_instr(code, cur) == 1
+                    set out = out + cur + "|"
+            set cur = ""
+        else
+            set cur = cur + c
+        set i = i + 1
+    return out
+
 def fl_build_if(cond, body)
     # 5.18：while 循环体的带 if 版本（纯整数条件 + 纯整数语句）
     var code = fl_rw(body, "", "")
@@ -5426,6 +6451,7 @@ def fl_build_if(cond, body)
         # 一个可提升变量都没有：快路径省不下任何东西，退回首尾都走盒子的通用路径
         return ""
     var wc = cd
+    var need = fl_needwb(vars, code)
     var wb = fl_writeback(vars)
     set code = fl_rep(code, "__FLWB__", wb)
     # 5.18.4：循环体里带调用 —— 调用前后各插一段同步（清单用最终提升清单）。
@@ -5437,9 +6463,9 @@ def fl_build_if(cond, body)
     var res = "/* 5.18 整数快循环（带 if） */\n{\nint _fdv = 0;\nif (" + fl_guard(vars) + ") {\n"
     set res = res + fl_hoist(vars)
     set res = res + "while (" + wc + ") {\n"
-    # 5.22：循环体每圈把提升变量从 _f_ 影子写回盒子。缺这一步，循环体里读循环变量
-    # 拿到的是进入循环前的旧值（并行解包就是被这条坑到：两圈都写下标 0）。
-    set res = res + fl_writeback(vars)
+    # 5.22：循环体每圈把提升变量从 _f_ 影子写回盒子 —— 只在循环体真的把盒子当值读时才要。
+    # 刀十三：need 是按 code 里有没有该变量的盒子形式算出来的（占位符不含盒子写法）。
+    set res = res + fl_writeback(need)
     set res = res + code
     set res = res + "}\n"
     set res = res + "if (_fdv == 0) {\n" + wb + "}\n"
@@ -8290,6 +9316,68 @@ def mi_lib_wrap(defs)
     set out = out + "IMPOR_API void impor_runtime_shutdown(void) { }\n"
     return out
 
+def mi_shadow_check(src)
+    # 5.17.13：顶层 var 与模块别名同名 → 直接编译期报错。
+    # 原因：Impor 的全局名是拍平的（`g_<名字>`），`import std.inflate as inf` 绑的是 g_inf，
+    # 主脚本 `var inf = ...` 也写 g_inf —— 于是模块里的 inf.gzip_inflate 变成
+    # 「在字典上找方法」，真正报错的位置却指向毫不相干的一行（2026-12-22 实际踩到过）。
+    # 模块级 var 有模块前缀（g_imx_std_x509_…），只有主脚本和别名共享裸名，所以只查主脚本。
+    var n = len(src)
+    var i = 0
+    var line = 1
+    var end = 0
+    var raw = ""
+    var t = ""
+    var pair = ""
+    var bar = 0
+    var al = ""
+    var head = ""
+    var name2 = ""
+    var j = 0
+    var ch = ""
+    var aliases = "|"
+    var modname = ""
+    while i <= n
+        set end = mi_eol(src, i)
+        set raw = strcut(src, i, end)
+        set t = mi_trim(raw)
+        if len(t) > 0 and len(mi_indent_of(raw)) == 0
+            if strfind(t, "import ") == 0 and strfind(t, " as ") >= 0
+                set pair = mi_split_import(mi_trim(strcut(t, 7, len(t))))
+                set bar = strfind(pair, "|")
+                if bar >= 0
+                    set al = mi_trim(strcut(pair, bar + 1, len(pair)))
+                    if len(al) > 0 and list_has(aliases, al) == 0
+                        set aliases = aliases + al + "|"
+        set i = end + 1
+        set line = line + 1
+    if len(aliases) <= 2
+        return 0
+    set i = 0
+    set line = 1
+    while i <= n
+        set end = mi_eol(src, i)
+        set raw = strcut(src, i, end)
+        set t = mi_trim(raw)
+        if len(t) > 0 and len(mi_indent_of(raw)) == 0
+            if strfind(t, "var ") == 0
+                set head = strcut(t, 4, len(t))
+                set name2 = ""
+                set j = 0
+                while j < len(head)
+                    set ch = strcut(head, j, j + 1)
+                    if mi_namechar(ch)
+                        set name2 = name2 + ch
+                        set j = j + 1
+                    else
+                        set j = len(head)
+                if len(name2) > 0 and list_has(aliases, name2) == 1
+                    mi_err_code_at(line, "E2110", "AliasShadow", "顶层变量名 " + name2 + " 与模块别名同名", "Impor 的全局变量名是拍平的：`var " + name2 + " = ...` 和 `import ... as " + name2 + "` 写的是同一个全局变量，任何模块内部的 " + name2 + " 都会被你这个变量覆盖，于是模块里的 " + name2 + ".xxx(...) 变成「在字典上找方法」（报 AttributeError: 字典无此方法，栈却指向无关代码）。", "把变量改名（例如 " + name2 + "_data），或者把库里那个别名改成不会撞的名字（std 现在的约定是 `as _z_" + name2 + "`）。")
+                    set gfail = true
+        set i = end + 1
+        set line = line + 1
+    return 0
+
 def mi_decl_symbols(src)
     var n = len(src)
     var i = 0
@@ -9924,7 +11012,7 @@ var gsandbox = 0
 if len(gt2) > 0
     set gmode = gt2
     if gmode == "version" or gmode == "--version"
-        print("imporc (Impor 自举编译器) v5.17 · 子集模式")
+        print("imporc (Impor 自举编译器) v5.18.0-beta · 子集模式")
         print("author: Everett131113  https://github.com/Everett131113  (c) 2026")
         exit(0)
     if gmode == "" or gmode == "help" or gmode == "--help"
@@ -10105,6 +11193,16 @@ var gfdflt = "|"
 # 间歇性变红（见 docs\已知缺陷-32位tcc内存触顶-20261219.md）。win64\tcc.exe 是
 # 真 0x8664 驱动，实测编出的 imporc.exe 与旧链逐字节相同（0C4EFDEB...C4848DA5）。
 var g_tcc    = find_res("tcc\\win64\\tcc.exe", "impor")
+# 5.18.0-beta：发行包里没有 tcc\win64\tcc.exe，只有 win32\ 那两个，旧查找链于是
+# 一路落到 g_ccbat / bootstrap\cc64.bat —— 包里也没有 cc64.bat，最后拼出
+# "<home>\bootstrap\cc64.bat ..." 交给 system()，cmd 报
+#   The system cannot find the path specified.
+# 表现就是「包明明带着 tcc，直接调 impor_native.exe 编译却一律失败」，只有走
+# impor.cmd（它设了 IMPOR_CC）才正常。这里补齐 win32 两档，顺序与 impor.cmd 一致。
+if len(g_tcc) == 0
+    set g_tcc = find_res("tcc\\win32\\x86_64-win32-tcc.exe", "impor")
+if len(g_tcc) == 0
+    set g_tcc = find_res("tcc\\win32\\tcc.exe", "impor")
 var g_ccbat  = find_res("bootstrap\\cc64.bat", "")
 
 var src = fileread(gscript)
@@ -10160,6 +11258,7 @@ if strfind(src, "important") == 0
 # Python 导入会被当成 Impor 模块去磁盘找，直接 E1015。
 if gpy_on == 1
     set src = mi_pyrewrite(src)
+mi_shadow_check(src)
 set src = mi_expand_imports(src, gscript)
 # 调试口子：项目根放一个 _dump_expanded 标记文件，就把内联后的完整源码写出来，
 # 方便定位「import 某个模块后第 N 行报错」到底对应哪一行。
@@ -10421,6 +11520,14 @@ else
             set rgstart = rgi + 1
         set rgi = rgi + 1
     set ccode = ccode + "int main(int argc, char **argv) {\n    rt_args_init(argc, argv);\n" + rgstr + gmainbody + "    return 0;\n}\n"
+
+    # 第十步：函数级整数特化。IMPOR_FFINT=0 可整关（出问题时的逃生开关）。
+    if getenv("IMPOR_FFINT", "") != "0"
+        set ccode = ff_apply(ccode)
+
+    # 5.25：没被闭包捕获的局部变量放 C 栈（盒子池不再每请求漏 17 KB）。
+    if getenv("IMPOR_UNBOX", "") != "0"
+        set ccode = mu_unbox(ccode)
 
     if gmode == "run"
         # v7.6：run 模式带产物缓存。

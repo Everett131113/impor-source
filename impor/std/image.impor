@@ -12,12 +12,12 @@
 #
 # 找不到绑定 DLL 时 load() 返回 0，error() 给出原因；不会因此崩溃。
 
-var __lib = nil
-var __ready = false
-var __shim = ""
+var __img_lib = nil
+var __img_ready = false
+var __img_shim = ""
 
 def _maybe(path) {
-    if __ready {
+    if __img_ready {
         return true
     }
     if len(path) == 0 {
@@ -26,22 +26,22 @@ def _maybe(path) {
     if !fileexists(path) {
         return false
     }
-    set __lib = ffi_open(path)
-    if __lib == nil {
+    set __img_lib = ffi_open(path)
+    if __img_lib == nil {
         return false
     }
-    set __ready = ffi_call(__lib, "impor_image_init",[], "int",[]) == 1
-    if __ready {
-        set __shim = path
+    set __img_ready = ffi_call(__img_lib, "impor_image_init",[], "int",[]) == 1
+    if __img_ready {
+        set __img_shim = path
     }
-    return __ready
+    return __img_ready
 }
 
 def _ensure() {
-    if __ready {
+    if __img_ready {
         return true
     }
-    if _maybe(__shim) {
+    if _maybe(__img_shim) {
         return true
     }
     # 常见布局：工程根、安装根、可执行文件目录及其上级
@@ -58,45 +58,45 @@ def _ensure() {
 }
 
 export def configure(shim_path) {
-    set __shim = to_str(shim_path)
-    set __ready = false
+    set __img_shim = to_str(shim_path)
+    set __img_ready = false
     return _ensure()
 }
 
 export def ready() {
-    return __ready
+    return __img_ready
 }
 
 export def shim_path() {
-    return __shim
+    return __img_shim
 }
 
 export def error() {
-    if __lib == nil {
+    if __img_lib == nil {
         return "未加载图像绑定（先 configure 或把 bindings/image 放到可搜索路径）"
     }
-    return ffi_call(__lib, "impor_image_last_error",[], "cstr",[])
+    return ffi_call(__img_lib, "impor_image_last_error",[], "cstr",[])
 }
 
 export def load(path) {
     if !_ensure() {
         return 0
     }
-    return ffi_call(__lib, "impor_image_load",[path], "int",["cstr"])
+    return ffi_call(__img_lib, "impor_image_load",[path], "int",["cstr"])
 }
 
 export def width(handle) {
     if handle <= 0 {
         return 0
     }
-    return ffi_call(__lib, "impor_image_width",[handle], "int",["int"])
+    return ffi_call(__img_lib, "impor_image_width",[handle], "int",["int"])
 }
 
 export def height(handle) {
     if handle <= 0 {
         return 0
     }
-    return ffi_call(__lib, "impor_image_height",[handle], "int",["int"])
+    return ffi_call(__img_lib, "impor_image_height",[handle], "int",["int"])
 }
 
 export def size(handle) {
@@ -104,10 +104,10 @@ export def size(handle) {
 }
 
 export def pixel(handle, x, y) {
-    return[ffi_call(__lib, "impor_image_red",[handle, x, y], "int",["int", "int", "int"]),
-            ffi_call(__lib, "impor_image_green",[handle, x, y], "int",["int", "int", "int"]),
-            ffi_call(__lib, "impor_image_blue",[handle, x, y], "int",["int", "int", "int"]),
-            ffi_call(__lib, "impor_image_alpha",[handle, x, y], "int",["int", "int", "int"])]
+    return[ffi_call(__img_lib, "impor_image_red",[handle, x, y], "int",["int", "int", "int"]),
+            ffi_call(__img_lib, "impor_image_green",[handle, x, y], "int",["int", "int", "int"]),
+            ffi_call(__img_lib, "impor_image_blue",[handle, x, y], "int",["int", "int", "int"]),
+            ffi_call(__img_lib, "impor_image_alpha",[handle, x, y], "int",["int", "int", "int"])]
 }
 
 export def red(handle, x, y) {
@@ -130,12 +130,12 @@ export def save_png(handle, path) {
     if handle <= 0 {
         return false
     }
-    return ffi_call(__lib, "impor_image_save_png",[handle, path], "int",["int", "cstr"]) == 1
+    return ffi_call(__img_lib, "impor_image_save_png",[handle, path], "int",["int", "cstr"]) == 1
 }
 
 export def close(handle) {
     if handle <= 0 {
         return false
     }
-    return ffi_call(__lib, "impor_image_close",[handle], "int",["int"]) == 1
+    return ffi_call(__img_lib, "impor_image_close",[handle], "int",["int"]) == 1
 }

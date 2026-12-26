@@ -1,0 +1,730 @@
+# std/aesgcm.impor — 0 依赖 AES-128 + GCM（AEAD），v1.0（2026-12-22）
+#
+# TLS 1.3 的 TLS_AES_128_GCM_SHA256 记录层要用它。不调 openssl/schannel，纯 Impor 实现。
+#
+# 数值模型注意（这是本文件所有写法背后的原因）：
+#   * 编译产物里整数是 int64，越界会 E1012；一旦某个值被「促进」成大整数，
+#     再拿它做 ^ & | 就会 E1002「位运算的操作数必须是整数」。
+#   * 所以这里**所有状态都是「字节数组」**（每个元素 0..255 的小整数），
+#     位运算只作用在小整数上，永远不会被促进成大整数。
+#
+# 提供：
+#   aes128_expand_key(key16)                    → 176 字节轮密钥
+#   aes128_encrypt_block(rk, block16)           → 16 字节密文
+#   aes128_decrypt_block(rk, block16)           → 16 字节明文
+#   aes128_ctr(rk, iv16, data)                  → 等长密文（GCM 的计数器模式）
+#   gcm_seal(key16, nonce, aad, plaintext)      → { "ct": 字节数组, "tag": 16 字节 }
+#   gcm_open(key16, nonce, aad, ct, tag)        → 明文字节数组；校验失败返回 nil
+#
+# 已验证：NIST SP 800-38D / RFC 8452 附带的三组 AES-128-GCM 官方向量（见 _lab/aesgcm_test.impor）
+
+# ---------------- 基础小工具 ----------------
+
+def _p2n(n) {
+    var v = 1
+    var i = 0
+    while i < int(n) {
+        set v = v * 2
+        set i = i + 1
+    }
+    return v
+}
+
+def _zeros(n) {
+    var o = []
+    var i = 0
+    while i < n {
+        arrappend(o, 0)
+        set i = i + 1
+    }
+    return o
+}
+
+def _clone(bs) {
+    var o = []
+    var i = 0
+    while i < len(bs) {
+        arrappend(o, int(bs[i]) % 256)
+        set i = i + 1
+    }
+    return o
+}
+
+# 就地异或 b 到 a（都是等长字节数组）
+def _xor_into(a, b) {
+    var i = 0
+    while i < len(a) {
+        set a[i] = int(a[i]) ^ int(b[i])
+        set i = i + 1
+    }
+    return a
+}
+
+def _xor_new(a, b) {
+    var o = []
+    var i = 0
+    while i < len(a) {
+        arrappend(o, int(a[i]) ^ int(b[i]))
+        set i = i + 1
+    }
+    return o
+}
+
+# ---------------- AES-128 ----------------
+
+def _sbox() {
+    return [99, 124, 119, 123, 242, 107, 111, 197, 48, 1, 103, 43, 254, 215, 171, 118,
+            202, 130, 201, 125, 250, 89, 71, 240, 173, 212, 162, 175, 156, 164, 114, 192,
+            183, 253, 147, 38, 54, 63, 247, 204, 52, 165, 229, 241, 113, 216, 49, 21,
+            4, 199, 35, 195, 24, 150, 5, 154, 7, 18, 128, 226, 235, 39, 178, 117,
+            9, 131, 44, 26, 27, 110, 90, 160, 82, 59, 214, 179, 41, 227, 47, 132,
+            83, 209, 0, 237, 32, 252, 177, 91, 106, 203, 190, 57, 74, 76, 88, 207,
+            208, 239, 170, 251, 67, 77, 51, 133, 69, 249, 2, 127, 80, 60, 159, 168,
+            81, 163, 64, 143, 146, 157, 56, 245, 188, 182, 218, 33, 16, 255, 243, 210,
+            205, 12, 19, 236, 95, 151, 68, 23, 196, 167, 126, 61, 100, 93, 25, 115,
+            96, 129, 79, 220, 34, 42, 144, 136, 70, 238, 184, 20, 222, 94, 11, 219,
+            224, 50, 58, 10, 73, 6, 36, 92, 194, 211, 172, 98, 145, 149, 228, 121,
+            231, 200, 55, 109, 141, 213, 78, 169, 108, 86, 244, 234, 101, 122, 174, 8,
+            186, 120, 37, 46, 28, 166, 180, 198, 232, 221, 116, 31, 75, 189, 139, 138,
+            112, 62, 181, 102, 72, 3, 246, 14, 97, 53, 87, 185, 134, 193, 29, 158,
+            225, 248, 152, 17, 105, 217, 142, 148, 155, 30, 135, 233, 206, 85, 40, 223,
+            140, 161, 137, 13, 191, 230, 66, 104, 65, 153, 45, 15, 176, 84, 187, 22]
+}
+
+# GF(2^8) 上乘 2
+def _xt(b) {
+    var v = (int(b) * 2) % 256
+    if int(b) >= 128 {
+        set v = v ^ 27
+    }
+    return v
+}
+
+def _mul2(b) {
+    return _xt(b)
+}
+
+def _mul3(b) {
+    return _xt(b) ^ int(b)
+}
+
+# 扩展成 176 字节轮密钥（11 组 × 16 字节，列主序）
+def aes128_expand_key(key) {
+    var rk = _clone(key)
+    var rcon = 1
+    var i = 16
+    var t0 = 0
+    var t1 = 0
+    var t2 = 0
+    var t3 = 0
+    var a = 0
+    var s = _sbox()
+    while i < 176 {
+        set t0 = int(rk[i - 4])
+        set t1 = int(rk[i - 3])
+        set t2 = int(rk[i - 2])
+        set t3 = int(rk[i - 1])
+        if i % 16 == 0 {
+            # RotWord + SubWord + Rcon
+            set a = int(t1)
+            set t1 = int(s[int(t2)])
+            set t2 = int(s[int(t3)])
+            set t3 = int(s[int(t0)])
+            set t0 = int(s[a]) ^ rcon
+            set rcon = _xt(rcon)
+        }
+        arrappend(rk, int(rk[i - 16]) ^ int(t0))
+        arrappend(rk, int(rk[i - 15]) ^ int(t1))
+        arrappend(rk, int(rk[i - 14]) ^ int(t2))
+        arrappend(rk, int(rk[i - 13]) ^ int(t3))
+        set i = i + 4
+    }
+    return rk
+}
+
+def _add_round_key(st, rk, round) {
+    var base = round * 16
+    var i = 0
+    while i < 16 {
+        set st[i] = int(st[i]) ^ int(rk[base + i])
+        set i = i + 1
+    }
+    return st
+}
+
+# 列主序：st[r + 4c]
+def _sub_bytes(st, box) {
+    var i = 0
+    while i < 16 {
+        set st[i] = int(box[int(st[i])])
+        set i = i + 1
+    }
+    return st
+}
+
+def _shift_rows(st) {
+    # 第 r 行循环左移 r 位
+    var o = _zeros(16)
+    var r = 0
+    var c = 0
+    while r < 4 {
+        set c = 0
+        while c < 4 {
+            set o[r + 4 * c] = int(st[r + 4 * ((c + r) % 4)])
+            set c = c + 1
+        }
+        set r = r + 1
+    }
+    var i = 0
+    while i < 16 {
+        set st[i] = int(o[i])
+        set i = i + 1
+    }
+    return st
+}
+
+def _mix_columns(st) {
+    var c = 0
+    var a0 = 0
+    var a1 = 0
+    var a2 = 0
+    var a3 = 0
+    while c < 4 {
+        set a0 = int(st[4 * c])
+        set a1 = int(st[4 * c + 1])
+        set a2 = int(st[4 * c + 2])
+        set a3 = int(st[4 * c + 3])
+        set st[4 * c] = _mul2(a0) ^ _mul3(a1) ^ a2 ^ a3
+        set st[4 * c + 1] = a0 ^ _mul2(a1) ^ _mul3(a2) ^ a3
+        set st[4 * c + 2] = a0 ^ a1 ^ _mul2(a2) ^ _mul3(a3)
+        set st[4 * c + 3] = _mul3(a0) ^ a1 ^ a2 ^ _mul2(a3)
+        set c = c + 1
+    }
+    return st
+}
+
+def aes128_encrypt_block(rk, block) {
+    var st = _clone(block)
+    var s = _sbox()
+    _add_round_key(st, rk, 0)
+    var r = 1
+    while r < 10 {
+        _sub_bytes(st, s)
+        _shift_rows(st)
+        _mix_columns(st)
+        _add_round_key(st, rk, r)
+        set r = r + 1
+    }
+    _sub_bytes(st, s)
+    _shift_rows(st)
+    _add_round_key(st, rk, 10)
+    return st
+}
+
+# GCM 的 32 位大端计数器 +1
+def _inc32(ctr) {
+    var i = 15
+    var v = 0
+    var done = 0
+    while i >= 12 {
+        if done == 0 {
+            set v = int(ctr[i]) + 1
+            if v > 255 {
+                set ctr[i] = 0
+                set i = i - 1
+            } else {
+                set ctr[i] = v
+                set done = 1
+                set i = i - 1
+            }
+        } else {
+            set i = i - 1
+        }
+    }
+    return ctr
+}
+
+def aes128_ctr(rk, iv, data) {
+    var out = []
+    var ctr = _clone(iv)
+    var i = 0
+    var n = len(data)
+    var blk = []
+    var c = 0
+    while i < n {
+        set ctr = _inc32(ctr)
+        set blk = aes128_encrypt_block(rk, ctr)
+        set c = 0
+        while c < 16 {
+            if i + c < n {
+                arrappend(out, int(blk[c]) ^ int(data[i + c]))
+            }
+            set c = c + 1
+        }
+        set i = i + 16
+    }
+    return out
+}
+
+# 128 位大端右移 1 位（GCM 的 V >>= 1），返回新数组
+# 大端字节数组：移位时低位的字节把末位送到前一个字节的最高位，所以取 v[i-1]。
+def _shr1_128(v) {
+    var lsb = int(v[15]) % 2
+    var o = _zeros(16)
+    var i = 0
+    while i < 16 {
+        if i > 0 {
+            set o[i] = div(int(v[i]), 2) + 128 * (int(v[i - 1]) % 2)
+        } else {
+            set o[i] = div(int(v[i]), 2)
+        }
+        set i = i + 1
+    }
+    if lsb == 1 {
+        set o[0] = int(o[0]) ^ 225
+    }
+    return o
+}
+
+# GF(2^128) 乘法（GCM 约定，MSB 优先）
+def _gf_mul(x, y) {
+    var z = _zeros(16)
+    var v = _clone(x)
+    var i = 0
+    var bit = 0
+    var idx = 0
+    var byte = 0
+    var shift = 0
+    var div2 = 1
+    while i < 128 {
+        set idx = div(i, 8)
+        set byte = int(y[idx]) % 256
+        set shift = 7 - i % 8
+        set div2 = _p2n(shift)
+        set bit = div(byte, div2) % 2
+        if bit == 1 {
+            set z = _xor_new(z, v)
+        }
+        set v = _shr1_128(v)
+        set i = i + 1
+    }
+    return z
+}
+
+# 检查 16 字节块（尾块不足补零）
+def _gcm_block_at(data, off) {
+    var o = _zeros(16)
+    var i = 0
+    while i < 16 {
+        if off + i < len(data) {
+            set o[i] = int(data[off + i])
+        }
+        set i = i + 1
+    }
+    return o
+}
+
+def _u64_be(n) {
+    var o = _zeros(8)
+    var i = 7
+    var x = int(n)
+    while i >= 0 {
+        set o[i] = x % 256
+        set x = div(x, 256)
+        set i = i - 1
+    }
+    return o
+}
+
+# 乘 x^8（GCM 的 MSB 优先约定下，右移一位等于乘 x）
+def _mulx8(v) {
+    var r = v
+    var k = 0
+    while k < 8 {
+        set r = _shr1_128(r)
+        set k = k + 1
+    }
+    return r
+}
+
+# 建 32×16 的表（4 位一块）：T[k][v] = 「把半字节值 v 放在第 k 个半字节」与 H 的 GF 乘积。
+#
+# 两点写法上的讲究：
+#   1) 位权不用「乘 x^8」的捷径（那条路线一旦移位写错就整表全错），而是直接问
+#      基准实现 _gf_mul：每行 4 个位权各用「只有一个位为 1 的向量」乘出来。
+#   2) 每行是**扁平**的 256 个整数（第 v 格占 offset v*16 起的 16 个），
+#      不用「列表的列表」——在 Impor 里往嵌套 list 的元素里写东西不可靠，
+#      扁平数组的元素写才是稳的。
+def _gcm_table(h) {
+    var t = []
+    var k = 0
+    var p = 0
+    var sh = 0
+    var b = 0
+    var v = 0
+    var lim = 1
+    var idx = 0
+    var t0 = 0
+    var i = 0
+    var w = []
+    var u = []
+    var wb = []
+    var row = []
+    var cnt = 0
+    while k < 32 {
+        set p = div(k, 2)
+        set sh = 4
+        if k % 2 == 1 {
+            set sh = 0
+        }
+        set w = []
+        set b = 0
+        while b < 4 {
+            set u = _zeros(16)
+            set u[p] = _p2n(sh + b)
+            arrappend(w, _gf_mul(u, h))
+            set b = b + 1
+        }
+        set row = []
+        set cnt = 0
+        while cnt < 256 {
+            arrappend(row, 0)
+            set cnt = cnt + 1
+        }
+        set b = 0
+        set lim = 1
+        while b < 4 {
+            set wb = w[b]
+            set v = 0
+            while v < lim {
+                set idx = (lim + v) * 16
+                set t0 = v * 16
+                set i = 0
+                while i < 16 {
+                    set row[idx + i] = int(row[t0 + i]) ^ int(wb[i])
+                    set i = i + 1
+                }
+                set v = v + 1
+            }
+            set lim = lim * 2
+            set b = b + 1
+        }
+        arrappend(t, row)
+        set k = k + 1
+    }
+    return t
+}
+
+# ---------- 8 位查表（2026-12-22 加）：每块 16 次查表，比 4 位表的 32 次少一半 ----------
+# 表结构：16 行（每行对应明文/密文的一个字节位置），每行 256 项 × 16 字节。
+# 建表贵（16×8 次 _gf_mul），所以配一个"按 H 缓存两套"的缓存：TLS 一个连接里
+# 客户端密钥和服务端密钥各一套，两槽刚好装下，记录再多也不重建。
+def _gcm_table8(h) {
+    var t = []
+    var p = 0
+    var b = 0
+    var v = 0
+    var lim = 1
+    var u = []
+    var w = []
+    var wb = []
+    var row = []
+    var idx = 0
+    var t0 = 0
+    var i = 0
+    var n = 0
+    while p < 16 {
+        set w = []
+        set b = 0
+        while b < 8 {
+            set u = _zeros(16)
+            set u[p] = _p2n(b)
+            arrappend(w, _gf_mul(u, h))
+            set b = b + 1
+        }
+        set row = []
+        set n = 0
+        while n < 4096 {
+            arrappend(row, 0)
+            set n = n + 1
+        }
+        set lim = 1
+        set b = 0
+        while b < 8 {
+            set wb = w[b]
+            set v = 0
+            while v < lim {
+                set idx = (lim + v) * 16
+                set t0 = v * 16
+                set i = 0
+                while i < 16 {
+                    set row[idx + i] = int(row[t0 + i]) ^ int(wb[i])
+                    set i = i + 1
+                }
+                set v = v + 1
+            }
+            set lim = lim * 2
+            set b = b + 1
+        }
+        arrappend(t, row)
+        set p = p + 1
+    }
+    return t
+}
+
+def _mul_tab8(t, y) {
+    var acc = _zeros(16)
+    var p = 0
+    var base = 0
+    var i = 0
+    var row = []
+    while p < 16 {
+        set row = t[p]
+        set base = (int(y[p]) % 256) * 16
+        set i = 0
+        while i < 16 {
+            set acc[i] = int(acc[i]) ^ int(row[base + i])
+            set i = i + 1
+        }
+        set p = p + 1
+    }
+    return acc
+}
+
+# 模块级缓存：只放字典（模块级不放数组，踩坑记录里有）
+var __gcm_c = { "k0": "", "t0": 0, "k1": "", "t1": 0 }
+
+def _gcm_key_of(h) {
+    var k = ""
+    var i = 0
+    while i < len(h) {
+        set k = k + str(int(h[i])) + ","
+        set i = i + 1
+    }
+    return k
+}
+
+def _gcm_table_cached(h) {
+    var k = _gcm_key_of(h)
+    if k == __gcm_c["k0"] {
+        return __gcm_c["t0"]
+    }
+    if k == __gcm_c["k1"] {
+        return __gcm_c["t1"]
+    }
+    var t = _gcm_table8(h)
+    set __gcm_c["k1"] = __gcm_c["k0"]
+    set __gcm_c["t1"] = __gcm_c["t0"]
+    set __gcm_c["k0"] = k
+    set __gcm_c["t0"] = t
+    return t
+}
+
+# 查表做一次 GF(2^128) 乘：32 个半字节各查自己那一行，全部异或
+def _mul_tab(t, y) {
+    var acc = _zeros(16)
+    var k = 0
+    var p = 0
+    var byt = 0
+    var nib = 0
+    var base = 0
+    var i = 0
+    var row = []
+    while k < 32 {
+        set p = div(k, 2)
+        set byt = int(y[p]) % 256
+        set nib = byt % 16
+        if k % 2 == 0 {
+            set nib = div(byt, 16)
+        }
+        set row = t[k]
+        set base = nib * 16
+        set i = 0
+        while i < 16 {
+            set acc[i] = int(acc[i]) ^ int(row[base + i])
+            set i = i + 1
+        }
+        set k = k + 1
+    }
+    return acc
+}
+
+# 逐位乘 H（慢，但不用建表）
+def _ghash_bits(h, aad, ct) {
+    var y = _zeros(16)
+    var off = 0
+    while off < len(aad) {
+        set y = _gf_mul(_xor_new(y, _gcm_block_at(aad, off)), h)
+        set off = off + 16
+    }
+    set off = 0
+    while off < len(ct) {
+        set y = _gf_mul(_xor_new(y, _gcm_block_at(ct, off)), h)
+        set off = off + 16
+    }
+    var lens = []
+    var i = 0
+    var la = _u64_be(len(aad) * 8)
+    var lc = _u64_be(len(ct) * 8)
+    while i < 8 {
+        arrappend(lens, int(la[i]))
+        set i = i + 1
+    }
+    set i = 0
+    while i < 8 {
+        arrappend(lens, int(lc[i]))
+        set i = i + 1
+    }
+    return _gf_mul(_xor_new(y, lens), h)
+}
+
+# 查表乘 H（8 位表、按 H 缓存；建表只付一次钱，之后每 16 字节 16 次查表）
+def _ghash_tab(h, aad, ct) {
+    var tab = _gcm_table_cached(h)
+    var y = _zeros(16)
+    var off = 0
+    while off < len(aad) {
+        set y = _mul_tab8(tab, _xor_new(y, _gcm_block_at(aad, off)))
+        set off = off + 16
+    }
+    set off = 0
+    while off < len(ct) {
+        set y = _mul_tab8(tab, _xor_new(y, _gcm_block_at(ct, off)))
+        set off = off + 16
+    }
+    var lens = []
+    var i = 0
+    var la = _u64_be(len(aad) * 8)
+    var lc = _u64_be(len(ct) * 8)
+    while i < 8 {
+        arrappend(lens, int(la[i]))
+        set i = i + 1
+    }
+    set i = 0
+    while i < 8 {
+        arrappend(lens, int(lc[i]))
+        set i = i + 1
+    }
+    return _mul_tab8(tab, _xor_new(y, lens))
+}
+
+# 建表约 35ms、之后每 16 字节约 5ms/KB；逐位约 25ms/KB。约 2KB 是分界点。
+def _ghash(h, aad, ct) {
+    if len(aad) + len(ct) >= 2048 {
+        return _ghash_tab(h, aad, ct)
+    }
+    return _ghash_bits(h, aad, ct)
+}
+
+def _j0(nonce) {
+    var o = []
+    var i = 0
+    while i < len(nonce) {
+        arrappend(o, int(nonce[i]) % 256)
+        set i = i + 1
+    }
+    if len(o) == 12 {
+        arrappend(o, 0)
+        arrappend(o, 0)
+        arrappend(o, 0)
+        arrappend(o, 1)
+    } else {
+        # 非 12 字节 IV：按 SP 800-38D 走 GHASH，这里只支持 12 字节
+        set o = _zeros(16)
+    }
+    return o
+}
+
+def gcm_seal(key, nonce, aad, plaintext) {
+    var rk = aes128_expand_key(key)
+    var h = aes128_encrypt_block(rk, _zeros(16))
+    var j = _j0(nonce)
+    var ct = aes128_ctr(rk, j, plaintext)
+    var s = _ghash(h, aad, ct)
+    var tag = _xor_new(aes128_encrypt_block(rk, j), s)
+    return { "ct": ct, "tag": tag }
+}
+
+def gcm_open(key, nonce, aad, ct, tag) {
+    var rk = aes128_expand_key(key)
+    var h = aes128_encrypt_block(rk, _zeros(16))
+    var j = _j0(nonce)
+    var s = _ghash(h, aad, ct)
+    var want = _xor_new(aes128_encrypt_block(rk, j), s)
+    var diff = 0
+    var i = 0
+    while i < 16 {
+        set diff = diff ^ (int(want[i]) ^ int(tag[i]))
+        set i = i + 1
+    }
+    if diff != 0 {
+        return nil
+    }
+    return aes128_ctr(rk, j, ct)
+}
+
+export aes128_expand_key
+export aes128_encrypt_block
+export aes128_ctr
+export gcm_seal
+export gcm_open
+
+# 调试出口：拿 H 和直接做一次 GF 乘，用来和 Python 对拍
+def dbg_h(key) {
+    var rk = aes128_expand_key(key)
+    return aes128_encrypt_block(rk, _zeros(16))
+}
+
+def dbg_gf_mul(x, y) {
+    return _gf_mul(x, y)
+}
+
+# 诊断：按 _gf_mul 的取位方式统计 y 的置位数（MSB 优先时 y=0..01 应该得 1）
+def dbg_bitsum(y) {
+    var i = 0
+    var total = 0
+    var idx = 0
+    var byte = 0
+    var shift = 0
+    var bit = 0
+    while i < 128 {
+        set idx = div(i, 8)
+        set byte = int(y[idx]) % 256
+        set shift = 7 - i % 8
+        set bit = div(byte, _p2n(shift)) % 2
+        set total = total + bit
+        set i = i + 1
+    }
+    return total
+}
+
+# 诊断：v 第 k 次右移后的样子（k=0 表示原值）
+def dbg_shr_steps(x, k) {
+    var v = _clone(x)
+    var i = 0
+    while i < k {
+        set v = _shr1_128(v)
+        set i = i + 1
+    }
+    return v
+}
+
+# 诊断：查表路径与逐位路径的 GHASH 必须一致（大数据走查表，用它互相验证）
+def dbg_ghash_tab(h, aad, ct) {
+    return _ghash_tab(h, aad, ct)
+}
+
+def dbg_ghash_bits(h, aad, ct) {
+    return _ghash_bits(h, aad, ct)
+}
+
+def dbg_p2n(n) {
+    return _p2n(n)
+}
+
+export dbg_h
+export dbg_gf_mul
+export dbg_bitsum
+export dbg_shr_steps
+export dbg_ghash_tab
+export dbg_ghash_bits

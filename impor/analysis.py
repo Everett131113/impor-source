@@ -738,6 +738,9 @@ _STYLE_ADVICE = {
     "style-naming": "用能表达含义的名字；循环计数可用 i / j / k",
     "style-magic-number": "把重复出现的数字提取为命名常量（const）",
     "style-long-function": "按职责拆成多个小函数，保持单个函数可一屏读完",
+    # v5.18：块结构口径与 set 口径（见 docs/spec-5.18.md）
+    "style-mixed-block": "全文件统一用无冒号缩进块（{} 只作兼容，不能与缩进块混写）",
+    "style-set-omitted": "写成 nonlocal set x / global set x（省略 set 是历史写法）",
 }
 
 
@@ -831,6 +834,44 @@ def style_lint(source, filename=None):
 
         if cfor:
             report("style-cfor", ts[0])
+
+    # ---- v5.18 块结构口径：无冒号缩进块是标准，{} 是兼容写法，同文件不得混用 ----
+    # 逐个"块头行"分类：行首是块关键字，行尾是 { 就走大括号，否则走缩进。
+    # 不用 TOK_INDENT 判断——两种写法都会产生 INDENT，靠它会误报（{} 文件被当成混用）。
+    _BLOCK_KW = {"if", "elif", "elseif", "else", "while", "for", "def", "func",
+                 "class", "try", "catch", "finally", "with", "match", "case",
+                 "when", "do"}
+    brace_opens = []
+    indent_opens = []
+    for line in sorted(by_line):
+        ts = by_line[line]
+        if not ts:
+            continue
+        first = ts[0].value if ts[0].type in (TOK_KEY, TOK_ID) else None
+        if first is None and len(ts) > 1 and ts[0].value == "}" \
+                and ts[1].type in (TOK_KEY, TOK_ID):
+            first = ts[1].value  # } else { / } catch e {
+        if first not in _BLOCK_KW:
+            continue
+        if ts[-1].type == TOK_OP and ts[-1].value == "{":
+            brace_opens.append(ts[-1])
+        else:
+            indent_opens.append(ts[0])
+    if brace_opens and indent_opens:
+        # 少数派的第一行就是混用的证据：多数派是文件实际风格
+        minority = brace_opens[0] if len(indent_opens) >= len(brace_opens) \
+            else indent_opens[0]
+        report("style-mixed-block", minority)
+
+    # ---- v5.18 set 口径：nonlocal / global 必须带 set ----
+    for line in sorted(by_line):
+        ts = by_line[line]
+        if not ts:
+            continue
+        head = ts[0]
+        if head.type in (TOK_KEY, TOK_ID) and head.value in ("nonlocal", "global") \
+                and len(ts) > 1 and ts[1].value != "set":
+            report("style-set-omitted", head)
 
     return issues
 
@@ -1010,5 +1051,7 @@ def _style_desc(rule):
         "style-naming": "命名过短或不可读",
         "style-magic-number": "魔法数字重复出现",
         "style-long-function": "函数过长",
+        "style-mixed-block": "缩进块与 {} 块混用",
+        "style-set-omitted": "nonlocal / global 省略 set",
         "enum-exhaustive": "enum 分支未穷尽",
     }.get(rule, rule)

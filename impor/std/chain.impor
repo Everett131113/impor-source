@@ -1,0 +1,384 @@
+// std/chain.impor — 证书链校验（0 依赖，纯 Impor）
+//
+// 干的事（浏览器/openssl 建链时必须做的判断，只保留必需项）：
+//   1) 逐张解析 DER：tbs 原始字节、签名值、签名算法、issuer/subject 原始 DER、SPKI、有效期、SAN
+//   2) 相邻两张：cert[i].issuer == cert[i+1].subject（按**原始 DER 字节**比，不做字符串归一）
+//   3) 用 cert[i+1] 的公钥验 cert[i] 的签名（sha256WithRSA / ecdsa-with-SHA256）
+//   4) 每张都在有效期内（now 传 "YYYY-MM-DD hh:mm:ss UTC"，和 x509.cert_info 的格式一致）
+//   5) 叶子证书的 SAN 必须匹配主机名（支持 *.example.com 一级通配）
+//   6) 链尾必须命中信任根（传根证书 DER 的 SHA-256 指纹表，见 std/roots.impor）
+//
+// 不做的事（明确边界）：nameConstraints / EKU / CRL / OCSP / AIA 抓中间证书 都不做；
+// 不支持 RSA-PSS、不支持 SHA-1 签名（遇到直接判失败并给出原因）。
+
+import std.x509 as _z_x5
+import std.rsa as _z_rsa
+import std.ecdsa as _z_ec
+import std.authzero as _z_az
+import std.sha512 as _z_s5
+import std.aia as _z_aia
+
+def oid_sha256_rsa() {
+    return "1.2.840.113549.1.1.11"
+}
+
+def oid_sha384_rsa() {
+    return "1.2.840.113549.1.1.12"
+}
+
+def oid_sha512_rsa() {
+    return "1.2.840.113549.1.1.13"
+}
+
+def oid_sha256_ecdsa() {
+    return "1.2.840.10045.4.3.2"
+}
+
+def oid_sha384_ecdsa() {
+    return "1.2.840.10045.4.3.3"
+}
+
+def oid_sha512_ecdsa() {
+    return "1.2.840.10045.4.3.4"
+}
+
+# 一张证书 -> 建链需要的全部原料（全是字符串/整数，避免把大对象塞进容器）
+def parts(der_hex) {
+    var o = { "ok": 0, "reason": "", "tbs": "", "sig": "", "sig_oid": "", "issuer": "", "subject": "", "spki": "", "not_before": "", "not_after": "", "san": "", "aia": "" }
+    var b = _z_x5.hex_bytes(der_hex)
+    var top = _z_x5.der_node(b, 0)
+    if int(top["ok"]) == 0 or int(top["tag"]) != 48 {
+        set o["reason"] = "证书不是合法 DER SEQUENCE"
+        return o
+    }
+    var f = _z_x5.der_kids(b, top)
+    if len(f) < 3 {
+        set o["reason"] = "证书字段不足"
+        return o
+    }
+    var tbs = f[0]
+    var sigv = f[2]
+    if int(tbs["tag"]) != 48 or int(f[1]["tag"]) != 48 or int(sigv["tag"]) != 3 {
+        set o["reason"] = "Certificate 三段结构不对"
+        return o
+    }
+    var sa = _z_x5.der_kids(b, f[1])
+    if len(sa) < 1 {
+        set o["reason"] = "签名算法为空"
+        return o
+    }
+    var tk = _z_x5.der_kids(b, tbs)
+    if len(tk) < 6 {
+        set o["reason"] = "tbsCertificate 字段不足"
+        return o
+    }
+    var i = 0
+    if int(tk[0]["tag"]) == 160 {
+        set i = 1
+    }
+    # tbs 顺序：version? serial sigalg issuer validity subject spki [extensions]
+    if len(tk) < i + 6 {
+        set o["reason"] = "tbsCertificate 字段偏移越界"
+        return o
+    }
+    var iss = tk[i + 2]
+    var sub = tk[i + 4]
+    var spk = tk[i + 5]
+    var info = _z_x5.cert_info(der_hex)
+    if int(info["ok"]) == 0 {
+        set o["reason"] = "cert_info 解析失败"
+        return o
+    }
+    set o["ok"] = 1
+    set o["tbs"] = _z_x5.hex_of(b, int(tbs["off"]), int(tbs["end"]) - int(tbs["off"]))
+    set o["sig"] = _z_x5.hex_of(b, int(sigv["voff"]) + 1, int(sigv["len"]) - 1)
+    set o["sig_oid"] = _z_x5.oid_text(b, sa[0])
+    set o["issuer"] = _z_x5.hex_of(b, int(iss["off"]), int(iss["end"]) - int(iss["off"]))
+    set o["subject"] = _z_x5.hex_of(b, int(sub["off"]), int(sub["end"]) - int(sub["off"]))
+    set o["spki"] = _z_x5.hex_of(b, int(spk["off"]), int(spk["end"]) - int(spk["off"]))
+    set o["not_before"] = info["not_before"]
+    set o["not_after"] = info["not_after"]
+    set o["san"] = info["san"]
+    set o["aia"] = info["aia"]
+    return o
+}
+
+# 主机名匹配：SAN 是逗号分隔的一串；先精确命中，再把第一段换成 * 试通配
+def host_match(san, host) {
+    var s = "," + san + ","
+    if strfind(s, "," + host + ",") >= 0 {
+        return 1
+    }
+    var dot = strfind(host, ".")
+    if dot > 0 {
+        var wild = "*" + strcut(host, dot, len(host))
+        if strfind(s, "," + wild + ",") >= 0 {
+            return 1
+        }
+    }
+    return 0
+}
+
+# 用上级证书的 SPKI 验下级证书的签名（哈希算在 tbs 原始字节上）
+# 支持五种：sha256/384/512 + RSA，sha256/384/512 + ECDSA。其它一律失败。
+def verify_sig(child_tbs, child_sig, sig_oid, parent_spki) {
+    var bb = _z_x5.hex_bytes(child_tbs)
+    if sig_oid == oid_sha256_rsa() or sig_oid == oid_sha384_rsa() or sig_oid == oid_sha512_rsa() {
+        var p = _z_rsa.parse_spki(parent_spki)
+        if int(p["ok"]) == 0 {
+            return 0
+        }
+        var h = _z_az.sha256_hex_bytes(bb)
+        if sig_oid == oid_sha384_rsa() {
+            set h = _z_s5.sha384_hex_bytes(bb)
+        }
+        if sig_oid == oid_sha512_rsa() {
+            set h = _z_s5.sha512_hex_bytes(bb)
+        }
+        return _z_rsa.verify_hash_prefix(p["n_hex"], p["e_hex"], h, _z_rsa.prefix_of(sig_oid), child_sig)
+    }
+    if sig_oid == oid_sha256_ecdsa() or sig_oid == oid_sha384_ecdsa() or sig_oid == oid_sha512_ecdsa() {
+        var h2 = _z_az.sha256_hex_bytes(bb)
+        if sig_oid == oid_sha384_ecdsa() {
+            set h2 = _z_s5.sha384_hex_bytes(bb)
+        }
+        if sig_oid == oid_sha512_ecdsa() {
+            set h2 = _z_s5.sha512_hex_bytes(bb)
+        }
+        return _z_ec.verify_spki_hash(parent_spki, h2, child_sig)
+    }
+    return 0
+}
+
+# ---------- 当前时间 -> 证书里那种 "YYYY-MM-DD hh:mm:ss UTC" ----------
+
+def _p2(v) {
+    var n = int(v)
+    if n < 10 {
+        return "0" + str(n)
+    }
+    return str(n)
+}
+
+def _p4(v) {
+    var n = int(v)
+    if n < 1000 {
+        return str(n)
+    }
+    return str(n)
+}
+
+# UNIX 秒 -> "YYYY-MM-DD hh:mm:ss UTC"（纯算术，走公历换算，不碰本地时区）
+def now_text() {
+    var t = _z_az.unix_now()
+    var days = div(t, 86400)
+    var secs = t - days * 86400
+    var hh = div(secs, 3600)
+    var mm = div(secs - hh * 3600, 60)
+    var ss = secs - hh * 3600 - mm * 60
+    var z = days + 719468
+    var era = div(z, 146097)
+    var doe = z - era * 146097
+    var yoe = div(doe - div(doe, 1460) + div(doe, 36524) - div(doe, 146096), 365)
+    var y = yoe + era * 400
+    var doy = doe - (365 * yoe + div(yoe, 4) - div(yoe, 100))
+    var mp = div(5 * doy + 2, 153)
+    var d = doy - div(153 * mp + 2, 5) + 1
+    var m = mp + 3
+    if m > 12 {
+        set m = m - 12
+        set y = y + 1
+    }
+    return _p4(y) + "-" + _p2(m) + "-" + _p2(d) + " " + _p2(hh) + ":" + _p2(mm) + ":" + _p2(ss) + " UTC"
+}
+
+# 链尾是不是信任锚。roots 里每项可以是两种形态：
+#   1) 光秃秃的 DER 指纹（老用法，根证书自己没被交叉签名时够用）
+#   2) "DER指纹:SPKI指纹:subject原始DER"（std/roots.anchors() 的格式）
+# 第 2 种能认出「交叉签名的根」：服务端送的链尾是 GlobalSign/AAA 之类签出来的
+# 同一把公钥（subject 和 SPKI 都一样，DER 不同），浏览器就是这么认的。
+def _anchor_hit(roots, fp, sub_der, spki_hex) {
+    var i = 0
+    var row = ""
+    var c1 = 0
+    var c2 = 0
+    var pin = ""
+    var pin_done = 0
+    while i < len(roots) {
+        set row = str(roots[i])
+        if row == str(fp) {
+            return 1
+        }
+        set c1 = strfind(row, ":")
+        if c1 > 0 {
+            set c2 = strfind(row, ":", c1 + 1)
+            if c2 > 0 {
+                if strcut(row, c2 + 1, len(row)) == str(sub_der) {
+                    if pin_done == 0 {
+                        set pin = _z_az.sha256_hex_bytes(_z_x5.hex_bytes(spki_hex))
+                        set pin_done = 1
+                    }
+                    if strcut(row, c1 + 1, c2) == pin {
+                        return 1
+                    }
+                }
+            }
+        }
+        set i = i + 1
+    }
+    return 0
+}
+
+# 主入口：chain = 叶子在前的 DER hex 数组；roots = 根证书 DER 的 SHA-256 指纹(hex)数组
+# now 传 "" 表示取本机当前时间
+def verify_chain(chain, host, now, roots) {
+    var o = { "ok": 0, "reason": "", "depth": 0 }
+    var nw = str(now)
+    if len(nw) == 0 {
+        set nw = now_text()
+    }
+    var n = len(chain)
+    if n < 1 {
+        set o["reason"] = "证书链为空"
+        return o
+    }
+    var tbs = []
+    var sig = []
+    var soid = []
+    var iss = []
+    var sub = []
+    var spki = []
+    var nb = []
+    var na = []
+    var san = []
+    var i = 0
+    while i < n {
+        var p = parts(chain[i])
+        if int(p["ok"]) == 0 {
+            set o["reason"] = "第 " + str(i + 1) + " 张证书解析失败：" + p["reason"]
+            return o
+        }
+        arrappend(tbs, p["tbs"])
+        arrappend(sig, p["sig"])
+        arrappend(soid, p["sig_oid"])
+        arrappend(iss, p["issuer"])
+        arrappend(sub, p["subject"])
+        arrappend(spki, p["spki"])
+        arrappend(nb, p["not_before"])
+        arrappend(na, p["not_after"])
+        arrappend(san, p["san"])
+        set i = i + 1
+    }
+    set i = 0
+    while i < n {
+        if nw < nb[i] {
+            set o["reason"] = "第 " + str(i + 1) + " 张证书尚未生效（" + nb[i] + "）"
+            return o
+        }
+        if nw > na[i] {
+            set o["reason"] = "第 " + str(i + 1) + " 张证书已过期（" + na[i] + "）"
+            return o
+        }
+        set i = i + 1
+    }
+    set i = 0
+    while i + 1 < n {
+        if iss[i] != sub[i + 1] {
+            set o["reason"] = "第 " + str(i + 1) + " 张的 issuer 与第 " + str(i + 2) + " 张的 subject 不一致"
+            return o
+        }
+        if verify_sig(tbs[i], sig[i], soid[i], spki[i + 1]) != 1 {
+            set o["reason"] = "第 " + str(i + 1) + " 张签名验不过（" + soid[i] + "）"
+            return o
+        }
+        set i = i + 1
+    }
+    var last_fp = _z_az.sha256_hex_bytes(_z_x5.hex_bytes(chain[n - 1]))
+    if _anchor_hit(roots, last_fp, sub[n - 1], spki[n - 1]) == 0 {
+        set o["reason"] = "链尾不是信任根（指纹 " + strcut(last_fp, 0, 16) + "…）"
+        return o
+    }
+    if len(host) > 0 {
+        if host_match(san[0], host) == 0 {
+            set o["reason"] = "SAN 不匹配主机名 " + host + "（SAN=" + san[0] + "）"
+            return o
+        }
+    }
+    set o["ok"] = 1
+    set o["depth"] = n
+    return o
+}
+
+# 真链专用：服务端只送「叶 + 中间」，根永远不送；有的站点中间还少一张。
+# 这里在 verify_chain 判「链尾不是信任根」时，按链尾证书里的 AIA 地址去抓它的签发者，
+# 抓回来必须 subject == 链尾 issuer（否则不算补上），最多补 max_fetch 张。
+# 返回值在 verify_chain 的基础上多两个键：fetched（抓了几张）、chain（最终链）。
+def resolve_chain(chain_in, host, now, roots, max_fetch) {
+    var ch = []
+    var i = 0
+    while i < len(chain_in) {
+        arrappend(ch, str(chain_in[i]))
+        set i = i + 1
+    }
+    var fetched = 0
+    var o = verify_chain(ch, host, now, roots)
+    while int(o["ok"]) == 0 and fetched < int(max_fetch) {
+        var reason = str(o["reason"])
+        if strfind(reason, "链尾不是信任根") < 0 {
+            break
+        }
+        var tail = parts(ch[len(ch) - 1])
+        var url = str(tail["aia"])
+        if len(url) == 0 {
+            set o["reason"] = reason + "；且链尾证书没有 AIA 地址（服务端漏送中间证书，本地补不了）"
+            break
+        }
+        var f = _z_aia.fetch_cert(url)
+        if int(f["ok"]) == 0 {
+            set o["reason"] = reason + "；按 AIA 抓签发者失败：" + str(f["err"])
+            break
+        }
+        var cert = str(f["cert"])
+        var pc = parts(cert)
+        if int(pc["ok"]) == 0 {
+            set o["reason"] = reason + "；AIA 抓回的证书解析失败：" + str(pc["reason"])
+            break
+        }
+        if str(pc["subject"]) != str(tail["issuer"]) {
+            set o["reason"] = reason + "；AIA 抓回的证书 subject 与链尾 issuer 不一致"
+            break
+        }
+        var dup = 0
+        set i = 0
+        while i < len(ch) {
+            if ch[i] == cert {
+                set dup = 1
+            }
+            set i = i + 1
+        }
+        if dup == 1 {
+            set o["reason"] = reason + "；AIA 抓回的证书链里已经有了（签发者没继续往上送）"
+            break
+        }
+        arrappend(ch, cert)
+        set fetched = fetched + 1
+        set o = verify_chain(ch, host, now, roots)
+    }
+    set o["fetched"] = fetched
+    set o["depth"] = len(ch)
+    set o["chain"] = ch
+    return o
+}
+
+export oid_sha256_rsa
+export oid_sha384_rsa
+export oid_sha512_rsa
+export oid_sha256_ecdsa
+export oid_sha384_ecdsa
+export oid_sha512_ecdsa
+export parts
+export host_match
+export verify_sig
+export verify_chain
+export resolve_chain
+export now_text

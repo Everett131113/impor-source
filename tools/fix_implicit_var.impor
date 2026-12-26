@@ -1,0 +1,309 @@
+# fix_implicit_var.impor —— 给隐式首次赋值的局部变量补 var
+# 由 tools/fix_implicit_var.py 移植（2026-12-23）。不用正则，手工逐行判定。
+# 判定口径与 Python 版一致：裸标识符 `名字 = 表达式` 才补；参数、for 变量、已声明名都算已声明。
+# 用法: fix_implicit_var.exe <文件...> [--apply]
+
+def padn(s, w)
+    var r = s
+    while len(r) < w
+        set r = r + " "
+    return r
+
+def indent_of(line)
+    var n = 0
+    while n < len(line)
+        if strcut(line, n, n + 1) != " "
+            break
+        set n = n + 1
+    return n
+
+var ALPHA = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+var DIGIT = "0123456789"
+
+def is_word(c)
+    if len(c) != 1
+        return false
+    if strfind(ALPHA, c) >= 0
+        return true
+    if strfind(DIGIT, c) >= 0
+        return true
+    return c == "_"
+
+# 从 i 起读 [A-Za-z_]\w*，返回结束下标；读不到返回 i
+def ident_end(s, i)
+    var n = len(s)
+    if i >= n
+        return i
+    var c = strcut(s, i, i + 1)
+    if strfind(ALPHA, c) < 0 and c != "_"
+        return i
+    var j = i + 1
+    while j < n
+        if is_word(strcut(s, j, j + 1)) == false
+            break
+        set j = j + 1
+    return j
+
+def skip_ws(s, i)
+    var n = len(s)
+    while i < n
+        var c = strcut(s, i, i + 1)
+        if c != " " and c != "\t" and c != "\r"
+            break
+        set i = i + 1
+    return i
+
+def has(arr, x)
+    for it in arr
+        if it == x
+            return true
+    return false
+
+# 前缀判定：indent 之后是否紧跟 kw + 至少一个空白
+def after_kw(line, ind, kw)
+    var k = ind + len(kw)
+    if k >= len(line)
+        return -1
+    if strcut(line, ind, k) != kw
+        return -1
+    var c = strcut(line, k, k + 1)
+    if c != " " and c != "\t"
+        return -1
+    return skip_ws(line, k)
+
+# ASSIGN: ^(\s*)([A-Za-z_]\w*)\s*=(?!=)\s*(.*)$ -> [缩进串, 名字, 余下原文] 或 nil
+def match_assign(line)
+    var ind = indent_of(line)
+    var e = ident_end(line, ind)
+    if e == ind
+        return nil
+    var name = strcut(line, ind, e)
+    var i = skip_ws(line, e)
+    if strcut(line, i, i + 1) != "="
+        return nil
+    if strcut(line, i + 1, i + 2) == "="
+        return nil
+    var j = i + 1
+    while j < len(line)
+        var c = strcut(line, j, j + 1)
+        if c != " " and c != "\t"
+            break
+        set j = j + 1
+    return [strcut(line, 0, ind), name, strcut(line, j, len(line))]
+
+# def 行的参数表 -> 名字数组
+def params_of(line)
+    var ind = indent_of(line)
+    var b = after_kw(line, ind, "def")
+    var out = []
+    if b < 0
+        return out
+    var p = strfind(strcut(line, b, len(line)), "(")
+    if p < 0
+        return out
+    set p = b + p + 1
+    var q = strfind(strcut(line, p, len(line)), ")")
+    if q < 0
+        return out
+    set q = p + q
+    var parts = split(strcut(line, p, q), ",")
+    for part in parts
+        var t = part.strip()
+        if len(t) == 0
+            continue
+        var e = ident_end(t, 0)
+        if e > 0
+            set out = out + [strcut(t, 0, e)]
+    return out
+
+# var a = 1, b = 2 / const X = 3 / export var ... 里声明的名字
+def declared_names(line)
+    var out = []
+    var ind = indent_of(line)
+    var rest = line.strip()
+    var hit = false
+    for kw in ["export ", "var ", "const "]
+        if strcut(rest, 0, len(kw)) == kw
+            set rest = strcut(rest, len(kw), len(rest))
+            set hit = true
+    if hit == false
+        return out
+    var chunks = split(rest, ",")
+    for chunk in chunks
+        var i = 0
+        while i < len(chunk)
+            var c = strcut(chunk, i, i + 1)
+            if c != " " and c != "\t"
+                break
+            set i = i + 1
+        var e = ident_end(chunk, i)
+        if e > i
+            var k = skip_ws(chunk, e)
+            if strcut(chunk, k, k + 1) == "="
+                if strcut(chunk, k + 1, k + 2) != "="
+                    set out = out + [strcut(chunk, i, e)]
+    return out
+
+def fix_text(src)
+    var lines = split(src, "\n")
+    var res = []
+    var changes = []
+    var cur_on = false
+    var cur_ind = -1
+    var cur_decl = []
+    var gdecl = []
+    var ln = 0
+    for line in lines
+        set ln = ln + 1
+        var stripped = line.strip()
+        if len(stripped) == 0 or strcut(stripped, 0, 1) == "#"
+            set res = res + [line]
+            continue
+        var ind = indent_of(line)
+        # def 行
+        if after_kw(line, ind, "def") >= 0
+            set cur_on = true
+            set cur_ind = ind
+            set cur_decl = params_of(line)
+            set res = res + [line]
+            continue
+        if cur_on
+            if ind <= cur_ind
+                set cur_on = false
+        # for 变量算已声明
+        var fb = after_kw(line, ind, "for")
+        if fb >= 0
+            var fe = ident_end(line, fb)
+            if fe > fb
+                if cur_on
+                    set cur_decl = cur_decl + [strcut(line, fb, fe)]
+                else
+                    set gdecl = gdecl + [strcut(line, fb, fe)]
+                set res = res + [line]
+                continue
+        # 本行声明的名字并入作用域
+        var dn = declared_names(line)
+        for nm in dn
+            if cur_on
+                set cur_decl = cur_decl + [nm]
+            else
+                set gdecl = gdecl + [nm]
+        var am = match_assign(line)
+        if am != nil
+            var scope = gdecl
+            if cur_on
+                set scope = cur_decl
+            if has(scope, am[1]) == false and after_kw(line, ind, "var") < 0 and after_kw(line, ind, "const") < 0 and after_kw(line, ind, "export") < 0
+                if cur_on
+                    set cur_decl = cur_decl + [am[1]]
+                else
+                    set gdecl = gdecl + [am[1]]
+                set res = res + [am[0] + "var " + am[1] + " = " + am[2]]
+                set changes = changes + [[ln, am[1], line.strip()]]
+                continue
+        set res = res + [line]
+    return ["\n".join(res), changes]
+
+def wild_match(pat, name)
+    var parts = split(pat, "*")
+    if len(parts) == 1
+        return pat == name
+    var head = parts[0]
+    if strcut(name, 0, len(head)) != head
+        return false
+    var rest = strcut(name, len(head), len(name))
+    var k = 1
+    while k < len(parts) - 1
+        var seg = parts[k]
+        if len(seg) > 0
+            var at = strfind(rest, seg)
+            if at < 0
+                return false
+            set rest = strcut(rest, at + len(seg), len(rest))
+        set k = k + 1
+    var tail = parts[len(parts) - 1]
+    return strcut(rest, len(rest) - len(tail), len(rest)) == tail
+
+def expand_arg(a)
+    var star = strfind(a, "*")
+    if star < 0
+        return [a]
+    var cut = -1
+    var i = len(a) - 1
+    while i > 0
+        var c = strcut(a, i, i + 1)
+        if c == "/" or c == "\\"
+            set cut = i
+            break
+        set i = i - 1
+    var dir = "."
+    var pat = a
+    var sep = "/"
+    if cut > 0
+        set dir = strcut(a, 0, cut)
+        # 保留调用方用的分隔符，输出的路径才和 Python glob 逐字一致
+        set sep = strcut(a, cut, cut + 1)
+        set pat = strcut(a, cut + 1, len(a))
+    var names = listdir(dir)
+    var out = []
+    for nm in names
+        if wild_match(pat, nm)
+            if dir == "."
+                set out = out + [nm]
+            else
+                set out = out + [dir + sep + nm]
+    return out
+
+def main()
+    var av = args()
+    var apply_ = false
+    var paths = []
+    for a in av
+        if a == "--apply"
+            set apply_ = true
+        else
+            set paths = paths + expand_arg(a)
+    if len(paths) == 0
+        print("用法: python -X utf8 tools/fix_implicit_var.py <文件...> [--apply]")
+        return 2
+    set paths = sorted(paths)
+    var total = 0
+    for p in paths
+        var src = read_bytes(p)
+        var pad = 0   # read_bytes 字节保真，不需要补
+        var r = fix_text(src)
+        var nw = r[0]
+        var changes = r[1]
+        # read_file 会把结尾的换行（CRLF 的两字节一起）吞掉，写回前按原文件大小补齐。
+        # 补的时候要照原文件的换行风格来，否则 CRLF 文件会被写成 LF。
+        var eol = "\n"
+        var qn = strfind(src, "\n")
+        if qn > 0
+            if ord(strcut(src, qn - 1, qn)) == 13
+                set eol = chr(13) + "\n"
+        while pad > 0
+            if pad >= 2 and eol == "\r\n"
+                set nw = nw + "\r\n"
+                set pad = pad - 2
+            else
+                set nw = nw + "\n"
+                set pad = pad - 1
+        if len(changes) == 0
+            print(padn(p, 24) + " 无需修改")
+            continue
+        set total = total + len(changes)
+        print(padn(p, 24) + " 补 " + to_str(len(changes)) + " 处 var")
+        var shown = 0
+        for ch in changes
+            if shown < 6
+                print("    L" + padn(to_str(ch[0]), 5) + " " + ch[2])
+            set shown = shown + 1
+        if len(changes) > 6
+            print("    …… 其余 " + to_str(len(changes) - 6) + " 处")
+        if apply_
+            write_bytes(p, nw)
+    print("")
+    print("合计 " + to_str(total) + " 处")
+    return 0
+
+exit(main())

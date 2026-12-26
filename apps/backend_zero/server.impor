@@ -1,0 +1,368 @@
+# apps/backend_zero/server.impor — 零依赖后端示范服务
+#
+# 一个「真能用的后端」该有的东西，这里都有，而且不需要装任何东西：
+#   注册 / 登录 / 口令哈希 / 签名 token / 受保护的 CRUD / 分页 / 统一错误 /
+#   请求 ID / 访问日志 / healthz / metrics / 静态文件 / CORS / 限流 / 落盘
+#
+# 打编译 + 起服务：
+#   impor_native.exe build apps/backend_zero/server.impor -o apps/backend_zero/server.exe
+#   apps/backend_zero/server.exe
+# 然后浏览器打开 http://127.0.0.1:8090/ ，或用 test_http.ps1 跑 18 项实测。
+#
+# 环境变量（都可选）：
+#   IMPOR_PORT     端口，默认 8090
+#   IMPOR_WORKERS  工作线程数，默认 1（多线程是实验性的，见 std/webzero 说明）
+#   IMPOR_DATA     数据目录，默认 <exe 所在目录>/data
+#   IMPOR_SECRET   token 签名密钥，默认随机生成并写到 data/secret.txt
+
+import std.webzero as web
+import std.storezero as db0
+import std.authzero as az
+import std.json as json
+
+# 读环境变量：没设置时 getenv 返回 nil，而 str(nil) 是字符串 "nil"，
+# 所以不能只判断 len>0 —— 那样别的机器上不设变量就会 int("nil") 崩掉。这里统一走下面两个函数。
+def env_str(name, dflt) {
+    var v = getenv(str(name))
+    if v == nil {
+        return str(dflt)
+    }
+    var s = trim(str(v))
+    if len(s) == 0 {
+        return str(dflt)
+    }
+    return s
+}
+
+def env_num(name, dflt) {
+    var v = getenv(str(name))
+    if v == nil {
+        return int(dflt)
+    }
+    var s = trim(str(v))
+    if len(s) == 0 {
+        return int(dflt)
+    }
+    var ok = true
+    var i = 0
+    while i < len(s) {
+        var ch = ord(strcut(s, i, i + 1))
+        if ch < 48 or ch > 57 {
+            set ok = false
+        }
+        set i = i + 1
+    }
+    if !ok {
+        return int(dflt)
+    }
+    return int(s)
+}
+
+var BASE = exedir()
+var DATA = env_str("IMPOR_DATA", BASE + "/data")
+var PORT = env_num("IMPOR_PORT", 8090)
+var WORKERS = env_num("IMPOR_WORKERS", 1)
+var RATE = env_num("IMPOR_RATE", 600)
+var MODE = env_str("IMPOR_MODE", "ev")
+
+var DB = db0.open_store(DATA)
+
+var SECRET = env_str("IMPOR_SECRET", "")
+if len(SECRET) == 0 {
+    var sf = DATA + "/secret.txt"
+    if fileexists(sf) {
+        set SECRET = trim(fileread(sf))
+    } else {
+        set SECRET = az.rand_secret(48)
+        filewrite(sf, SECRET)
+    }
+}
+
+# ---------------- 鉴权小工具 ----------------
+
+def current_uid(req) {
+    var tk = web.bearer(req)
+    if len(tk) == 0 {
+        return 0
+    }
+    var p = az.token_verify(tk, SECRET)
+    if p == nil {
+        return 0
+    }
+    return int(p["uid"])
+}
+
+def need_login(req) {
+    var uid = current_uid(req)
+    if uid == 0 {
+        return web.error(401, "unauthorized", "请先登录：Authorization: Bearer <token>", req)
+    }
+    return nil
+}
+
+def _user_by_name(name) {
+    var hits = db0.find(DB, "users", { "username": str(name) })
+    if len(hits) == 0 {
+        return nil
+    }
+    return hits[0]
+}
+
+# ---------------- 账号 ----------------
+
+def h_register(req) {
+    var b = web.json_body(req)
+    if b == nil {
+        return web.error(400, "bad_json", "请求体必须是 JSON", req)
+    }
+    var name = trim(str(json.get(b, "username", "")))
+    var pw = str(json.get(b, "password", ""))
+    if len(name) < 3 {
+        return web.error(422, "weak_username", "用户名至少 3 个字符", req)
+    }
+    if len(pw) < 6 {
+        return web.error(422, "weak_password", "口令至少 6 位", req)
+    }
+    if _user_by_name(name) != nil {
+        return web.error(409, "user_exists", "用户名已被占用：" + name, req)
+    }
+    var row = db0.insert(DB, "users", { "username": name, "pw": az.password_hash(pw), "role": "user" })
+    return web.json_resp(201, { "id": row["id"], "username": name })
+}
+
+def h_login(req) {
+    var b = web.json_body(req)
+    if b == nil {
+        return web.error(400, "bad_json", "请求体必须是 JSON", req)
+    }
+    var name = trim(str(json.get(b, "username", "")))
+    var pw = str(json.get(b, "password", ""))
+    var u = _user_by_name(name)
+    if u == nil {
+        return web.error(401, "bad_credentials", "用户名或口令不对", req)
+    }
+    if !az.password_check(pw, str(u["pw"])) {
+        return web.error(401, "bad_credentials", "用户名或口令不对", req)
+    }
+    var ttl = 7200
+    var tk = az.token_sign({ "uid": u["id"], "role": u["role"] }, SECRET, ttl)
+    var r = web.json_resp(200, { "token": tk, "token_type": "Bearer", "expires_in": ttl, "uid": u["id"] })
+    web.set_cookie(r, "impor_token", tk, { "max_age": ttl, "http_only": true, "same_site": "Lax" })
+    return r
+}
+
+def h_me(req) {
+    var gate = need_login(req)
+    if gate != nil {
+        return gate
+    }
+    var u = db0.get(DB, "users", current_uid(req))
+    if u == nil {
+        return web.error(404, "user_gone", "这个用户已经不在了", req)
+    }
+    return web.json_resp(200, { "id": u["id"], "username": u["username"], "role": u["role"], "created": u["_created"] })
+}
+
+# ---------------- 笔记（受保护的 CRUD） ----------------
+
+def h_list(req) {
+    var gate = need_login(req)
+    if gate != nil {
+        return gate
+    }
+    var uid = current_uid(req)
+    var limit = int(web.query(req, "limit", 20))
+    var offset = int(web.query(req, "offset", 0))
+    if limit <= 0 or limit > 100 {
+        set limit = 20
+    }
+    if offset < 0 {
+        set offset = 0
+    }
+    var mine = db0.find(DB, "notes", { "uid": uid })
+    var items = []
+    var i = offset
+    var taken = 0
+    while i < len(mine) {
+        if taken < limit {
+            arrappend(items, mine[i])
+            set taken = taken + 1
+        }
+        set i = i + 1
+    }
+    return web.json_resp(200, { "total": len(mine), "offset": offset, "limit": limit, "items": items })
+}
+
+def h_create(req) {
+    var gate = need_login(req)
+    if gate != nil {
+        return gate
+    }
+    var b = web.json_body(req)
+    if b == nil {
+        return web.error(400, "bad_json", "请求体必须是 JSON", req)
+    }
+    var title = trim(str(json.get(b, "title", "")))
+    if len(title) == 0 {
+        return web.error(422, "missing_title", "title 不能为空", req)
+    }
+    var body = str(json.get(b, "body", ""))
+    if len(body) > 4000 {
+        return web.error(413, "too_long", "正文最多 4000 字", req)
+    }
+    var row = db0.insert(DB, "notes", { "uid": current_uid(req), "title": title, "body": body })
+    var r = web.json_resp(201, row)
+    web.header(r, "Location", "/api/notes/" + str(row["id"]))
+    return r
+}
+
+# 找到属于当前用户的那条；返回 nil 表示不存在或不是他的
+def _own_note(req, id) {
+    var n = db0.get(DB, "notes", id)
+    if n == nil {
+        return nil
+    }
+    if int(n["uid"]) != current_uid(req) {
+        return nil
+    }
+    return n
+}
+
+def h_get_note(req) {
+    var gate = need_login(req)
+    if gate != nil {
+        return gate
+    }
+    var n = _own_note(req, web.param(req, "id", 0))
+    if n == nil {
+        return web.error(404, "note_not_found", "没有这条笔记（或者不是你的）", req)
+    }
+    return web.json_resp(200, n)
+}
+
+def h_update_note(req) {
+    var gate = need_login(req)
+    if gate != nil {
+        return gate
+    }
+    var id = int(web.param(req, "id", 0))
+    var n = _own_note(req, id)
+    if n == nil {
+        return web.error(404, "note_not_found", "没有这条笔记（或者不是你的）", req)
+    }
+    var b = web.json_body(req)
+    if b == nil {
+        return web.error(400, "bad_json", "请求体必须是 JSON", req)
+    }
+    var patch = { }
+    if json.has(b, "title") {
+        patch["title"] = trim(str(b["title"]))
+    }
+    if json.has(b, "body") {
+        patch["body"] = str(b["body"])
+    }
+    if len(patch.keys()) == 0 {
+        return web.error(422, "nothing_to_update", "只接受 title / body", req)
+    }
+    var row = db0.update(DB, "notes", id, patch)
+    return web.json_resp(200, row)
+}
+
+def h_delete_note(req) {
+    var gate = need_login(req)
+    if gate != nil {
+        return gate
+    }
+    var id = int(web.param(req, "id", 0))
+    var n = _own_note(req, id)
+    if n == nil {
+        return web.error(404, "note_not_found", "没有这条笔记（或者不是你的）", req)
+    }
+    db0.remove(DB, "notes", id)
+    return web.no_content()
+}
+
+def h_index(req) {
+    return web.redirect(302, "/static/index.html")
+}
+
+def h_stats(req) {
+    var s = db0.stats(DB)
+    return web.json_resp(200, { "tables": s, "writes": DB["writes"], "workers": WORKERS, "mode": MODE, "frames": web.stats() })
+}
+
+# ---------------- 组应用 ----------------
+
+var app = web.app()
+app["name"] = "backend-zero"
+
+web.use(app, web.cors(""))
+web.use(app, web.ratelimit(RATE, 60000))
+
+web.get(app, "/", h_index)
+web.get(app, "/api/stats", h_stats)
+web.post(app, "/api/register", h_register)
+web.post(app, "/api/login", h_login)
+web.get(app, "/api/me", h_me)
+web.get(app, "/api/notes", h_list)
+web.post(app, "/api/notes", h_create)
+web.get(app, "/api/notes/:id", h_get_note)
+web.put(app, "/api/notes/:id", h_update_note)
+web.delete(app, "/api/notes/:id", h_delete_note)
+
+web.mount(app, "/static", BASE + "/public")
+
+# 诊断路由（只在 IMPOR_DEBUG=1 时挂上，默认不存在，不占生产路径）
+# /__ping 是一个"除了框架什么都不做"的处理器，用来量框架自身的成本
+# /__mem  打印 mem()，两个采样点的差值就是这段时间的分配次数 → 每请求分配数
+def h_ping(req) {
+    return web.text(200, "ok")
+}
+def h_mem(req) {
+    return web.text(200, str(mem()))
+}
+def h_gc(req) {
+    gc()
+    return web.text(200, str(mem()))
+}
+def h_conns(req) {
+    return web.text(200, web.conns_dump())
+}
+if env_num("IMPOR_DEBUG", 0) == 1 {
+    web.get(app, "/__ping", h_ping)
+    web.get(app, "/__mem", h_mem)
+    web.get(app, "/__gc", h_gc)
+    web.get(app, "/__conns", h_conns)
+    print("诊断路由已开启：/__ping /__mem /__gc /__conns")
+}
+
+# 访问日志每条请求一次 print。本地开发很有用，但压测时它是纯成本：
+# IMPOR_LOG=0 关掉，量的才是框架本身。
+if env_num("IMPOR_LOG", 1) == 0 {
+    set app["log"] = false
+}
+
+print("数据目录：" + DATA)
+# 每多少请求回收一次垃圾。Impor 的容器/字符串要 gc() 才收。
+#
+# 2026-12-23 起 gc_every>0 是**可用**的了（以前会丢在途应答，已修）：根因是扫栈上界
+# 从来没被设对。生成的 main 不发 rt_gc_stack_init()，上界被第一次分配的深探针定住，
+# 实测扫栈窗口只有 207 字节；现在 rt_args_init 首行调薄探针（帧只有几字节），
+# 并把 8KB 的 wpath 拆到 rt_exedir_init()，箱子（局部变量槽）也认作根。
+# 实测 gc_every=16、32 连接、n=1000×4 轮：ok=4000 fail=0；_lab/gcsafe 1000 次复读 0 异常。
+# 2026-12-23 第二轮：箱子池那个 17.3KB/请求 在代码生成层根治了——编译器（mu_unbox）把不被闭包
+# 捕获的局部变量放 C 栈（`Val _b_x; Val *l_x = &_b_x;`），每请求 1080 个箱子降到 0。
+# 同口径内存：不回收 66.7 KB/请求（475-537 请求/秒）；gc_every=4 → 2.15 KB/请求（517-622 请求/秒）；
+# gc_every=16 → 2.01 KB/请求（490-542 请求/秒，1 万请求 fail=0）。
+# 2026-12-23 第三轮：默认值从 0 改成 16（gc 已经安全且便宜，不回收等于每请求漏 66.7KB）。
+# 想关掉回收用 IMPOR_GC_EVERY=0；想更勤可给 4（实测吞吐略高一点）。
+var GC_EVERY = env_num("IMPOR_GC_EVERY", 16)
+if GC_EVERY > 0 {
+    print("IMPOR_GC_EVERY=" + str(GC_EVERY) + "：每 " + str(GC_EVERY) + " 个请求回收一次（见 README「内存与 GC」：实测约 0.2 KB/请求）")
+}
+if MODE == "blocking" {
+    
+    web.serve_blocking(app, "127.0.0.1", PORT)
+} else {
+    web.serve_ev(app, "127.0.0.1", PORT, { "max_conns": 256, "idle_ms": 60000, "gc_every": GC_EVERY })
+}

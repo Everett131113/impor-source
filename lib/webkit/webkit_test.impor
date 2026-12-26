@@ -1,0 +1,65 @@
+import webkit as wk
+
+var pass = 0
+var fail = 0
+
+def eq(name, got, want) {
+    if got == want {
+        print("[PASS] " + name)
+    } else {
+        print("[FAIL] " + name + "  得到=" + to_str(got) + "  期望=" + to_str(want))
+    }
+}
+
+def ok(name, cond, info) {
+    if cond {
+        print("[PASS] " + name)
+    } else {
+        print("[FAIL] " + name + "  " + info)
+    }
+}
+
+eq("转义尖括号", wk.html_escape("<b>"), "&lt;b&gt;")
+eq("转义 &", wk.html_escape("a&b"), "a&amp;b")
+eq("转义双引号", wk.html_escape("say \"hi\""), "say &quot;hi&quot;")
+eq("转义单引号", wk.html_escape("it's"), "it&#39;s")
+eq("先转 & 不产生二次转义", wk.html_escape("<&>"), "&lt;&amp;&gt;")
+eq("中文原样", wk.html_escape("中文"), "中文")
+eq("数字入参", wk.html_escape(42), "42")
+
+ok("属性：反引号被挡", strfind(wk.attr_escape("a`b"), "&#96;") >= 0, wk.attr_escape("a`b"))
+ok("属性：换行被挡", strfind(wk.attr_escape("a\nb"), "&#10;") >= 0, wk.attr_escape("a\nb"))
+
+eq("解码 %20", wk.url_decode("a%20b"), "a b")
+eq("解码 +", wk.url_decode("a+b"), "a b")
+eq("解码大写十六进制", wk.url_decode("%41%42"), "AB")
+eq("解码小写十六进制", wk.url_decode("%e4%b8%ad"), "中")
+eq("孤立 % 原样", wk.url_decode("100%"), "100%")
+eq("残缺 %X 原样", wk.url_decode("%4"), "%4")
+eq("非法 %ZZ 原样", wk.url_decode("%ZZ"), "%ZZ")
+
+var q = wk.query_parse("a=1&b=hello+world&c=%E4%B8%AD")
+eq("query a", q["a"], "1")
+eq("query b", q["b"], "hello world")
+eq("query c 中文", q["c"], "中")
+var q2 = wk.query_parse("flag&x=2")
+eq("query 无值键", q2["flag"], "")
+eq("query 第二项", q2["x"], "2")
+var q3 = wk.query_parse("")
+ok("空串不报错", len(q3) == 0, "len=" + to_str(len(q3)))
+var q4 = wk.query_parse("k=1&&k=2")
+eq("重复键后者胜", q4["k"], "2")
+
+eq("mime html", wk.mime_of("a/Index.HTML"), "text/html; charset=utf-8")
+eq("mime js", wk.mime_of("x.js"), "application/javascript; charset=utf-8")
+eq("mime wasm", wk.mime_of("fib25.wasm"), "application/wasm")
+eq("mime 未知", wk.mime_of("a.bin"), "application/octet-stream")
+eq("mime impor", wk.mime_of("app.impor"), "text/plain; charset=utf-8")
+
+eq("200", wk.status_text(200), "OK")
+eq("404", wk.status_text(404), "Not Found")
+eq("500", wk.status_text(500), "Internal Server Error")
+eq("未定义码", wk.status_text(418), "Unknown")
+
+print("")
+print("webkit 断言完成")

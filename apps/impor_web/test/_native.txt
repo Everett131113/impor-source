@@ -1,0 +1,20 @@
+apps\impor_web\test\case1.impor : 已生成  C:\Users\41482\AppData\Local\Impor\build-cache\apps_impor_web_test_case1_impor.exe
+旺财 叫：汪
+5
+20
+3 2
+{"a":1,"b":2}
+旺财 有 3 项，合计 20
+6
+int str list dict bool
+抓到：炸了
+收尾
+正好二十
+1
+[1, 2, 3]
+3-1-2
+True False
+[9, 1, 2]
+HIabc
+a+b+c
+3 和 {m["a"]}

@@ -1,0 +1,27 @@
+== 零依赖后端实测：http://127.0.0.1:8097 ==
+  [通过] 首页 302 跳静态页  status=302
+  [通过] 静态 index.html 可取  status=200 字节=6834
+  [通过] healthz 自检  {"ok":true,"service":"backend-zero","version":"0.1.0","uptime_s":1}
+  [通过] 注册新用户 201  {"id":1,"username":"everett"}
+  [通过] 重名注册 409  status=409
+  [通过] 弱口令 422  status=422
+  [通过] 登录拿到 token  token 长度=141
+  [通过] 错口令 401  status=401
+  [通过] 无 token 访问 401  status=401
+  [通过] 带 token 取到自己  {"id":1,"username":"everett","role":"user","created":"Mon Dec 21 09:58:06 2026"}
+  [通过] 篡改 token 被拒  status=401
+  [通过] 新建笔记 201  id=1
+  [通过] 列表返回 1 条  总数字段=True
+  [通过] 按 id 取笔记  status=200
+  [通过] 修改后 _rev=2  status=200
+  [通过] GET 登录口 405 + Allow  status=405
+  [通过] 404 统一错误信封  {"error":{"code":"not_found","message":"没有这个路由：/api/none"},"request_id":"17-3609"}
+  [通过] 删除 204 后取不到  删除=204 再取=404
+  [通过] metrics 有计数  requests_total 20
+  [通过] 重启后账号与笔记都在  重启前写入=201 重启后读取=200
+  [通过] keep-alive 一条连接两次 200  200 次数=2
+  [通过] 48 条并发连接全部应答  成功=48 失败=0
+  [通过] 3000 个路由请求不把服务打崩  应答=3000 连接出错=0 进程还在=True
+
+结果：通过 23 项，失败 0 项
+全部通过。
